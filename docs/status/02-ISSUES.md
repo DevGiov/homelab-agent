@@ -44,6 +44,11 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-38](#iss-38) | La ricerca web non porta nel contesto i prodotti che Bing non indicizza | S2 | ricerca web | 🟢 Parte nel codice fatta (2026-11-26); resta un motore in più in SearXNG |
 | [ISS-39](#iss-39) | Un'immagine sul modello Vision esaurisce la VRAM, chiude il modello e in chat compare HTTP 502 | S1 | vision / LLM | 🟢 Parte nel codice fatta (2026-11-26); resta il preset sull'host della GPU |
 | [ISS-40](#iss-40) | Un'approvazione di chat scaduta risponde 404, oppure viene accettata dopo i 5 minuti | S1 | approvazioni | 🟢 Fatto nel codice (2026-11-26); resta la classificazione dei server Minecraft sull'istanza |
+| [ISS-41](#iss-41) | Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato; Telegram lo scarta | S2 | backend/streaming | 🟡 Aperto |
+| [ISS-42](#iss-42) | Lo stop non ferma il piano e il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto | S3 | backend/agent | 🟡 Aperto |
+| [ISS-43](#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit | S2 | backend/agent, sicurezza | 🟡 Aperto |
+| [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | 🟡 Aperto |
+| [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | 🟡 Aperto |
 
 ---
 
@@ -390,3 +395,32 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 - **Resta, al maintainer**: classificare `minecraft-rcon` e `minecraft-bot` in Impostazioni > MCP > "Sensibilità dei dati per server" (risultati `internal`, può ricevere `private`, come `proxmox-mcp`). È una scelta sul livello dei dati, quindi non la fa un agente.
 - **Proposta, non fatta**: quando la destinazione è un server MCP non classificato, il motivo della conferma lo dica ("non è classificato: vale come un'uscita pubblica, classificalo in Impostazioni > MCP").
 
+## ISS-41
+**Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato; Telegram lo scarta** — S2
+
+- **Evidenza** (lettura del codice, 30/11/2026): `start_turn` salva il messaggio dell'utente ([agent_runner.py:292](../../backend/app/api/agent_runner.py)), poi trova una sessione attiva sul thread e restituisce quella (`:300-302`): il secondo messaggio resta nella cronologia senza risposta. Controllo e creazione della sessione non sono atomici (`:300` e `:304`). Le route sincrone (`/v1/invoke`, `/v1/act`, `/v1/plan`, `run_agent_flow`) non controllano affatto e sovrascrivono la sessione nel registro. Telegram risponde "c'è già un turno in corso" e scarta il messaggio ([channels/hub.py:150-156](../../backend/app/channels/hub.py)). La Web UI disattiva la casella di testo mentre il turno lavora ([ChatComposer.tsx](../../frontend/src/components/chat/ChatComposer.tsx)).
+- **Proposta**: una coda per thread (strategia `enqueue`) con creazione atomica della sessione; Web UI e Telegram mettono il messaggio in coda. È il passo T0 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#8-ordine-di-costruzione-proposto).
+
+## ISS-42
+**Lo stop non ferma il piano e il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto** — S3
+
+- **Evidenza** (lettura del codice, 30/11/2026): `_PlanRun.advance` ([execution_log.py:332](../../backend/app/agent/execution_log.py)) esegue i passi senza controllare lo stop della sessione: un piano in esecuzione continua fino alla fine. Nel loop lo stop è controllato prima di ogni passo e di ogni chiamata al modello, ma il grafo prosegue fino a `respond` con chiamate che restituiscono vuoto. Un tool già partito non viene interrotto. `ModePolicy.timeout_seconds` (15/30/120/300 s, [mode_policy.py](../../backend/app/agent/mode_policy.py)) non è usato da nessuna parte.
+- **Proposta**: controllo dello stop prima di ogni passo del piano; dopo lo stop il grafo salta a una chiusura breve; `timeout_seconds` applicato o tolto.
+
+## ISS-43
+**Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit** — S2
+
+- **Evidenza** (lettura del codice, 30/11/2026): i passi del piano passano dal `ToolRegistryManager`, ma il rollback dichiarativo chiama `get_mcp_hub().call_tool` ([execution_log.py:176](../../backend/app/agent/execution_log.py)): niente guardrail, controllo delle uscite di dati né audit per un'azione che modifica qualcosa. Le dichiarazioni di rollback esistono solo per i tool di Proxmox ([tool_catalog.py](../../backend/app/agent/tool_catalog.py)).
+- **Proposta**: rollback tramite il registry, come i passi; dichiarazioni di inversa anche per i tool interni (calendario). Passo T3 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#55-precisare-fermare-annullare-tornare-indietro).
+
+## ISS-44
+**Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run** — S3
+
+- **Evidenza** (lettura del codice, 30/11/2026): il runner legge pausa e annullamento dal database solo prima di ogni step ([runner.py:202-213](../../backend/app/automations/runner.py)); finito l'ultimo step scrive `COMPLETED` senza rileggere lo stato (`:264-270`), quindi un `POST /v1/automations/runs/{id}/cancel` arrivato durante l'ultimo step viene sovrascritto. La Web UI usa pausa e ripresa (`useRunActions.ts`) ma non chiama mai l'annullamento.
+- **Proposta**: rileggere lo stato prima di scrivere quello finale (o un `cancel_requested` separato, come in [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#4-i-concetti)); pulsante "Annulla" accanto a "Pausa".
+
+## ISS-45
+**`trigger_automation_run` esegue la run dentro il turno della chat** — S3
+
+- **Evidenza** (lettura del codice, 30/11/2026): il tool chiama `runner.execute_run` in modo sincrono ([automations_tool.py:631-646](../../backend/app/registry/automations_tool.py)): la chat resta bloccata per tutta la run, e la run eredita i contextvars del turno, quindi uno stop della chat svuota le chiamate al modello dello step. Le route avviano invece le run in background (`BackgroundTasks`, [routes/definitions.py](../../backend/app/automations/routes/definitions.py)).
+- **Proposta**: il tool avvia la run in background e restituisce subito il `run_id`; il risultato arriva come notifica. Passo T1 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#8-ordine-di-costruzione-proposto).

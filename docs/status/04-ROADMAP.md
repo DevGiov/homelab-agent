@@ -167,6 +167,20 @@ Raggiungere l'agente fuori dalla Web UI (Telegram per primo) e permettergli di s
 | C5 | **Altri canali** (push self-hosted, endpoint per Home Assistant, voce) | Dopo una misura dei tempi della voce |
 
 
+## Fase T — Task in background e progetti
+
+La conversazione resta libera mentre il lavoro agentico gira in background: task con stato ed eventi, esecutori (il nostro loop, le automazioni, poi agenti esterni), comandi per precisare, fermare, annullare e tornare indietro, progetti pianificati prima dell'esecuzione. Proposta del 30/11/2026, **decisioni da prendere**: [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#9-decisioni-da-prendere). Ricerca: [TASKS_RESEARCH.md](../tasks/TASKS_RESEARCH.md).
+
+| # | Passo | Note |
+| :--- | :--- | :--- |
+| T0 | **Nessun messaggio perso**: coda per thread, Web UI e Telegram che accettano un messaggio durante un turno ([ISS-41](02-ISSUES.md#iss-41)); ISS-37, ISS-42 | Non dipende da decisioni |
+| T1 | **Task del nostro loop**: tabelle `tasks` e `task_events`, `act` e `plan` delegati, risposta immediata, scheda e pannello "Attività", precedenza alla conversazione sulla GPU ([ISS-45](02-ISSUES.md#iss-45), ISS-34) | Il server locale serve un modello con un solo slot |
+| T2 | **Comandi sui task** da Web UI e Telegram, notifiche di fine task | Insieme a C2 e C3 |
+| T3 | **Effetti e ritorno indietro**: inverse dichiarate dai tool, rollback tramite registry ([ISS-43](02-ISSUES.md#iss-43)) | |
+| T4 | **Progetti**: fasi, grafo dei task, cartella di contesto, sezione "Progetti" | |
+| T5 | **Esecutori esterni** sul runner del brief "coding agents" del workspace (ACP) | Chiede il runner e una scelta sui conti |
+| T6 | **Voce**: conferma immediata e annuncio a fine task | Con C5 |
+
 ## Storico
 
 | Periodo | Contenuto |
