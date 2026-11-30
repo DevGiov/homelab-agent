@@ -33,7 +33,13 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
     /** Annulla le modifiche del task dopo la conferma; `true` se il backend ha accettato. */
-    revert: async (taskId: string, count: number, summaries: string[] = []): Promise<boolean> => {
+    revert: async (taskId: string, count: number, summaries: string[] = [], external = false): Promise<boolean> => {
+      if (external) {
+        // Un lavoro esterno ha una sola modifica: il ramo che la CLI ha creato nel repository
+        const message = 'Elimino il ramo creato dal lavoro esterno? Il repository torna com\'era prima; il lavoro svolto sul ramo si perde.';
+        if (!(await confirm({ message, confirmLabel: 'Elimina il ramo' }))) return false;
+        return run(() => revertTask(taskId), 'Eliminazione del ramo non riuscita');
+      }
       // La conferma vale come approvazione delle inverse (T3): dice quali modifiche si annullano
       const list = summaries.length ? `\n${summaries.slice(0, 8).map((s) => `- ${s}`).join('\n')}${summaries.length > 8 ? `\n… e altre ${summaries.length - 8}` : ''}\n` : ' ';
       const message = `Annullo le ${count} modifiche del task?${list}Quelle senza un'inversa restano: te le elenco.`;

@@ -28,7 +28,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     { id: 'security', label: 'Sicurezza', icon: Shield, iconColor: 'text-amber-400' },
     { id: 'mcp', label: 'Server MCP', icon: Server, iconColor: 'text-sky-400' },
     { id: 'channels', label: 'Canali', icon: Send, iconColor: 'text-indigo-400' },
-    { id: 'tasks', label: 'Task', icon: ListChecks, iconColor: 'text-violet-400' },
+    { id: 'tasks', label: 'Task', icon: ListChecks, iconColor: 'text-purple-400' },
   ];
 
   const tabId = (id: SettingsTab) => `${baseId}-tab-${id}`;

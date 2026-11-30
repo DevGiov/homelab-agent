@@ -163,7 +163,7 @@ export const Chat: React.FC<ChatProps> = ({
         onExecuteChange={options.setExecute}
         onOpenMobileSidebar={onOpenMobileSidebar}
         onOpenMobileToolLog={onOpenMobileToolLog}
-        actions={<TasksButton refreshKey={messages.filter((m) => m.task).length} />}
+        actions={<TasksButton threadId={currentThreadId} refreshKey={messages.filter((m) => m.task).length} />}
         status={sensitivityBar.hidden ? <SensitivityHeaderChip tag={conversationTag} onShow={sensitivityBar.show} /> : null}
       />
 
