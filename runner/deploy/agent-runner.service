@@ -1,0 +1,22 @@
+# agent-runner come unità systemd utente (modello).
+# Sostituisci <RUNNER_CHECKOUT> con il percorso del clone del repository dell'agente da cui gira il runner
+# (non quello in cui lavorano gli agenti), poi copia il file in ~/.config/systemd/user/.
+[Unit]
+Description=agent-runner: job delegati alle CLI di coding
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=<RUNNER_CHECKOUT>/runner
+Environment=AGENT_RUNNER_CONFIG=%h/.config/agent-runner/config.toml
+# Il PATH deve trovare git e le CLI (claude, agy, grok) usate dai wrapper
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=<RUNNER_CHECKOUT>/runner/.venv/bin/python -m agent_runner
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
