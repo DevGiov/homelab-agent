@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from app.automations.db import approvals as approvals_db
 from app.automations.db import definitions as definitions_db
+from app.automations.db import runs as runs_db
 from app.automations.db import schema as schema_db
 from app.automations.models import (
     AutomationDefinition,
@@ -260,6 +261,31 @@ class TestAutomationRunner(unittest.TestCase):
         resolved = resolve_parameters(params, ctx)
         self.assertEqual(resolved["content"], "# Report Finale\nOttimi risultati.")
         self.assertEqual(resolved["path"], "/tmp/test_report.md")
+
+    def test_a_run_cancelled_during_the_last_step_stays_cancelled(self):
+        """ISS-44: l'annullamento arrivato mentre gira l'ultimo step non viene sovrascritto da `completed`."""
+        auto_def = AutomationDefinition(
+            id="auto_cancel_last",
+            name="Cancel During The Last Step",
+            workflow=WorkflowSpec(
+                initial_step_id="only",
+                steps=[WorkflowStepDefinition(step_id="only", name="Only", type=StepType.DETERMINISTIC_ACTION, action_or_tool="slow_tool")],
+            ),
+            permission_policy=ExecutionPolicy(allowed_tools=["slow_tool"]),
+        )
+        definitions_db.save_definition(auto_def.model_dump(), db_path=self.db_path)
+        run = self.runner.start_run("auto_cancel_last")
+
+        def cancel_while_running(tool_name, params, **kwargs):
+            # Come `POST /v1/automations/runs/{id}/cancel`, mentre lo step lavora
+            runs_db.update_run_status(run.run_id, RunStatus.CANCELLED.value, error_message="Annullata dall'utente.", db_path=self.db_path)
+            return {"done": True}
+
+        self.runner.registry_manager.execute_tool = MagicMock(side_effect=cancel_while_running)
+        result = self.runner.execute_run(run.run_id)
+
+        self.assertEqual(result.status, RunStatus.CANCELLED)
+        self.assertEqual(runs_db.get_run(run.run_id, db_path=self.db_path)["status"], RunStatus.CANCELLED.value)
 
 
 if __name__ == "__main__":

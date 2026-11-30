@@ -1,13 +1,17 @@
 """Esecuzione del grafo LangGraph per le richieste API (sincrona e in streaming)."""
 import asyncio
 import contextvars
+import inspect
 import json
 import logging
 import queue
 import threading
 import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import lru_cache
-from typing import List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -118,9 +122,149 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
     return flows.join(floor, found, image_tag)
 
 
-def thread_has_active_turn(thread_id: Optional[str]) -> bool:
-    sess = get_session(thread_id) if thread_id else None
+# --- Coda dei messaggi per thread (T0, ISS-41) -----------------------------------------------------------------
+# Un thread ha al massimo un turno alla volta. Un messaggio che arriva a turno in corso aspetta in memoria (non è
+# salvato nella conversazione finché il suo turno non parte, così la cronologia resta utente 1, agente 1, utente 2...).
+# Ogni stato di un thread (turno in corso, coda) si legge e si cambia sotto il lock del thread; ogni percorso che
+# esegue un turno chiude con `_finish_turn`, che sotto lo stesso lock avvia il primo della coda: finché la coda ha
+# messaggi nessun messaggio nuovo può partire prima di loro.
+
+MAX_QUEUED_PER_THREAD = 5
+
+
+class ThreadBusyError(Exception):
+    """`start_turn` su un thread che ha già un turno in corso: chi vuole accodare usa `submit_turn`."""
+
+
+@dataclass(eq=False)
+class QueuedTurn:
+    """Un messaggio in coda con gli argomenti con cui è stato mandato (modalità, modello, provider, immagini, ...)."""
+    queue_id: str
+    thread_id: str
+    task: str
+    images: Optional[List[str]]
+    created_at: str
+    position: int  # da 1, al momento dell'accodamento
+    options: Dict[str, Any] = field(default_factory=dict)  # gli altri argomenti di `start_turn`
+    session: Optional[StreamSession] = None
+    removed: bool = False
+    _started: threading.Event = field(default_factory=threading.Event)
+
+    def wait_started(self, timeout: Optional[float] = None) -> Optional[StreamSession]:
+        """Blocca fino alla partenza del turno e ne restituisce la sessione; None se il messaggio è stato tolto dalla
+        coda, se il turno non è riuscito a partire o se scade il timeout."""
+        self._started.wait(timeout)
+        return self.session
+
+
+@dataclass
+class Submission:
+    """Esito di `submit_turn`: il turno è partito (`session`) oppure il messaggio aspetta in coda (`queued`)."""
+    session: Optional[StreamSession] = None
+    queued: Optional[QueuedTurn] = None
+
+
+_locks_guard = threading.Lock()
+_thread_locks: Dict[str, threading.RLock] = {}
+_running: Dict[str, StreamSession] = {}  # il turno in corso di ogni thread, fino alla chiusura (anche dopo uno stop)
+_queues: Dict[str, List[QueuedTurn]] = {}
+
+
+def _thread_lock(thread_id: str) -> threading.RLock:
+    with _locks_guard:
+        lock = _thread_locks.get(thread_id)
+        if lock is None:
+            lock = _thread_locks[thread_id] = threading.RLock()
+        return lock
+
+
+def _turn_in_progress(thread_id: str) -> bool:
+    """Un turno è in corso se è registrato come tale (resta tale finché il lavoratore non chiude, anche dopo uno
+    stop) o se il registro delle sessioni ne ha una attiva."""
+    if thread_id in _running:
+        return True
+    sess = get_session(thread_id)
     return bool(sess and sess.is_active())
+
+
+def _begin_turn(thread_id: str, sess: StreamSession) -> None:
+    _running[thread_id] = sess
+
+
+def thread_has_active_turn(thread_id: Optional[str]) -> bool:
+    return bool(thread_id) and _turn_in_progress(thread_id)
+
+
+def _finish_turn(thread_id: str, sess: StreamSession) -> None:
+    """La chiusura di ogni turno (lavoratore di `start_turn`, di `start_turn_resume`, turno sincrono): toglie il turno
+    dai registri e, sotto il lock del thread, avvia il primo messaggio in coda. Chi arriva in quel momento trova già il
+    turno nuovo attivo e si mette in fondo alla coda."""
+    with _thread_lock(thread_id):
+        if _running.get(thread_id) is sess:
+            del _running[thread_id]
+        if thread_id in _running:
+            return
+        pending = _queues.get(thread_id)
+        while pending:
+            item = pending.pop(0)
+            if not pending:
+                _queues.pop(thread_id, None)
+            try:
+                item.session = start_turn(item.task, thread_id, **item.options)
+            except Exception as e:
+                logger.error(f"Messaggio in coda '{item.queue_id}' del thread '{thread_id}' non partito: {e}", exc_info=True)
+                item._started.set()
+                continue
+            item._started.set()
+            return
+
+
+def queued_turns(thread_id: str) -> List[Dict[str, Any]]:
+    """I messaggi in coda del thread, nell'ordine di partenza."""
+    with _thread_lock(thread_id):
+        return [{"queue_id": q.queue_id, "task": q.task, "created_at": q.created_at, "images": len(q.images or [])}
+                for q in _queues.get(thread_id, [])]
+
+
+def queued_count(thread_id: str) -> int:
+    with _thread_lock(thread_id):
+        return len(_queues.get(thread_id, []))
+
+
+def remove_queued(thread_id: str, queue_id: str) -> bool:
+    """Toglie un messaggio dalla coda. False se non c'è più (già partito o già tolto): chi lo aspetta riceve None."""
+    with _thread_lock(thread_id):
+        pending = _queues.get(thread_id, [])
+        item = next((q for q in pending if q.queue_id == queue_id), None)
+        if item is None:
+            return False
+        pending.remove(item)
+        if not pending:
+            _queues.pop(thread_id, None)
+        item.removed = True
+        item._started.set()
+        return True
+
+
+def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submission:
+    """Il punto d'ingresso dei messaggi (stessi argomenti di `start_turn`). Se il thread è libero il turno parte subito;
+    se ha un turno in corso, o messaggi che aspettano, il messaggio va in coda (al massimo `MAX_QUEUED_PER_THREAD`: oltre,
+    429 `queue_full`). Controllo e creazione della sessione avvengono sotto il lock del thread."""
+    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    options = dict(_START_TURN_SIGNATURE.bind(task, effective_thread_id, *args, **kwargs).arguments)
+    options.pop("task"), options.pop("thread_id")
+    with _thread_lock(effective_thread_id):
+        pending = _queues.get(effective_thread_id)
+        if pending or _turn_in_progress(effective_thread_id):
+            pending = _queues.setdefault(effective_thread_id, [])
+            if len(pending) >= MAX_QUEUED_PER_THREAD:
+                raise HTTPException(status_code=429, detail={"code": "queue_full"})
+            item = QueuedTurn(
+                queue_id=f"q_{uuid.uuid4().hex[:12]}", thread_id=effective_thread_id, task=task, images=options.get("images"),
+                created_at=datetime.now(timezone.utc).isoformat(), position=len(pending) + 1, options=options)
+            pending.append(item)
+            return Submission(queued=item)
+        return Submission(session=start_turn(task, effective_thread_id, **options))
 
 
 def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
@@ -131,8 +275,12 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
     # Un turno salvato prima dei provider per richiesta non ha il suo: vale il predefinito
     provider = meta.get("provider") or providers.default_provider_name()
     incognito, security_mode = meta.get("incognito", False), meta.get("security_mode", "normal")
-    turn_checkpoints.delete(request_id)
-    sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
+    with _thread_lock(thread_id):
+        if _turn_in_progress(thread_id):
+            raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
+        turn_checkpoints.delete(request_id)
+        sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
+        _begin_turn(thread_id, sess)
 
     def worker():
         stream_queue.set(sess)
@@ -149,7 +297,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
             resp = _chat_response(state, thread_id, mode, provider, model, security_mode, sess)
             if not incognito and not sess.is_stopped():
                 thread_store.save_assistant_message(thread_id, resp.model_dump())
-            sess.put({"type": "final", "response": resp.model_dump()})
+            sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(thread_id) > 0})
         except Exception as e:
             logger.error(f"Ripresa del turno dopo l'approvazione '{request_id}' non riuscita: {e}", exc_info=True)
             if not incognito and not sess.is_stopped():
@@ -157,15 +305,34 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
             sess.put({"type": "error", "error": str(e)})
         finally:
             sess.put(None)
+            _finish_turn(thread_id, sess)
 
     threading.Thread(target=contextvars.copy_context().run, args=(worker,), daemon=True).start()
     return thread_id
 
 
 def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "normal", sensitivity: Optional[str] = None, provider: Optional[str] = None) -> ChatResponse:
-    """Turno sincrono. `provider`: quello della richiesta (turn_selection); vale per tutte le chiamate del turno."""
+    """Turno sincrono. `provider`: quello della richiesta (turn_selection); vale per tutte le chiamate del turno.
+
+    Su un thread occupato (un turno in corso o messaggi in coda) risponde 409 `thread_busy`: una richiesta sincrona non si accoda."""
     provider, model = turn_selection(thread_id, provider, model)
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    with _thread_lock(effective_thread_id):
+        if _turn_in_progress(effective_thread_id) or _queues.get(effective_thread_id):
+            raise HTTPException(status_code=409, detail={"code": "thread_busy"})
+        sess = create_session(effective_thread_id, task=task, mode=force_mode)
+        _begin_turn(effective_thread_id, sess)
+    try:
+        return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
+                              web_search, images, security_mode, sensitivity, provider)
+    finally:
+        remove_session(effective_thread_id)
+        _finish_turn(effective_thread_id, sess)
+
+
+def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool,
+                   reasoning_budget: Optional[int], model: Optional[str], incognito: bool, web_search: Union[str, bool],
+                   images: Optional[List[str]], security_mode: str, sensitivity: Optional[str], provider: str) -> ChatResponse:
     graph_task = task.strip() if task else ""
     if not graph_task and images:
         graph_task = "Analizza e descrivi l'immagine allegata."
@@ -205,7 +372,6 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
             needs_title_generation = True
 
     cfg = {"configurable": {"thread_id": effective_thread_id}}
-    sess = create_session(effective_thread_id, task=task, mode=force_mode)
     current_session_var.set(sess)
     provider_token = providers.turn_provider_var.set(provider)
     try:
@@ -235,7 +401,6 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
         raise HTTPException(status_code=500, detail=f"Graph execution failed: {str(e)}") from e
     finally:
         providers.turn_provider_var.reset(provider_token)
-        remove_session(effective_thread_id)
 
 
 
@@ -244,7 +409,8 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
 
-    Se il thread ha già un turno attivo non ne parte un altro: il messaggio è salvato e si restituisce quello in corso.
+    È la partenza vera di un turno: se il thread ne ha già uno in corso solleva `ThreadBusyError` senza salvare nulla
+    (chi vuole accodare il messaggio usa `submit_turn`, che con la coda svuotata chiama questa funzione).
 
     `channel`: id del canale da cui arriva il messaggio (finisce nello stato del grafo). La modalità di sicurezza di un
     turno da canale è sempre `normal`: un account di messaggistica compromesso non deve poter chiedere `dangerous`.
@@ -252,10 +418,26 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     pubblico e non attendibile). `style_hint`: una riga di stile che le risposte del modello ricevono (capacità del canale).
     `provider`: il provider della richiesta (turn_selection). Il lavoratore lo imposta come provider del turno:
     ogni chiamata interna del turno lo usa, anche quando un altro turno in parallelo ne usa un altro."""
-    provider, model = turn_selection(thread_id, provider, model)
+    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
+    # chiusura di un turno lo tengono già)
+    with _thread_lock(effective_thread_id):
+        if _turn_in_progress(effective_thread_id):
+            raise ThreadBusyError(effective_thread_id)
+        return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
+                                  web_search, images, security_mode, sensitivity, channel, extra_tag, style_hint, provider)
+
+
+_START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
+
+
+def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool, reasoning_budget: Optional[int],
+                       model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
+                       security_mode: str, sensitivity: Optional[str], channel: Optional[str], extra_tag: Optional[Tag],
+                       style_hint: Optional[str], provider: Optional[str]) -> StreamSession:
+    provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         security_mode = "normal"
-    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     graph_task = task.strip() if task else ""
     if not graph_task and images:
         graph_task = "Analizza e descrivi l'immagine allegata."
@@ -296,12 +478,8 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
             thread_store.set_thread_title(effective_thread_id, provisional_title)
             needs_title_generation = True
 
-    # Se c'è già una sessione attiva per questo thread, ci colleghiamo ad essa
-    existing_sess = get_session(effective_thread_id)
-    if existing_sess and existing_sess.is_active():
-        return existing_sess
-
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
+    _begin_turn(effective_thread_id, sess)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
 
     def worker():
@@ -323,7 +501,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
                         args=(effective_thread_id, title_prompt, model, input_tag, provider),
                         daemon=True
                     ).start()
-            sess.put({"type": "final", "response": resp.model_dump()})
+            sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(effective_thread_id) > 0})
         except Exception as e:
             if not incognito and not sess.is_stopped():
                 thread_store.save_assistant_message(effective_thread_id, {
@@ -332,21 +510,24 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
                 })
             sess.put({"type": "error", "error": str(e)})
         finally:
-            if not incognito and not sess.is_stopped():
-                msgs = thread_store.get_thread_messages(effective_thread_id)
-                has_assistant = any(m.get("sender") == "assistant" for m in msgs)
-                if not has_assistant:
-                    thread_store.save_assistant_message(effective_thread_id, {
-                        "response": "[Esecuzione completata]",
-                        "error": False
-                    })
-                    if needs_title_generation:
-                        threading.Thread(
-                            target=thread_store.generate_and_save_title,
-                            args=(effective_thread_id, title_prompt, model, input_tag, provider),
-                            daemon=True
-                        ).start()
-            sess.put(None)
+            try:
+                if not incognito and not sess.is_stopped():
+                    msgs = thread_store.get_thread_messages(effective_thread_id)
+                    has_assistant = any(m.get("sender") == "assistant" for m in msgs)
+                    if not has_assistant:
+                        thread_store.save_assistant_message(effective_thread_id, {
+                            "response": "[Esecuzione completata]",
+                            "error": False
+                        })
+                        if needs_title_generation:
+                            threading.Thread(
+                                target=thread_store.generate_and_save_title,
+                                args=(effective_thread_id, title_prompt, model, input_tag, provider),
+                                daemon=True
+                            ).start()
+            finally:
+                sess.put(None)
+                _finish_turn(effective_thread_id, sess)
 
     ctx = contextvars.copy_context()
     t = threading.Thread(target=ctx.run, args=(worker,))
@@ -355,9 +536,10 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
 
 
 def stop_turn(thread_id: str) -> bool:
-    """Ferma il turno del thread e lascia nella conversazione la nota dell'interruzione. False se non c'è un turno."""
+    """Ferma il turno attivo del thread e lascia nella conversazione la nota dell'interruzione. False, senza scrivere
+    nulla, se non c'è un turno attivo (ISS-37). I messaggi in coda restano e partono dopo il turno fermato."""
     sess = get_session(thread_id)
-    if not sess:
+    if not sess or not sess.is_active():
         return False
     sess.stop()
     thread_store.save_assistant_message(thread_id, {"response": "[Esecuzione interrotta dall'utente]", "error": False})
@@ -365,10 +547,21 @@ def stop_turn(thread_id: str) -> bool:
 
 
 def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "normal", sensitivity: Optional[str] = None, provider: Optional[str] = None):
-    """Turno web: `start_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi."""
-    sess = start_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_budget=reasoning_budget, model=model,
-                      incognito=incognito, web_search=web_search, images=images, security_mode=security_mode, sensitivity=sensitivity,
-                      provider=provider)
+    """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
+    occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
+    submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_budget=reasoning_budget, model=model,
+                             incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
+                             sensitivity=sensitivity, provider=provider)
+    if submission.queued is not None:
+        queued = submission.queued
+        event = {"type": "queued", "thread_id": queued.thread_id, "queue_id": queued.queue_id, "position": queued.position}
+
+        async def queued_generator():
+            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+
+        return StreamingResponse(queued_generator(), media_type="text/event-stream")
+    sess = submission.session
     effective_thread_id = sess.thread_id
 
     async def event_generator():

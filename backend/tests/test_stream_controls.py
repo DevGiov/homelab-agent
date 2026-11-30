@@ -111,13 +111,13 @@ class TestStreamControls(unittest.TestCase):
         # Test stop
         res_stop = client.post("/v1/chat/stop", json={"thread_id": "thread_api_test"})
         self.assertEqual(res_stop.status_code, 200)
-        self.assertEqual(res_stop.json()["status"], "ok")
+        self.assertEqual(res_stop.json(), {"stopped": True})
         self.assertTrue(sess.is_stopped())
 
         # Test non-existent thread
         res_none = client.post("/v1/chat/stop", json={"thread_id": "non_existent"})
         self.assertEqual(res_none.status_code, 200)
-        self.assertEqual(res_none.json()["status"], "not_found")
+        self.assertEqual(res_none.json(), {"stopped": False})
 
 
 if __name__ == "__main__":

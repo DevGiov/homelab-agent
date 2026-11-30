@@ -4,12 +4,13 @@ import sqlite3
 import time
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
 
 from app.agent.stream_session import (
     get_session,
 )
+from app.api import agent_runner
 from app.api.deps import verify_api_key
 from app.api.schemas import (
     SaveVersionsDataRequest,
@@ -61,7 +62,8 @@ async def list_threads():
                 title=titles_map.get(tid),
                 last_message=last_msg,
                 checkpoint_count=count,
-                is_active=is_active
+                is_active=is_active,
+                queued=agent_runner.queued_count(tid),
             ))
 
         # Aggiungi eventuali sessioni attive non ancora persistite in SQLite
@@ -75,7 +77,8 @@ async def list_threads():
                     title=titles_map.get(atid),
                     last_message=asess.task,
                     checkpoint_count=0,
-                    is_active=True
+                    is_active=True,
+                    queued=agent_runner.queued_count(atid),
                 ))
 
         return summaries
@@ -140,11 +143,21 @@ async def get_thread(thread_id: str):
             "messages": stored_messages,
             "is_active": is_active,
             "is_paused": is_paused,
-            "active_snapshot": active_snapshot
+            "active_snapshot": active_snapshot,
+            # Messaggi mandati a turno in corso: partono in quest'ordine, non sono ancora nella conversazione
+            "queued": agent_runner.queued_turns(thread_id),
         }
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to get thread details: {str(e)}") from e
+
+
+@router.delete("/v1/threads/{thread_id}/queue/{queue_id}", status_code=204, dependencies=[Depends(verify_api_key)])
+async def remove_queued_message(thread_id: str, queue_id: str):
+    """Toglie un messaggio dalla coda del thread. 404 `not_queued` se non c'è più (già partito o già tolto)."""
+    if not agent_runner.remove_queued(thread_id, queue_id):
+        raise HTTPException(status_code=404, detail={"code": "not_queued"})
+    return Response(status_code=204)
 
 
 @router.patch("/v1/threads/{thread_id}/title", dependencies=[Depends(verify_api_key)])

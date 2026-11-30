@@ -68,6 +68,7 @@ class ThreadSummary(BaseModel):
     last_message: Optional[str] = None
     checkpoint_count: int
     is_active: bool = False
+    queued: int = 0  # messaggi in coda del thread
 
 
 class SetThreadTitleRequest(BaseModel):

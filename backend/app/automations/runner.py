@@ -262,6 +262,11 @@ class AutomationRunner:
             current_step_id = _next_step_id(auto_def.workflow.steps, current_step_id)
 
         if run.status not in (RunStatus.FAILED, RunStatus.EXHAUSTED, RunStatus.BLOCKED):
+            # Un annullamento arrivato durante l'ultimo step non va sovrascritto da `completed` (ISS-44)
+            if (runs_db.get_run(run_id, db_path=self.db_path) or {}).get("status") == RunStatus.CANCELLED.value:
+                logger.info(f"Run '{run_id}' annullata dall'utente durante l'ultimo step: resta annullata.")
+                run.status = RunStatus.CANCELLED
+                return self._load_run(run_id)
             self.circuit_breaker.record_success(auto_def.id)
             total_duration_ms = int((time.monotonic() - start_time) * 1000)
             runs_db.update_run_status(

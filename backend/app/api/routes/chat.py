@@ -125,9 +125,8 @@ async def thread_stream_endpoint(thread_id: str, request: Request):
 
 @router.post("/v1/chat/stop", dependencies=[Depends(verify_api_key)])
 async def chat_stop_endpoint(req: ThreadControlRequest):
-    if stop_turn(req.thread_id):
-        return {"status": "ok", "message": "Stream stopped"}
-    return {"status": "not_found", "message": "No active stream for thread"}
+    """Ferma il turno attivo; i messaggi in coda restano e partono. Su un turno già finito non scrive nulla."""
+    return {"stopped": stop_turn(req.thread_id)}
 
 @router.post("/v1/chat/pause", dependencies=[Depends(verify_api_key)])
 async def chat_pause_endpoint(req: ThreadControlRequest):
