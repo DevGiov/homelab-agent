@@ -343,7 +343,7 @@ Il 30/11/2026 il maintainer ha accettato le raccomandazioni:
 | 2 | Precedenza alla conversazione sulla GPU (5.2 A); in più una misura di `--parallel 2` sul modello principale, con la configurazione ripristinata dopo la prova |
 | 3 | Un task alla volta per provider locale, più quelli che il livello dei dati permette sui provider cloud |
 | 4 | Progetti: stato nel database, contesto in una cartella, repository collegato per il codice. Da confermare a T4 |
-| 5 | Conti per gli esecutori esterni: si decide a T5; l'orientamento è Claude Code su Bedrock |
+| 5 | Conti per gli esecutori esterni: **gli abbonamenti dell'utente** (Claude, Google per agy, grok.com), non chiavi API o provider cloud, con le CLI sulla macchina del workspace (decisione del maintainer del 30/11/2026, che sostituisce l'orientamento verso Bedrock). Design: [T5_DESIGN.md](T5_DESIGN.md) |
 | 6 | T0 subito, con le correzioni di ISS-42, ISS-43, ISS-44, ISS-37 e ISS-45 |
 
 Lo stesso giorno, per la memoria: prima il filtro della memoria richiamata secondo il livello ammesso dal provider, poi il classificatore delle etichette in modalità "proposte".
