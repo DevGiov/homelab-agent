@@ -199,7 +199,7 @@ class ChannelHub:
                 self._reply(channel, chat_id, "Nessun turno in corso.")
                 return
             left = agent_runner.queued_count(thread_id)
-            self._reply(channel, chat_id, f"Fermato. In coda restano {left} messaggi." if left else "Fermato.")
+            self._reply(channel, chat_id, ("Fermato. In coda resta 1 messaggio." if left == 1 else f"Fermato. In coda restano {left} messaggi.") if left else "Fermato.")
         else:  # link
             link = self.thread_link(threads.current_thread(channel.id, chat_id))
             self._reply(channel, chat_id, link or "Nessun link configurato: imposta l'indirizzo della Web UI in Impostazioni > Canali (o WEB_UI_URL nel .env).")

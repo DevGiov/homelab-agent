@@ -95,7 +95,7 @@ describe('eventi della coda (T0)', () => {
     mockBackend({
       'POST /v1/invoke_stream': () => sseResponse([{ type: 'queued', thread_id: 't1', queue_id: 'q1', position: 2 }, '[DONE]']),
       'GET /v1/threads/t1/stream': () =>
-        sseResponse([{ type: 'final', response: { thread_id: 't1', mode: 'chat', response: 'ok', queued_next: true } }, '[DONE]']),
+        sseResponse([{ type: 'final', response: { thread_id: 't1', mode: 'chat', response: 'ok' }, queued_next: true }, '[DONE]']),
     });
     const onQueued = vi.fn();
     await sendStreamMessage({ input: 'ciao', thread_id: 't1', execute: true }, { onQueued });

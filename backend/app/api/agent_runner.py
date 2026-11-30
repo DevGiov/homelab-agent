@@ -246,6 +246,20 @@ def remove_queued(thread_id: str, queue_id: str) -> bool:
         return True
 
 
+def clear_queue(thread_id: Optional[str] = None) -> int:
+    """Toglie tutti i messaggi in coda di un thread (o di tutti, senza `thread_id`): si usa quando la conversazione viene
+    eliminata, così un messaggio in coda non parte dopo su un thread che non esiste più. Restituisce quanti ne ha tolti."""
+    ids = [thread_id] if thread_id else list(_queues)
+    removed = 0
+    for tid in ids:
+        with _thread_lock(tid):
+            for item in _queues.pop(tid, []):
+                item.removed = True
+                item._started.set()
+                removed += 1
+    return removed
+
+
 def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submission:
     """Il punto d'ingresso dei messaggi (stessi argomenti di `start_turn`). Se il thread è libero il turno parte subito;
     se ha un turno in corso, o messaggi che aspettano, il messaggio va in coda (al massimo `MAX_QUEUED_PER_THREAD`: oltre,

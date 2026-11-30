@@ -1,6 +1,7 @@
 import os
 import shutil
 import tempfile
+import time
 import unittest
 import unittest.mock
 
@@ -46,7 +47,7 @@ def test_evaluation_gate_passes():
 
 
 class TestTriggerRunFromChat(unittest.TestCase):
-    """Il tool `automations_trigger_run` usato dall'agente in chat crea la run e la esegue."""
+    """Il tool `automations_trigger_run` usato dall'agente in chat crea la run e la esegue in background."""
 
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
@@ -71,8 +72,13 @@ class TestTriggerRunFromChat(unittest.TestCase):
         res = AutomationRegistry()._trigger_run("auto_chat_trigger", dry_run=True)
 
         self.assertNotIn("error", res)
-        self.assertEqual(res["status"], RunStatus.COMPLETED.value)
+        self.assertEqual(res["status"], "started")  # ISS-45: la run parte in background
         self.assertTrue(res["is_dry_run"])
+        from app.automations.db import runs as runs_db
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and (runs_db.get_run(res["run_id"], db_path=settings.automations_db_path) or {}).get("status") != RunStatus.COMPLETED.value:
+            time.sleep(0.02)
+        self.assertEqual(runs_db.get_run(res["run_id"], db_path=settings.automations_db_path)["status"], RunStatus.COMPLETED.value)
         self.assertTrue(os.path.exists(settings.automations_db_path))
 
 

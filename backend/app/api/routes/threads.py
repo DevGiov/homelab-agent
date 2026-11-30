@@ -194,6 +194,7 @@ async def update_message_versions(thread_id: str, message_id: str, req: SaveVers
 
 @router.delete("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def delete_single_thread(thread_id: str):
+    agent_runner.clear_queue(thread_id)
     try:
         conn = sqlite3.connect(settings.checkpoint_db_path)
         cursor = conn.cursor()
@@ -211,6 +212,7 @@ async def delete_single_thread(thread_id: str):
 
 @router.delete("/v1/threads", dependencies=[Depends(verify_api_key)])
 async def delete_all_threads():
+    agent_runner.clear_queue()
     try:
         conn = sqlite3.connect(settings.checkpoint_db_path)
         cursor = conn.cursor()

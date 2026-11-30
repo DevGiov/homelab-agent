@@ -243,7 +243,8 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         handlers.onQueued?.({ thread_id: event.thread_id, queue_id: event.queue_id, position: event.position });
         break;
       case 'final':
-        handlers.onFinal?.(event.response);
+        // Il backend mette `queued_next` sull'evento, accanto a `response` (T0_CONTRACT.md)
+        handlers.onFinal?.(event.queued_next === undefined ? event.response : { ...event.response, queued_next: Boolean(event.queued_next) });
         break;
       case 'error':
         throw new Error(event.error || 'Errore durante la generazione');

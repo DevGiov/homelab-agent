@@ -8,8 +8,10 @@ Fornisce all'agente tool per:
 - Eseguire o simulare (dry-run) una specifica automazione
 """
 
+import contextvars
 import json
 import logging
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -262,7 +264,8 @@ class AutomationRegistry(BaseToolRegistry):
             {
                 "name": "trigger_automation_run",
                 "description": (
-                    "Avvia immediatamente un'esecuzione di un'automazione registrata. "
+                    "Avvia un'esecuzione di un'automazione registrata, in background: restituisce subito il run_id "
+                    "(l'esito si vede nella vista Automazioni). "
                     "Supporta la modalità dry_run per testare il flusso in anteprima sicura senza side effect."
                 ),
                 "parameters": {
@@ -620,6 +623,8 @@ class AutomationRegistry(BaseToolRegistry):
             return {"error": f"Errore durante l'aggiornamento dell'automazione: {str(e)}"}
 
     def _trigger_run(self, automation_id: str, dry_run: bool = False) -> Dict[str, Any]:
+        """Avvia la run e restituisce subito (ISS-45): la run gira in un thread suo con un contesto vuoto, così non tiene
+        bloccato il turno della chat e uno stop della chat non svuota le chiamate al modello dei suoi step."""
         if not automation_id:
             return {"error": "automation_id obbligatorio."}
 
@@ -634,15 +639,15 @@ class AutomationRegistry(BaseToolRegistry):
                 trigger_payload={"triggered_by": "agent_chat"},
                 dry_run=dry_run,
             )
-            res = runner.execute_run(run.run_id)
+            threading.Thread(target=contextvars.Context().run, args=(runner.execute_run, run.run_id),
+                             name=f"run-{run.run_id}", daemon=True).start()
             return {
-                "status": res.status.value,
-                "run_id": res.run_id,
+                "status": "started",
+                "run_id": run.run_id,
                 "automation_id": automation_id,
-                "is_dry_run": res.is_dry_run,
-                "total_duration_ms": res.total_duration_ms,
-                "total_tokens": res.total_tokens,
-                "message": f"Esecuzione ({'Dry-Run' if dry_run else 'Standard'}) completata con stato '{res.status.value}'.",
+                "is_dry_run": dry_run,
+                "message": (f"Esecuzione ({'Dry-Run' if dry_run else 'Standard'}) avviata in background: "
+                            "l'esito si vede nella vista Automazioni."),
             }
         except Exception as e:
-            return {"error": f"Errore esecuzione automazione '{automation_id}': {str(e)}"}
+            return {"error": f"Errore avvio automazione '{automation_id}': {str(e)}"}

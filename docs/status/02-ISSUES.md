@@ -40,15 +40,15 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-34](#iss-34) | Lo `sync` di un turno in corso manda sempre vuoti tool, traccia e piano | S3 | backend/streaming | 🟡 Aperto |
 | [ISS-35](#iss-35) | La Web UI ignora gli eventi `approval_required` e `status` | S4 | frontend | 🟡 Aperto |
 | [ISS-36](#iss-36) | Le sessioni di streaming finite restano in memoria | S3 | backend/streaming | 🟡 Aperto |
-| [ISS-37](#iss-37) | `POST /v1/chat/stop` su un turno già finito salva comunque "interrotta" | S4 | backend/api | 🟡 Aperto |
+| [ISS-37](#iss-37) | `POST /v1/chat/stop` su un turno già finito salva comunque "interrotta" | S4 | backend/api | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-38](#iss-38) | La ricerca web non porta nel contesto i prodotti che Bing non indicizza | S2 | ricerca web | 🟢 Parte nel codice fatta (2026-11-26); resta un motore in più in SearXNG |
 | [ISS-39](#iss-39) | Un'immagine sul modello Vision esaurisce la VRAM, chiude il modello e in chat compare HTTP 502 | S1 | vision / LLM | 🟢 Parte nel codice fatta (2026-11-26); resta il preset sull'host della GPU |
 | [ISS-40](#iss-40) | Un'approvazione di chat scaduta risponde 404, oppure viene accettata dopo i 5 minuti | S1 | approvazioni | 🟢 Fatto nel codice (2026-11-26); resta la classificazione dei server Minecraft sull'istanza |
-| [ISS-41](#iss-41) | Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato; Telegram lo scarta | S2 | backend/streaming | 🟡 Aperto |
+| [ISS-41](#iss-41) | Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato; Telegram lo scarta | S2 | backend/streaming | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-42](#iss-42) | Lo stop non ferma il piano e il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto | S3 | backend/agent | 🟢 Piano fermato (2026-11-30); resta il resto del grafo e `timeout_seconds` |
 | [ISS-43](#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit | S2 | backend/agent, sicurezza | ✅ Risolto (2026-11-30); restano le inverse dei tool interni (T3) |
-| [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | 🟡 Aperto |
-| [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | 🟡 Aperto |
+| [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | ✅ Risolto (T0, 2026-11-30) |
+| [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | ✅ Risolto (2026-11-30) |
 
 ---
 
@@ -420,9 +420,11 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 
 - **Evidenza** (lettura del codice, 30/11/2026): il runner legge pausa e annullamento dal database solo prima di ogni step ([runner.py:202-213](../../backend/app/automations/runner.py)); finito l'ultimo step scrive `COMPLETED` senza rileggere lo stato (`:264-270`), quindi un `POST /v1/automations/runs/{id}/cancel` arrivato durante l'ultimo step viene sovrascritto. La Web UI usa pausa e ripresa (`useRunActions.ts`) ma non chiama mai l'annullamento.
 - **Proposta**: rileggere lo stato prima di scrivere quello finale (o un `cancel_requested` separato, come in [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#4-i-concetti)); pulsante "Annulla" accanto a "Pausa".
+- **Fatto il 30/11/2026**: il runner rilegge lo stato prima di scrivere `completed`; l'annullamento vale solo per una run non finita (altrimenti 409 `not_cancellable`, prima sovrascriveva anche una run completata) e nega le approvazioni in attesa della run; pulsante "Annulla" con la conferma nella scheda dell'automazione e nello storico delle run.
 
 ## ISS-45
 **`trigger_automation_run` esegue la run dentro il turno della chat** — S3
 
 - **Evidenza** (lettura del codice, 30/11/2026): il tool chiama `runner.execute_run` in modo sincrono ([automations_tool.py:631-646](../../backend/app/registry/automations_tool.py)): la chat resta bloccata per tutta la run, e la run eredita i contextvars del turno, quindi uno stop della chat svuota le chiamate al modello dello step. Le route avviano invece le run in background (`BackgroundTasks`, [routes/definitions.py](../../backend/app/automations/routes/definitions.py)).
 - **Proposta**: il tool avvia la run in background e restituisce subito il `run_id`; il risultato arriva come notifica. Passo T1 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#8-ordine-di-costruzione-proposto).
+- **Fatto il 30/11/2026**: il tool crea la run e la esegue in un thread con un contesto vuoto, restituendo subito `status: started` e il `run_id`; uno stop della chat non tocca più la run. La notifica a fine run arriva con C3.

@@ -494,3 +494,16 @@ def test_check_and_creation_of_the_session_are_atomic(graph, thread, monkeypatch
     for gate in graph.gates.values():
         gate.set()
     assert _idle(thread)
+
+
+def test_deleting_the_thread_drops_its_queue(graph, thread, client):
+    gate = graph.gate("uno")
+    agent_runner.submit_turn("uno", thread, model="m")
+    assert graph.entered_event("uno").wait(5)
+    queued = agent_runner.submit_turn("dopo", thread, model="m").queued
+
+    assert client.delete(f"/v1/threads/{thread}").status_code == 200
+    assert queued.wait_started(0.5) is None and queued.removed
+    gate.set()
+    assert _idle(thread)
+    assert graph.order == ["uno"]  # il messaggio in coda non parte su una conversazione eliminata

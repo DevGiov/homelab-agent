@@ -314,7 +314,7 @@ def test_stop_reaches_a_running_turn_and_the_queued_message_still_runs(tg):
         time.sleep(0.01)
     assert tg.api.texts()[-1] == render.literal("In coda (n. 1): rispondo appena finisce il turno in corso.", tg.channel.capabilities)
     tg.take(message(3, tg.alice, "/stop"))
-    assert tg.api.texts()[-1] == "Fermato. In coda restano 1 messaggi."
+    assert tg.api.texts()[-1] == "Fermato. In coda resta 1 messaggio."
     running.join(5)
     gate.set()
     queued.join(10)
