@@ -1,5 +1,6 @@
 """Task in background del nostro loop (docs/tasks/T1_CONTRACT.md, "API"): elenco, dettaglio con gli eventi, stream della
-sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1)."""
+sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1); il ritorno indietro
+(T3_CONTRACT.md, punto 2)."""
 import asyncio
 import json
 import logging
@@ -102,6 +103,13 @@ def resume_task(task_id: str):
 def cancel_task(task_id: str):
     """Annullamento cooperativo: `cancel_requested` subito, `canceled` quando il task si ferma davvero."""
     return _command(task_id, "cancel")
+
+
+@router.post("/v1/tasks/{task_id}/revert", status_code=202, dependencies=[Depends(verify_api_key)])
+def revert_task(task_id: str):
+    """Annulla quello che il task finito ha fatto, in background: 202 con il `TaskSummary`. 409 `task_active`,
+    `already_reverted`, `nothing_to_revert`."""
+    return _command(task_id, "revert")
 
 
 class TaskNote(BaseModel):

@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.agent import tool_catalog
 from app.registry.automations_tool import AutomationRegistry
 from app.registry.base import BaseToolRegistry
 from app.registry.calendar_tool import CalendarRegistry
@@ -15,6 +16,8 @@ from app.registry.memory import MemoryRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import approvals, audit_log, flows, network, permissions, policy
+from app.tasks import gate
+from app.tasks import store as task_store
 
 logger = logging.getLogger("registry_manager")
 
@@ -54,7 +57,8 @@ class ToolRegistryManager:
                      security_mode: str = "normal", task: Optional[str] = None,
                      automation_id: Optional[str] = None, run_id: Optional[str] = None,
                      step_run_id: Optional[str] = None, approved_request: Optional[approvals.ApprovalRequest] = None,
-                     tag: Optional[Any] = None, clean: bool = False, provenance: Optional[Any] = None) -> Any:
+                     tag: Optional[Any] = None, clean: bool = False, provenance: Optional[Any] = None,
+                     compensation: bool = False) -> Any:
         """Individua il registry che possiede il tool, applica i guardrail/approval, esegue e registra l'audit.
 
         `approved_request`: richiesta già approvata dall'utente. Salta la conferma preventiva (resta il
@@ -70,6 +74,14 @@ class ToolRegistryManager:
         `provenance` (app.security.provenance): ciò che il turno ha letto da contenuto non attendibile e ciò che ha
         scritto l'utente. Serve ai guardrail: un permesso già dato non copre un'azione i cui argomenti portano testo
         venuto da quel contenuto.
+
+        `compensation`: una chiamata che annulla (rollback di un piano, ritorno indietro di un task). Può usare i tool
+        interni dei registry (`internal_tools`) e non è un effetto.
+
+        **Effetti** (T3_CONTRACT, punto 1). Una chiamata riuscita a un tool che modifica, fatta da un task
+        (`gate.task_id_var`) o in un contesto che raccoglie gli effetti (`tool_catalog.collect_effects`), diventa uno o
+        più eventi `effect` del task: lo stato di prima (`snapshot`) si legge qui, subito prima di eseguire, e l'inversa
+        si calcola subito dopo.
         """
         start_ms = time.monotonic() * 1000
 
@@ -78,7 +90,7 @@ class ToolRegistryManager:
             if not reg:
                 continue
 
-            reg_tools = reg.get_tools()
+            reg_tools = reg.get_tools() + (reg.internal_tools() if compensation else [])
             tool_names = [t.get("name") for t in reg_tools if isinstance(t, dict)]
             if tool_name in tool_names:
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
@@ -124,6 +136,8 @@ class ToolRegistryManager:
                 # Host che la policy dell'automazione in corso dichiara: per http_get e inspect_image valgono come ammessi
                 scope_hosts = self._automation_hosts(automation_id)
                 call_tag = flows.join(tag) if tag is not None else flows.PUBLIC_TAG
+                records = not compensation and self._records_effects(tool_name, args)
+                before = tool_catalog.snapshot(tool_name, args) if records else None
                 try:
                     result = self._run(reg, tool_name, args, approved_capability, scope_hosts, call_tag)
                 except approvals.ApprovalRequired as needed:
@@ -153,9 +167,39 @@ class ToolRegistryManager:
                     is_error=is_error, duration_ms=duration_ms,
                     automation_id=automation_id, run_id=run_id, step_run_id=step_run_id, flow=flow_record,
                 )
+                if records and not is_error:
+                    self._record_effects(tool_name, args, result, before, call_tag)
                 return result
 
-        return {"error": f"Tool '{tool_name}' non trovato o non consentito nei registry: {allowed_registries}"}
+        return {"error": f"Tool '{tool_name}' non trovato o non consentito nei registry: {allowed_registries}",
+                "tool_not_found": True}
+
+    @staticmethod
+    def _records_effects(tool_name: str, args: Dict[str, Any]) -> bool:
+        """Gli effetti si registrano per i task e per chi li raccoglie, solo per i tool che modificano."""
+        if not gate.task_id_var.get() and tool_catalog.current_collector() is None:
+            return False
+        try:
+            return tool_catalog.is_modifying(tool_name, args)
+        except Exception as e:
+            logger.error(f"Non so se '{tool_name}' modifica qualcosa: lo tratto come una modifica ({e})")
+            return True
+
+    @staticmethod
+    def _record_effects(tool_name: str, args: Dict[str, Any], result: Any, before: Any, tag: Any) -> None:
+        """Gli eventi `effect` del task, e la copia per chi li raccoglie. Non blocca la chiamata: è già avvenuta."""
+        try:
+            effects = tool_catalog.effects_for(tool_name, args, result, before, tag)
+            task_id = gate.task_id_var.get()
+            collector = tool_catalog.current_collector()
+            if collector is not None:
+                collector.recorded = True
+            for effect in effects:
+                event_id = task_store.add_event(task_id, "effect", effect) if task_id else None
+                if collector is not None:
+                    collector.items.append({"effect": effect, "event_id": event_id})
+        except Exception as e:
+            logger.error(f"Effetto di '{tool_name}' non registrato: {e}", exc_info=True)
 
     @staticmethod
     def _flow_check(tool_name: str, args: Dict[str, Any], tag: Optional[Any], *, thread_id: Optional[str],

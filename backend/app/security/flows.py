@@ -200,6 +200,7 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "calendar_create_event": ToolFlow(Label.PRIVATE),
     "calendar_update_event": ToolFlow(Label.PRIVATE),
     "calendar_delete_event": ToolFlow(Label.PRIVATE),
+    "calendar_restore_event": ToolFlow(Label.PRIVATE, note="interno: solo il ritorno indietro dei task"),
     "calendar_create_calendar": ToolFlow(Label.PRIVATE),
     "calendar_update_calendar": ToolFlow(Label.PRIVATE),
     "calendar_delete_calendar": ToolFlow(Label.PRIVATE),

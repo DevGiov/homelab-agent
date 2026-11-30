@@ -9,6 +9,9 @@ Fornisce:
 - calendar_update_event: aggiornamento di eventi esistenti
 - calendar_delete_event: eliminazione di eventi con tracciamento tombstone
 - calendar_check_availability: ricerca deterministica di slot orari liberi
+
+Tool interno, non esposto al modello: `calendar_restore_event` ricrea un evento eliminato con lo stesso uid (lo usa solo
+il ritorno indietro, T3_CONTRACT).
 """
 
 import logging
@@ -320,8 +323,17 @@ class CalendarRegistry(BaseToolRegistry):
             },
         ]
 
+    def internal_tools(self) -> List[Dict[str, Any]]:
+        return [{
+            "name": "calendar_restore_event",
+            "description": "Ricrea un evento eliminato, con lo stesso uid e gli stessi campi.",
+            "parameters": {"type": "object", "properties": {"event": {"type": "object"}}, "required": ["event"]},
+        }]
+
     def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         try:
+            if tool_name == "calendar_restore_event":
+                return self._restore_event(args)
             if tool_name == "calendar_list_calendars":
                 return self._list_calendars()
             elif tool_name == "calendar_create_calendar":
@@ -647,6 +659,18 @@ class CalendarRegistry(BaseToolRegistry):
                 "message": f"Evento '{existing.get('summary')}' rimosso dal calendario.",
             }
         return {"status": "error", "error": f"Impossibile eliminare l'evento {uid}"}
+
+    def _restore_event(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        event = args.get("event")
+        if not isinstance(event, dict) or not event.get("uid"):
+            return {"error": "Parametro 'event' con l'uid obbligatorio"}
+        restored = calendar_db.restore_event(event)
+        return {
+            "status": "restored",
+            "uid": restored["uid"],
+            "summary": restored["summary"],
+            "message": f"Evento [{restored['summary']}](#event-{restored['uid']}) ripristinato.",
+        }
 
     def _check_availability(self, args: Dict[str, Any]) -> Dict[str, Any]:
         target_date = args.get("date") or datetime.now().strftime("%Y-%m-%d")

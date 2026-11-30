@@ -608,6 +608,18 @@ def delete_event(uid: str, db_path: Optional[str] = None) -> bool:
         conn.close()
 
 
+
+def restore_event(event: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Ricrea un evento eliminato con lo stesso uid e gli stessi campi (il ritorno indietro di un task, T3_CONTRACT).
+    Il tombstone lasciato dall'eliminazione si toglie: l'evento non va più cancellato dal calendario remoto."""
+    conn = get_db_connection(db_path)
+    try:
+        conn.execute("DELETE FROM calendar_tombstones WHERE uid = ?;", (event["uid"],))
+        conn.commit()
+    finally:
+        conn.close()
+    return save_event(event, db_path=db_path)
+
 # --- Conflitti & Ricerca Slot Liberi (Availability) ---
 
 def check_conflict(

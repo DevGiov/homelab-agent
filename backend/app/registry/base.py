@@ -25,3 +25,7 @@ class BaseToolRegistry(ABC):
         Esegue un tool specifico di questo registry con gli argomenti forniti.
         """
         pass
+
+    def internal_tools(self) -> List[Dict[str, Any]]:
+        """Tool che il modello non vede: li esegue solo chi annulla (`execute_tool(..., compensation=True)`)."""
+        return []

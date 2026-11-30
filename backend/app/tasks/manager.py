@@ -18,18 +18,24 @@
   (`store.take_notes`): l'agent loop prima del passo successivo (anche dopo una pausa o un'approvazione), un piano la
   registra come non applicata, un task ancora in coda la trova in fondo alla richiesta quando parte. Una nota arrivata
   dopo l'ultimo passo finisce in fondo al risultato.
+- **Tornare indietro** (T3_CONTRACT, punto 2). `revert` su un task finito con effetti reversibili: un lavoratore esegue
+  le inverse dall'ultima alla prima, attraverso il registry (guardrail, controllo delle uscite, audit) con il task
+  marcato `Annulla: <richiesta>`. Un'inversa che chiederebbe una conferma non si esegue (la richiesta si chiude, ISS-43)
+  e l'effetto resta da sistemare a mano; un oggetto già sparito conta come annullato. Ogni effetto scrive un evento
+  `revert`; l'esito è un messaggio nella conversazione di partenza (e la notifica al canale, se il task è nato lì).
 - **Riavvio.** `recover`: i task che giravano diventano `failed`, quelli in attesa di un'approvazione con il suo
   checkpoint restano, i `submitted` ripartono.
 """
 import contextvars
 import logging
+import re
 import threading
 import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
-from app.agent import turn_checkpoints
+from app.agent import tool_catalog, turn_checkpoints
 from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count
 from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
 from app.core import runtime_settings
@@ -51,6 +57,15 @@ NOTE_MESSAGE = "Nota per il task: {text}"
 NOTE_IN_REQUEST = "Nota dell'utente: {text}"
 NOTES_UNREAD = "Note arrivate dopo l'ultimo passo, non lette dal task:"
 NOTE_MAX_LENGTH = 2000
+REVERT_TASK = "Annulla: {request}"
+REVERT_UNDONE = "Ho annullato quello che il task aveva fatto:"
+REVERT_NOTHING = "nessuna modifica."
+REVERT_MANUAL = "Da sistemare a mano:"
+REVERT_NEEDS_CONFIRMATION = "Serve una conferma: va annullato a mano"
+REVERT_WITHHELD = "Ho annullato le modifiche del task: l'esito è nell'app."
+REVERTIBLE = (COMPLETED, FAILED, CANCELED)
+# Un'inversa che non trova più l'oggetto: era già stato tolto, conta come annullata
+_GONE = re.compile(r"not found|non trovat|does not exist|non esiste", re.IGNORECASE)
 
 
 def task_key(task_id: str) -> str:
@@ -82,6 +97,25 @@ class _Resume:
     checkpoint: Dict[str, Any]
     request_id: str
     approved: bool
+
+
+def _gone(result: Any) -> bool:
+    if not isinstance(result, dict):
+        return False
+    if result.get("status") == "not_found":
+        return True
+    error = result.get("error")
+    # "Tool non trovato" è del registry, non dell'oggetto
+    return bool(error) and not result.get("tool_not_found") and not result.get("blocked_by_guardrail") \
+        and bool(_GONE.search(str(error)))
+
+
+def revert_text(undone: List[str], manual: List[str]) -> str:
+    """Il messaggio con l'esito del ritorno indietro: gli effetti annullati, poi quelli da sistemare a mano."""
+    lines = [REVERT_UNDONE, *(f"- {s}" for s in undone)] if undone else [f"{REVERT_UNDONE} {REVERT_NOTHING}"]
+    if manual:
+        lines += ["", REVERT_MANUAL, *(f"- {s}" for s in manual)]
+    return "\n".join(lines)
 
 
 def _cancel_text(task_events: List[Dict[str, Any]]) -> str:
@@ -322,14 +356,15 @@ class TaskManager:
         except Exception as e:
             logger.warning(f"Piano del task '{task['task_id']}' non copiato nella conversazione: {e}")
 
-    def _notify(self, task: Dict[str, Any], text: str, tag: Optional[Dict[str, Any]]) -> None:
-        """Il task nato da un canale manda lì l'esito, con il controllo della risposta di un turno."""
+    def _notify(self, task: Dict[str, Any], text: str, tag: Optional[Dict[str, Any]], withheld: Optional[str] = None) -> None:
+        """Il task nato da un canale manda lì l'esito, con il controllo della risposta di un turno (`withheld`: l'avviso
+        se il livello del canale non lo lascia passare)."""
         if not task["origin_channel"] or not task["origin_chat"]:
             return
         from app.channels.hub import get_hub
         try:
             get_hub().notify(task["origin_channel"], task["origin_chat"], text, tag, thread_id=task["thread_id"],
-                             task_id=task["task_id"])
+                             task_id=task["task_id"], **({"withheld": withheld} if withheld else {}))
         except Exception as e:
             logger.error(f"Notifica del task '{task['task_id']}' al canale '{task['origin_channel']}' non riuscita: {e}")
 
@@ -457,6 +492,95 @@ class TaskManager:
                                            sensitivity=note_tag.label.key, task_id=task_id)
         logger.info(f"Task '{task_id}': nota aggiunta ({source})")
         return self.summary(task_id)
+
+    # --- tornare indietro -----------------------------------------------------------------------------
+
+    def revert(self, task_id: str) -> Dict[str, Any]:
+        """Il ritorno indietro di un task finito: parte in background e restituisce subito il `TaskSummary`. 409
+        `task_active` se il task non è finito, `already_reverted` se è già partito, `nothing_to_revert` senza effetti
+        reversibili."""
+        with self._lock:
+            self.revert_check(task_id)
+            if not store.claim_revert(task_id):
+                raise TaskCommandError("already_reverted")
+        # Un contesto vuoto: il lavoratore non è il task (le inverse non sono effetti) né il turno di chi chiama
+        worker = threading.Thread(target=contextvars.Context().run, args=(self._revert_work, task_id),
+                                  name=f"task-revert-{task_id}", daemon=True)
+        worker.start()
+        logger.info(f"Task '{task_id}': ritorno indietro avviato")
+        return self.summary(task_id)
+
+    def revert_check(self, task_id: str) -> List[Dict[str, Any]]:
+        """Gli effetti che il ritorno indietro annullerebbe; `TaskCommandError` con il codice se non si può."""
+        task = store.get(task_id)
+        if task is None:
+            raise LookupError(task_id)
+        if task["status"] not in FINISHED:
+            raise TaskCommandError("task_active")
+        if task["reverted_at"]:
+            raise TaskCommandError("already_reverted")
+        pending = store.pending_reversible(store.events(task_id)) if task["status"] in REVERTIBLE else []
+        if not pending:
+            raise TaskCommandError("nothing_to_revert")
+        return pending
+
+    def _revert_work(self, task_id: str) -> None:
+        task = store.get(task_id)
+        if task is None:
+            return
+        undone: List[str] = []
+        manual: List[str] = []
+        try:
+            for effect in reversed(store.effects(store.events(task_id))):
+                if effect["undone"]:
+                    continue
+                data = effect["data"]
+                inverse = data.get("inverse")
+                if data.get("reversible") and inverse:
+                    ok, error = self._run_inverse(task, inverse)
+                else:
+                    ok, error = False, data.get("note") or tool_catalog.MANUAL_NOTE
+                store.add_event(task_id, "revert", {"tool": (inverse or {}).get("tool") or data.get("tool"), "ok": ok,
+                                                    "error": error, "effect": effect["id"]})
+                summary = data.get("summary") or data.get("tool") or ""
+                if ok:
+                    undone.append(summary)
+                else:
+                    manual.append(summary if error == tool_catalog.MANUAL_NOTE else f"{summary} ({error})")
+        except Exception as e:
+            logger.error(f"Ritorno indietro del task '{task_id}' interrotto: {e}", exc_info=True)
+            manual.append(f"ritorno indietro interrotto ({e})")
+        text = revert_text(undone, manual)
+        # Gli effetti elencati vengono dagli argomenti dei tool: il messaggio porta l'etichetta del task
+        resp = {"response": text, "mode": task["mode"], "task_id": task_id, "sensitivity": task["tag"]}
+        thread_store.save_assistant_message(task["thread_id"], resp,
+                                            ast_msg_id=f"msg_{int(time.time() * 1000)}_{task_id}_revert")
+        self._notify(task, text, task["tag"], withheld=REVERT_WITHHELD)
+        logger.info(f"Task '{task_id}': ritorno indietro finito ({len(undone)} annullati, {len(manual)} a mano)")
+
+    def _run_inverse(self, task: Dict[str, Any], inverse: Dict[str, Any]) -> tuple:
+        """(annullato, errore) di un'inversa eseguita dal registry come compensazione, con la sicurezza del task."""
+        from app.agent.mode_policy import get_mode_policy
+        from app.registry.manager import get_registry_manager
+        from app.security import approvals
+
+        try:
+            result = get_registry_manager().execute_tool(
+                inverse["tool"], inverse.get("args") or {}, get_mode_policy("act").allowed_registries,
+                thread_id=task["thread_id"], mode="revert", security_mode=task["options"].get("security_mode") or "normal",
+                task=REVERT_TASK.format(request=task["request"]),
+                tag=flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict()), compensation=True)
+        except Exception as e:
+            return False, str(e)
+        if isinstance(result, dict) and result.get("approval_required"):
+            if result.get("request_id"):
+                approvals.resolve_approval(result["request_id"], action="deny", resolved_by="system:revert")
+            return False, REVERT_NEEDS_CONFIRMATION
+        if _gone(result):
+            return True, None
+        if isinstance(result, dict) and result.get("error"):
+            return False, str(result["error"])
+        return True, None
 
     # --- riavvio ---------------------------------------------------------------------------------
 
