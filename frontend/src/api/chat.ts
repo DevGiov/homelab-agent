@@ -1,6 +1,7 @@
 import { apiUrl, authHeaders, errorFromResponse, http } from './http';
 import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
+import type { TaskRef } from './tasks';
 
 export type AgentMode = 'chat' | 'ask' | 'act' | 'plan';
 
@@ -141,6 +142,10 @@ export interface ChatResponse {
   memory_withheld?: MemoryWithheld | null;
   /** Un messaggio in coda parte subito dopo questo turno: la UI si ricollega al thread. */
   queued_next?: boolean;
+  /** Il turno ha creato un task (`mode` vale `task`): la risposta è solo la presa in carico. */
+  task?: TaskRef | null;
+  /** Il messaggio nasce da un task (la presa in carico o il risultato). */
+  task_id?: string | null;
 }
 
 export interface MessageVersion {
@@ -176,6 +181,8 @@ export interface MessageVersion {
   /** Senza ripetizioni: una per (da, a, motivo). */
   fallbacks?: ProviderFallback[] | null;
   memory_withheld?: MemoryWithheld | null;
+  task?: TaskRef | null;
+  task_id?: string | null;
 }
 
 export interface FormattedMessage extends MessageVersion {

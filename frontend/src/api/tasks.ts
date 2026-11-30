@@ -1,0 +1,93 @@
+import { apiUrl, ApiError, authHeaders, errorFromResponse, http } from './http';
+import { readSseEvents } from './sse';
+
+export type TaskStatus = 'submitted' | 'working' | 'paused' | 'input_required' | 'completed' | 'failed' | 'canceled';
+
+export interface TaskSummary {
+  task_id: string;
+  thread_id: string;
+  request: string;
+  mode: string;
+  status: TaskStatus;
+  status_reason?: string | null;
+  cancel_requested?: boolean;
+  provider?: string | null;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  steps_done: number;
+  /** Il `summary` dell'ultimo passo iniziato e non chiuso. */
+  current_step?: string | null;
+}
+
+/** Evento salvato di un task (`step`, `status`, `approval`, `note`); `data` dipende dal tipo. */
+export interface TaskEvent {
+  id?: number;
+  task_id?: string;
+  ts: string;
+  type: string;
+  data: Record<string, any>;
+}
+
+export interface TaskDetails extends TaskSummary {
+  events: TaskEvent[];
+}
+
+/** Il task dentro la risposta immediata di un turno (`final` e cronologia). */
+export interface TaskRef {
+  task_id: string;
+  status: TaskStatus;
+  request: string;
+}
+
+/** Evento dello stream di un task, già decodificato. */
+export interface TaskStreamEvent {
+  type: 'sync' | 'step' | 'content' | 'reasoning' | 'status' | 'final' | 'task' | string;
+  [key: string]: any;
+}
+
+const ACTIVE: ReadonlySet<string> = new Set<TaskStatus>(['submitted', 'working', 'paused', 'input_required']);
+
+export const isActiveTask = (status: TaskStatus) => ACTIVE.has(status);
+
+const taskPath = (taskId: string) => `/tasks/${encodeURIComponent(taskId)}`;
+
+export function listTasks(params: { status?: 'active' | 'all'; threadId?: string } = {}): Promise<TaskSummary[]> {
+  return http.get('/tasks', { status: params.status ?? 'active', thread_id: params.threadId });
+}
+
+export function getTask(taskId: string): Promise<TaskDetails> {
+  return http.get(taskPath(taskId));
+}
+
+/** Segue lo stream SSE del task; la promise si chiude quando lo stream finisce o `signal` lo interrompe. */
+export async function streamTask(taskId: string, onEvent: (event: TaskStreamEvent) => void, signal?: AbortSignal): Promise<void> {
+  try {
+    const response = await fetch(apiUrl(`${taskPath(taskId)}/stream`), { headers: authHeaders(), signal });
+    if (!response.ok) throw await errorFromResponse(response);
+    if (!response.body) throw new Error('ReadableStream non supportato da questo browser.');
+    for await (const event of readSseEvents(response.body)) onEvent(event);
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+  }
+}
+
+/** Messaggi leggibili dei 409 del backend (`detail.code`). */
+const CONFLICT_MESSAGES: Record<string, string> = {
+  task_finished: 'Il task è già finito.',
+  not_paused: 'Il task non è in pausa.',
+};
+
+async function command(taskId: string, action: 'pause' | 'resume' | 'cancel'): Promise<TaskSummary> {
+  try {
+    return await http.post<TaskSummary>(`${taskPath(taskId)}/${action}`);
+  } catch (err) {
+    const code = err instanceof ApiError && err.status === 409 ? (err.detail as { code?: string } | null)?.code : undefined;
+    if (code && CONFLICT_MESSAGES[code]) throw new ApiError(409, err instanceof ApiError ? err.detail : null, CONFLICT_MESSAGES[code]);
+    throw err;
+  }
+}
+
+export const pauseTask = (taskId: string) => command(taskId, 'pause');
+export const resumeTask = (taskId: string) => command(taskId, 'resume');
+export const cancelTask = (taskId: string) => command(taskId, 'cancel');

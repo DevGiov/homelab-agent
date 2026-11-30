@@ -1,6 +1,7 @@
 import type { FormattedMessage, MessageVersion } from './chat';
 import { ApiError, http } from './http';
 import type { SensitivityLevel } from '../utils/sensitivity';
+import type { TaskSummary } from './tasks';
 
 export interface ThreadItem {
   thread_id: string;
@@ -36,6 +37,8 @@ export interface ThreadDetails {
   /** Il modello scelto per la conversazione, con il suo provider. */
   provider?: string | null;
   model?: string | null;
+  /** Task della conversazione non finiti, più quelli finiti nell'ultima ora. */
+  tasks?: TaskSummary[];
 }
 
 const threadPath = (threadId: string) => `/threads/${encodeURIComponent(threadId)}`;
