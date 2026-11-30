@@ -197,7 +197,7 @@ class ExternalWorker:
                 down_since = None
             except client.RunnerError as e:
                 if e.status is not None and e.status < 500:
-                    raise ExternalFailure(f"il runner non trova più il lavoro: {e}") from None
+                    raise ExternalFailure(f"il runner non risponde sul lavoro: {e}") from None
                 down_since = down_since if down_since is not None else time.monotonic()
                 if time.monotonic() - down_since > UNREACHABLE_SECONDS:
                     raise ExternalFailure("runner irraggiungibile") from None

@@ -639,6 +639,16 @@ def test_a_runner_that_does_not_answer_is_retried_then_fails_the_task(client, on
     assert store.get(task_id)["status_reason"] == "runner irraggiungibile"
 
 
+def test_a_job_the_runner_no_longer_knows_fails_the_task(client, on, mgr):
+    task_id, _, job = run_task(client, on)
+
+    with on.lock:
+        del on.jobs[job["job_id"]]
+
+    wait_status(task_id, "failed")
+    assert "il runner non risponde sul lavoro" in store.get(task_id)["status_reason"]
+
+
 def test_the_task_follows_the_job_again_after_a_pause_of_the_runner(client, on, mgr):
     task_id, thread_id, job = run_task(client, on)
     on.down = True
@@ -1005,6 +1015,16 @@ def test_executors_with_a_section_not_ready_make_no_call_to_the_runner(client, f
                               "max_minutes_per_job": 45}
     assert fake.calls == []
     assert client.get("/v1/executors/repos").status_code == 409
+
+
+def test_executors_switched_off_make_no_call_even_with_url_and_token(client, on):
+    set_fields(enabled=False)
+    on.calls.clear()  # salvare una sezione ne rilegge lo stato dal runner
+
+    body = client.get("/v1/executors").json()
+
+    assert body["ready"] is False and body["runner"]["reachable"] is False
+    assert on.calls == []
 
 
 def test_executors_with_the_runner_ready_show_availability_load_and_effective_limits(client, on, mgr):
