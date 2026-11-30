@@ -263,9 +263,36 @@ describe('TaskCard', () => {
     });
 
     it('mostra la data dell\'annullamento', async () => {
-      mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(done({ reverted_at: '2026-11-30T12:00:00Z' })), 'GET /v1/tasks/tsk_a/stream': noStream });
+      mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(done({ reverted_at: '2026-11-30T12:00:00Z', revert_done: true })), 'GET /v1/tasks/tsk_a/stream': noStream });
       render(<TaskCard taskRef={doneRef} />);
       await screen.findByText(/^Annullate il /);
+    });
+
+    it('la conferma elenca le modifiche ancora annullabili', async () => {
+      const events = [
+        { id: 1, ts: 't', type: 'effect', data: { tool: 'calendar_create_event', summary: 'crea Cena', reversible: true } },
+        { id: 2, ts: 't', type: 'effect', data: { tool: 'calendar_delete_event', summary: 'cancella Aperitivo', reversible: true } },
+        { id: 3, ts: 't', type: 'effect', data: { tool: 'frob', summary: 'frob', reversible: false } },
+      ];
+      mockBackend({
+        'GET /v1/tasks/tsk_a': () => jsonResponse(done({ events })),
+        'GET /v1/tasks/tsk_a/stream': noStream,
+      });
+      render(<TaskCard taskRef={doneRef} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog.textContent).toContain('- crea Cena');
+      expect(dialog.textContent).toContain('- cancella Aperitivo');
+      expect(dialog.textContent).not.toContain('- frob');
+    });
+
+    it('mentre il ritorno indietro gira lo dice', async () => {
+      mockBackend({
+        'GET /v1/tasks/tsk_a': () => jsonResponse(done({ reverted_at: '2026-11-30T12:00:00Z', revert_done: false })),
+        'GET /v1/tasks/tsk_a/stream': noStream,
+      });
+      render(<TaskCard taskRef={doneRef} />);
+      await screen.findByText('Annullamento delle modifiche in corso…');
     });
 
     it('chiede conferma con N e chiama solo se confermata', async () => {
@@ -298,7 +325,7 @@ describe('TaskCard', () => {
           // letture: 1 iniziale, 2 dopo la risposta..., poi eventi parziali e completi
           if (reads <= 2) return jsonResponse(done());
           if (reads === 3) return jsonResponse(done({ events: [...detail().events, revertEvents[0]] }));
-          return jsonResponse(done({ events: [...detail().events, ...revertEvents], reverted_at: '2026-11-30T12:00:00Z' }));
+          return jsonResponse(done({ events: [...detail().events, ...revertEvents], reverted_at: '2026-11-30T12:00:00Z', revert_done: true }));
         },
         'GET /v1/tasks/tsk_a/stream': noStream,
         'POST /v1/tasks/tsk_a/revert': () => jsonResponse(done(), 202),

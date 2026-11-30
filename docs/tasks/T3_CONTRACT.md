@@ -35,6 +35,17 @@
   - Se il task è nato da un canale, la stessa notifica arriva anche lì.
 - **Stato.** Il task resta nel suo stato finale; `TaskSummary` ha in più `reverted_at` e `effects: {"total", "reversible"}`.
 
+### 2.1 Come è stato costruito (30/11/2026)
+
+- **La conferma dell'utente vale come approvazione delle inverse.** Così com'era scritto, in modalità normale il ritorno indietro del calendario non annullava nulla: `calendar_delete_event` chiede conferma, e un'inversa che chiede conferma finiva "da annullare a mano".
+  - Ora le inverse girano con le conferme dei guardrail già date, perché l'utente ha chiesto il ritorno indietro e lo ha confermato vedendo l'elenco delle modifiche: nella Web UI, e su Telegram se il livello del task lo permette.
+  - **Restano attivi:** i tool bloccati nelle impostazioni e le approvazioni per le uscite di dati, che nessuna modalità salta. Un'inversa fermata da uno dei due finisce "da annullare a mano".
+  - Le inverse le calcola il codice dagli effetti registrati, non il modello.
+  - **Il rollback automatico dei piani non cambia.** Lo chiede il codice e non l'utente, quindi un'inversa che chiede conferma resta da annullare a mano.
+- **`reverted_at` e `revert_done`.** `reverted_at` si scrive quando il ritorno indietro parte, e blocca un secondo clic; `revert_done` dice quando è finito (evento `revert_done`). La Web UI segue il task fino a `revert_done`.
+- **Le dichiarazioni** sono in `agent/tool_catalog.py` (`REVERSALS`), usate dal ritorno indietro e dal rollback dei piani.
+- **Lo stato di prima e l'effetto** li registra `ToolRegistryManager.execute_tool`, solo dentro un task.
+
 ## 3. Interfaccia
 
 - **Web UI.** Nella scheda di un task finito con almeno un effetto reversibile c'è il pulsante **"Annulla quello che ha fatto"**, con `ConfirmDialog`: "Annullo le N modifiche del task? Quelle senza un'inversa restano: te le elenco.". Gli effetti compaiono nell'elenco dei passi come "Modifica: <summary>", con l'indicazione "annullabile" o "da annullare a mano".

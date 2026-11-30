@@ -285,6 +285,7 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "finished_at": task["finished_at"],
         "steps_done": len(progress["done"]),
         "current_step": progress["current"],
-        "reverted_at": task.get("reverted_at"),
+        "reverted_at": task.get("reverted_at"),  # quando il ritorno indietro è partito (blocca un secondo clic)
+        "revert_done": any(e["type"] == "revert_done" for e in task_events),
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
     }

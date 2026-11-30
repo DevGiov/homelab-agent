@@ -469,8 +469,16 @@ class ChannelHub:
         try:
             if action == "revert":
                 pending = manager.revert_check(task_id)
+                question = REVERT_QUESTION.format(n=len(pending))
+                # La conferma vale come approvazione delle inverse: elenca le modifiche, se il livello del canale lo permette
+                task = task_store.get(task_id)
+                tag = _tag(task["tag"]) if task else None
+                if tag is not None and flows.can_flow(tag, channel.destination()).allowed:
+                    lines = [f"- {(e['data'].get('summary') or e['data'].get('tool') or '')}" for e in pending[:8]]
+                    more = [f"… e altre {len(pending) - 8}"] if len(pending) > 8 else []
+                    question = question.replace("? ", "?\n" + "\n".join(lines + more) + "\n", 1)
                 ids = self._deliver(channel, chat_id, OutgoingMessage(
-                    [render.literal(REVERT_QUESTION.format(n=len(pending)), channel.capabilities)],
+                    [render.literal(question, channel.capabilities)],
                     [Action("callback", "Sì, annulla", f"{TASK_PREFIX}revert_yes:{task_id}"),
                      Action("callback", "No", f"{TASK_PREFIX}revert_no:{task_id}")]))
                 messages.remember(channel.id, chat_id, ids, task_id)

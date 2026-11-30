@@ -556,6 +556,7 @@ class TaskManager:
         thread_store.save_assistant_message(task["thread_id"], resp,
                                             ast_msg_id=f"msg_{int(time.time() * 1000)}_{task_id}_revert")
         self._notify(task, text, task["tag"], withheld=REVERT_WITHHELD)
+        store.add_event(task_id, "revert_done", {"undone": len(undone), "manual": len(manual)})
         logger.info(f"Task '{task_id}': ritorno indietro finito ({len(undone)} annullati, {len(manual)} a mano)")
 
     def _run_inverse(self, task: Dict[str, Any], inverse: Dict[str, Any]) -> tuple:
@@ -567,7 +568,10 @@ class TaskManager:
         try:
             result = get_registry_manager().execute_tool(
                 inverse["tool"], inverse.get("args") or {}, get_mode_policy("act").allowed_registries,
-                thread_id=task["thread_id"], mode="revert", security_mode=task["options"].get("security_mode") or "normal",
+                # L'utente ha chiesto il ritorno indietro e l'ha confermato vedendo le modifiche: vale come conferma delle
+                # inverse, che il codice ha calcolato (non il modello). Restano i blocchi delle impostazioni dei tool e le
+                # approvazioni per le uscite di dati, che nessuna modalità salta
+                thread_id=task["thread_id"], mode="revert", security_mode="dangerous",
                 task=REVERT_TASK.format(request=task["request"]),
                 tag=flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict()), compensation=True)
         except Exception as e:

@@ -19,6 +19,8 @@ export interface TaskSummary {
   /** Il `summary` dell'ultimo passo iniziato e non chiuso. */
   current_step?: string | null;
   /** Quando il task è stato annullato con "Annulla quello che ha fatto". */
+  /** Quando il ritorno indietro è partito; `revert_done` dice quando è finito. */
+  revert_done?: boolean;
   reverted_at?: string | null;
   /** Modifiche registrate dal task e quante hanno un'inversa. */
   effects?: { total: number; reversible: number };

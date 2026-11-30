@@ -5,7 +5,9 @@ import { isActiveTask } from '../../api/tasks';
 import type { useTaskActions } from '../../hooks/useTaskActions';
 
 interface TaskControlsProps {
-  task: Pick<TaskSummary, 'task_id' | 'status' | 'cancel_requested' | 'reverted_at' | 'effects'>;
+  task: Pick<TaskSummary, 'task_id' | 'status' | 'cancel_requested' | 'reverted_at' | 'revert_done' | 'effects'>;
+  /** Le modifiche ancora annullabili, per la conferma. */
+  effectSummaries?: string[];
   /** Il task è già in annullamento: il pulsante resta spento. */
   reverting?: boolean;
   /** L'annullamento è stato accettato dal backend. */
@@ -22,8 +24,9 @@ const formatWhen = (iso: string) => {
 };
 
 /** "Annulla quello che ha fatto" per un task finito, oppure la data dell'annullamento già fatto. */
-const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting }) => {
+const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting, effectSummaries }) => {
   const reversible = task.effects?.reversible ?? 0;
+  if (task.reverted_at && !task.revert_done) return <p className="text-xs text-fg-muted">Annullamento delle modifiche in corso…</p>;
   if (task.reverted_at) return <p className="text-xs text-fg-muted">Annullate il {formatWhen(task.reverted_at)}</p>;
   if (reversible === 0) return null;
   return (
@@ -34,7 +37,7 @@ const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, 
           className={BUTTON}
           disabled={actions.busy || reverting}
           onClick={async () => {
-            if (await actions.revert(task.task_id, reversible)) onReverting?.();
+            if (await actions.revert(task.task_id, reversible, effectSummaries)) onReverting?.();
           }}
         >
           <Undo2 size={12} aria-hidden="true" /> Annulla quello che ha fatto
@@ -50,8 +53,8 @@ const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, 
 };
 
 /** Pausa/Riprendi e Annulla di un task attivo, uguali nella scheda e nel pannello; l'errore dell'azione compare sotto. */
-export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting }) => {
-  if (!isActiveTask(task.status)) return <RevertControl task={task} actions={actions} reverting={reverting} onReverting={onReverting} />;
+export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting, effectSummaries }) => {
+  if (!isActiveTask(task.status)) return <RevertControl task={task} actions={actions} reverting={reverting} onReverting={onReverting} effectSummaries={effectSummaries} />;
   const { busy, error } = actions;
   // `input_required` aspetta la scheda di approvazione: pausa e ripresa non c'entrano, annullare sì
   const canPause = task.status === 'working' || task.status === 'submitted';

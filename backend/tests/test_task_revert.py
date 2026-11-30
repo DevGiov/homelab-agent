@@ -19,7 +19,7 @@ from app.api.main import api
 from app.calendar import db as calendar_db
 from app.channels import hub as hub_module
 from app.channels.base import Capabilities
-from app.channels.hub import GONE, REVERT_KEPT, REVERT_QUESTION, REVERTING, ChannelHub
+from app.channels.hub import GONE, REVERT_KEPT, REVERTING, ChannelHub
 from app.core.config import settings
 from app.memory import thread_store
 from app.registry import manager as registry_module
@@ -288,11 +288,9 @@ def test_revert_runs_the_inverses_last_to_first_and_restores_the_calendar(env, c
     assert lines[-2:] == [REVERT_MANUAL, '- frob_widget("id": 1)']
 
 
-def test_an_inverse_that_needs_a_confirmation_is_not_run_and_is_listed_by_hand(env, client, monkeypatch):
-    closed = []
-    resolve = approvals.resolve_approval
-    monkeypatch.setattr(approvals, "resolve_approval",
-                        lambda request_id, **kw: closed.append((request_id, kw)) or resolve(request_id, **kw))
+def test_the_users_revert_confirms_the_inverses_in_normal_mode(env, client):
+    """Il ritorno indietro chiesto e confermato dall'utente vale come conferma delle inverse: in modalità normale
+    calendar_delete_event (che chiederebbe conferma) viene eseguito."""
     task = new_task(security="normal")
     with in_task(task["task_id"]):
         created = create(env, "Cena", "2026-12-03T20:00:00")  # VIEW: nessuna conferma
@@ -301,16 +299,53 @@ def test_an_inverse_that_needs_a_confirmation_is_not_run_and_is_listed_by_hand(e
     assert client.post(f"/v1/tasks/{task['task_id']}/revert").status_code == 202
     msg = revert_message(task["thread_id"])
 
-    # calendar_delete_event chiede conferma in modalità normale: non eseguita, la richiesta è chiusa
+    assert calendar_db.get_event(created["uid"]) is None
+    [revert] = reverts(task["task_id"])
+    assert revert["ok"] is True
+    assert REVERT_MANUAL not in msg["content"]
+    assert _until(lambda: store.summary(store.get(task["task_id"]))["revert_done"] is True)
+
+
+def test_a_blocked_tool_stays_blocked_in_the_revert(env, client):
+    from app.mcp import store as mcp_store
+    task = new_task(security="normal")
+    with in_task(task["task_id"]):
+        created = create(env, "Cena", "2026-12-03T20:00:00")
+    finish(task["task_id"])
+    mcp_store.save_tool_setting("calendar_delete_event", mcp_store.ToolSetting(enabled=True, risk="blocked"))
+    try:
+        assert client.post(f"/v1/tasks/{task['task_id']}/revert").status_code == 202
+        msg = revert_message(task["thread_id"])
+    finally:
+        mcp_store.save_tool_setting("calendar_delete_event", mcp_store.ToolSetting())
+
+    assert calendar_db.get_event(created["uid"]) is not None
+    [revert] = reverts(task["task_id"])
+    assert revert["ok"] is False and REVERT_MANUAL in msg["content"]
+
+
+def test_an_inverse_that_still_needs_an_approval_is_not_run_and_is_listed_by_hand(env, client, monkeypatch):
+    """Un'approvazione che nessuna modalità salta (un'uscita di dati): l'inversa non parte, la richiesta si chiude."""
+    closed = []
+    resolve = approvals.resolve_approval
+    monkeypatch.setattr(approvals, "resolve_approval",
+                        lambda request_id, **kw: closed.append((request_id, kw)) or resolve(request_id, **kw))
+    task = new_task(security="normal")
+    with in_task(task["task_id"]):
+        created = create(env, "Cena", "2026-12-03T20:00:00")
+    finish(task["task_id"])
+    req = approvals.create_approval_request("calendar_delete_event", {"event_id": created["uid"]},
+                                            thread_id=task["thread_id"], mode="revert", risk_reason="uscita di dati")
+    monkeypatch.setattr(env, "execute_tool",
+                        lambda *a, **kw: {"approval_required": True, "request_id": req.request_id})
+
+    assert client.post(f"/v1/tasks/{task['task_id']}/revert").status_code == 202
+    msg = revert_message(task["thread_id"])
+
     assert calendar_db.get_event(created["uid"]) is not None
     [revert] = reverts(task["task_id"])
     assert revert["ok"] is False and revert["error"] == REVERT_NEEDS_CONFIRMATION
-    [(request_id, kw)] = closed
-    assert kw == {"action": "deny", "resolved_by": "system:revert"}
-    request = approvals.get_approval_request(request_id)
-    assert request.tool_name == "calendar_delete_event" and request.status == "denied"
-    assert request.task == "Annulla: sistema il calendario"
-    assert msg["content"].split("\n")[0] == f"{REVERT_UNDONE} nessuna modifica."
+    assert closed == [(req.request_id, {"action": "deny", "resolved_by": "system:revert"})]
     assert REVERT_MANUAL in msg["content"] and REVERT_NEEDS_CONFIRMATION in msg["content"]
 
 
@@ -433,7 +468,9 @@ def test_the_end_of_a_task_with_reversible_effects_has_the_revert_button(world, 
     # Due tocchi, come "Annulla": il primo chiede conferma, "No" non tocca nulla
     bot.take(callback(4, bot.alice, f"task:revert:{task_id}"))
     question = bot.to(bot.alice)[-1]
-    assert question["text"] == REVERT_QUESTION.format(n=1)
+    # Il livello del task (internal) può andare su Telegram: la conferma elenca la modifica
+    assert question["text"].startswith("Annullo le 1 modifiche del task?\n- calendar_create_event")
+    assert question["text"].endswith("Quelle senza un'inversa restano: te le elenco.")
     assert buttons(question) == [("Sì, annulla", f"task:revert_yes:{task_id}"), ("No", f"task:revert_no:{task_id}")]
     bot.take(callback(5, bot.alice, f"task:revert_no:{task_id}"))
     assert bot.answers()[-1] == REVERT_KEPT and store.get(task_id)["reverted_at"] is None

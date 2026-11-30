@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, MessageSquarePlus, Pencil, Undo2, XCircle } from 'lucide-react';
-import type { TaskRef, TaskSummary } from '../../api/tasks';
+import type { TaskEvent, TaskRef, TaskSummary } from '../../api/tasks';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useTaskActions } from '../../hooks/useTaskActions';
 import { useTaskLive } from '../../hooks/useTaskLive';
@@ -23,6 +23,14 @@ export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
 };
 
 /** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
+/** Le modifiche annullabili non ancora annullate, per la conferma del ritorno indietro. */
+function pendingEffects(events: TaskEvent[]): string[] {
+  const undone = new Set(events.filter((e) => e.type === 'revert' && e.data?.ok).map((e) => e.data?.effect));
+  return events
+    .filter((e) => e.type === 'effect' && e.data?.reversible && !undone.has(e.id))
+    .map((e) => String(e.data?.summary ?? e.data?.tool ?? ''));
+}
+
 export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished }) => {
   const [expanded, setExpanded] = useState(false);
   const [reverting, setReverting] = useState(false);
@@ -30,9 +38,9 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, merge);
 
-  // Dopo "Annulla quello che ha fatto" la scheda rilegge ogni 3 s finché gli eventi `revert` sono completi o c'è `reverted_at`
-  const revertsSeen = (task?.events ?? []).filter((e) => e.type === 'revert').length;
-  const revertDone = !!task?.reverted_at || (!!task?.effects?.reversible && revertsSeen >= task.effects.reversible);
+  // Dopo "Annulla quello che ha fatto" la scheda rilegge ogni 3 s finché il ritorno indietro non è finito
+  // `reverted_at` si scrive quando il ritorno indietro parte: finito è `revert_done`
+  const revertDone = !!task?.revert_done;
   useEffect(() => {
     if (!reverting) return;
     if (revertDone) {
@@ -67,7 +75,8 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
           <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{task.status_reason}</p>
         )}
         <TaskControls
-          task={{ task_id: taskRef.task_id, status, cancel_requested: task?.cancel_requested, reverted_at: task?.reverted_at, effects: task?.effects }}
+          task={{ task_id: taskRef.task_id, status, cancel_requested: task?.cancel_requested, reverted_at: task?.reverted_at, revert_done: task?.revert_done, effects: task?.effects }}
+          effectSummaries={pendingEffects(task?.events ?? [])}
           actions={actions}
           reverting={reverting}
           onReverting={() => setReverting(true)}
