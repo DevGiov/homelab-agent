@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ListChecks } from 'lucide-react';
 import { useActiveTasks } from '../../hooks/useActiveTasks';
 import { TasksPanel } from './TasksPanel';
+import { createPortal } from 'react-dom';
 
 /** Pulsante "Attività" dell'intestazione, con il numero dei task attivi; apre il pannello. */
 export const TasksButton: React.FC<{ refreshKey?: unknown }> = ({ refreshKey }) => {
@@ -28,7 +29,8 @@ export const TasksButton: React.FC<{ refreshKey?: unknown }> = ({ refreshKey }) 
           </span>
         )}
       </button>
-      {open && <TasksPanel tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />}
+      {/* Nel body: l'intestazione ha backdrop-filter, che confinerebbe il pannello sotto la fascia della sensibilità */}
+      {open && createPortal(<TasksPanel tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />, document.body)}
     </>
   );
 };
