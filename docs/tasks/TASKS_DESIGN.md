@@ -150,6 +150,50 @@ Il server locale carica un modello alla volta e lo serve con `--parallel 1` (ver
 
 Con due slot la conversazione risponde mentre il task lavora, e il task rallenta del 40% solo finché entrambi girano. Il prezzo fisso è circa il 14% su ogni richiesta, anche quando ce n'è una sola. Finché non esistono i task (T1) le richieste non si sovrappongono mai, quindi la configurazione è tornata a uno slot dopo la prova. Proposta: passare a due slot insieme a T1, e tenere la precedenza della conversazione (A) per i modelli che non hanno slot paralleli.
 
+**Misura estesa, 30/11/2026 (tre motori, da 1 a 4 slot).** Stesso scenario sul server dei modelli, con un prompt di circa 4.600 token per il task (circa 7.200 con il tokenizer di LFM). I casi misurati:
+
+- la richiesta da sola;
+- una domanda di circa 670 token che arriva 3 s dopo il task ("+1");
+- due domande, a 3 e a 6 s ("+2").
+
+Tempi in secondi; "prima parola" vuol dire attesa del primo token.
+
+| Modello (motore) | Slot | Da sola: totale (token/s) | +1: prima parola della domanda | +1: durata del task | +2: prima parola delle domande | +2: durata del task |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strata Qwen3.8 Flash (Strata, il modello in uso) | 1 | 14,5 (46) | 11,9 | 12,7 | 12,3 / 11,8 | 13,0 |
+| | 2 | 17,2 (55) | 3,4 | 16,5 | 3,5 / **11,2** | 21,2 |
+| | **3** | 15,7 (57) | **3,5** | 18,9 | **3,4 / 3,4** | 21,5 |
+| | 4 | 17,2 (40) | 3,4 | 18,5 | 3,4 / 3,5 | 21,8 |
+| PXQN Qwen3.8 27B (llama-server pxa) | 1 | 10,7 (42) | 10,2 | 11,8 | 11,3 / 10,7 | 12,9 |
+| | **2** | 11,9 (34) | **2,2** | 15,1 | 2,0 / 5,7 | 16,8 |
+| | 3 | 14,9 (24) | 2,2 | 17,2 | 2,5 / 1,7 | 19,9 |
+| LFM2.5 24B-A2B Fast (llama-server ufficiale) | 1 | 5,6 (99) | 5,1 | 7,4 | 5,6 / 3,6 | 7,8 |
+| | **2** | 5,8 (92) | **1,4** | 8,4 | 3,4 / 1,6 | 9,9 |
+| | 4 | 5,8 (93) | 1,3 | 8,3 | 2,0 / 1,3 | 10,0 |
+| Qwen3.8 27B Unsloth IQ4 (llama-server ufficiale) | 1 | — | — | — | — | — |
+
+**Cosa dicono i numeri:**
+
+- **Slot e attesa.** Con un solo slot ogni domanda aspetta la fine del task, su ogni motore. Il primo slot in più toglie quasi tutta l'attesa: la domanda parte in 1,4–3,5 s invece di 5–12 s. Con due domande insieme a Strata serve il terzo slot, altrimenti la seconda aspetta ancora (11,2 s con 2 slot).
+- **Il prezzo.**
+  - Il task rallenta del 30–65% mentre girano anche le domande.
+  - Con più slot Strata e PXQN smettono di usare il drafting (MTP), quindi la generazione di ogni flusso cala. Per PXQN da solo si passa da 42 a 34 token/s con 2 slot e a 24 con 3; Strata da solo non mostra un calo netto.
+  - Mentre il task lavora le domande generano piano, intorno ai 10–13 token/s su Strata, ma una risposta di chat è corta.
+- **PXQN a 3 slot va in out of memory** sui buffer dei checkpoint per passo, e rallenta tutto: 2 è il massimo.
+- **LFM2.5 Fast è da due a tre volte più veloce** di tutto il resto (circa 2.000 token/s nella lettura del prompt, circa 95 in generazione) e con 2 slot la domanda parte in 1,4 s. Ma sulle suite dell'agente era debole nella pianificazione e nei tool ([MEMORY_RESEARCH](../memory/MEMORY_RESEARCH.md)): va bene per la conversazione, non per i task. Con un solo modello caricato alla volta sul server, però, non può affiancare il modello dei task.
+- **Unsloth IQ4 non funziona con il preset attuale.** Il server avverte che il modello con il contesto MTP non entra nella memoria, le richieste restano ferme con la GPU allo 0%, e la prova è scaduta due volte. È un problema del preset, da sistemare a parte.
+- **Il riuso della cache del prompt di Strata** si è visto nella misura notturna (4.550 token su 4.564), ma non in queste prove, dove fra le due richieste con la stessa radice ne erano passate altre: con più conversazioni intrecciate la cache viene sostituita. LFM l'ha riusata sempre. Da tenere d'occhio nell'uso reale.
+
+**Raccomandazione.**
+
+| Modello | Slot consigliati | Motivo |
+| :--- | ---: | :--- |
+| Strata (in uso) | **3** | Un task più una conversazione dalla Web UI e una da Telegram senza attese; 4 slot non danno altro |
+| PXQN 27B | **2** | Al massimo 2: con 3 va in out of memory |
+| LFM2.5 Fast | **2** | Se diventerà il modello della conversazione |
+
+La precedenza alla conversazione del semaforo (opzione A) resta comunque attiva, perché copre i modelli con un solo slot. Il cambio va fatto sul server dei modelli e lo decide il maintainer.
+
 **Proposta:** A subito, insieme al passo T1. Poi una misura di B, che è un cambio sul server dei modelli e quindi una decisione del maintainer. C viene da sé dove il livello dei dati lo consente: la scelta del provider per chiamata esiste già. Un task alla volta per provider locale: gli altri restano `submitted` in coda.
 
 ### 5.3 Il task
