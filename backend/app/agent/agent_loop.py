@@ -196,6 +196,8 @@ CLEAN_MAX_TOKENS = 1024
 # Origini mostrate nella richiesta di conferma quando un comando porta testo letto da fuori, e quanti messaggi
 # dell'utente contano come "scritto da lui"
 MEMORY_ORIGIN = "fatto ricordato da contenuto esterno"
+# Una nota dell'utente per il task che il loop sta eseguendo (T2_CONTRACT, punto 1): entra prima del passo successivo
+NOTE_FOR_LOOP = "Nota dell'utente arrivata durante il lavoro: {text}"
 PREFETCH_ORIGIN = "ricerca web iniziale"
 USER_MESSAGES_TRUSTED = 50
 
@@ -508,6 +510,7 @@ class AgentLoop:
         for step_id in range(first_step, self.max_tool_calls + 1):
             if self._session_stopped():
                 break
+            self._read_notes()
 
             selection = self._select_tool(step_id, system_prompt)
             if not selection or (not selection.tool_needed and not selection.parallel_calls) or not selection.tool_name:
@@ -598,6 +601,29 @@ class AgentLoop:
             return True
         sess.pause_event.wait(timeout=None if sess.pause_waits_forever else SESSION_PAUSE_TIMEOUT_SECONDS)
         return sess.is_stopped()
+
+    def _read_notes(self) -> None:
+        """Le note arrivate per il task (dopo una pausa o un'approvazione comprese): come messaggi dell'utente, prima
+        della scelta del passo. La nota ha l'etichetta di un messaggio dell'utente e alza quella del turno."""
+        task_id = self.meta.get("task_id")
+        if not task_id:
+            return
+        from app.tasks import store as task_store
+        try:
+            notes = task_store.take_notes(task_id)
+        except Exception as e:
+            logger.warning(f"Note del task '{task_id}' non lette: {e}")
+            return
+        for note in notes:
+            text = NOTE_FOR_LOOP.format(text=note["text"])
+            self.tag = flows.join(self.tag, note.get("tag"))
+            self.observations.append(text)
+            self.history.append(text)
+            if self.interleaved:
+                self.turn_messages.append({"role": "user", "content": text})
+            if self._user_texts is not None:
+                self._user_texts.append(note["text"])
+            logger.info(f"Task '{task_id}': nota dell'utente letta dal loop")
 
     def _select_tool(self, step_id: int, system_prompt: str) -> Optional[ToolSelection]:
         history = None

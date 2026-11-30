@@ -13,6 +13,11 @@
   (`resume_from_approval`). Un task nato da un canale manda lì la notifica (`ChannelHub.notify`).
 - **Comandi.** Pausa e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
   sessione, e lo stato `canceled` lo scrive il lavoratore quando si ferma davvero (subito, se il task non gira).
+- **Note** (T2_CONTRACT, punto 1). `add_note` salva l'evento `note` e il messaggio "Nota per il task: ..." nella
+  conversazione, e alza il tag del task come un messaggio dell'utente. Chi esegue la legge dal registro
+  (`store.take_notes`): l'agent loop prima del passo successivo (anche dopo una pausa o un'approvazione), un piano la
+  registra come non applicata, un task ancora in coda la trova in fondo alla richiesta quando parte. Una nota arrivata
+  dopo l'ultimo passo finisce in fondo al risultato.
 - **Riavvio.** `recover`: i task che giravano diventano `failed`, quelli in attesa di un'approvazione con il suo
   checkpoint restano, i `submitted` ripartono.
 """
@@ -20,6 +25,7 @@ import contextvars
 import logging
 import threading
 import time
+import uuid
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -42,6 +48,10 @@ CANCELED_TEXT = "Task annullato. Ciò che aveva già fatto resta: {steps}"
 NO_STEPS = "nessun passo eseguito."
 RESTART_REASON = "interrotto dal riavvio del servizio"
 CHANNEL_APPROVAL_TEXT = "Il task ha bisogno di un'approvazione: apri l'app."
+NOTE_MESSAGE = "Nota per il task: {text}"
+NOTE_IN_REQUEST = "Nota dell'utente: {text}"
+NOTES_UNREAD = "Note arrivate dopo l'ultimo passo, non lette dal task:"
+NOTE_MAX_LENGTH = 2000
 
 
 def task_key(task_id: str) -> str:
@@ -146,8 +156,12 @@ class TaskManager:
 
     def _initial_state(self, task: Dict[str, Any]) -> Dict[str, Any]:
         options = task["options"]
+        # Le note arrivate mentre il task era in coda si aggiungono alla richiesta, con la loro etichetta
+        notes = store.take_notes(task["task_id"])
+        request = "\n\n".join([task["request"], *(NOTE_IN_REQUEST.format(text=n["text"]) for n in notes)])
+        tag = flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict(), *(n.get("tag") for n in notes))
         state = {
-            "task": task["request"],
+            "task": request,
             "images": options.get("images"),
             "thread_id": task_key(task["task_id"]),
             "context_thread_id": task["thread_id"],
@@ -168,7 +182,7 @@ class TaskManager:
             "final_response": "",
             "incognito": False,
             "security_mode": options.get("security_mode") or "normal",
-            "tag": task["tag"] or flows.PUBLIC_TAG.to_dict(),
+            "tag": tag.to_dict(),
         }
         if task["origin_channel"]:
             state["channel"] = task["origin_channel"]
@@ -235,8 +249,8 @@ class TaskManager:
             self._end_canceled(task, sess)
             return
         resp = self._response(task, state, sess)
-        message_id = self._save_message(task, resp)
         if state.get("approval_required"):
+            message_id = self._save_message(task, resp)
             store.add_event(task_id, "approval", {"request_id": state.get("request_id"), "message_id": message_id,
                                                   "approval_prompt": state.get("approval_prompt"),
                                                   "expires_at": state.get("expires_at")})
@@ -244,10 +258,21 @@ class TaskManager:
             self._announce(task_id, sess, INPUT_REQUIRED, resp)
             self._notify(task, CHANNEL_APPROVAL_TEXT, flows.PUBLIC_TAG.to_dict())
             return
+        self._append_unread_notes(task_id, resp)
+        message_id = self._save_message(task, resp)
         store.set_status(task_id, COMPLETED, tag=resp.get("sensitivity"), result_message_id=message_id)
         self._share_plan(task, state)
         self._announce(task_id, sess, COMPLETED, resp)
         self._notify(task, resp.get("response") or "", resp.get("sensitivity"))
+
+    def _append_unread_notes(self, task_id: str, resp: Dict[str, Any]) -> None:
+        """Le note arrivate quando il task non aveva più passi da fare: in fondo al risultato, che ne prende l'etichetta."""
+        notes = store.take_notes(task_id, applied=False)
+        if not notes:
+            return
+        lines = "\n".join(f"- {n['text']}" for n in notes)
+        resp["response"] = f"{resp.get('response') or ''}\n\n{NOTES_UNREAD}\n{lines}".strip()
+        resp["sensitivity"] = flows.join(resp.get("sensitivity"), *(n.get("tag") for n in notes)).to_dict()
 
     def _end_with_error(self, task_id: str, reason: str, sess: Optional[StreamSession]) -> None:
         task = store.get(task_id)
@@ -397,6 +422,27 @@ class TaskManager:
                     approvals.resolve_approval(request_id, action="deny", resolved_by="task_canceled")
                     turn_checkpoints.delete(request_id)
             self._end_canceled(store.get(task_id), None)
+        return self.summary(task_id)
+
+    def add_note(self, task_id: str, text: str, source: str = "web") -> Dict[str, Any]:
+        """Una nota per il task attivo (T2_CONTRACT, punto 1): passa dagli stessi controlli di un messaggio dell'utente,
+        alza il tag del task e compare nella conversazione. Chi esegue la legge dal registro (`store.take_notes`)."""
+        from app.api import agent_runner
+
+        text = (text or "").strip()
+        if not text or len(text) > NOTE_MAX_LENGTH:
+            raise ValueError("La nota vuole da 1 a 2000 caratteri.")
+        with self._lock:
+            task = self._active(task_id)
+            # L'etichetta di un messaggio dell'utente: il livello della conversazione e i rilevatori
+            note_tag = agent_runner._input_tag(task["thread_id"], text, None, None, False)
+            store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
+                                              "tag": note_tag.to_dict()})
+            store.update(task_id, tag=flows.join(task["tag"], note_tag).to_dict())
+            thread_store.save_user_message(task["thread_id"], NOTE_MESSAGE.format(text=text),
+                                           user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
+                                           sensitivity=note_tag.label.key, task_id=task_id)
+        logger.info(f"Task '{task_id}': nota aggiunta ({source})")
         return self.summary(task_id)
 
     # --- riavvio ---------------------------------------------------------------------------------

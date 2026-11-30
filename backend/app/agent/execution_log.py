@@ -17,6 +17,8 @@ from app.security.flows import Tag
 logger = logging.getLogger("graph")
 
 SESSION_PAUSE_TIMEOUT_SECONDS = 300
+# Le note dell'utente non cambiano un piano già deciso: il riepilogo le elenca (T2_CONTRACT, punto 1)
+UNAPPLIED_NOTES = "Note non applicate al piano:"
 
 
 def extract_output_var(result: Any, output_var: str, step_id: int) -> Any:
@@ -278,13 +280,14 @@ class _PlanRun:
         ]
         self.has_error = False
         self.stopped = False
+        self.unapplied_notes: List[str] = []
 
     def _checkpoint(self) -> Dict[str, Any]:
         return {
             "plan_struct": self.plan_struct, "task": self.task, "thread_id": self.thread_id, "security_mode": self.security_mode,
             "model": self.model, "meta": self.meta, "index": self.index, "context_vars": self.context_vars,
             "execution_log": [{"step": e.step, **e.to_dict()} for e in self.execution_log], "exec_lines": self.exec_lines,
-            "tag": self.tag.to_dict(),
+            "tag": self.tag.to_dict(), "unapplied_notes": self.unapplied_notes,
         }
 
     @classmethod
@@ -293,7 +296,23 @@ class _PlanRun:
                   state.get("tag"))
         run.index, run.context_vars, run.exec_lines = state["index"], state["context_vars"], state["exec_lines"]
         run.execution_log = [ExecutionLog.from_dict(e) for e in state["execution_log"]]
+        run.unapplied_notes = list(state.get("unapplied_notes") or [])
         return run
+
+    def _record_notes(self) -> None:
+        """Le note arrivate per il task: registrate come non applicate, con la loro etichetta nel turno."""
+        task_id = self.meta.get("task_id")
+        if not task_id:
+            return
+        from app.tasks import store as task_store
+        try:
+            notes = task_store.take_notes(task_id, applied=False)
+        except Exception as e:
+            logger.warning(f"Note del task '{task_id}' non lette: {e}")
+            return
+        for note in notes:
+            self.tag = flows.join(self.tag, note.get("tag"))
+            self.unapplied_notes.append(note["text"])
 
     def _summary(self, step: Dict[str, Any], log_entry: "ExecutionLog") -> str:
         return step_summary(log_entry.tool_name, log_entry.args, description=step.get("description"), tag=self.tag)
@@ -368,6 +387,7 @@ class _PlanRun:
                 self.stopped = True
                 self.exec_lines.append(f"{step_id}. ⏹️ `{desc}` — Non eseguito: piano interrotto dall'utente")
                 break
+            self._record_notes()
             logger.info(f"Esecuzione step {step_id} (dipende da: {step.get('depends_on')}): {tool_name}")
             resolved_args = self._resolve_args(step.get("args", {}))
 
@@ -471,6 +491,9 @@ class _PlanRun:
             self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** I {done} passi già eseguiti restano come sono.")
         elif not self.has_error:
             self.exec_lines.append("\n🎉 **Tutti i passaggi del piano sono stati eseguiti con successo su Proxmox!**")
+        self._record_notes()
+        if self.unapplied_notes:
+            self.exec_lines.append(f"\n**{UNAPPLIED_NOTES}**\n" + "\n".join(f"- {n}" for n in self.unapplied_notes))
 
         ans = "\n".join(self.exec_lines)
         log_dicts = [log.to_dict() for log in self.execution_log]
