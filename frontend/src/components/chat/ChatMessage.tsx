@@ -103,6 +103,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           ))}
         </div>
       )}
+      {msg.task_id && <p className="text-[10px] uppercase tracking-wide opacity-80 mb-0.5 pr-12">nota per il task</p>}
       <div className="whitespace-pre-wrap font-sans pr-12">{msg.content}</div>
       <div className="absolute top-0 right-0 flex items-center gap-0.5 can-hover:opacity-0 group-hover/userbubble:opacity-100 focus-within:opacity-100 transition-opacity">
         <button

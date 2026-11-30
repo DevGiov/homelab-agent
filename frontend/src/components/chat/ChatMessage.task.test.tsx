@@ -40,4 +40,15 @@ describe('ChatMessage — task', () => {
     expect(screen.queryByTestId('task-card')).toBeNull();
     expect(screen.getByText('Ecco il risultato')).toBeTruthy();
   });
+
+  it('un messaggio dell\'utente con task_id è una nota: bolla normale con l\'etichetta', () => {
+    renderMessage({ ...base, sender: 'user', id: 'u1', content: 'Nota per il task: usa la cartella nuova', task_id: 'tsk_a' });
+    expect(screen.getByText('nota per il task')).toBeTruthy();
+    expect(screen.getByText('Nota per il task: usa la cartella nuova')).toBeTruthy();
+  });
+
+  it('un messaggio dell\'utente senza task_id non ha l\'etichetta', () => {
+    renderMessage({ ...base, sender: 'user', id: 'u2', content: 'Ciao' });
+    expect(screen.queryByText('nota per il task')).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, MessageSquarePlus, XCircle } from 'lucide-react';
 import type { TaskRef, TaskSummary } from '../../api/tasks';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useTaskActions } from '../../hooks/useTaskActions';
@@ -7,6 +7,7 @@ import { useTaskLive } from '../../hooks/useTaskLive';
 import { TONE_CLASSES, taskStatusInfo } from '../../utils/taskLabels';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from './TaskControls';
+import { TaskNoteForm } from './TaskNoteForm';
 
 interface TaskCardProps {
   taskRef: TaskRef;
@@ -24,11 +25,12 @@ export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
 /** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
 export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished }) => {
   const [expanded, setExpanded] = useState(false);
-  const { task, status, merge } = useTaskLive(taskRef.task_id, taskRef.status, onFinished);
+  const { task, status, merge, refresh } = useTaskLive(taskRef.task_id, taskRef.status, onFinished);
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, merge);
 
-  const steps = (task?.events ?? []).filter((e) => e.type === 'step' && e.data?.phase === 'end');
+  // Passi chiusi e note, nell'ordine in cui sono arrivati
+  const steps = (task?.events ?? []).filter((e) => (e.type === 'step' && e.data?.phase === 'end') || e.type === 'note');
   const stepsDone = task?.steps_done ?? 0;
 
   return (
@@ -48,6 +50,16 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
           <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{task.status_reason}</p>
         )}
         <TaskControls task={{ task_id: taskRef.task_id, status, cancel_requested: task?.cancel_requested }} actions={actions} />
+        <TaskNoteForm
+          taskId={taskRef.task_id}
+          status={status}
+          busy={actions.busy}
+          onSend={async (text) => {
+            const ok = await actions.addNote(taskRef.task_id, text);
+            if (ok) await refresh();
+            return ok;
+          }}
+        />
         {steps.length > 0 && (
           <div>
             <button
@@ -61,7 +73,13 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
             </button>
             {expanded && (
               <ol aria-label="Passi del task" className="mt-1 stack-y-1">
-                {steps.map((e, i) => (
+                {steps.map((e, i) =>
+                  e.type === 'note' ? (
+                    <li key={e.id ?? i} className="flex items-start gap-1.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
+                      <MessageSquarePlus size={12} className="text-accent-text shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>Nota: {e.data.text}</span>
+                    </li>
+                  ) : (
                   <li key={e.id ?? i} className="flex items-start gap-1.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
                     {e.data.ok === false ? (
                       <XCircle size={12} className="text-rose-400 shrink-0 mt-0.5" aria-label="Non riuscito" />
@@ -70,7 +88,8 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
                     )}
                     <span>{e.data.summary || e.data.tool || `Passo ${i + 1}`}</span>
                   </li>
-                ))}
+                  )
+                )}
               </ol>
             )}
           </div>
