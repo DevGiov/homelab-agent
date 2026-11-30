@@ -18,6 +18,10 @@ export interface TaskSummary {
   steps_done: number;
   /** Il `summary` dell'ultimo passo iniziato e non chiuso. */
   current_step?: string | null;
+  /** Quando il task è stato annullato con "Annulla quello che ha fatto". */
+  reverted_at?: string | null;
+  /** Modifiche registrate dal task e quante hanno un'inversa. */
+  effects?: { total: number; reversible: number };
 }
 
 /** Evento salvato di un task (`step`, `status`, `approval`, `note`); `data` dipende dal tipo. */
@@ -93,6 +97,13 @@ async function send(path: string, body: unknown, messages: Record<string, string
   }
 }
 
+/** Il 409 dell'annullamento: il messaggio dice perché non si può. */
+const REVERT_CONFLICT_MESSAGES: Record<string, string> = {
+  task_active: 'Il task è ancora in corso: fermalo prima di annullare le modifiche.',
+  already_reverted: 'Le modifiche di questo task sono già state annullate.',
+  nothing_to_revert: 'Il task non ha modifiche che si possano annullare.',
+};
+
 const command = (taskId: string, action: 'pause' | 'resume' | 'cancel') => send(`${taskPath(taskId)}/${action}`, undefined, CONFLICT_MESSAGES);
 
 export const pauseTask = (taskId: string) => command(taskId, 'pause');
@@ -103,3 +114,6 @@ export const NOTE_MAX_LENGTH = 2000;
 
 /** Aggiunge una nota a un task attivo; il backend la legge prima del passo successivo. */
 export const addTaskNote = (taskId: string, text: string) => send(`${taskPath(taskId)}/notes`, { text }, NOTE_CONFLICT_MESSAGES);
+
+/** Annulla le modifiche reversibili di un task finito; 202, il lavoro prosegue nel backend e si segue con gli eventi `revert`. */
+export const revertTask = (taskId: string) => send(`${taskPath(taskId)}/revert`, undefined, REVERT_CONFLICT_MESSAGES);

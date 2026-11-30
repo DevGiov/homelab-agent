@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse, mockBackend, sseResponse } from '../test/backend';
-import { addTaskNote, cancelTask, getTask, listTasks, pauseTask, resumeTask, streamTask } from './tasks';
+import { addTaskNote, cancelTask, getTask, listTasks, pauseTask, resumeTask, revertTask, streamTask } from './tasks';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -62,5 +62,30 @@ describe('api/tasks', () => {
       status: 409,
       message: 'Il task è già finito: scrivi un messaggio nuovo.',
     });
+  });
+});
+
+describe('api/tasks revert', () => {
+  it('invia POST /revert e restituisce il riepilogo', async () => {
+    const { requests } = mockBackend({
+      'POST /v1/tasks/tsk_a/revert': () => jsonResponse({ task_id: 'tsk_a', status: 'completed', effects: { total: 3, reversible: 2 } }, 202),
+    });
+    const out = await revertTask('tsk_a');
+    expect(out.effects?.reversible).toBe(2);
+    expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(['POST /v1/tasks/tsk_a/revert']);
+  });
+
+  it('mappa i 409 dell\'annullamento in messaggi italiani', async () => {
+    const codes = ['task_active', 'already_reverted', 'nothing_to_revert'];
+    const messages: string[] = [];
+    for (const code of codes) {
+      mockBackend({ 'POST /v1/tasks/tsk_a/revert': () => jsonResponse({ detail: { code } }, 409) });
+      await revertTask('tsk_a').catch((e) => messages.push(e.message));
+    }
+    expect(messages).toEqual([
+      'Il task è ancora in corso: fermalo prima di annullare le modifiche.',
+      'Le modifiche di questo task sono già state annullate.',
+      'Il task non ha modifiche che si possano annullare.',
+    ]);
   });
 });
