@@ -1,10 +1,12 @@
-"""T2, punti 2-3: i task da Telegram e le approvazioni dai canali (C2).
+"""T2, punti 2-4: i task da Telegram, le approvazioni dai canali (C2) e le notifiche delle automazioni (C3).
 
 Telegram è il canale vero con la Bot API finta di test_telegram (`BotApi`); il grafo e i nodi finti sono quelli di
 test_tasks (`world`). Dove serve un'approvazione vera, il sottografo act è l'agent loop vero con la scelta dei tool finta
-e un registry finto."""
+e un registry finto. Le automazioni usano il runner vero sul database di test."""
 import json
 import random
+import threading
+import uuid
 from unittest.mock import MagicMock
 
 import httpx
@@ -19,8 +21,21 @@ from app.agent.nodes.delegate import FIXED_REPLY
 from app.agent.stream_session import remove_session
 from app.agent.tool_schemas import ToolSelection
 from app.agent.turn_resume import turn_meta
+from app.automations.db import approvals as approvals_db
+from app.automations.db import definitions as definitions_db
+from app.automations.db import runs as runs_db
+from app.automations.models import (
+    AutomationDefinition,
+    NotificationPolicy,
+    RunStatus,
+    StepType,
+    WorkflowSpec,
+    WorkflowStepDefinition,
+)
+from app.automations.runner import AutomationRunner
 from app.channels import hub as hub_module
 from app.channels import messages, threads
+from app.channels.base import Capabilities
 from app.channels.hub import (
     APPROVAL_EXPIRED,
     APPROVAL_WITHHELD,
@@ -39,6 +54,7 @@ from app.channels.telegram import TelegramChannel
 from app.core.config import settings
 from app.memory import thread_store
 from app.security import approvals, audit_log, permissions
+from app.security.flows import Label
 from app.tasks import store
 
 PRIVATE = {"label": "private", "untrusted": False, "reasons": ["test"]}
@@ -373,3 +389,127 @@ def test_an_approval_preview_through_the_hub(monkeypatch):
     assert withheld.chunks == [APPROVAL_WITHHELD] and [a.kind for a in withheld.actions] == ["open"]
     assert not messages.approval_sent("fake", "c2", req.request_id)
     assert hub.ask_approval("assente", "c1", req.request_id, INTERNAL) is False
+
+
+# --- Notifiche delle automazioni (punto 4) -----------------------------------------------------------------
+
+class OwnedChannel(FakeChannel):
+    """Un canale finto con l'utente a cui l'agente scrive per primo."""
+
+    def __init__(self, clearance=Label.INTERNAL):
+        super().__init__(capabilities=Capabilities(max_message_length=4000, text_format="markdown", buttons=True,
+                                                   clearance=clearance, confirm_up_to=Label.PRIVATE))
+
+    def owner_chat(self):
+        return "owner"
+
+
+@pytest.fixture
+def runs(monkeypatch):
+    monkeypatch.setattr(settings, "web_ui_url", LINK_BASE)
+    hub = ChannelHub()
+    monkeypatch.setattr(hub_module, "_hub", hub)
+    runner = AutomationRunner()
+
+    def results(tool, params, **kwargs):
+        return {"error": "disco pieno"} if tool == "rompi" else {"value": "backup di 42 GB"}
+
+    monkeypatch.setattr(runner.registry_manager, "execute_tool", MagicMock(side_effect=results))
+
+    class Runs:
+        def define(self, policy, tool="salva", gate=False, name="Backup notturno"):
+            steps = [WorkflowStepDefinition(step_id="s1", name="Salva", type=StepType.DETERMINISTIC_ACTION,
+                                            action_or_tool=tool)]
+            if gate:
+                steps = [WorkflowStepDefinition(step_id="g", name="Conferma", type=StepType.APPROVAL_GATE)]
+            auto = AutomationDefinition(id=f"auto_{uuid.uuid4().hex[:8]}", name=name,
+                                        workflow=WorkflowSpec(initial_step_id=steps[0].step_id, steps=steps),
+                                        notification_policy=policy)
+            definitions_db.save_definition(auto.model_dump())
+            return auto.id
+
+        def run(self, automation_id, dry_run=False):
+            return runner.execute_run(runner.start_run(automation_id, dry_run=dry_run).run_id)
+
+    r = Runs()
+    r.hub, r.runner = hub, runner
+    return r
+
+
+@pytest.mark.parametrize("tool, on_success, on_failure, expected", [
+    ("salva", True, True, "Automazione «Backup notturno»: fatta.\n\n{\"value\": \"backup di 42 GB\"}"),
+    ("salva", False, True, None),
+    ("rompi", True, True, "Automazione «Backup notturno»: non riuscita — Errore esecuzione tool 'rompi': disco pieno."),
+    ("rompi", True, False, None),
+])
+def test_a_run_notifies_at_the_end_per_policy(runs, tool, on_success, on_failure, expected):
+    channel = OwnedChannel(clearance=Label.PRIVATE)  # un tool sconosciuto dà un risultato `private`
+    runs.hub.register(channel)
+    automation = runs.define(NotificationPolicy(on_success=on_success, on_failure=on_failure,
+                                                channels=["ui_inbox", "fake", "assente"]), tool=tool)
+    run = runs.run(automation)
+    assert run.status == (RunStatus.COMPLETED if tool == "salva" else RunStatus.FAILED)
+    if expected is None:
+        assert channel.sent == []
+        return
+    assert len(channel.sent) == 1
+    chat, sent = channel.sent[0]
+    assert chat == "owner" and sent.chunks == [expected]
+    assert [a.kind for a in sent.actions] == ["open"] and sent.link == f"{LINK_BASE}/automazioni"
+
+
+def test_a_run_notification_says_only_the_outcome_when_the_run_tag_does_not_allow_the_content(runs):
+    channel = OwnedChannel(clearance=Label.INTERNAL)
+    runs.hub.register(channel)
+    for tool in ("salva", "rompi"):
+        runs.run(runs.define(NotificationPolicy(on_success=True, on_failure=True, channels=["fake"]), tool=tool))
+    assert [m.chunks for _, m in channel.sent] == [["Automazione «Backup notturno»: fatta."],
+                                                   ["Automazione «Backup notturno»: non riuscita."]]
+    assert all(m.link == f"{LINK_BASE}/automazioni" for _, m in channel.sent)
+    assert "42 GB" not in str(channel.sent) and "disco pieno" not in str(channel.sent)
+
+
+def test_a_dry_run_does_not_notify(runs):
+    channel = OwnedChannel(clearance=Label.PRIVATE)
+    runs.hub.register(channel)
+    policy = NotificationPolicy(on_success=True, on_failure=True, on_approval_needed=True, channels=["fake"])
+    assert runs.run(runs.define(policy), dry_run=True).status == RunStatus.COMPLETED
+    assert runs.run(runs.define(policy, gate=True), dry_run=True).status == RunStatus.WAITING_APPROVAL
+    assert channel.sent == []
+
+
+def test_a_run_approval_comes_with_buttons_and_the_button_resumes_the_run(runs, monkeypatch):
+    """Telegram vero (Bot API finta): la richiesta va all'utente ammesso, con Approva e Rifiuta; il tocco riprende la
+    run con la sua risoluzione (`resume_run`), e la fine della run arriva come notifica."""
+    api = BotApi()
+    alice = random.randint(10 ** 8, 10 ** 9)
+    channel = TelegramChannel(TOKEN, frozenset({alice + 5, alice}), runs.hub, transport=httpx.MockTransport(api.handler),
+                              poll_timeout=1)
+    runs.hub.register(channel)
+    channel._client = channel._make_client()
+    monkeypatch.setattr("app.automations.routes.common.get_runner", lambda: runs.runner)
+    resumed = threading.Event()
+    real_resume = runs.runner.resume_run
+    monkeypatch.setattr(runs.runner, "resume_run", lambda *a: (real_resume(*a), resumed.set()))
+    try:
+        automation = runs.define(NotificationPolicy(on_success=True, on_approval_needed=True, channels=["telegram"]),
+                                 gate=True, name="Pulizia")
+        run = runs.run(automation)
+        assert run.status == RunStatus.WAITING_APPROVAL
+        request_id = run.pending_approval_id
+        card = api.of("sendMessage")[-1]
+        assert card["chat_id"] == alice  # il primo degli utenti ammessi
+        assert card["text"].startswith("Serve una conferma per manual_approval_gate.")
+        assert buttons(card) == [("Approva", f"approval:once:{request_id}"), ("Rifiuta", f"approval:deny:{request_id}")]
+
+        worker = channel._take(callback(1, alice, f"approval:once:{request_id}"))
+        worker.join(10)
+        assert api.of("answerCallbackQuery")[-1]["text"] == "Approvata."
+        assert resumed.wait(10)
+        assert runs_db.get_run(run.run_id)["status"] == "completed"
+        assert approvals_db.get_automation_approval(request_id)["resolved_by"] == f"telegram:{alice}"
+        done = api.of("sendMessage")[-1]
+        assert done["text"].startswith("Automazione «Pulizia»: fatta.")
+        assert buttons(done) == [("Apri nell'app", f"{LINK_BASE}/automazioni")]
+    finally:
+        channel._client.close()

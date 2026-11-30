@@ -3,9 +3,14 @@
 Esegue workflow sequenziali salvando su DB ogni step, si ferma in WAITING_APPROVAL senza
 bloccare e riprende alla conferma. La logica dei singoli tipi di step sta in `automations/steps/`,
 il rendering dei template in `automations/templating.py`.
-"""
 
+Notifiche (C3, docs/tasks/T2_CONTRACT.md punto 4): alla fine di una run, e quando aspetta un'approvazione, il runner
+legge la `NotificationPolicy` e chiama il hub dei canali (mai un canale direttamente) per ogni canale della policy che è
+registrato. Il contenuto passa il controllo con il tag della run; una run di prova non notifica.
+"""
+import json
 import logging
+import sqlite3
 import time
 import uuid
 from datetime import datetime, timezone
@@ -29,7 +34,7 @@ from app.automations.run_secrets import collect_secrets
 from app.automations.steps import Outcome, StepContext, select_handler, select_resume_handler
 from app.observability.turns import observe_turn
 from app.registry.manager import get_registry_manager
-from app.security import approvals, flows
+from app.security import approvals, detectors, flows
 from app.security.flows import Tag
 
 logger = logging.getLogger("automations.runner")
@@ -87,6 +92,47 @@ def _step_tag(step_run: Any) -> Tag:
     if output.get("sensitivity"):
         tags.append(flows.join(output["sensitivity"]))
     return flows.join(*tags)
+
+SUCCESS_TEXT = "Automazione «{name}»: fatta."
+FAILURE_TEXT = "Automazione «{name}»: non riuscita — {error}."
+FAILURE_SHORT = "Automazione «{name}»: non riuscita."
+OUTPUT_PREVIEW = 1500
+_FAILED = (RunStatus.FAILED, RunStatus.BLOCKED, RunStatus.EXHAUSTED)
+
+
+def _run_tag(run: AutomationRun) -> Tag:
+    """Il tag della run per ciò che esce verso un canale: il trigger e ogni step eseguito (anche quello fallito)."""
+    return flows.join(_trigger_tag(run), *(_step_tag(s) for s in run.step_runs))
+
+
+def _checkpoint_tag(request_id: str) -> Optional[Dict[str, Any]]:
+    """Il tag del loop o del piano sospeso sulla richiesta (uno step agentico): gli argomenti li ha scritti lui."""
+    checkpoint = turn_checkpoints.load(request_id)
+    if not checkpoint:
+        return None
+    state = checkpoint.get("state") or {}
+    return state.get("tag") if checkpoint.get("kind") == "plan" else (state.get("constructor") or {}).get("tag")
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _final_output(run: AutomationRun) -> str:
+    """L'output dell'ultimo step completato, come testo accorciato e senza segreti."""
+    done = [s for s in run.step_runs if s.status == RunStatus.COMPLETED]
+    output = done[-1].output_payload if done else None
+    if isinstance(output, dict) and isinstance(output.get("text"), str):
+        text = output["text"]
+    elif isinstance(output, str):
+        text = output
+    elif output is None:
+        return ""
+    else:
+        text = json.dumps(output, ensure_ascii=False, default=str)
+    return detectors.redact_secrets(_shorten(text, OUTPUT_PREVIEW))[0]
+
 
 class AutomationRunner:
     def __init__(self, db_path: Optional[str] = None):
@@ -162,11 +208,15 @@ class AutomationRunner:
     def execute_run(self, run_id: str, resume: Optional[Dict[str, Any]] = None) -> AutomationRun:
         """Esegue sequenzialmente gli step della run fino a completamento, blocco o approval, misurandola come un turno.
         `resume`: la decisione su una richiesta di approvazione dello step corrente, che riparte da lì."""
+        before = self._stored_status(run_id)
         with observe_turn(run_id, "automation") as turn:
             run = self._execute_steps(run_id, resume)
             turn.mode = run.automation_id
             turn.status = _TURN_STATUS.get(run.status, "stopped")
-            return run
+        # Una run già finita prima di questa chiamata non notifica di nuovo
+        if before not in {s.value for s in FINAL_STATUSES}:
+            self._notify(run_id)
+        return run
 
     def _execute_steps(self, run_id: str, resume: Optional[Dict[str, Any]] = None) -> AutomationRun:
         run = self._load_run(run_id)
@@ -324,6 +374,66 @@ class AutomationRunner:
                           registry_manager=self.registry_manager, db_path=self.db_path, resume=resume)
         return (select_resume_handler(step_def) if resume else select_handler(step_def))(ctx)
 
+    # --- notifiche (C3) -------------------------------------------------------
+
+    def _stored_status(self, run_id: str) -> Optional[str]:
+        """Lo stato salvato della run prima di eseguirla: una run già finita non notifica di nuovo."""
+        try:
+            return (runs_db.get_run(run_id, db_path=self.db_path) or {}).get("status")
+        except sqlite3.Error as e:
+            logger.warning(f"Stato della run '{run_id}' non letto: {e}")
+            return None
+
+    def _notify(self, run_id: str) -> None:
+        """L'esito della run, o la sua richiesta di approvazione, ai canali della policy (C3), letti da ciò che è
+        salvato. Un errore qui non tocca la run."""
+        try:
+            run = self._load_run(run_id)
+            if run.is_dry_run:
+                return
+            auto_def = self._load_definition(run.automation_id)
+            if auto_def is not None:
+                self._notify_channels(run, auto_def)
+        except Exception as e:
+            logger.error(f"Notifica della run '{run_id}' non inviata: {e}", exc_info=True)
+
+    def _notify_channels(self, run: AutomationRun, auto_def: AutomationDefinition) -> None:
+        from app.channels.hub import get_hub
+
+        policy = auto_def.notification_policy
+        hub = get_hub()
+        # `ui_inbox` e i canali non configurati non sono registrati nel hub: si saltano
+        channels = [c for c in dict.fromkeys(policy.channels) if hub.get(c) is not None]
+        if not channels:
+            return
+        tag = _run_tag(run)
+        name = auto_def.name
+        if run.status == RunStatus.WAITING_APPROVAL:
+            if not policy.on_approval_needed:
+                return
+            request_id = run.pending_approval_id or next(
+                (s.approval_request_id for s in reversed(run.step_runs)
+                 if s.status == RunStatus.WAITING_APPROVAL and s.approval_request_id), None)
+            if not request_id:
+                return
+            details = approvals_db.get_automation_approval(request_id, db_path=self.db_path)
+            tag = flows.join(tag, _checkpoint_tag(request_id))
+            for channel in channels:
+                hub.ask_approval(channel, None, request_id, tag, run_id=run.run_id, details=details)
+            return
+        if run.status == RunStatus.COMPLETED and policy.on_success:
+            output = _final_output(run)
+            text = SUCCESS_TEXT.format(name=name) + (f"\n\n{output}" if output else "")
+            withheld = SUCCESS_TEXT.format(name=name)
+        elif run.status in _FAILED and policy.on_failure:
+            error = _shorten(run.error_message or "errore sconosciuto", OUTPUT_PREVIEW).rstrip(".")
+            text = FAILURE_TEXT.format(name=name, error=detectors.redact_secrets(error)[0])
+            withheld = FAILURE_SHORT.format(name=name)
+        else:
+            return
+        for channel in channels:
+            hub.notify(channel, None, text, tag, run_id=run.run_id, withheld=withheld)
+
     # --- approvazioni e pausa -------------------------------------------------
 
     def resume_run(self, run_id: str, approval_id: str, action: str = "approve", resolved_by: str = "user") -> AutomationRun:
@@ -343,6 +453,7 @@ class AutomationRunner:
             runs_db.update_run_status(
                 run_id, RunStatus.BLOCKED.value, error_message=f"Azione negata dall'utente ({resolved_by})", db_path=self.db_path,
             )
+            self._notify(run_id)
             return self._load_run(run_id)
 
         logger.info(f"Approvazione '{approval_id}' {'negata' if denied else 'concessa'}. Ripresa esecuzione run '{run_id}'...")
