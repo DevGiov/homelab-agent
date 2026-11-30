@@ -5,9 +5,12 @@
 - `task_events`: si aggiunge e basta. `status` (cambi di stato), `step` (inizio e fine dei passi), `approval`
   (richieste di conferma), `note` (le note dell'utente, T2_CONTRACT punto 1). Di una nota si scrive solo, una volta,
   quando l'esecutore la legge (`read_at`) e se l'ha applicata (`applied`: False in un piano, che non cambia i passi).
+  `effect` (le modifiche fatte dal task, con l'inversa, T3_CONTRACT punto 1) e `revert` (l'esito dell'inversa di un
+  effetto, con `effect` l'id del suo evento; `by: "rollback"` se l'ha annullato il rollback di un piano).
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
-cominciato e non ancora chiuso.
+cominciato e non ancora chiuso, `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
+quando è partito il ritorno indietro.
 """
 import json
 import secrets
@@ -29,7 +32,7 @@ RECENT_FINISHED = timedelta(hours=1)
 
 _COLUMNS = ("task_id", "thread_id", "origin_channel", "origin_chat", "request", "mode", "options_json", "provider",
             "status", "cancel_requested", "status_reason", "tag_json", "result_message_id", "created_at", "started_at",
-            "finished_at")
+            "finished_at", "reverted_at")
 
 
 def now() -> str:
@@ -72,9 +75,13 @@ def init_db() -> None:
                 result_message_id TEXT,
                 created_at TEXT NOT NULL,
                 started_at TEXT,
-                finished_at TEXT
+                finished_at TEXT,
+                reverted_at TEXT
             )
         """)
+        # Database creati prima di T3
+        if "reverted_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}:
+            conn.execute("ALTER TABLE tasks ADD COLUMN reverted_at TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS task_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,6 +200,24 @@ def take_notes(task_id: str, applied: bool = True) -> List[Dict[str, Any]]:
     return notes
 
 
+def claim_revert(task_id: str) -> bool:
+    """Segna l'inizio del ritorno indietro; False se era già segnato (una seconda richiesta non lo ripete)."""
+    with _connect() as conn:
+        return conn.execute("UPDATE tasks SET reverted_at = ? WHERE task_id = ? AND reverted_at IS NULL",
+                            (now(), task_id)).rowcount == 1
+
+
+def effects(task_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Gli eventi `effect`, in ordine, ciascuno con `undone`: un `revert` riuscito ha annullato il suo effetto."""
+    undone = {e["data"].get("effect") for e in task_events if e["type"] == "revert" and e["data"].get("ok")}
+    return [{**e, "undone": e["id"] in undone} for e in task_events if e["type"] == "effect"]
+
+
+def pending_reversible(task_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Gli effetti reversibili non ancora annullati."""
+    return [e for e in effects(task_events) if e["data"].get("reversible") and not e["undone"]]
+
+
 def list_tasks(status: str = "active", thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """I task, i più recenti prima; `status` è `active` (non finiti) o `all`."""
     where, args = [], []
@@ -244,7 +269,8 @@ def steps(task_events: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Il `TaskSummary` delle API."""
-    progress = steps(task_events if task_events is not None else events(task["task_id"]))
+    task_events = task_events if task_events is not None else events(task["task_id"])
+    progress = steps(task_events)
     return {
         "task_id": task["task_id"],
         "thread_id": task["thread_id"],
@@ -259,4 +285,6 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "finished_at": task["finished_at"],
         "steps_done": len(progress["done"]),
         "current_step": progress["current"],
+        "reverted_at": task.get("reverted_at"),
+        "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
     }

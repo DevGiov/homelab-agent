@@ -6,7 +6,8 @@ Ogni messaggio che esce verso un canale è un'uscita di dati (design 4.3): prima
 
 Il hub è l'unico posto che conosce i canali: i task (`notify`, `ask_approval`) e il runner delle automazioni
 (`notify` verso l'utente del canale) passano da qui. I pulsanti tornano come `callback`: `reveal:<token>` (C0),
-`task:<azione>:<task_id>` e `approval:<once|chat|deny>:<request_id>` (T2_CONTRACT, punti 2 e 3). Un pulsante vale solo
+`task:<azione>:<task_id>` e `approval:<once|chat|deny>:<request_id>` (T2_CONTRACT, punti 2 e 3; il ritorno indietro,
+`task:revert` e `task:revert_yes`, T3_CONTRACT punto 3). Un pulsante vale solo
 nella chat a cui il hub l'ha mandato: il task deve essere nato lì, la richiesta deve essere stata mandata lì
 (`channels.messages`). Ogni testo del bot è fisso (`render.literal`) o è contenuto passato dal controllo.
 """
@@ -66,6 +67,14 @@ TASK_RESUMED = "Task ripreso."
 NOT_WORKING = "Il task non sta lavorando: la pausa vale solo mentre lavora."
 NOT_PAUSED = "Il task non è in pausa."
 NO_TASKS = "Nessun task attivo in questa chat."
+# Il ritorno indietro (T3_CONTRACT, punto 3): sulla notifica di fine task con effetti reversibili, conferma in due tocchi
+REVERT_BUTTON = "Annulla le modifiche"
+REVERT_QUESTION = "Annullo le {n} modifiche del task? Quelle senza un'inversa restano: te le elenco."
+REVERTING = "Annullo le modifiche del task."
+REVERT_KEPT = "Le modifiche restano."
+_REVERT_REFUSED = {"task_active": "Il task è ancora attivo: le modifiche si annullano quando è finito.",
+                   "already_reverted": "Le modifiche del task sono già state annullate.",
+                   "nothing_to_revert": "Il task non ha modifiche da annullare."}
 REQUEST_HIDDEN = "(richiesta non mostrata qui)"
 REQUEST_PREVIEW = 80
 _TASK_STATUS = {"submitted": "in coda", "working": "al lavoro", "paused": "in pausa",
@@ -330,15 +339,17 @@ class ChannelHub:
             actions = [Action("open", "Apri nell'app")] if link else []
         elif thread_id is None:
             thread_id = threads.current_thread(channel_id, chat_id)
+        # La fine di un task con modifiche reversibili porta il pulsante per annullarle
+        revert = _revert_actions(task_id) if task_id else []
         # Senza etichetta non si presume `public`, come per le risposte
         note_tag = _tag(tag)
         audit_thread = thread_id or run_id
         if flows.can_flow(note_tag, channel.destination()).allowed:
             self._record(channel, audit_thread, note_tag.label, ALLOW, text)
-            ids = self._send_text(channel, chat_id, thread_id, text, actions, link=link)
+            ids = self._send_text(channel, chat_id, thread_id, text, revert + actions, link=link)
         else:
             self._record(channel, audit_thread, note_tag.label, DENY, text)
-            ids = self._notice(channel, chat_id, withheld, thread_id, link=link)
+            ids = self._notice(channel, chat_id, withheld, thread_id, link=link, actions=revert)
         if task_id:
             messages.remember(channel.id, chat_id, ids, task_id)
         return True
@@ -417,6 +428,8 @@ class ChannelHub:
         # Un task di un'altra chat (o di un altro canale) non si comanda da qui
         if task is None or task["origin_channel"] != channel.id or task["origin_chat"] != chat_id:
             return GONE
+        if action in ("revert", "revert_yes", "revert_no"):
+            return self._revert_callback(channel, chat_id, task_id, action)
         if task["status"] in task_store.FINISHED:
             return TASK_FINISHED
         manager = get_manager()
@@ -445,6 +458,27 @@ class ChannelHub:
         except TaskCommandError as e:
             return TASK_FINISHED if e.code == "task_finished" else NOT_PAUSED
         return GONE
+
+    def _revert_callback(self, channel: Channel, chat_id: str, task_id: str, action: str) -> Optional[str]:
+        """Annulla le modifiche: il primo tocco chiede conferma con il numero di modifiche, "Sì, annulla" le annulla."""
+        from app.tasks.manager import TaskCommandError, get_manager
+
+        if action == "revert_no":
+            return REVERT_KEPT
+        manager = get_manager()
+        try:
+            if action == "revert":
+                pending = manager.revert_check(task_id)
+                ids = self._deliver(channel, chat_id, OutgoingMessage(
+                    [render.literal(REVERT_QUESTION.format(n=len(pending)), channel.capabilities)],
+                    [Action("callback", "Sì, annulla", f"{TASK_PREFIX}revert_yes:{task_id}"),
+                     Action("callback", "No", f"{TASK_PREFIX}revert_no:{task_id}")]))
+                messages.remember(channel.id, chat_id, ids, task_id)
+                return None
+            manager.revert(task_id)
+            return REVERTING
+        except TaskCommandError as e:
+            return _REVERT_REFUSED.get(e.code, GONE)
 
     def _task_message(self, channel: Channel, chat_id: str, task_id: str, text: str) -> None:
         """Un messaggio di stato del task, con i pulsanti per lo stato di adesso."""
@@ -578,12 +612,13 @@ class ChannelHub:
             actions + ([Action("open", "Apri nell'app")] if link else []), link))
 
     def _notice(self, channel: Channel, chat_id: str, text: str, thread_id: Optional[str],
-                link: Optional[str] = None) -> List[str]:
-        """Un avviso con il link alla conversazione, o a `link` (senza nessuno dei due, se WEB_UI_URL è vuoto: lo dice)."""
+                link: Optional[str] = None, actions: Optional[List[Action]] = None) -> List[str]:
+        """Un avviso con il link alla conversazione, o a `link` (senza nessuno dei due, se WEB_UI_URL è vuoto: lo dice).
+        `actions`: i pulsanti prima di "Apri nell'app"."""
         link = link or (self.thread_link(thread_id) if thread_id else None)
         text = render.literal(text if link else f"{text} (nessun link configurato)", channel.capabilities)
-        return self._deliver(channel, chat_id, OutgoingMessage(
-            [text], [Action("open", "Apri nell'app")] if link and channel.capabilities.buttons else [], link))
+        buttons = list(actions or []) + ([Action("open", "Apri nell'app")] if link else [])
+        return self._deliver(channel, chat_id, OutgoingMessage([text], buttons, link))
 
     def _reply(self, channel: Channel, chat_id: str, text: str) -> None:
         self._deliver(channel, chat_id, OutgoingMessage([render.literal(text, channel.capabilities)]))
@@ -612,6 +647,16 @@ def _task_actions(task: Dict[str, Any]) -> List[Action]:
     first = (Action("callback", "Riprendi", f"{TASK_PREFIX}resume:{task_id}") if task["status"] == task_store.PAUSED
              else Action("callback", "Pausa", f"{TASK_PREFIX}pause:{task_id}"))
     return [first, Action("callback", "Annulla", f"{TASK_PREFIX}cancel:{task_id}")]
+
+
+def _revert_actions(task_id: str) -> List[Action]:
+    """Il pulsante "Annulla le modifiche" per un task finito, non ancora annullato, con effetti reversibili."""
+    task = task_store.get(task_id)
+    if task is None or task["status"] not in task_store.FINISHED or task["reverted_at"]:
+        return []
+    if not task_store.pending_reversible(task_store.events(task_id)):
+        return []
+    return [Action("callback", REVERT_BUTTON, f"{TASK_PREFIX}revert:{task_id}")]
 
 
 def _approval_details(request_id: str) -> Optional[Dict[str, Any]]:

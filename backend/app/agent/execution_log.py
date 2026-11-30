@@ -1,14 +1,19 @@
-"""Esecuzione dei piani multi-step come Saga: log write-ahead per step e rollback LIFO (dichiarativo, poi LLM)."""
+"""Esecuzione dei piani multi-step come Saga: log write-ahead per step e rollback LIFO (dichiarativo, poi LLM).
+
+Il rollback usa le dichiarazioni di `tool_catalog` (le stesse del ritorno indietro dei task): le inverse calcolate dal
+registry mentre il passo girava (`effects`, con lo stato di prima), oppure, se il registry non le ha calcolate, dalle
+dichiarazioni con gli argomenti e il risultato del passo. In un task, un passo annullato dal rollback scrive l'evento
+`revert` del suo effetto: il ritorno indietro del task non lo annulla una seconda volta."""
 import json
 import logging
 from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List, Optional
 
-from app.agent import llm_calls, turn_checkpoints
+from app.agent import llm_calls, tool_catalog, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
 from app.agent.step_events import emit_step, step_summary
 from app.agent.stream_session import current_session_var
-from app.agent.tool_catalog import get_rollback_info, get_tool_catalog
+from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
 from app.registry.manager import get_registry_manager
 from app.security import approvals, flows
@@ -19,52 +24,6 @@ logger = logging.getLogger("graph")
 SESSION_PAUSE_TIMEOUT_SECONDS = 300
 # Le note dell'utente non cambiano un piano già deciso: il riepilogo le elenca (T2_CONTRACT, punto 1)
 UNAPPLIED_NOTES = "Note non applicate al piano:"
-
-
-def extract_output_var(result: Any, output_var: str, step_id: int) -> Any:
-    """Estrae una variabile da un result di tool MetaMCP con fallback a euristiche annidate."""
-    if not output_var:
-        return None
-
-    def find_key_in_nested(obj: Any, key: str, max_depth: int = 5) -> Any:
-        if max_depth <= 0:
-            return None
-        if isinstance(obj, dict):
-            if key in obj and obj[key] is not None:
-                return obj[key]
-            for v in obj.values():
-                found = find_key_in_nested(v, key, max_depth - 1)
-                if found is not None:
-                    return found
-        elif isinstance(obj, list):
-            for item in obj:
-                found = find_key_in_nested(item, key, max_depth - 1)
-                if found is not None:
-                    return found
-        elif isinstance(obj, str):
-            try:
-                parsed = json.loads(obj)
-                return find_key_in_nested(parsed, key, max_depth - 1)
-            except Exception:
-                pass
-        return None
-
-    # 1. Cerca output_var esplicito
-    val = find_key_in_nested(result, output_var)
-    if val is not None:
-        logger.info(f"Step {step_id}: estratta variabile '{output_var}'={val}")
-        return val
-
-    # 2. Fallback a euristiche generiche
-    for heuristic_key in ["ip", "vmid", "id", "value", "result"]:
-        val = find_key_in_nested(result, heuristic_key)
-        if val is not None:
-            logger.info(f"Step {step_id}: estratta variabile '{output_var}'={val} (fallback su '{heuristic_key}')")
-            return val
-
-    # 3. Non trovato
-    logger.warning(f"Step {step_id}: variabile '{output_var}' non trovata nel result, uso None")
-    return None
 
 
 def topological_sort_steps(steps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -102,6 +61,10 @@ class ExecutionLog:
         self.timestamp_end = None
         self.rollback_executed = False
         self.rollback_error = None
+        # Gli effetti che il registry ha calcolato per il passo (`{"effect", "event_id"}`); None se non li ha calcolati
+        self.effects: Optional[List[Dict[str, Any]]] = None
+        # Gli eventi `effect` del task annullati dal rollback
+        self.undone_effects: List[int] = []
 
     def to_dict(self) -> dict:
         return {
@@ -113,7 +76,8 @@ class ExecutionLog:
             "timestamp_start": self.timestamp_start.isoformat(),
             "timestamp_end": self.timestamp_end.isoformat() if self.timestamp_end else None,
             "rollback_executed": self.rollback_executed,
-            "rollback_error": self.rollback_error
+            "rollback_error": self.rollback_error,
+            "effects": self.effects,
         }
 
     @classmethod
@@ -124,7 +88,25 @@ class ExecutionLog:
         entry.timestamp_start = datetime.fromisoformat(data["timestamp_start"])
         entry.timestamp_end = datetime.fromisoformat(data["timestamp_end"]) if data.get("timestamp_end") else None
         entry.rollback_executed, entry.rollback_error = data.get("rollback_executed", False), data.get("rollback_error")
+        entry.effects = data.get("effects")
         return entry
+
+
+def _compensations(log: ExecutionLog) -> Optional[List[tuple]]:
+    """Le chiamate che annullano il passo, ciascuna con l'evento `effect` del task che annulla (o None); None se il passo
+    non è reversibile. Un errore se l'inversa non si può calcolare."""
+    if log.effects is not None:
+        if not all(item["effect"]["reversible"] for item in log.effects):
+            return None
+        return [(item["effect"]["inverse"], item.get("event_id")) for item in log.effects]
+    calls = tool_catalog.inverse_calls(log.tool_name, log.args, log.result, None)
+    return None if calls is None else [({"tool": c["tool"], "args": c["args"]}, None) for c in calls]
+
+
+def _keep_effects(log: ExecutionLog, collected: tool_catalog.EffectCollector) -> None:
+    """Gli effetti del passo calcolati dal registry, se li ha calcolati: il rollback usa le loro inverse."""
+    if collected.recorded:
+        log.effects = list(collected.items)
 
 
 def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict], execute: Callable[[str, Dict[str, Any]], Any]) -> bool:
@@ -136,52 +118,31 @@ def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict], exec
     Ritorna True se successo, False se fallito.
     """
     tool_name = log.tool_name
-    result = log.result
     step_id = log.step.get("id")
 
-    rollback_info = get_rollback_info(tool_name)
-    if not rollback_info or not rollback_info.get("reversible"):
+    try:
+        compensations = _compensations(log)
+    except Exception as e:
+        logger.error(f"Step {step_id}: inversa di `{tool_name}` non calcolabile: {e}")
+        log.rollback_executed = False
+        log.rollback_error = f"Inversa non calcolabile: {e}"
+        return False
+    if compensations is None:
         logger.warning(f"Step {step_id}: tool `{tool_name}` non è reversibile, impossibile rollback")
         log.rollback_executed = False
         log.rollback_error = "Tool non reversibile"
         return False
 
-    rollback_tool = rollback_info.get("rollback_tool")
-    rollback_args_template = rollback_info.get("rollback_args_template", {})
-
-    if not rollback_tool:
-        logger.error(f"Step {step_id}: rollback_info per `{tool_name}` non specifica rollback_tool")
-        log.rollback_executed = False
-        log.rollback_error = "Rollback tool non specificato"
-        return False
-
-    rollback_args = {}
-    value_map = {}
-    if isinstance(log.args, dict):
-        value_map.update(log.args)
-    if isinstance(result, dict):
-        value_map.update(result)
-
-    for arg_key, template_val in rollback_args_template.items():
-        if isinstance(template_val, str):
-            val_str = template_val
-            for res_key, res_val in value_map.items():
-                placeholder = f"{{{{{res_key}}}}}"
-                if placeholder in val_str:
-                    val_str = val_str.replace(placeholder, str(res_val))
-            if "{{" in val_str and "}}" in val_str:
-                raw_var = val_str.replace("{", "").replace("}", "").strip()
-                extracted = extract_output_var(result, raw_var, step_id)
-                if extracted is not None:
-                    val_str = str(extracted)
-            rollback_args[arg_key] = val_str
-        else:
-            rollback_args[arg_key] = template_val
-
-    logger.info(f"Rollback step {step_id}: `{rollback_tool}` con args {rollback_args}")
-
-    try:
-        rollback_result = execute(rollback_tool, rollback_args)
+    for call, event_id in compensations:
+        rollback_tool, rollback_args = call["tool"], call["args"]
+        logger.info(f"Rollback step {step_id}: `{rollback_tool}` con args {rollback_args}")
+        try:
+            rollback_result = execute(rollback_tool, rollback_args)
+        except Exception as e:
+            log.rollback_executed = False
+            log.rollback_error = str(e)
+            logger.error(f"Eccezione nel rollback per step {step_id}: {e}")
+            return False
         if isinstance(rollback_result, dict) and rollback_result.get("approval_required"):
             request_id = rollback_result.get("request_id")
             if request_id:
@@ -195,15 +156,20 @@ def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict], exec
             log.rollback_error = rollback_result["error"]
             logger.error(f"Rollback fallito per step {step_id}: {rollback_result['error']}")
             return False
-        else:
-            log.rollback_executed = True
-            logger.info(f"Rollback riuscito per step {step_id}")
-            return True
-    except Exception as e:
-        log.rollback_executed = False
-        log.rollback_error = str(e)
-        logger.error(f"Eccezione nel rollback per step {step_id}: {e}")
-        return False
+        if event_id is not None:
+            log.undone_effects.append(event_id)
+
+    log.rollback_executed = True
+    logger.info(f"Rollback riuscito per step {step_id}")
+    return True
+
+
+def _known_inverses(log: ExecutionLog) -> List[str]:
+    try:
+        compensations = _compensations(log)
+    except Exception:
+        return []
+    return [call["tool"] for call, _ in compensations or []]
 
 
 def generate_rollback_plan_with_llm(execution_log: List[ExecutionLog], task: str, error_context: str, model: Optional[str] = None,
@@ -216,11 +182,7 @@ def generate_rollback_plan_with_llm(execution_log: List[ExecutionLog], task: str
         for e in execution_log
     ])
     # Compensazioni dichiarate per i passi riusciti: il modello non deve indovinare nomi di tool
-    known = [
-        f"- `{e.tool_name}` → `{info['rollback_tool']}`"
-        for e in execution_log
-        if not e.error and (info := get_rollback_info(e.tool_name)).get("reversible") and info.get("rollback_tool")
-    ]
+    known = [f"- `{e.tool_name}` → `{tool}`" for e in execution_log if not e.error for tool in _known_inverses(e)]
     known_block = ("Known compensating tools:\n" + "\n".join(known) + "\n\n") if known else ""
 
     prompt = f"""Language Directive: Respond in the language used in the task.
@@ -314,6 +276,16 @@ class _PlanRun:
             self.tag = flows.join(self.tag, note.get("tag"))
             self.unapplied_notes.append(note["text"])
 
+    def _record_undone(self, log_entry: ExecutionLog) -> None:
+        """Gli effetti del passo annullati dal rollback: l'evento `revert` del task per ciascuno."""
+        task_id = self.meta.get("task_id")
+        if not task_id:
+            return
+        from app.tasks import store as task_store
+        for event_id in log_entry.undone_effects:
+            task_store.add_event(task_id, "revert", {"tool": log_entry.tool_name, "ok": True, "error": None,
+                                                     "effect": event_id, "by": "rollback"})
+
     def _summary(self, step: Dict[str, Any], log_entry: "ExecutionLog") -> str:
         return step_summary(log_entry.tool_name, log_entry.args, description=step.get("description"), tag=self.tag)
 
@@ -400,9 +372,11 @@ class _PlanRun:
             # Attraverso il ToolRegistryManager, come ogni altra chiamata: guardrail, approvazioni, controllo
             # dell'uscita dei dati e audit (prima il piano chiamava il server MCP direttamente, senza audit)
             try:
-                result = get_registry_manager().execute_tool(
-                    tool_name, resolved_args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
-                    mode="plan", security_mode=self.security_mode, task=self.task, tag=self.tag)
+                with tool_catalog.collect_effects() as collected:
+                    result = get_registry_manager().execute_tool(
+                        tool_name, resolved_args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
+                        mode="plan", security_mode=self.security_mode, task=self.task, tag=self.tag)
+                _keep_effects(log_entry, collected)
                 if isinstance(result, dict) and result.get("approval_required"):
                     return self._suspend(step, result)
                 if isinstance(result, dict) and result.get("blocked_by_guardrail"):
@@ -442,9 +416,11 @@ class _PlanRun:
             return self._finish()
 
         request = approvals.approved_request_for(request_id, log_entry.tool_name, log_entry.args, self.thread_id, "plan")
-        result = get_registry_manager().execute_tool(
-            log_entry.tool_name, log_entry.args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id, mode="plan",
-            security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag)
+        with tool_catalog.collect_effects() as collected:
+            result = get_registry_manager().execute_tool(
+                log_entry.tool_name, log_entry.args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
+                mode="plan", security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag)
+        _keep_effects(log_entry, collected)
         if isinstance(result, dict) and result.get("approval_required"):
             return self._suspend(step, result)
         ok = self._record_result(step, log_entry, result)
@@ -463,7 +439,7 @@ class _PlanRun:
             def compensate(tool: str, args: Dict[str, Any]) -> Any:
                 return get_registry_manager().execute_tool(
                     tool, args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id, mode="plan",
-                    security_mode=self.security_mode, task=f"Rollback: {self.task}", tag=self.tag)
+                    security_mode=self.security_mode, task=f"Rollback: {self.task}", tag=self.tag, compensation=True)
 
             for log_entry in reversed(self.execution_log):
                 if not log_entry.error:  # Rollback solo degli step eseguiti con successo
@@ -473,6 +449,7 @@ class _PlanRun:
                         self.exec_lines.append(f"  ✅ Rollback step {step_id}: `{log_entry.tool_name}`")
                     else:
                         self.exec_lines.append(f"  ❌ Rollback FALLITO/SKIPPATO step {step_id}: `{log_entry.tool_name}` — {log_entry.rollback_error}")
+                    self._record_undone(log_entry)
 
             # Se alcuni rollback dichiarativi falliscono o non sono reversibili, attiva LLM Rollback Planning
             failed_rollbacks = [e for e in self.execution_log if not e.rollback_executed and not e.error]
