@@ -192,3 +192,36 @@ def test_the_chat_response_carries_memory_withheld():
     assert resp.model_dump()["memory_withheld"] == withheld
     assert agent_runner._chat_response({"mode": "ask"}, THREAD, None, "nuvola", None, "normal", sess).memory_withheld is None
     assert "memory_withheld" in ChatResponse.model_fields
+
+
+# --- Il tool recall_memory segue la stessa regola ---------------------------------------------------------------
+
+def _recall_tool(provider):
+    from app.registry.memory import MemoryRegistry
+    from app.security import flows
+    facts_hits = [{**f, "entities": []} for f in FACTS]
+    with providers.use_provider(provider), pytest.MonkeyPatch.context() as mp:
+        mp.setattr("app.registry.memory.facts.search_facts", lambda *a, **kw: list(facts_hits))
+        out = MemoryRegistry().execute_tool("recall_memory", {"query": "q"})
+    return out, flows.result_tag("recall_memory", {"query": "q"}, out).label
+
+
+def test_recall_tool_on_a_cloud_turn_returns_only_what_the_provider_can_receive(memory):
+    out, label = _recall_tool("nuvola")
+    assert [r["fact"] for r in out["results"]] == ["Il NAS è in cantina"]
+    assert out["results"][0]["sensitivity"] == "public"
+    assert "3 fatti pertinenti esclusi" in out["note"]
+    assert label == Label.PUBLIC  # il tag del risultato è quello dei fatti restituiti
+
+
+def test_recall_tool_on_the_local_provider_returns_everything_labelled(memory):
+    out, label = _recall_tool("casa")
+    assert len(out["results"]) == 4 and "note" not in out
+    assert [r["sensitivity"] for r in out["results"]] == ["private", "public", "private", "internal"]
+    assert label == Label.PRIVATE
+
+
+def test_recall_tool_result_without_labels_stays_private():
+    from app.security import flows
+    assert flows.result_tag("recall_memory", {}, {"results": [{"fact": "x"}]}).label == Label.PRIVATE
+    assert flows.result_tag("recall_memory", {}, {"results": []}).label == Label.PUBLIC

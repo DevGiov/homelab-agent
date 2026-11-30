@@ -357,6 +357,8 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
         label = flow.result
         if clean == "knowledge_search":
             label = _kb_result_label(result, default=flow.result)
+        elif clean == "recall_memory" and isinstance(result, dict) and isinstance(result.get("results"), list):
+            label = _facts_result_label(result["results"])
         if flow.exit == "url":
             url = _url_arg(args)
             if url and _url_destination(url).clearance == Label.PRIVATE:
@@ -373,6 +375,13 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
         # Output di comandi e log: privati anche se il server è classificato più in basso (decisione 2)
         return tag_of(Label.PRIVATE, reason, untrusted)
     return tag_of(server_row.result if server_row else Label.PRIVATE, reason, untrusted)
+
+
+def _facts_result_label(hits: List[Any]) -> Label:
+    """`recall_memory`: la più alta tra le etichette dei fatti restituiti (un fatto senza etichetta vale `private`, come
+    nel richiamo del turno); nessun fatto, nessun dato."""
+    labels = [Label.parse(h.get("sensitivity"), Label.PRIVATE) if isinstance(h, dict) else Label.PRIVATE for h in hits]
+    return max(labels, default=Label.PUBLIC)
 
 
 def _kb_result_label(result: Any, default: Label) -> Label:

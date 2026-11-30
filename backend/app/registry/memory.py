@@ -4,6 +4,7 @@ from typing import Any, Dict, List
 
 from app.memory import facts, hybrid_search, procedures
 from app.registry.base import BaseToolRegistry
+from app.security import flows
 
 
 class MemoryRegistry(BaseToolRegistry):
@@ -118,18 +119,30 @@ class MemoryRegistry(BaseToolRegistry):
         hits = facts.search_facts(query, k=8, thread_id=args.get("thread_id"))
         if not hits:
             return {"results": [], "note": "Nessun fatto pertinente in memoria."}
-        return {
-            "results": [
-                {
-                    "fact": f["content"],
-                    "entities": [e["name"] for e in f["entities"]],
-                    "score": f["score"],
-                    "thread_id": f["thread_id"],
-                    "created_at": f["created_at"],
-                }
-                for f in hits
-            ]
-        }
+        # Come la memoria richiamata all'inizio del turno (SENSITIVITY_DESIGN 9.7): con un provider che non riceve
+        # `private` restano fuori i fatti che non può ricevere. Ogni fatto porta la sua etichetta: il tag del risultato
+        # è quello dei fatti restituiti (flows.result_tag), non `private` per tutti
+        from app.agent.llm_calls import recall_destination  # import locale: llm_calls dipende dal registry
+        destination = recall_destination()
+        results, withheld = [], 0
+        for f in hits:
+            tag = flows.memory_item_tag("fatto", f)
+            if destination is not None and not flows.can_flow(tag, destination).allowed:
+                withheld += 1
+                continue
+            results.append({
+                "fact": f["content"],
+                "entities": [e["name"] for e in f["entities"]],
+                "score": f["score"],
+                "thread_id": f["thread_id"],
+                "created_at": f["created_at"],
+                "sensitivity": tag.label.key,
+            })
+        out: Dict[str, Any] = {"results": results}
+        if withheld:
+            out["note"] = (f"{withheld} fatti pertinenti esclusi: il provider di questo turno non può riceverli. "
+                           "Rispondi con quello che hai, senza inventare.")
+        return out
 
     def _propose_procedure(self, args: Dict[str, Any]) -> Any:
         try:
