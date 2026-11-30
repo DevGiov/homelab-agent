@@ -48,6 +48,8 @@ class ChatResponse(BaseModel):
     sensitivity: Optional[Dict[str, Any]] = None
     # Chiamate del turno andate al modello locale: [{"from", "to", "reason": "label" | "budget"}], senza ripetizioni
     fallbacks: Optional[List[Dict[str, str]]] = None
+    # Ricordi di altri contesti esclusi perché il provider del turno non li può ricevere: {"count", "relevant", "labels"}
+    memory_withheld: Optional[Dict[str, Any]] = None
     approval_required: Optional[bool] = None
     request_id: Optional[str] = None
     approval_prompt: Optional[str] = None

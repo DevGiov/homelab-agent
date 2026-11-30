@@ -46,3 +46,6 @@ class AgentState(TypedDict, total=False):
     # La sola richiesta (livello della conversazione, rilevatori, immagini): con `routing_tag` e `routing_context` è ciò
     # che può leggere la chiamata che riscrive un'uscita di dati senza la memoria (AgentLoop._clean_call)
     request_tag: Optional[Dict[str, Any]]
+    # Ricordi di altri contesti esclusi perché il provider del turno non può riceverli (design 9.7):
+    # {"count", "relevant", "labels"}; assente se non è stato escluso nulla
+    memory_withheld: Optional[Dict[str, Any]]
