@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { addTaskNote, cancelTask, pauseTask, resumeTask, type TaskSummary } from '../api/tasks';
+import { addTaskNote, cancelTask, pauseTask, resumeTask, revertTask, type TaskSummary } from '../api/tasks';
 import { formatApiError } from '../utils/error';
 import type { Confirm } from './useConfirm';
 
@@ -32,6 +32,12 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
     addNote: (taskId: string, text: string) => run(() => addTaskNote(taskId, text), 'Nota non inviata'),
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
+    /** Annulla le modifiche del task dopo la conferma; `true` se il backend ha accettato. */
+    revert: async (taskId: string, count: number): Promise<boolean> => {
+      const message = `Annullo le ${count} modifiche del task? Quelle senza un'inversa restano: te le elenco.`;
+      if (!(await confirm({ message, confirmLabel: 'Annulla le modifiche' }))) return false;
+      return run(() => revertTask(taskId), 'Annullamento delle modifiche non riuscito');
+    },
     cancel: async (taskId: string) => {
       const message = 'Annullare il task? Si ferma e non può essere ripreso; ciò che ha già fatto resta.';
       if (!(await confirm({ message, confirmLabel: 'Annulla il task' }))) return;

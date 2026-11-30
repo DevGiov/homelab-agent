@@ -1,20 +1,57 @@
 import React from 'react';
-import { Pause, Play, XCircle } from 'lucide-react';
+import { Pause, Play, Undo2, XCircle } from 'lucide-react';
 import type { TaskSummary } from '../../api/tasks';
 import { isActiveTask } from '../../api/tasks';
 import type { useTaskActions } from '../../hooks/useTaskActions';
 
 interface TaskControlsProps {
-  task: Pick<TaskSummary, 'task_id' | 'status' | 'cancel_requested'>;
+  task: Pick<TaskSummary, 'task_id' | 'status' | 'cancel_requested' | 'reverted_at' | 'effects'>;
+  /** Il task è già in annullamento: il pulsante resta spento. */
+  reverting?: boolean;
+  /** L'annullamento è stato accettato dal backend. */
+  onReverting?: () => void;
   actions: ReturnType<typeof useTaskActions>;
 }
 
 const BUTTON =
   'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border text-xs text-fg-muted hover:text-fg hover:bg-panel-hover transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
 
+const formatWhen = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+};
+
+/** "Annulla quello che ha fatto" per un task finito, oppure la data dell'annullamento già fatto. */
+const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting }) => {
+  const reversible = task.effects?.reversible ?? 0;
+  if (task.reverted_at) return <p className="text-xs text-fg-muted">Annullate il {formatWhen(task.reverted_at)}</p>;
+  if (reversible === 0) return null;
+  return (
+    <div className="stack-y-1">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          className={BUTTON}
+          disabled={actions.busy || reverting}
+          onClick={async () => {
+            if (await actions.revert(task.task_id, reversible)) onReverting?.();
+          }}
+        >
+          <Undo2 size={12} aria-hidden="true" /> Annulla quello che ha fatto
+        </button>
+      </div>
+      {actions.error && (
+        <p role="alert" className="text-xs text-rose-400">
+          {actions.error}
+        </p>
+      )}
+    </div>
+  );
+};
+
 /** Pausa/Riprendi e Annulla di un task attivo, uguali nella scheda e nel pannello; l'errore dell'azione compare sotto. */
-export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions }) => {
-  if (!isActiveTask(task.status)) return null;
+export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting }) => {
+  if (!isActiveTask(task.status)) return <RevertControl task={task} actions={actions} reverting={reverting} onReverting={onReverting} />;
   const { busy, error } = actions;
   // `input_required` aspetta la scheda di approvazione: pausa e ripresa non c'entrano, annullare sì
   const canPause = task.status === 'working' || task.status === 'submitted';

@@ -235,4 +235,118 @@ describe('TaskCard', () => {
       expect(screen.queryByText('Nota aggiunta.')).toBeNull();
     });
   });
+
+  describe('annullamento delle modifiche', () => {
+    const done = (extra: Record<string, unknown> = {}) =>
+      detail({ status: 'completed', current_step: null, effects: { total: 3, reversible: 2 }, ...extra });
+    const doneRef = { ...ref, status: 'completed' as const };
+    const revertButton = () => screen.queryByRole('button', { name: 'Annulla quello che ha fatto' });
+
+    it('il pulsante c\'è solo per un task finito con effetti reversibili e senza reverted_at', async () => {
+      const cases: [string, Record<string, unknown>, boolean][] = [
+        ['completed', {}, true],
+        ['failed', { status: 'failed' }, true],
+        ['canceled', { status: 'canceled' }, true],
+        ['working', { status: 'working' }, false],
+        ['zero reversibili', { effects: { total: 2, reversible: 0 } }, false],
+        ['già annullato', { reverted_at: '2026-11-30T12:00:00Z' }, false],
+      ];
+      for (const [name, extra, visible] of cases) {
+        mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(done(extra)), 'GET /v1/tasks/tsk_a/stream': noStream });
+        render(<TaskCard taskRef={doneRef} />);
+        await screen.findByText('Mostra i passi', {}, { timeout: 100 }).catch(() => null);
+        await waitFor(() => expect(screen.getByTestId('task-card').textContent).toContain('passi fatti'));
+        await act(async () => {});
+        expect(!!revertButton(), name).toBe(visible);
+        cleanup();
+      }
+    });
+
+    it('mostra la data dell\'annullamento', async () => {
+      mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(done({ reverted_at: '2026-11-30T12:00:00Z' })), 'GET /v1/tasks/tsk_a/stream': noStream });
+      render(<TaskCard taskRef={doneRef} />);
+      await screen.findByText(/^Annullate il /);
+    });
+
+    it('chiede conferma con N e chiama solo se confermata', async () => {
+      const { requests } = mockBackend({
+        'GET /v1/tasks/tsk_a': () => jsonResponse(done()),
+        'GET /v1/tasks/tsk_a/stream': noStream,
+        'POST /v1/tasks/tsk_a/revert': () => jsonResponse(done(), 202),
+      });
+      render(<TaskCard taskRef={doneRef} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+      const dialog = await screen.findByRole('alertdialog');
+      expect(dialog.textContent).toContain("Annullo le 2 modifiche del task? Quelle senza un'inversa restano: te le elenco.");
+      fireEvent.click(screen.getAllByRole('button', { name: 'Annulla' }).find((b) => dialog.contains(b))!);
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+      expect(requests.filter((r) => r.method === 'POST')).toHaveLength(0);
+      fireEvent.click(screen.getByRole('button', { name: 'Annulla quello che ha fatto' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla le modifiche' }));
+      await waitFor(() => expect(requests.filter((r) => r.method === 'POST').map((r) => r.path)).toEqual(['/v1/tasks/tsk_a/revert']));
+    });
+
+    it('segue il task ogni 3 s finché l\'annullamento è completo, poi chiama onFinished', async () => {
+      let reads = 0;
+      const revertEvents = [
+        { id: 5, ts: 't', type: 'revert', data: { tool: 'a', ok: true } },
+        { id: 6, ts: 't', type: 'revert', data: { tool: 'b', ok: true } },
+      ];
+      mockBackend({
+        'GET /v1/tasks/tsk_a': () => {
+          reads += 1;
+          // letture: 1 iniziale, 2 dopo la risposta..., poi eventi parziali e completi
+          if (reads <= 2) return jsonResponse(done());
+          if (reads === 3) return jsonResponse(done({ events: [...detail().events, revertEvents[0]] }));
+          return jsonResponse(done({ events: [...detail().events, ...revertEvents], reverted_at: '2026-11-30T12:00:00Z' }));
+        },
+        'GET /v1/tasks/tsk_a/stream': noStream,
+        'POST /v1/tasks/tsk_a/revert': () => jsonResponse(done(), 202),
+      });
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const onFinished = vi.fn();
+      render(<TaskCard taskRef={doneRef} onFinished={onFinished} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla le modifiche' }));
+      await waitFor(() => expect((screen.getByRole('button', { name: 'Annulla quello che ha fatto' }) as HTMLButtonElement).disabled).toBe(true));
+      expect(onFinished).not.toHaveBeenCalled();
+      for (let i = 0; i < 4; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+      }
+      expect(onFinished).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/^Annullate il /)).toBeTruthy();
+    });
+
+    it('un 409 compare come errore leggibile', async () => {
+      mockBackend({
+        'GET /v1/tasks/tsk_a': () => jsonResponse(done()),
+        'GET /v1/tasks/tsk_a/stream': noStream,
+        'POST /v1/tasks/tsk_a/revert': () => jsonResponse({ detail: { code: 'already_reverted' } }, 409),
+      });
+      render(<TaskCard taskRef={doneRef} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Annulla le modifiche' }));
+      await screen.findByText('Le modifiche di questo task sono già state annullate.');
+    });
+
+    it('elenca modifiche e annullamenti tra i passi', async () => {
+      const events = [
+        { id: 1, ts: 't', type: 'effect', data: { tool: 'fs_move', summary: 'Sposto a.txt', reversible: true } },
+        { id: 2, ts: 't', type: 'effect', data: { tool: 'mail_send', summary: 'Invio una mail', reversible: false, note: 'Non si richiama' } },
+        { id: 3, ts: 't', type: 'revert', data: { tool: 'fs_move', ok: true } },
+        { id: 4, ts: 't', type: 'revert', data: { tool: 'fs_write', ok: false, error: 'file cambiato' } },
+      ];
+      mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(done({ events })), 'GET /v1/tasks/tsk_a/stream': noStream });
+      render(<TaskCard taskRef={doneRef} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Mostra i passi' }));
+      expect(screen.getByText('Modifica: Sposto a.txt')).toBeTruthy();
+      expect(screen.getByText('annullabile')).toBeTruthy();
+      expect(screen.getByText('Modifica: Invio una mail')).toBeTruthy();
+      expect(screen.getByText('da annullare a mano')).toBeTruthy();
+      expect(screen.getByText('Annullata: fs_move')).toBeTruthy();
+      expect(screen.getByText('Non annullata: fs_write — file cambiato')).toBeTruthy();
+    });
+  });
 });
