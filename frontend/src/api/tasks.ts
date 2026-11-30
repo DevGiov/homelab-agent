@@ -78,16 +78,28 @@ const CONFLICT_MESSAGES: Record<string, string> = {
   not_paused: 'Il task non è in pausa.',
 };
 
-async function command(taskId: string, action: 'pause' | 'resume' | 'cancel'): Promise<TaskSummary> {
+/** Una nota a un task finito non si applica più: il messaggio dice cosa fare. */
+const NOTE_CONFLICT_MESSAGES: Record<string, string> = {
+  task_finished: 'Il task è già finito: scrivi un messaggio nuovo.',
+};
+
+async function send(path: string, body: unknown, messages: Record<string, string>): Promise<TaskSummary> {
   try {
-    return await http.post<TaskSummary>(`${taskPath(taskId)}/${action}`);
+    return await http.post<TaskSummary>(path, body);
   } catch (err) {
     const code = err instanceof ApiError && err.status === 409 ? (err.detail as { code?: string } | null)?.code : undefined;
-    if (code && CONFLICT_MESSAGES[code]) throw new ApiError(409, err instanceof ApiError ? err.detail : null, CONFLICT_MESSAGES[code]);
+    if (code && messages[code]) throw new ApiError(409, err instanceof ApiError ? err.detail : null, messages[code]);
     throw err;
   }
 }
 
+const command = (taskId: string, action: 'pause' | 'resume' | 'cancel') => send(`${taskPath(taskId)}/${action}`, undefined, CONFLICT_MESSAGES);
+
 export const pauseTask = (taskId: string) => command(taskId, 'pause');
 export const resumeTask = (taskId: string) => command(taskId, 'resume');
 export const cancelTask = (taskId: string) => command(taskId, 'cancel');
+
+export const NOTE_MAX_LENGTH = 2000;
+
+/** Aggiunge una nota a un task attivo; il backend la legge prima del passo successivo. */
+export const addTaskNote = (taskId: string, text: string) => send(`${taskPath(taskId)}/notes`, { text }, NOTE_CONFLICT_MESSAGES);

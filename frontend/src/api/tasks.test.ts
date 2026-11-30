@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { jsonResponse, mockBackend, sseResponse } from '../test/backend';
-import { cancelTask, getTask, listTasks, pauseTask, resumeTask, streamTask } from './tasks';
+import { addTaskNote, cancelTask, getTask, listTasks, pauseTask, resumeTask, streamTask } from './tasks';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -49,5 +49,18 @@ describe('api/tasks', () => {
     const seen: string[] = [];
     await streamTask('tsk_a', (e) => seen.push(e.type));
     expect(seen).toEqual(['step', 'final']);
+  });
+
+  it('invia la nota con il testo nel corpo e mappa il 409 task_finished', async () => {
+    const { requests } = mockBackend({ 'POST /v1/tasks/tsk_a/notes': () => jsonResponse({ task_id: 'tsk_a', status: 'working' }) });
+    await addTaskNote('tsk_a', 'Usa la cartella nuova');
+    expect(requests[0].method).toBe('POST');
+    expect(requests[0].path).toBe('/v1/tasks/tsk_a/notes');
+    expect(requests[0].body).toEqual({ text: 'Usa la cartella nuova' });
+    mockBackend({ 'POST /v1/tasks/tsk_a/notes': () => jsonResponse({ detail: { code: 'task_finished' } }, 409) });
+    await expect(addTaskNote('tsk_a', 'x')).rejects.toMatchObject({
+      status: 409,
+      message: 'Il task è già finito: scrivi un messaggio nuovo.',
+    });
   });
 });

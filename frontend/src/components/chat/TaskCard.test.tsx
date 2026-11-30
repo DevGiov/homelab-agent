@@ -146,4 +146,93 @@ describe('TaskCard', () => {
       expect(requests.length).toBe(after);
     });
   });
+
+  describe('nota', () => {
+    const noteBackend = (extra: Record<string, () => Response> = {}, status = 'working') => {
+      let notes = 0;
+      return mockBackend({
+        'GET /v1/tasks/tsk_a': () =>
+          jsonResponse(
+            detail({
+              status,
+              events: [
+                { id: 1, ts: 't', type: 'step', data: { phase: 'end', summary: 'Elenco i file', ok: true } },
+                ...(notes ? [{ id: 2, ts: 't', type: 'note', data: { text: 'Usa la cartella nuova', source: 'web' } }] : []),
+                { id: 3, ts: 't', type: 'step', data: { phase: 'end', summary: 'Sposto un file', ok: true } },
+              ],
+            })
+          ),
+        'GET /v1/tasks/tsk_a/stream': noStream,
+        'POST /v1/tasks/tsk_a/notes': () => {
+          notes += 1;
+          return jsonResponse(detail({ status }));
+        },
+        ...extra,
+      });
+    };
+
+    it.each(['submitted', 'working', 'paused', 'input_required'])('il campo è attivo con il task %s', async (status) => {
+      noteBackend({}, status);
+      render(<TaskCard taskRef={{ ...ref, status: status as 'working' }} />);
+      await screen.findByLabelText('Aggiungi una nota');
+      expect((screen.getByLabelText('Aggiungi una nota') as HTMLInputElement).disabled).toBe(false);
+      expect(screen.getByRole('button', { name: /Invia nota/ })).toBeTruthy();
+    });
+
+    it('è spento quando il task è finito', async () => {
+      noteBackend({}, 'completed');
+      render(<TaskCard taskRef={{ ...ref, status: 'completed' }} />);
+      await screen.findByText('Fatto');
+      expect((screen.getByLabelText('Aggiungi una nota') as HTMLInputElement).disabled).toBe(true);
+      expect((screen.getByRole('button', { name: /Invia nota/ }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it('il pulsante resta spento con il campo vuoto o di soli spazi', async () => {
+      noteBackend();
+      render(<TaskCard taskRef={ref} />);
+      const button = (await screen.findByRole('button', { name: /Invia nota/ })) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      fireEvent.change(screen.getByLabelText('Aggiungi una nota'), { target: { value: '   ' } });
+      expect(button.disabled).toBe(true);
+    });
+
+    it('invio: manda il testo senza spazi, svuota il campo, dice "Nota aggiunta." e rilegge il dettaglio', async () => {
+      const { requests } = noteBackend();
+      render(<TaskCard taskRef={ref} />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Mostra i passi' }));
+      const input = screen.getByLabelText('Aggiungi una nota') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: '  Usa la cartella nuova  ' } });
+      fireEvent.click(screen.getByRole('button', { name: /Invia nota/ }));
+      await screen.findByText('Nota aggiunta.');
+      expect(input.value).toBe('');
+      expect(requests.find((r) => r.method === 'POST')?.body).toEqual({ text: 'Usa la cartella nuova' });
+      // La rilettura porta l'evento: la nota compare tra i passi, nell'ordine
+      await screen.findByText('Nota: Usa la cartella nuova');
+      const items = screen.getAllByRole('listitem').map((li) => li.textContent);
+      expect(items).toEqual(['Elenco i file', 'Nota: Usa la cartella nuova', 'Sposto un file']);
+    });
+
+    it('durante l\'invio il pulsante è spento', async () => {
+      let release: (r: Response) => void = () => {};
+      noteBackend({ 'POST /v1/tasks/tsk_a/notes': () => new Promise<Response>((r) => (release = r)) as never });
+      render(<TaskCard taskRef={ref} />);
+      fireEvent.change(await screen.findByLabelText('Aggiungi una nota'), { target: { value: 'ciao' } });
+      const button = screen.getByRole('button', { name: /Invia nota/ }) as HTMLButtonElement;
+      fireEvent.click(button);
+      await waitFor(() => expect(button.disabled).toBe(true));
+      await act(async () => release(jsonResponse(detail())));
+    });
+
+    it('il 409 task_finished mostra il messaggio come avviso e tiene il testo', async () => {
+      noteBackend({ 'POST /v1/tasks/tsk_a/notes': () => jsonResponse({ detail: { code: 'task_finished' } }, 409) });
+      render(<TaskCard taskRef={ref} />);
+      const input = (await screen.findByLabelText('Aggiungi una nota')) as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'tardi' } });
+      fireEvent.click(screen.getByRole('button', { name: /Invia nota/ }));
+      const alert = await screen.findByRole('alert');
+      expect(alert.textContent).toBe('Il task è già finito: scrivi un messaggio nuovo.');
+      expect(input.value).toBe('tardi');
+      expect(screen.queryByText('Nota aggiunta.')).toBeNull();
+    });
+  });
 });

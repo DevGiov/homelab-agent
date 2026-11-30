@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { cancelTask, pauseTask, resumeTask, type TaskSummary } from '../api/tasks';
+import { addTaskNote, cancelTask, pauseTask, resumeTask, type TaskSummary } from '../api/tasks';
 import { formatApiError } from '../utils/error';
 import type { Confirm } from './useConfirm';
 
@@ -9,13 +9,15 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
   const [error, setError] = useState<string | null>(null);
 
   const run = useCallback(
-    async (action: () => Promise<TaskSummary>, failure: string) => {
+    async (action: () => Promise<TaskSummary>, failure: string): Promise<boolean> => {
       setBusy(true);
       setError(null);
       try {
         onUpdated(await action());
+        return true;
       } catch (err) {
         setError(formatApiError(err, failure));
+        return false;
       } finally {
         setBusy(false);
       }
@@ -26,6 +28,8 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
   return {
     busy,
     error,
+    /** Aggiunge una nota; `true` se il backend l'ha accettata. */
+    addNote: (taskId: string, text: string) => run(() => addTaskNote(taskId, text), 'Nota non inviata'),
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
     cancel: async (taskId: string) => {
