@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, gitops
 from .config import Config
+from .repos import ManifestError, list_repos
 from .runner import Runner
 from .store import STATUSES, TERMINAL, Store, now, today
 
@@ -109,6 +110,27 @@ def create_app(config: Config) -> FastAPI:
     @app.get("/health")
     async def health() -> dict:
         return {"ok": True, "version": __version__}
+
+    @app.get("/info", dependencies=auth)
+    async def info(request: Request) -> dict:
+        store: Store = request.app.state.store
+        day = today()
+        clis = sorted(config.wrappers)
+        return {
+            "clis": clis,
+            "limits": {"max_parallel_total": config.max_parallel_total,
+                       "max_parallel_per_cli": config.max_parallel_per_cli,
+                       "max_jobs_per_day_per_cli": config.max_jobs_per_day_per_cli,
+                       "max_minutes_per_job": config.max_minutes_per_job},
+            "jobs_today": {cli: store.count_day(cli, day) for cli in clis},
+        }
+
+    @app.get("/repos", dependencies=auth)
+    async def repos() -> dict:
+        try:
+            return {"repos": list_repos(config.workspace_root, config.allow_work)}
+        except ManifestError as err:
+            raise error(500, "bad_manifest", str(err)) from err
 
     @app.post("/jobs", status_code=202, dependencies=auth)
     async def create_job(body: JobRequest, request: Request) -> dict:

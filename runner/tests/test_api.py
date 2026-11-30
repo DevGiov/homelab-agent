@@ -21,7 +21,8 @@ def test_token_is_required(make_app, headers):
     with make_app() as client:
         del client.headers["X-Runner-Token"]
         for method, path in [("get", "/jobs"), ("post", "/jobs"), ("get", "/jobs/abc"), ("post", "/jobs/abc/cancel"),
-                             ("get", "/jobs/abc/stream"), ("delete", "/jobs/abc/branch")]:
+                             ("get", "/jobs/abc/stream"), ("delete", "/jobs/abc/branch"),
+                             ("get", "/info"), ("get", "/repos")]:
             response = client.request(method, path, headers=headers, json={})
             assert response.status_code == 401, (method, path)
             assert response.json()["detail"]["code"] == "unauthorized"
@@ -133,3 +134,63 @@ def test_config_example_parses_and_rejects_typos(tmp_path):
         parse({**data, "test_commands": {"proj": ["make test"]}})  # a string, not argv
     with pytest.raises(ConfigError):
         parse({**data, "wrappers": {"codex": "/bin/true"}})
+
+
+def test_info_reports_clis_caps_and_jobs_today(make_app):
+    with make_app(limits={"max_jobs_per_day_per_cli": 7, "max_minutes_per_job": 30}) as client:
+        submit(client, "EDIT:a.txt=1", cli="grok")
+        body = client.get("/info").json()
+    assert body["clis"] == ["agy", "claude", "grok"]
+    assert body["limits"] == {"max_parallel_total": 2, "max_parallel_per_cli": 1, "max_jobs_per_day_per_cli": 7,
+                              "max_minutes_per_job": 30}
+    assert body["jobs_today"] == {"agy": 0, "claude": 0, "grok": 1}
+
+
+MANIFEST = """
+[[repo]]
+path = "proj"
+branch = "main"
+kind = "own"
+
+[[repo]]
+path = "work/secret"
+branch = "main"
+kind = "work"
+
+[[repo]]
+path = "clone"
+branch = "master"
+kind = "clone"
+
+[[repo]]
+path = "missing"
+kind = "own"
+
+[[repo]]
+path = "plain"
+kind = "tooling"
+
+[[repo]]
+path = "../outside"
+kind = "own"
+"""
+
+
+def test_repos_lists_manifest_repos_without_clones_or_work(make_app, workspace):
+    (workspace / "workspace.toml").write_text(MANIFEST, encoding="utf-8")
+    (workspace / "clone").mkdir()
+    (workspace / "clone" / ".git").mkdir()
+    with make_app() as client:
+        assert client.get("/repos").json() == {"repos": [{"path": "proj", "branch": "main", "kind": "own"}]}
+    with make_app(allow_work=["work/secret"]) as client:
+        paths = [r["path"] for r in client.get("/repos").json()["repos"]]
+    assert paths == ["proj", "work/secret"]
+
+
+def test_repos_without_manifest_is_empty_and_bad_manifest_is_500(make_app, workspace):
+    with make_app() as client:
+        assert client.get("/repos").json() == {"repos": []}
+        (workspace / "workspace.toml").write_text("[[repo]\npath = ", encoding="utf-8")
+        response = client.get("/repos")
+    assert response.status_code == 500
+    assert response.json()["detail"]["code"] == "bad_manifest"
