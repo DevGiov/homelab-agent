@@ -25,7 +25,11 @@
 | # | Decisione | Data |
 | :--- | :--- | :--- |
 | 1 | Gli agenti esterni girano con gli **abbonamenti** dell'utente (Claude, Google per agy, grok.com), non con chiavi API o provider cloud | 30/11/2026, maintainer |
-| 2 | Il runner sta sulla macchina del workspace, dove le CLI sono installate e autenticate | 30/11/2026, maintainer (proposta) |
+| 2 | Il runner sta sulla macchina del workspace, dove le CLI sono installate e autenticate | 30/11/2026, maintainer  |
+| 3 | Si usano tutti e tre: Claude Code, agy e Grok CLI, nonostante l'area grigia di agy (2.1) | 30/11/2026, maintainer |
+| 4 | Il livello delle destinazioni `executor:*` è `internal` per ora | 30/11/2026, maintainer |
+| 5 | Limiti iniziali scelti da Claude, **modificabili dalla Web UI** come le altre impostazioni, da rivedere con l'uso reale: 1 job alla volta per CLI, 2 in tutto; 10 job al giorno per CLI; 45 minuti al massimo per job. Il runner ha in più un tetto suo nella configurazione della macchina, che la Web UI non può superare | 30/11/2026 |
+| 6 | Il codice del runner sta nel repository dell'agente (`runner/`), gira sulla macchina del workspace da un clone separato da quello in cui lavorano gli agenti | 30/11/2026, Claude (architettura) |
 
 ### 2.1 Le condizioni d'uso, verificate il 30/11/2026 ([ricerca, sezione 6](TASKS_RESEARCH.md#6-headless-and-unattended-use-policies-current-sourced))
 
@@ -126,7 +130,17 @@ agente (backend) ──HTTP, token──► runner (macchina del workspace)
 
 ## 8. Da decidere
 
-1. **agy nonostante le condizioni consumer?** In alternativa, agy solo da una sessione presidiata (come oggi) e, per l'agente, solo Claude Code e Grok.
-2. **Il nome e il posto della cartella dei progetti nel workspace.** Una categoria nuova alla radice (le regole del workspace lo vietano salvo eccezioni decise dall'utente) oppure sotto `progetti/`.
-3. **Il livello delle destinazioni `executor:*`.** Proposta: `internal`, perché il codice e il workspace vanno già a questi servizi nell'uso di tutti i giorni; `private` mai senza conferma.
-4. **I limiti di quota**, per esempio 1 job alla volta per CLI e 10 job al giorno.
+**La cartella dei progetti (T4)** è l'unica scelta rimasta; le opzioni sono nella [sezione 9](#9-la-cartella-dei-progetti-opzioni).
+
+## 9. La cartella dei progetti: opzioni
+
+Serve un posto dove gli agenti esterni lavorano (directory di lavoro), che l'agente legge e scrive tramite il runner, che l'utente può aprire dal PC, e che segue le regole del workspace (niente file nuovi nella radice salvo eccezioni decise dall'utente; ogni repository è nel manifest).
+
+| Opzione | Come | A favore | Contro |
+| :--- | :--- | :--- | :--- |
+| **A. Repository dedicato** `progetti/agent-projects`, una cartella per progetto | Un repository git privato, nel manifest con il profilo `full`; il runner fa commit dei file di progetto e (solo questo repository) push | Storico di ogni brief e piano; arriva su ogni dispositivo con `workspace sync`; si legge e si corregge dal PC; nessuna eccezione alle regole | Un repository in più; i file passano da GitHub (privato), come il resto del workspace |
+| B. Cartella semplice `progetti/agent-projects/` senza git | Una directory sotto `progetti/` | Nessun repository da creare | Niente storico, niente sincronizzazione fra dispositivi: esiste solo sulla macchina del workspace |
+| C. Nuova categoria alla radice `agent-projects/` | Come A o B, ma alla radice, accanto a `progetti/` e `work/` | Visibile come concetto di primo livello | Richiede un'eccezione alla regola 9 del workspace e l'aggiornamento della mappa in `AGENTS.md` |
+| D. Dentro ogni repository di codice (`docs/projects/<slug>/`) | Il progetto vive nel repository che cambia | Contesto accanto al codice, utile agli agenti nel repository | Va bene solo per progetti di codice; un progetto che tocca più repository o nessuno non ha casa |
+
+**Raccomandazione: A, più D come collegamento.** Il progetto vive in `progetti/agent-projects/<slug>/`; un progetto di codice indica il repository e il ramo nel suo `README.md`, e i task di codice lavorano nel repository vero (in una worktree), con il brief che punta alla cartella del progetto. Il repository dei progetti è l'unico in cui il runner può fare push, per tenere i dispositivi allineati; nei repository di codice il push resta una scelta dell'utente (T5b).
