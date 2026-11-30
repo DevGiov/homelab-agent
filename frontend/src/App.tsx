@@ -69,6 +69,9 @@ function MainLayout() {
 
   const {
     currentMessages,
+    queuedMessages,
+    handleRemoveQueued,
+    isBusyElsewhere,
     currentThreadTitle,
     threadLevel,
     threadModel,
@@ -207,6 +210,9 @@ function MainLayout() {
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
             messages={currentMessages}
+            queuedMessages={queuedMessages}
+            isBusyElsewhere={isBusyElsewhere}
+            onRemoveQueued={handleRemoveQueued}
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}
             onEditPrompt={handleEditPrompt}

@@ -1,7 +1,12 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AutomationRunSummary } from '../../api/automationRuns';
 import type { RunActions } from '../../hooks/useRunActions';
+import { jsonResponse, mockBackend } from '../../test/backend';
+import { useConfirm } from '../../hooks/useConfirm';
+import { useRunActions } from '../../hooks/useRunActions';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { RunsTab } from './RunsTab';
 
 const run = (run_id: string, extra: Partial<AutomationRunSummary> = {}): AutomationRunSummary => ({
@@ -19,6 +24,7 @@ const run = (run_id: string, extra: Partial<AutomationRunSummary> = {}): Automat
 
 const actions = () =>
   ({
+    cancel: vi.fn(),
     pause: vi.fn(),
     resume: vi.fn(),
     remove: vi.fn(),
@@ -55,5 +61,54 @@ describe('RunsTab', () => {
     expect(normal.hasAttribute('aria-disabled')).toBe(false);
     fireEvent.click(normal);
     expect(runActions.remove).toHaveBeenCalledWith('run-1');
+  });
+
+  it("il pulsante Annulla c'è solo per le run in corso, in pausa o in attesa di approvazione", () => {
+    const runActions = actions();
+    render(
+      <RunsTab
+        runs={[run('r-run', { status: 'running' }), run('r-pau', { status: 'paused' }), run('r-wai', { status: 'waiting_approval' }), run('r-end')]}
+        runActions={runActions}
+        onInspect={vi.fn()}
+        onOpenArtifacts={vi.fn()}
+      />,
+    );
+    for (const id of ['r-run', 'r-pau', 'r-wai']) expect(screen.getByRole('button', { name: `Annulla l'esecuzione ${id}` })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: "Annulla l'esecuzione r-end" })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: "Annulla l'esecuzione r-pau" }));
+    expect(runActions.cancel).toHaveBeenCalledWith('r-pau');
+  });
+
+  it('Annulla chiede conferma col ConfirmDialog e chiama il backend solo se confermata', async () => {
+    const { requests } = mockBackend({ 'POST /v1/automations/runs/r-run/cancel': () => jsonResponse({ cancelled: true, run_id: 'r-run', status: 'cancelled' }) });
+    const reload = vi.fn();
+    const notify = vi.fn();
+    const Harness = () => {
+      const { confirm, dialog } = useConfirm();
+      const [runs, setRuns] = useState([run('r-run', { status: 'running' })]);
+      const runActions = useRunActions(notify, reload, setRuns, confirm);
+      return (
+        <>
+          <RunsTab runs={runs} runActions={runActions} onInspect={vi.fn()} onOpenArtifacts={vi.fn()} />
+          <ConfirmDialog {...dialog} />
+        </>
+      );
+    };
+    render(<Harness />);
+    const cancelRequests = () => requests.filter((r) => r.path.endsWith('/cancel'));
+
+    fireEvent.click(screen.getByRole('button', { name: "Annulla l'esecuzione r-run" }));
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(cancelRequests()).toHaveLength(0);
+    expect(dialog).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: "Annulla l'esecuzione r-run" }));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Ferma la run' }));
+    await waitFor(() => expect(cancelRequests()).toHaveLength(1));
+    await waitFor(() => expect(reload).toHaveBeenCalled());
+    expect(notify).toHaveBeenCalledWith('success', expect.stringContaining('annullata'));
   });
 });

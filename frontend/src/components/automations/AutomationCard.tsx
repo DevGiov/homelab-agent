@@ -14,6 +14,7 @@ import {
   Sliders,
   Square,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import type { AutomationRunSummary } from '../../api/automationRuns';
 import type { AutomationSummary } from '../../api/automations';
@@ -208,9 +209,9 @@ export const AutomationCard: React.FC<AutomationCardProps> = ({ automation: auto
       </div>
 
       <div className="pt-3 border-t border-border/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 flex-wrap">
-        {activeRun && (isRunning || isPaused) ? (
+        {activeRun ? (
           <div className="flex items-center gap-1.5 flex-wrap">
-            {isRunning ? (
+            {isRunning && (
               <button
                 onClick={() => runActions.pause(activeRun.run_id)}
                 className={`px-3 py-1.5 ${STATUS_BUTTON.warning} rounded-lg text-xs font-medium flex items-center gap-1 shadow-xs transition cursor-pointer`}
@@ -218,7 +219,8 @@ export const AutomationCard: React.FC<AutomationCardProps> = ({ automation: auto
               >
                 <Pause size={12} /> Pausa
               </button>
-            ) : (
+            )}
+            {isPaused && (
               <button
                 onClick={() => runActions.resume(activeRun.run_id)}
                 className={`px-3 py-1.5 ${STATUS_BUTTON.success} rounded-lg text-xs font-medium flex items-center gap-1 shadow-xs transition cursor-pointer`}
@@ -227,6 +229,13 @@ export const AutomationCard: React.FC<AutomationCardProps> = ({ automation: auto
                 <Play size={12} /> Riprendi
               </button>
             )}
+            <button
+              onClick={() => runActions.cancel(activeRun.run_id)}
+              className={`px-3 py-1.5 ${STATUS_BUTTON.danger} rounded-lg text-xs font-medium flex items-center gap-1 shadow-xs transition cursor-pointer`}
+              title="Annulla la run: l'esecuzione si ferma e non si riprende"
+            >
+              <XCircle size={12} /> Annulla
+            </button>
             <button onClick={() => actions.inspectRun(activeRun.run_id)} className={secondaryButton} title="Ispeziona esecuzione">
               <Eye size={12} /> Ispeziona
             </button>

@@ -3,6 +3,7 @@ import { EyeOff, Image as ImageIcon } from 'lucide-react';
 import type { FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
+import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
@@ -29,6 +30,11 @@ interface ChatProps {
   /** Il modello (con il suo provider) salvato nella conversazione; null se non ne ha uno. */
   threadModel?: ModelRef | null;
   messages: FormattedMessage[];
+  /** Messaggi mandati durante un turno e in attesa di partire. */
+  queuedMessages?: QueuedMessage[];
+  onRemoveQueued?: (queueId: string) => void;
+  /** Un'altra conversazione sta lavorando: il campo di questa resta chiuso. */
+  isBusyElsewhere?: boolean;
   onSendMessage: (input: string, options: SendOptions) => Promise<void>;
   onRegenerate?: (assistantMsgId: string) => Promise<void> | void;
   onEditPrompt?: (userMsgId: string, edit: PromptEdit) => Promise<void> | void;
@@ -53,6 +59,9 @@ export const Chat: React.FC<ChatProps> = ({
   onThreadLevelSaved,
   threadModel = null,
   messages,
+  queuedMessages = [],
+  onRemoveQueued,
+  isBusyElsewhere = false,
   onSendMessage,
   onRegenerate,
   onEditPrompt,
@@ -94,8 +103,9 @@ export const Chat: React.FC<ChatProps> = ({
   const actions: MessageActions = {
     onExecutePlan: (summary) => onSendMessage(summary, { mode: 'act', execute: true, securityMode: options.securityMode }),
     onOpenImage: setLightboxUrl,
-    onRegenerate,
-    onEditPrompt,
+    // Con la coda non vuota la conversazione sta per cambiare: rigenerare o modificare qui la riscriverebbe
+    onRegenerate: queuedMessages.length > 0 ? undefined : onRegenerate,
+    onEditPrompt: queuedMessages.length > 0 ? undefined : onEditPrompt,
     onSwitchVersion,
     onApprovalResolved,
     onInspect: onInspectMessage,
@@ -164,6 +174,8 @@ export const Chat: React.FC<ChatProps> = ({
         models={models}
         editDefaults={{ mode: options.mode, model: options.selection }}
         scrollKey={attachments.images}
+        queued={queuedMessages}
+        onRemoveQueued={onRemoveQueued}
       />
 
       <div className="p-3 sm:p-4 border-t border-border glass-input-bar shrink-0 flex flex-col gap-2">
@@ -171,6 +183,7 @@ export const Chat: React.FC<ChatProps> = ({
         <ChatComposer
           attachments={attachments}
           isLoading={isLoading}
+          isBusyElsewhere={isBusyElsewhere}
           isPaused={isPaused}
           textOnlyModel={textOnlyModel}
           onSend={send}

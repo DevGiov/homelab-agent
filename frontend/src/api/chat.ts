@@ -138,6 +138,8 @@ export interface ChatResponse {
   /** Sensibilità del turno: etichetta, non attendibilità e motivi. */
   sensitivity?: SensitivityTag;
   fallbacks?: ProviderFallback[] | null;
+  /** Un messaggio in coda parte subito dopo questo turno: la UI si ricollega al thread. */
+  queued_next?: boolean;
 }
 
 export interface MessageVersion {
@@ -195,6 +197,13 @@ export interface StreamSnapshot {
   fallbacks?: ProviderFallback[];
 }
 
+/** Il messaggio non è partito: il thread aveva un turno attivo e l'invio è andato in coda (posizione da 1). */
+export interface QueuedEvent {
+  thread_id: string;
+  queue_id: string;
+  position: number;
+}
+
 export interface StreamHandlers {
   onReasoning?: (delta: string) => void;
   onContent?: (delta: string) => void;
@@ -203,6 +212,7 @@ export interface StreamHandlers {
   onMetrics?: (metrics: StreamMetrics) => void;
   onSync?: (snapshot: StreamSnapshot) => void;
   onFallback?: (fallback: ProviderFallback) => void;
+  onQueued?: (queued: QueuedEvent) => void;
 }
 
 async function consumeStream(response: Response, handlers: StreamHandlers): Promise<void> {
@@ -228,6 +238,9 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         break;
       case 'provider_fallback':
         handlers.onFallback?.({ from: event.from, to: event.to, reason: event.reason });
+        break;
+      case 'queued':
+        handlers.onQueued?.({ thread_id: event.thread_id, queue_id: event.queue_id, position: event.position });
         break;
       case 'final':
         handlers.onFinal?.(event.response);

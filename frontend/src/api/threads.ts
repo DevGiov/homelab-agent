@@ -1,5 +1,5 @@
 import type { FormattedMessage, MessageVersion } from './chat';
-import { http } from './http';
+import { ApiError, http } from './http';
 import type { SensitivityLevel } from '../utils/sensitivity';
 
 export interface ThreadItem {
@@ -8,6 +8,17 @@ export interface ThreadItem {
   last_message: string | null;
   checkpoint_count: number;
   is_active?: boolean;
+  /** Messaggi in coda del thread. */
+  queued?: number;
+}
+
+/** Un messaggio in attesa che il turno in corso finisca (non ancora salvato nella conversazione). */
+export interface QueuedItem {
+  queue_id: string;
+  task: string;
+  created_at?: string;
+  /** Numero di immagini allegate. */
+  images?: number;
 }
 
 export interface ThreadDetails {
@@ -17,6 +28,8 @@ export interface ThreadDetails {
   messages?: FormattedMessage[];
   is_active?: boolean;
   is_paused?: boolean;
+  /** Coda del thread, nell'ordine di partenza. */
+  queued?: QueuedItem[];
   active_snapshot?: any;
   /** Livello minimo scelto per la conversazione; null = pubblico. */
   sensitivity_level?: SensitivityLevel | null;
@@ -40,6 +53,15 @@ export function setThreadSensitivity(
   level: SensitivityLevel
 ): Promise<{ thread_id: string; sensitivity_level: SensitivityLevel; previous: SensitivityLevel }> {
   return http.put(`${threadPath(threadId)}/sensitivity`, { level });
+}
+
+/** Toglie un messaggio dalla coda. 404 (`not_queued`): è già partito o tolto, quindi per la UI è tolto. */
+export async function removeQueuedMessage(threadId: string, queueId: string): Promise<void> {
+  try {
+    await http.delete(`${threadPath(threadId)}/queue/${encodeURIComponent(queueId)}`);
+  } catch (err) {
+    if (!(err instanceof ApiError && err.status === 404)) throw err;
+  }
 }
 
 export function deleteThread(threadId: string): Promise<{ status: string }> {

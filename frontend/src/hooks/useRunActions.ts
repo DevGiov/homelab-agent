@@ -1,6 +1,7 @@
 import type { Dispatch, SetStateAction } from 'react';
 import {
   bulkDeleteAutomationRuns,
+  cancelAutomationRun,
   deleteAutomationRun,
   pauseAutomationRun,
   resumeAutomationRun,
@@ -40,6 +41,13 @@ export function useRunActions(
 
     resume: (runId: string) =>
       attempt(() => resumeAutomationRun(runId), `Run ${runId} ripresa con successo.`, 'Errore ripresa run'),
+
+    /** Annulla una run in corso (running, paused, waiting_approval), dopo conferma. */
+    cancel: async (runId: string) => {
+      const message = `Annullare la run ${runId}? L'esecuzione si ferma e non può essere ripresa.`;
+      if (!(await confirm({ message, confirmLabel: 'Ferma la run' }))) return;
+      await attempt(() => cancelAutomationRun(runId), `Run ${runId} annullata.`, 'Errore annullamento run');
+    },
 
     remove: async (runId: string) => {
       if (!(await confirm({ message: `Sei sicuro di voler eliminare la run ${runId}?` }))) return;
