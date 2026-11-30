@@ -14,7 +14,8 @@ riassunto del thread, che ricorda quanti messaggi copre: la finestra recente rip
 """
 import logging
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from app.agent import llm_calls
 from app.agent.mode_policy import MemoryPolicy, get_mode_policy
@@ -23,7 +24,7 @@ from app.llm import roles
 from app.memory import episodes, facts, procedures, profile, thread_store
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import detectors, flows
-from app.security.flows import Tag
+from app.security.flows import Destination, Tag
 
 logger = logging.getLogger("graph")
 
@@ -32,6 +33,43 @@ RECENT_MAX = 20  # messaggi non riassunti oltre i quali si aggiorna il riassunto
 RECENT_KEEP = 10  # messaggi che restano nella finestra dopo l'aggiornamento
 ROUTING_MESSAGES = 4  # messaggi recenti visti dal router
 RECALL_MIN_SCORE = 0.35
+WITHHELD_NOTICE_SCORE = 0.55  # somiglianza dalla quale un ricordo escluso conta come pertinente (design 9.7)
+
+
+@dataclass
+class Withheld:
+    """Ricordi di altri contesti che il provider del turno non può ricevere (design 9.7)."""
+    count: int = 0
+    relevant: int = 0
+    labels: Set[str] = field(default_factory=set)
+
+    def add(self, tag: Tag, score: Optional[float] = None) -> None:
+        """Un elemento escluso. Senza punteggio di somiglianza (le procedure) conta come non pertinente."""
+        self.count += 1
+        self.labels.add(tag.label.key)
+        if score is not None and score >= WITHHELD_NOTICE_SCORE:
+            self.relevant += 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"count": self.count, "relevant": self.relevant, "labels": sorted(self.labels)}
+
+
+def _admit(candidates: List[Dict[str, Any]], limit: int, item_tag: Callable[[Dict[str, Any]], Tag],
+           destination: Optional[Destination], withheld: Optional[Withheld]) -> List[Tuple[Dict[str, Any], Tag]]:
+    """I primi `limit` elementi (con il loro tag) che il provider può ricevere. Quelli saltati prima di riempire il
+    limite sono gli esclusi, e vanno in `withheld`: oltre il limite non sarebbero comunque entrati. Senza destinazione
+    (provider che riceve tutto) non si esclude nulla."""
+    kept: List[Tuple[Dict[str, Any], Tag]] = []
+    for item in candidates:
+        if len(kept) >= limit:
+            break
+        tag = item_tag(item)
+        if destination is not None and not flows.can_flow(tag, destination).allowed:
+            if withheld is not None:
+                withheld.add(tag, item.get("score"))
+            continue
+        kept.append((item, tag))
+    return kept
 
 
 def _estimate_tokens(messages: List[Dict[str, Any]]) -> int:
@@ -136,9 +174,11 @@ def _facts_block(header: str, recalled: List[Dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy) -> Tuple[str, Tag]:
+def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination: Optional[Destination] = None,
+                    withheld: Optional[Withheld] = None) -> Tuple[str, Tag]:
     """Fatti di altri thread pertinenti alla richiesta (quelli del thread sono già nella conversazione), con la data,
-    e il loro tag: `private` salvo un'etichetta diversa data al fatto."""
+    e il loro tag: `private` salvo un'etichetta diversa data al fatto. Con una `destination` (provider che non riceve
+    `private`) entrano solo i fatti che può ricevere, e il tag è quello dei fatti inclusi."""
     if not policy.facts_k:
         return "", flows.PUBLIC_TAG
     try:
@@ -146,13 +186,15 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy) -> Tuple[st
     except Exception as e:
         logger.warning(f"Recall semantico non riuscito (non bloccante): {e}")
         return "", flows.PUBLIC_TAG
-    relevant = [h for h in hits if h["thread_id"] != thread_id][:policy.facts_k]
-    if not relevant:
+    others = [h for h in hits if h["thread_id"] != thread_id]
+    admitted = _admit(others, policy.facts_k, lambda h: flows.memory_item_tag("fatto", h), destination, withheld)
+    if not admitted:
         return "", flows.PUBLIC_TAG
+    relevant = [h for h, _ in admitted]
     header = "### Fatti ricordati da altre conversazioni"
     if policy.verify_facts:
         header += " (possono essere superati: verificali con i tool prima di agire)"
-    tag = flows.join(*(flows.memory_item_tag("fatto", h) for h in relevant))
+    tag = flows.join(*(t for _, t in admitted))
     return _facts_block(header, relevant), tag
 
 
@@ -180,36 +222,48 @@ def episode_tag(episode: Dict[str, Any], person_names: Optional[List[str]] = Non
     return flows.join(flows.memory_item_tag("episodio", episode, flows.Label.INTERNAL), found)
 
 
-def _past_executions(task: str, policy: MemoryPolicy) -> Tuple[str, Tag]:
-    """Episodi di esecuzione simili alla richiesta: tool usati, errori ed esito, con l'etichetta di `episode_tag`."""
+def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Destination] = None,
+                     withheld: Optional[Withheld] = None) -> Tuple[str, Tag]:
+    """Episodi di esecuzione simili alla richiesta: tool usati, errori ed esito, con l'etichetta di `episode_tag`.
+    Con una `destination` entrano solo quelli che il provider può ricevere (se ne cercano il doppio per riempire)."""
     if not policy.episodes_k:
         return "", flows.PUBLIC_TAG
     try:
-        similar = episodes.similar_episodes(task, policy.episodes_k)
+        similar = episodes.similar_episodes(task, policy.episodes_k * (2 if destination is not None else 1))
     except Exception as e:
         logger.warning(f"Ricerca degli episodi non riuscita (non bloccante): {e}")
         return "", flows.PUBLIC_TAG
     if not similar:
         return "", flows.PUBLIC_TAG
     names = _person_names() if not all(_has_label(e) for e in similar) else []
-    tag = flows.join(*(episode_tag(e, names) for e in similar))
+    admitted = _admit(similar, policy.episodes_k, lambda e: episode_tag(e, names), destination, withheld)
+    if not admitted:
+        return "", flows.PUBLIC_TAG
+    tag = flows.join(*(t for _, t in admitted))
     return ("### Esecuzioni simili passate (tool usati ed esito):\n"
-            + "\n".join(f"- [{(e['created_at'] or '')[:10]}] {e['content']}" for e in similar)), tag
+            + "\n".join(f"- [{(e['created_at'] or '')[:10]}] {e['content']}" for e, _ in admitted)), tag
 
 
-def _plan_templates(task: str, policy: MemoryPolicy) -> Tuple[str, Tag]:
-    """Piani modello approvati dall'utente pertinenti alla richiesta (`internal`: procedure generiche approvate)."""
+def _plan_templates(task: str, policy: MemoryPolicy, destination: Optional[Destination] = None,
+                    withheld: Optional[Withheld] = None) -> Tuple[str, Tag]:
+    """Piani modello approvati dall'utente pertinenti alla richiesta (`internal`: procedure generiche approvate).
+    Con una `destination` entrano solo quelli che il provider può ricevere. Le procedure non hanno un punteggio di
+    somiglianza: se escluse, contano come non pertinenti."""
     if not policy.templates_k:
         return "", flows.PUBLIC_TAG
     try:
-        templates = procedures.relevant_templates(task, policy.templates_k)
+        templates = procedures.relevant_templates(task, policy.templates_k * (2 if destination is not None else 1))
     except Exception as e:
         logger.warning(f"Ricerca dei piani modello non riuscita (non bloccante): {e}")
         return "", flows.PUBLIC_TAG
     if not templates:
         return "", flows.PUBLIC_TAG
-    blocks = [f"**{t['title']}**\n{t['content']}" for t in templates]
-    tag = flows.join(*(flows.memory_item_tag("procedura", t, flows.Label.INTERNAL) for t in templates))
+    admitted = _admit(templates, policy.templates_k,
+                      lambda t: flows.memory_item_tag("procedura", t, flows.Label.INTERNAL), destination, withheld)
+    if not admitted:
+        return "", flows.PUBLIC_TAG
+    blocks = [f"**{t['title']}**\n{t['content']}" for t, _ in admitted]
+    tag = flows.join(*(t for _, t in admitted))
     return ("### Procedure approvate dall'utente per richieste simili (seguile, adattando i valori):\n"
             + "\n\n".join(blocks)), tag
 
@@ -247,27 +301,36 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     summary, window = conversation_window(thread_id, history, state.get("model"))
     recent = _tail_within(window, max(policy.context_tokens - len(summary) // 4, 0))
 
+    # Con un provider che non riceve `private` la memoria di altri contesti entra solo se può riceverla (design 9.7);
+    # conversazione e riassunto no: sono la conversazione che l'utente fa con quel provider
+    destination = llm_calls.recall_destination()
+    withheld = Withheld()
+
     parts = []
     tags = [state.get("tag"), state.get("routing_tag")]
     user_profile = profile.get_profile()["content"]
     if user_profile:
-        parts.append(f"### Profilo dell'utente (scritto dall'utente):\n{user_profile}")
-        tags.append(flows.tag_of(flows.Label.PRIVATE, "memoria:profilo"))
+        profile_tag = flows.tag_of(flows.Label.PRIVATE, "memoria:profilo")
+        if destination is not None and not flows.can_flow(profile_tag, destination).allowed:
+            withheld.add(profile_tag, 1.0)  # il profilo conta come un solo elemento, sempre pertinente
+        else:
+            parts.append(f"### Profilo dell'utente (scritto dall'utente):\n{user_profile}")
+            tags.append(profile_tag)
     if summary:
         parts.append(f"### Riepilogo conversazione precedente:\n{summary}")
         tags.append(flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"))
     if recent:
         parts.append("### Messaggi recenti:\n" + _transcript(recent))
         tags.append(_messages_tag(recent))
-    recalled, facts_tag = _recalled_facts(task, thread_id, policy)
+    recalled, facts_tag = _recalled_facts(task, thread_id, policy, destination, withheld)
     if recalled:
         parts.append(recalled)
         tags.append(facts_tag)
-    executions, episodes_tag = _past_executions(task, policy)
+    executions, episodes_tag = _past_executions(task, policy, destination, withheld)
     if executions:
         parts.append(executions)
         tags.append(episodes_tag)
-    templates, templates_tag = _plan_templates(task, policy)
+    templates, templates_tag = _plan_templates(task, policy, destination, withheld)
     if templates:
         parts.append(templates)
         tags.append(templates_tag)
@@ -278,4 +341,10 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
         f"riassunto={'sì' if summary else 'no'}, finestra={len(recent)}/{len(window)}, "
         f"fatti={max(len(recalled.splitlines()) - 1, 0)}, episodi={max(len(executions.splitlines()) - 1, 0)}, piani={templates.count("**") // 2}, {(time.monotonic() - started) * 1000:.0f} ms"
     )
-    return {"memory_context": "\n\n".join(parts), "tag": turn_tag.to_dict()}
+    result: AgentState = {"memory_context": "\n\n".join(parts), "tag": turn_tag.to_dict()}
+    if withheld.count:
+        logger.info(f"Memoria [{mode}] del thread '{thread_id}': {withheld.count} ricordi esclusi per il livello del provider "
+                    f"({destination.id}, al massimo {destination.clearance.key}), {withheld.relevant} pertinenti, "
+                    f"etichette {sorted(withheld.labels)}")
+        result["memory_withheld"] = withheld.to_dict()
+    return result

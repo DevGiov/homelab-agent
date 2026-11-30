@@ -19,7 +19,7 @@ from app.llm.providers import (
     is_vision_model,
 )
 from app.llm.reasoning import Level, interleaved_for, resolve
-from app.security.flows import Tag, can_flow
+from app.security.flows import Destination, Label, Tag, can_flow
 
 logger = logging.getLogger("graph")
 
@@ -83,6 +83,20 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
         raise LLMUnavailableError(f"Tetto di spesa di '{provider.name}' raggiunto e ripiego non disponibile: {e}") from e
     logger.info(f"Chiamata a '{provider.name}' dirottata su '{local.name}': {reason}")
     return ProviderChoice(local, None, reason, provider.name)
+
+
+def recall_destination() -> Optional[Destination]:
+    """La destinazione che limita la memoria richiamata dal turno (design 9.7): quella del provider del turno, con la
+    stessa regola di `choose_provider`, se non può ricevere `private`. None se il provider riceve tutto (il provider di
+    ripiego, o uno con livello `private`) o non si può usare: allora la memoria non si filtra."""
+    try:
+        provider = get_provider()
+    except ProviderUnavailableError:
+        return None
+    if not isinstance(provider, LLMProvider) or provider.name == fallback_provider_name():
+        return None
+    destination = provider.destination()
+    return destination if destination.clearance < Label.PRIVATE else None
 
 
 def call_llm(

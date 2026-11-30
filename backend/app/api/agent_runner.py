@@ -94,6 +94,7 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         security_mode=final_state.get("security_mode", security_mode),
         sensitivity=flows.join(final_state.get("tag")).to_dict(),
         fallbacks=list(sess.fallbacks) or None,
+        memory_withheld=final_state.get("memory_withheld"),
     )
 
 
