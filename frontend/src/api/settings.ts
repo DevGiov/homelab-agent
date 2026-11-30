@@ -77,3 +77,55 @@ export function resetChannelSettings(): Promise<ChannelSettings> {
 export function testTelegramBot(draftToken?: string): Promise<TelegramTestResult> {
   return http.post('/settings/channels/telegram/test', draftToken ? { secrets: { bot_token: draftToken } } : undefined);
 }
+
+// --- Sezioni generiche: `tasks` ed `executors` (stesse route `/settings/{section}`) ---
+
+/** Le impostazioni dei task del nostro ciclo. */
+export interface TaskSettings {
+  enabled: SettingField<boolean>;
+  cloud_parallel: SettingField<number>;
+  can_store_secrets: boolean;
+}
+
+export interface TaskSettingsPatch {
+  fields?: { enabled?: boolean | null; cloud_parallel?: number | null };
+}
+
+export const EXECUTOR_LIMIT_KEYS = ['max_parallel_total', 'max_parallel_per_cli', 'max_jobs_per_day_per_cli', 'max_minutes_per_job'] as const;
+export type ExecutorLimitKey = (typeof EXECUTOR_LIMIT_KEYS)[number];
+export type ExecutorLimits = Record<ExecutorLimitKey, number>;
+
+export type ExecutorCli = 'claude' | 'agy' | 'grok';
+
+/** Lo stato del runner letto dal backend (`GET /info`, timeout 3 s). */
+export interface RunnerStatus {
+  reachable: boolean;
+  error: string | null;
+  clis?: string[];
+  limits?: Partial<ExecutorLimits>;
+  jobs_today?: Record<string, number>;
+}
+
+export interface ExecutorSettings {
+  enabled: SettingField<boolean>;
+  runner_url: SettingField<string>;
+  claude: SettingField<boolean>;
+  agy: SettingField<boolean>;
+  grok: SettingField<boolean>;
+  max_parallel_total: SettingField<number>;
+  max_parallel_per_cli: SettingField<number>;
+  max_jobs_per_day_per_cli: SettingField<number>;
+  max_minutes_per_job: SettingField<number>;
+  secrets: { runner_token: SecretStatus };
+  status: { runner: RunnerStatus };
+  can_store_secrets: boolean;
+}
+
+export interface ExecutorSettingsPatch {
+  fields?: Partial<Record<'enabled' | 'runner_url' | ExecutorCli | ExecutorLimitKey, boolean | string | number | null>>;
+  secrets?: { runner_token?: string | null };
+}
+
+export const getSection = <T>(section: 'tasks' | 'executors'): Promise<T> => http.get(`/settings/${section}`);
+export const patchSection = <T>(section: 'tasks' | 'executors', patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);
+export const resetSection = <T>(section: 'tasks' | 'executors'): Promise<T> => http.post(`/settings/${section}/reset`);
