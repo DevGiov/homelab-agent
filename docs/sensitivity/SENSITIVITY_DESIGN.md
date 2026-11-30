@@ -493,9 +493,29 @@ Anche senza un permesso già dato, la richiesta di conferma di un comando segnal
 
 Verifica: 27 test in `tests/test_provenance.py` (parole, confronto, guardrail nelle tre modalità, raccolta nel loop, ripresa dopo un'approvazione); 28 mutazioni colte su 30, le due rimaste equivalenti. Nessuna prova sul modello reale: i test sul modello locale sono sospesi.
 
+### 9.7 Memoria richiamata secondo il provider
+
+Decisa dal maintainer il 30/11/2026 (decisione 11). Con Bedrock (`public`) quasi ogni turno ripiega sul modello locale: per i turni misurati nella fase P basta un fatto privato richiamato per somiglianza, anche non pertinente, a rendere privato il turno. La conversazione corrente non c'entra: è il richiamo di memoria da **altri** contesti a portare il livello.
+
+**La regola.** In `retrieve_memory_node`, quando il provider del turno non può ricevere `private` (la sua destinazione, la stessa di `choose_provider`), la memoria che viene da altri contesti entra solo se quel provider può riceverla:
+
+| Parte della memoria | Con un provider che riceve tutto | Con un provider che riceve meno |
+| :--- | :--- | :--- |
+| Messaggi e riassunto della conversazione corrente | Come oggi | **Come oggi**: sono la conversazione che l'utente ha scelto di fare con quel provider; se sono privati, il turno ripiega come adesso |
+| Profilo dell'utente (sempre `private`) | Incluso | Escluso |
+| Fatti di altre conversazioni | Inclusi | Solo quelli il cui tag (`memory_item_tag`) può andare al provider |
+| Episodi di esecuzione | Inclusi | Solo quelli il cui `episode_tag` può andare al provider |
+| Procedure approvate (`internal`) | Incluse | Solo se il provider riceve `internal` |
+
+Il controllo usa `can_flow` con la stessa destinazione del provider: nessuna regola nuova, solo applicata prima invece che dopo.
+
+**Cosa vede l'utente.** Nessuna conferma che blocca il turno. Se un elemento escluso era pertinente (punteggio di somiglianza almeno `WITHHELD_NOTICE_SCORE`, 0,55 per partire) la risposta porta `memory_withheld: {"count", "relevant", "labels"}`. La Web UI mostra allora "N ricordi esclusi per il livello del provider" con il pulsante **Rispondi in locale**, che rigenera la risposta con il provider di ripiego. Gli esclusi poco pertinenti si contano soltanto, nei log e nel campo. È la forma scelta della "memoria che richiede approvazione": l'utente decide dopo, con un clic, invece di vedere una conferma a ogni turno. Includere un ricordo privato in un turno cloud resta possibile solo abbassando l'etichetta di quel ricordo (`PUT /v1/memory/facts/{id}/sensitivity`, con audit).
+
+**Poi, il classificatore.** Una passata con il modello locale, dopo il consolidamento notturno, propone etichette basate sul contenuto (modalità "proposte", revisione nella vista Memoria). Contraddice in parte la prima riga della sezione 11, che scartava un modello giudice perché un errore è un'uscita di dati. Per questo propone e non applica: i rilevatori deterministici hanno l'ultima parola, le etichette messe dall'utente non si toccano, e prima di fidarsi serve una suite che misuri quanti fatti privati finirebbero pubblici. Da progettare dopo il filtro.
+
 ## 10. Decisioni
 
-Prese dal maintainer il 13/11/2026 (1-7) e il 14/11/2026 (8-10).
+Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10) e il 30/11/2026 (11).
 
 | # | Domanda | Decisione | Note |
 | :--- | :--- | :--- | :--- |
@@ -509,6 +529,7 @@ Prese dal maintainer il 13/11/2026 (1-7) e il 14/11/2026 (8-10).
 | 8 | Conferme continue nell'uso reale (9.4) | Anticipare la separazione tra chi scrive la query e chi legge la memoria (14/11/2026) | Fatto ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
 | 9 | Etichetta di un fatto estratto da una conversazione | Quella dei messaggi da cui nasce, invece di `private` (14/11/2026) | Fatto, con letture per livello dopo la revisione ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
 | 10 | Segno "non attendibile" su fatti e messaggi | Sui fatti sì, mostrato e presentato al modello come dato; sui messaggi recenti no, per non togliere valore alle autorizzazioni (14/11/2026) | Fatto ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
+| 11 | Memoria richiamata con un provider cloud (30/11/2026) | Prima il filtro per livello al richiamo, con l'avviso e "Rispondi in locale"; poi il classificatore in modalità "proposte" | [9.7](#97-memoria-richiamata-secondo-il-provider) |
 
 ## 11. Alternative scartate
 
