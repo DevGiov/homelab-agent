@@ -8,7 +8,7 @@ import logging
 import queue
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +40,10 @@ class StreamSession:
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
         self.fallbacks: List[Dict[str, str]] = []
+        # Chi registra i passi (il lavoratore di un task li salva in task_events): riceve ogni evento `step`
+        self.on_step: Optional[Callable[[Dict[str, Any]], None]] = None
+        # La pausa di un turno finisce da sola dopo qualche minuto; quella di un task dura fino a "Riprendi" o "Annulla"
+        self.pause_waits_forever = False
 
         self.subscribers: List[queue.Queue] = []
         self._lock = threading.Lock()
@@ -127,6 +131,8 @@ class StreamSession:
                 raw_m = event.get("metrics")
                 self.record_metrics(raw_m)
                 event = {"type": "metrics", "metrics": self.get_metrics()}
+            elif ev_type == "step":
+                self._record_step(event)
             elif ev_type == "provider_fallback":
                 note = {k: event.get(k) for k in ("from", "to", "reason")}
                 if note not in self.fallbacks:
@@ -146,6 +152,21 @@ class StreamSession:
                 self.error = event.get("error")
 
         self.broadcast(event)
+
+    def _record_step(self, event: Dict[str, Any]) -> None:
+        """Il passo in corso è il tool attivo; un passo finito entra nella traccia (lo `sync` di chi si riaggancia)."""
+        if event.get("phase") == "start":
+            self.active_tool = event.get("tool")
+        else:
+            self.active_tool = None
+            self.execution_trace = [*(self.execution_trace or []), {
+                "step_id": event.get("index"), "tool_name": event.get("tool"), "summary": event.get("summary"),
+                "ok": event.get("ok")}]
+        if self.on_step is not None:
+            try:
+                self.on_step(event)
+            except Exception as e:
+                logger.warning(f"StreamSession[{self.thread_id}]: passo non registrato: {e}")
 
     def broadcast(self, event: Any) -> None:
         """Inoltra un evento a tutti i subscriber attivi."""

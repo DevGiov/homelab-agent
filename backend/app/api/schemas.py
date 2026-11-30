@@ -58,6 +58,10 @@ class ChatResponse(BaseModel):
     risk_reason: Optional[str] = None
     expires_at: Optional[str] = None
     security_mode: Optional[str] = None
+    # Il turno ha creato un task e si chiude con la risposta fissa (`mode` vale "task"): {"task_id", "status", "request"}
+    task: Optional[Dict[str, Any]] = None
+    # Il task da cui nasce questa risposta (il risultato, un'approvazione chiesta dal task)
+    task_id: Optional[str] = None
 
 
 class ThreadControlRequest(BaseModel):

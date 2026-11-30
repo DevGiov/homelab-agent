@@ -7,6 +7,16 @@ from app.agent.turn_resume import clean_sources, turn_meta
 PLAN_EXECUTION_KEYWORDS = ("esegui il piano", "esegui piano", "avvia esecuzione", "esecuzione piano")
 
 
+def executes_shown_plan(state: AgentState) -> bool:
+    """Il turno esegue il piano strutturato già mostrato nel thread: in act con `execute` o una frase di esecuzione, in
+    plan con `execute`. È la conferma dell'utente: resta nel turno, non diventa un task (T1_CONTRACT, punto 1)."""
+    if not (state.get("plan_structure") or (state.get("plan") or {}).get("plan_structure")):
+        return False
+    if state.get("execute"):
+        return True
+    return state.get("mode") != "plan" and any(kw in (state.get("task") or "").lower() for kw in PLAN_EXECUTION_KEYWORDS)
+
+
 def execute_plan_node(state: AgentState) -> AgentState:
     """Esegue il plan_structure del turno come Saga (vedi execution_log); senza piano ricade sull'agent loop di act."""
     plan_struct = state.get("plan_structure") or state.get("plan", {}).get("plan_structure")
@@ -30,11 +40,9 @@ def act_graph_node(state: AgentState) -> AgentState:
     altrimenti la richiesta passa all'agent loop, che agisce solo tramite tool reali e guardrail.
     """
     task = state.get("task", "")
-    task_lower = task.lower()
 
-    if state.get("plan_structure") or state.get("plan", {}).get("plan_structure"):
-        if state.get("execute") or any(kw in task_lower for kw in PLAN_EXECUTION_KEYWORDS):
-            return execute_plan_node(state)
+    if executes_shown_plan({**state, "mode": "act"}):
+        return execute_plan_node(state)
 
     model = state.get("model")
 

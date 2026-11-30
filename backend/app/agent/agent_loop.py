@@ -36,6 +36,7 @@ from app.agent import agent_prompts as prompts
 from app.agent import turn_checkpoints
 from app.agent.llm_calls import stream_queue
 from app.agent.mode_policy import get_mode_policy
+from app.agent.step_events import emit_step, step_summary
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import format_catalog_for_prompt, format_dynamic_catalog_response
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
@@ -133,6 +134,11 @@ SEQUENTIAL_ONLY_TOOLS = frozenset({"http_get", "inspect_image"})
 def _pending_or_blocked(res: Any) -> bool:
     # "blocked": host rifiutato dal controllo di rete; può cambiare se l'utente lo aggiunge alla lista durante il turno
     return isinstance(res, dict) and bool(res.get("approval_required") or res.get("blocked_by_guardrail") or res.get("blocked"))
+
+
+def _step_ok(res: Any) -> bool:
+    """Il passo ha fatto ciò che doveva: nessun errore, nessun blocco (l'evento `step` di fine)."""
+    return not (isinstance(res, dict) and (res.get("error") or _pending_or_blocked(res)))
 
 
 def is_pseudo_tool_call(text: Optional[str]) -> bool:
@@ -336,12 +342,15 @@ class AgentLoop:
         if self.execution_trace and self.execution_trace[-1].get("approval_required"):
             self.execution_trace.pop()
 
+        summary = step_summary(tool_name, arguments, tag=call_tag)
         if approved:
             res = self._execute_approved(step_id, request_id, tool_name, arguments, call_tag, clean=original is not None)
             if isinstance(res, dict) and res.get("approval_required"):
                 return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original)
             self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original)
+            emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
         else:
+            emit_step("end", step_id, tool_name, summary, ok=False)
             logger.info(f"Step {step_id}: l'utente ha rifiutato '{tool_name}'")
             self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "reasoning": reasoning,
                                          "result": {"denied": True}, "error": "Rifiutato dall'utente"})
@@ -410,10 +419,12 @@ class AgentLoop:
         conversazione): una parola scritta dall'utente non conta come venuta da fuori."""
         if self._user_texts is None:
             self._user_texts = []
-            if self.thread_id:
+            # La conversazione dell'utente: quella di partenza per un task, che gira con una chiave sua
+            conversation = self.meta.get("context_thread_id") or self.thread_id
+            if conversation:
                 try:
                     from app.memory import thread_store
-                    history = thread_store.get_history(self.thread_id)
+                    history = thread_store.get_history(conversation)
                     self._user_texts = [m["content"] for m in history if m.get("role") == "user"][-USER_MESSAGES_TRUSTED:]
                 except Exception as e:
                     logger.warning(f"Messaggi dell'utente non letti per la provenienza degli argomenti: {e}")
@@ -523,10 +534,14 @@ class AgentLoop:
             if self._is_repetition(step_id, tool_name, arguments, selection.reasoning):
                 break
 
+            # L'evento di fine non c'è per una richiesta di approvazione: il passo resta in corso fino alla decisione
+            summary = step_summary(tool_name, arguments, tag=call_tag)
+            emit_step("start", step_id, tool_name, summary)
             res, cached = self._execute(step_id, tool_name, arguments, call_tag, clean=original is not None)
             if isinstance(res, dict) and res.get("approval_required"):
                 return self._approval_result(step_id, tool_name, arguments, res, selection.reasoning, call_tag, original)
             self._record(step_id, tool_name, arguments, res, selection.reasoning, cached, call_tag, original)
+            emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
 
         return self._synthesize_after_loop()
 
@@ -573,14 +588,15 @@ class AgentLoop:
     # --- fasi di un passo -----------------------------------------------------
 
     def _session_stopped(self) -> bool:
-        """Rispetta stop e pausa della sessione di streaming (la pausa attende fino a 5 minuti)."""
+        """Rispetta stop e pausa della sessione di streaming (la pausa attende fino a 5 minuti; quella di un task fino
+        alla ripresa o all'annullamento)."""
         sess = current_session_var.get()
         if not sess:
             return False
         if sess.is_stopped():
             logger.info("Agent loop interrotto da session stop")
             return True
-        sess.pause_event.wait(timeout=SESSION_PAUSE_TIMEOUT_SECONDS)
+        sess.pause_event.wait(timeout=None if sess.pause_waits_forever else SESSION_PAUSE_TIMEOUT_SECONDS)
         return sess.is_stopped()
 
     def _select_tool(self, step_id: int, system_prompt: str) -> Optional[ToolSelection]:
@@ -672,6 +688,9 @@ class AgentLoop:
             return False
 
         logger.info(f"Step {step_id}: esecuzione parallela di {len(calls)} tool read-only")
+        summaries = [step_summary(c["tool_name"], c.get("arguments") or {}, tag=self.tag) for c in calls]
+        for call, summary in zip(calls, summaries, strict=True):
+            emit_step("start", step_id, call["tool_name"], summary)
         results = self.manager.execute_tools_parallel(
             calls, self.allowed_registries, thread_id=self.thread_id, mode=self.mode, security_mode=self.security_mode,
             task=self.task, tag=self.tag, **self.audit,
@@ -693,6 +712,7 @@ class AgentLoop:
             sig = _normalize_call_signature(tool_name, arguments)
             self.call_counts[sig] = self.call_counts.get(sig, 0) + 1
             self._observe(f"Step {step_id}.{i} [parallelo]: {tool_name}({call.get('arguments')})", tool_name, res, arguments, self.tag)
+            emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res))
         return True
 
     def _reject_tool(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str]) -> None:

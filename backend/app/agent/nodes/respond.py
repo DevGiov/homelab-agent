@@ -79,7 +79,8 @@ def respond_node(state: AgentState) -> AgentState:
     """Formats final response if not already set and, for act/plan turns that ran tools, saves the execution episode
     and any procedure it teaches, as a proposal. The message itself is saved by the caller in thread_store; its facts
     reach long-term memory later, through consolidation (app.agent.memory_consolidation)."""
-    thread_id = state.get("thread_id") or "default_thread"
+    # L'episodio di un task appartiene alla conversazione da cui è nato
+    thread_id = state.get("context_thread_id") or state.get("thread_id") or "default_thread"
     task = state.get("task", "")
 
     formatted = state.get("final_response")
@@ -99,7 +100,8 @@ def respond_node(state: AgentState) -> AgentState:
     incognito = state.get("incognito", False)
 
     if not incognito:
-        # Un turno sospeso su un'approvazione diventa un episodio quando finisce
+        # Un turno sospeso su un'approvazione diventa un episodio quando finisce. Il turno che crea un task ha modalità
+        # `task` e non ha eseguito nulla: l'episodio lo salva il task
         if state.get("mode") in ("act", "plan") and state.get("execution_trace") and not state.get("approval_required"):
             try:
                 turn_tag = flows.join(state.get("tag"))

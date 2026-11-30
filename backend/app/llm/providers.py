@@ -26,6 +26,7 @@ from app.llm.reasoning import Reasoning, resolve
 from app.llm.roles import check_role
 from app.observability.turns import record_llm_call
 from app.security.flows import Destination, FlowDenied, Label, Tag, can_flow, provider_destination
+from app.tasks import gate
 
 logger = logging.getLogger("providers")
 
@@ -154,6 +155,9 @@ class LLMProvider(ABC):
 
         `fallback`: il motivo per cui questo provider non è quello che l'utente aveva scelto (`label`, `budget`),
         se la chiamata è un ripiego (app.agent.llm_calls.choose_provider). Finisce nelle metriche.
+
+        Le chiamate al provider di ripiego (quello locale) passano dal semaforo di app.tasks.gate: quella di un task
+        aspetta che la conversazione non stia usando il modello; se intanto il task viene fermato non parte ('error').
         """
         check_role(role)
         destination = self.destination()
@@ -165,8 +169,15 @@ class LLMProvider(ABC):
         model = self.effective_model(model)
         if reasoning is None:
             reasoning = resolve(model, "off", temperature=temperature)
-        result = self._chat(messages, model=model, max_tokens=max_tokens, reasoning=reasoning,
-                            stream_callback=stream_callback, json_mode=json_mode, json_schema=json_schema)
+        try:
+            # Il provider locale serve una richiesta alla volta: la conversazione passa davanti ai task (app.tasks.gate).
+            # La durata registrata è quella della chiamata, senza l'attesa al semaforo
+            with gate.provider_call(local=self.name == fallback_provider_name()):
+                start = time.monotonic()
+                result = self._chat(messages, model=model, max_tokens=max_tokens, reasoning=reasoning,
+                                    stream_callback=stream_callback, json_mode=json_mode, json_schema=json_schema)
+        except gate.GateAborted:
+            result = _failed("task fermato prima della chiamata al modello")
         metrics = result.get("metrics") or {}
         record_llm_call(
             provider=self.name,

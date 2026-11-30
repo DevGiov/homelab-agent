@@ -23,6 +23,8 @@ from app.observability import health
 from app.observability.store import init_metrics_db
 from app.registry.manager import get_registry_manager
 from app.security import audit_log, flows, network, permissions
+from app.tasks import manager as task_manager
+from app.tasks import store as task_store
 
 logger = logging.getLogger("startup")
 
@@ -56,6 +58,8 @@ def init_storage() -> None:
     init_automations_db()
     init_calendar_db()
     init_metrics_db()
+    # tasks.db: task in background e i loro eventi
+    task_store.init_db()
     # I provider dal .env e dalla configurazione della UI (provider_configs in mcp.db)
     provider_config.load_all()
     logger.info(f"Dati in {settings.data_dir}: directory e schemi pronti")
@@ -74,6 +78,8 @@ def start() -> None:
     # I canali configurati (UI, altrimenti .env; senza credenziali non si registrano e non partono)
     telegram_channel.register_configured(hub)
     hub.start()
+    # Dopo i canali: un task in coda che finisce subito manda la notifica a un canale già avviato
+    task_manager.get_manager().recover()
 
 
 def stop() -> None:

@@ -95,6 +95,7 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         sensitivity=flows.join(final_state.get("tag")).to_dict(),
         fallbacks=list(sess.fallbacks) or None,
         memory_withheld=final_state.get("memory_withheld"),
+        task=final_state.get("delegated_task"),
     )
 
 
@@ -426,7 +427,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "normal", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "normal", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -439,7 +440,11 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     `extra_tag`: etichetta aggiunta a quella della richiesta, per contenuto scritto da altri (un messaggio inoltrato:
     pubblico e non attendibile). `style_hint`: una riga di stile che le risposte del modello ricevono (capacità del canale).
     `provider`: il provider della richiesta (turn_selection). Il lavoratore lo imposta come provider del turno:
-    ogni chiamata interna del turno lo usa, anche quando un altro turno in parallelo ne usa un altro."""
+    ogni chiamata interna del turno lo usa, anche quando un altro turno in parallelo ne usa un altro.
+
+    È l'unico percorso che può delegare (T1_CONTRACT, punto 1): con `tasks.enabled` acceso e fuori dall'incognito, un
+    turno che il router manda in act o plan crea un task (agent.nodes.delegate) e chiude con la risposta fissa; il task
+    parte dopo che la risposta è salvata. `channel_chat`: la chat del canale, dove va la notifica del task."""
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
@@ -447,16 +452,40 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
         if _turn_in_progress(effective_thread_id):
             raise ThreadBusyError(effective_thread_id)
         return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
-                                  web_search, images, security_mode, sensitivity, channel, extra_tag, style_hint, provider)
+                                  web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
+                                  style_hint, provider)
 
 
 _START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
 
 
+def _tasks_enabled() -> bool:
+    from app.core import runtime_settings
+    try:
+        return bool(runtime_settings.get("tasks", "enabled"))
+    except Exception as e:
+        logger.warning(f"Impostazione tasks.enabled non leggibile, i turni restano inline: {e}")
+        return False
+
+
+def _launch_delegated(task_id: str, stopped: bool) -> None:
+    """Dopo la risposta fissa salvata: il task creato dal turno parte (se ha un posto). Un turno fermato dall'utente
+    non lascia partire il suo task."""
+    from app.tasks import manager
+    try:
+        if stopped:
+            manager.get_manager().cancel(task_id)
+        else:
+            manager.schedule()
+    except Exception as e:
+        logger.error(f"Task '{task_id}' non avviato: {e}", exc_info=True)
+
+
 def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool, reasoning_budget: Optional[int],
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
-                       security_mode: str, sensitivity: Optional[str], channel: Optional[str], extra_tag: Optional[Tag],
-                       style_hint: Optional[str], provider: Optional[str]) -> StreamSession:
+                       security_mode: str, sensitivity: Optional[str], channel: Optional[str],
+                       channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
+                       provider: Optional[str]) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         security_mode = "normal"
@@ -503,6 +532,14 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
     _begin_turn(effective_thread_id, sess)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
+    if not incognito and _tasks_enabled():
+        # Gli argomenti con cui il task rifarà il turno (agent.nodes.delegate); il config non resta nello stato salvato
+        cfg["configurable"]["delegate"] = {
+            "provider": provider, "model": model, "web_search": web_search, "images": images,
+            "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_budget": reasoning_budget,
+            "execute": execute, "style_hint": style_hint, "channel": channel, "channel_chat": channel_chat,
+        }
+    delegated: Dict[str, Any] = {}
 
     def worker():
         stream_queue.set(sess)
@@ -514,6 +551,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
             with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
                 final_state = get_app_graph().invoke(initial_state, config=cfg)
                 turn.mode = final_state.get("mode")
+            delegated.update(final_state.get("delegated_task") or {})
             resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
             if not incognito and not sess.is_stopped():
                 thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
@@ -548,6 +586,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                                 daemon=True
                             ).start()
             finally:
+                if delegated:
+                    _launch_delegated(delegated["task_id"], stopped=sess.is_stopped())
                 sess.put(None)
                 _finish_turn(effective_thread_id, sess)
 

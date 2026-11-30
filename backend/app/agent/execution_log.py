@@ -6,6 +6,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.agent import llm_calls, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
+from app.agent.step_events import emit_step, step_summary
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import get_rollback_info, get_tool_catalog
 from app.llm import roles
@@ -240,12 +241,13 @@ Rollback plan:"""
 
 
 def _session_stopped() -> bool:
-    """Stop e pausa della sessione di streaming, come nell'agent loop: la pausa attende fino a 5 minuti."""
+    """Stop e pausa della sessione di streaming, come nell'agent loop: la pausa attende fino a 5 minuti (quella di un
+    task fino alla ripresa o all'annullamento)."""
     sess = current_session_var.get()
     if not sess:
         return False
     if not sess.is_stopped():
-        sess.pause_event.wait(timeout=SESSION_PAUSE_TIMEOUT_SECONDS)
+        sess.pause_event.wait(timeout=None if sess.pause_waits_forever else SESSION_PAUSE_TIMEOUT_SECONDS)
     return sess.is_stopped()
 
 
@@ -292,6 +294,9 @@ class _PlanRun:
         run.index, run.context_vars, run.exec_lines = state["index"], state["context_vars"], state["exec_lines"]
         run.execution_log = [ExecutionLog.from_dict(e) for e in state["execution_log"]]
         return run
+
+    def _summary(self, step: Dict[str, Any], log_entry: "ExecutionLog") -> str:
+        return step_summary(log_entry.tool_name, log_entry.args, description=step.get("description"), tag=self.tag)
 
     def _resolve_args(self, args: Any) -> Dict[str, Any]:
         resolved = {}
@@ -369,6 +374,8 @@ class _PlanRun:
             # Log entry creata PRIMA dell'esecuzione (Write-Ahead Logging / WAL)
             log_entry = ExecutionLog(step, tool_name, resolved_args)
             self.execution_log.append(log_entry)
+            summary = self._summary(step, log_entry)
+            emit_step("start", step_id, tool_name, summary)
 
             # Attraverso il ToolRegistryManager, come ogni altra chiamata: guardrail, approvazioni, controllo
             # dell'uscita dei dati e audit (prima il piano chiamava il server MCP direttamente, senza audit)
@@ -382,8 +389,11 @@ class _PlanRun:
                     self.has_error = True
                     log_entry.error = result.get("error")
                     self.exec_lines.append(f"{step_id}. ⛔ `{desc}` — Bloccato dal guardrail di sicurezza: `{result.get('error')}`")
+                    emit_step("end", step_id, tool_name, summary, ok=False)
                     break
-                if not self._record_result(step, log_entry, result):
+                ok = self._record_result(step, log_entry, result)
+                emit_step("end", step_id, tool_name, summary, ok=ok)
+                if not ok:
                     break
             except Exception as e:
                 self.has_error = True
@@ -391,6 +401,7 @@ class _PlanRun:
                 log_entry.timestamp_end = datetime.now(UTC)
                 logger.error(f"Step {step_id} fallito con eccezione: {e}")
                 self.exec_lines.append(f"{step_id}. ❌ `{desc}` — Errore di chiamata tool `{tool_name}`: `{e}`")
+                emit_step("end", step_id, tool_name, summary, ok=False)
                 break
             self.index += 1
         return self._finish()
@@ -401,7 +412,9 @@ class _PlanRun:
         step_id, desc = step.get("id", 1), step.get("description", "")
         self.exec_lines = [line for line in self.exec_lines if "⏸️" not in line]
 
+        summary = self._summary(step, log_entry)
         if not approved:
+            emit_step("end", step_id, log_entry.tool_name, summary, ok=False)
             self.has_error = True
             log_entry.error = "Rifiutato dall'utente"
             log_entry.timestamp_end = datetime.now(UTC)
@@ -414,7 +427,9 @@ class _PlanRun:
             security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag)
         if isinstance(result, dict) and result.get("approval_required"):
             return self._suspend(step, result)
-        if self._record_result(step, log_entry, result):
+        ok = self._record_result(step, log_entry, result)
+        emit_step("end", step_id, log_entry.tool_name, summary, ok=ok)
+        if ok:
             self.index += 1
             return self.advance()
         return self._finish()

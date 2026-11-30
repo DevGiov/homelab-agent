@@ -79,6 +79,9 @@ def init_db():
         ensure_columns(conn, "thread_messages", {"provider": "TEXT"})
         # Chiamate del turno andate al modello locale (label o tetto di spesa): JSON, NULL se nessuna
         ensure_columns(conn, "thread_messages", {"fallbacks_json": "TEXT"})
+        # Task in background (app.tasks): il task da cui nasce una risposta, e quello creato dal turno che delega
+        # ({"task_id", "status", "request"} al momento della creazione: lo stato vero si legge dal task)
+        ensure_columns(conn, "thread_messages", {"task_id": "TEXT", "task_json": "TEXT"})
         conn.commit()
     finally:
         conn.close()
@@ -338,14 +341,17 @@ def save_assistant_message(
         sensitivity_json = json.dumps(sens, ensure_ascii=False) if isinstance(sens, dict) else None
         fallbacks = response_data.get("fallbacks")
         fallbacks_json = json.dumps(fallbacks, ensure_ascii=False) if fallbacks else None
+        created_task = response_data.get("task")
+        task_json = json.dumps(created_task, ensure_ascii=False) if created_task else None
+        task_id = response_data.get("task_id")
 
         cursor.execute("""
             INSERT OR REPLACE INTO thread_messages
             (thread_id, message_id, sender, content, timestamp, mode, tool_used, reasoning,
              plan_steps_json, plan_structure_json, execution_trace_json, rollback_trace_json,
              is_error, reasoning_content, versions_json, version_index, metrics_json, web_prefetch_json, model, sensitivity,
-             sensitivity_json, provider, fallbacks_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             sensitivity_json, provider, fallbacks_json, task_id, task_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             thread_id,
             msg_id,
@@ -370,6 +376,8 @@ def save_assistant_message(
             sensitivity_json,
             provider,
             fallbacks_json,
+            task_id,
+            task_json,
         ))
         conn.commit()
         return msg_id
@@ -444,7 +452,7 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
             SELECT message_id, sender, content, timestamp, mode, tool_used, reasoning,
                    plan_steps_json, plan_structure_json, execution_trace_json, rollback_trace_json,
                    is_error, reasoning_content, versions_json, version_index, images_json, metrics_json,
-                   web_prefetch_json, model, sensitivity, sensitivity_json, provider, fallbacks_json
+                   web_prefetch_json, model, sensitivity, sensitivity_json, provider, fallbacks_json, task_id, task_json
             FROM thread_messages
             WHERE thread_id = ?
             ORDER BY rowid ASC
@@ -458,7 +466,8 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
         for row in rows:
             (m_id, sender, content, ts, mode, tool_used, reasoning,
              ps_json, pst_json, et_json, rt_json, is_err, reasoning_content,
-             vers_json, v_idx, img_json, met_json, wp_json, model_val, sens_label, sens_json, provider_val, fb_json) = row
+             vers_json, v_idx, img_json, met_json, wp_json, model_val, sens_label, sens_json, provider_val, fb_json,
+             task_id_val, task_json_val) = row
 
             versions_parsed = None
             if vers_json:
@@ -519,6 +528,8 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
                 "provider": (provider_val or default_provider) if sender == "assistant" else None,
                 "sensitivity": _sensitivity_of(sens_label, sens_json),
                 "fallbacks": fallbacks_parsed,
+                "task_id": task_id_val,
+                "task": json.loads(task_json_val) if task_json_val else None,
             }
             messages.append(msg_obj)
 

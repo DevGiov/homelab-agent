@@ -78,16 +78,42 @@ async def resolve_approval_endpoint(request_id: str, req_body: ResolveApprovalRe
         return resumed_run
 
     checkpoint = turn_checkpoints.load(request_id)
-    if checkpoint and thread_has_active_turn(meta_of(checkpoint)["thread_id"]):
+    # Un'approvazione chiesta da un task riprende il task, non un turno della conversazione (T1_CONTRACT, punto 6)
+    task_id = meta_of(checkpoint).get("task_id") if checkpoint else None
+    if task_id:
+        from app.tasks.manager import get_manager
+        if not get_manager().waiting_on(task_id):
+            raise HTTPException(status_code=409, detail={"code": "task_not_waiting"})
+    elif checkpoint and thread_has_active_turn(meta_of(checkpoint)["thread_id"]):
         raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
 
     req = approvals.resolve_approval(request_id, action=action, resolved_by=req_body.resolved_by)
     if req is None or req.status == "expired":
         error = closed_error(request_id)
         if error.status_code == 410:
-            # Il turno sospeso su una richiesta scaduta non riprenderà più
+            # Il turno sospeso su una richiesta scaduta non riprenderà più; il task che la aspettava finisce qui
             turn_checkpoints.delete(request_id)
+            if task_id:
+                from app.tasks.manager import get_manager
+                get_manager().fail_waiting(task_id, "l'approvazione è scaduta")
         raise error
+
+    if task_id:
+        from app.tasks.manager import TaskCommandError, get_manager
+        try:
+            task = get_manager().resume_from_approval(checkpoint, request_id, not denied)
+        except TaskCommandError as e:
+            raise HTTPException(status_code=409, detail={"code": e.code}) from e
+        return {
+            "request_id": request_id,
+            "status": "denied" if denied else "approved",
+            "action": action,
+            "tool_name": req.tool_name,
+            "arguments": req.arguments,
+            "resumed": True,
+            "thread_id": task["thread_id"],
+            "task_id": task_id,
+        }
 
     # Il turno che ha chiesto l'approvazione riprende da dove si era fermato, in streaming
     if checkpoint:

@@ -18,6 +18,9 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
     """Quello che serve per riprendere il turno, oltre allo stato del loop o del piano."""
     return {
         "thread_id": state.get("thread_id"),
+        # Un task: la conversazione di partenza e l'id, così l'approvazione riprende il task e non un turno
+        "context_thread_id": state.get("context_thread_id"),
+        "task_id": state.get("task_id"),
         "task": state.get("task", ""),
         "mode": state.get("mode"),
         "provider": state.get("provider"),

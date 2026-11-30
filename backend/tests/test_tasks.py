@@ -1,0 +1,639 @@
+"""T1: i turni act e plan diventano task del nostro loop (docs/tasks/T1_CONTRACT.md).
+
+Il grafo è quello vero, con i nodi che chiamerebbero un modello sostituiti: il router finto risponde la modalità scelta
+dal test, i sottografi act e plan finti emettono un passo e, con un cancello, aspettano che il test lo apra. Nessuna
+chiamata a un modello (`LLMProvider.chat` fallisce il test) e nessuna rete."""
+import threading
+import time
+import uuid
+from collections import defaultdict
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+from test_channels import LINK_BASE, FakeChannel
+
+from app.agent import graph as graph_module
+from app.agent import llm_calls, mode_router, turn_checkpoints
+from app.agent.agent_loop import run_agent_loop
+from app.agent.mode_router import RouteDecision
+from app.agent.nodes import respond as respond_module
+from app.agent.nodes import retrieve_memory
+from app.agent.nodes.delegate import FIXED_REPLY
+from app.agent.step_events import emit_step
+from app.agent.stream_session import get_session, remove_session
+from app.agent.tool_schemas import ToolSelection
+from app.agent.turn_resume import turn_meta
+from app.api import agent_runner
+from app.api.main import api
+from app.channels import hub as hub_module
+from app.channels.base import Capabilities, InboundMessage
+from app.channels.hub import ChannelHub
+from app.core.config import settings
+from app.llm import providers
+from app.memory import thread_store
+from app.observability import store as metrics_store
+from app.security import approvals
+from app.security.flows import Label
+from app.tasks import gate, store
+from app.tasks import manager as manager_module
+from app.tasks.manager import CANCELED_TEXT, RESTART_REASON, TaskManager, task_key
+
+PRIVATE = {"label": "private", "untrusted": False, "reasons": ["test"]}
+INTERNAL = {"label": "internal", "untrusted": False, "reasons": ["test"]}
+CLOUD = "cloud-test"
+
+
+def _until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class World:
+    """Ciò che i nodi finti fanno e ricordano."""
+
+    def __init__(self):
+        self.routes = {}  # testo -> modalità del router
+        self.router_calls = []
+        self.gates = {}  # testo -> evento che il sottografo aspetta tra il primo e il secondo passo
+        self.entered = defaultdict(threading.Event)
+        self.node_states = []  # stato ricevuto da act e plan
+        self.memory_reads = []
+        self.episodes = []
+        self.results = {}  # testo -> stato restituito dal sottografo (al posto della risposta di base)
+        self.behaviours = {}  # testo -> funzione(stato) che fa da sottografo
+        self.model_calls = 0
+        self.graph = None
+
+    def gate(self, text):
+        self.gates[text] = threading.Event()
+        return self.gates[text]
+
+    def subgraph(self, state):
+        text = state["task"]
+        self.node_states.append(dict(state))
+        self.entered[text].set()
+        if text in self.behaviours:
+            return self.behaviours[text](state)
+        emit_step("start", 1, "list_events", "list_events(day: oggi)")
+        emit_step("end", 1, "list_events", "list_events(day: oggi)", ok=True)
+        gate_event = self.gates.get(text)
+        if gate_event is not None:
+            emit_step("start", 2, "create_event", "create_event(title: cena)")
+            assert gate_event.wait(10), f"cancello di '{text}' mai aperto"
+            emit_step("end", 2, "create_event", "create_event(title: cena)", ok=True)
+        return self.results.get(text, {"final_response": f"fatto: {text}", "execution_trace": [{"tool_name": "list_events"}],
+                                       "tag": PRIVATE})
+
+
+@pytest.fixture
+def world(monkeypatch):
+    w = World()
+
+    def route_turn(user_input, previous_mode=None, last_tool_used=None, conversation_context=None, force_mode=None, **kw):
+        w.router_calls.append(user_input)
+        return RouteDecision(mode=force_mode or w.routes.get(user_input, "chat"), web_search_needed=False)
+
+    def memory(state):
+        w.memory_reads.append({"key": state["thread_id"], "thread": retrieve_memory.context_thread(state),
+                               "history": [m["content"] for m in retrieve_memory._history(state)]})
+        return {"memory_context": ""}
+
+    def no_model(self, *args, **kwargs):
+        w.model_calls += 1
+        raise AssertionError("chiamata a un modello in un test dei task")
+
+    monkeypatch.setattr(mode_router, "route_turn", route_turn)
+    monkeypatch.setattr(graph_module, "retrieve_memory_node", memory)
+    monkeypatch.setattr(graph_module, "web_prefetch_node", lambda state: {})
+    monkeypatch.setattr(graph_module, "act_graph_node", w.subgraph)
+    monkeypatch.setattr(graph_module, "plan_graph_node", w.subgraph)
+    monkeypatch.setattr(graph_module, "chat_graph_node", lambda state: {"final_response": f"chat: {state['task']}"})
+    monkeypatch.setattr(respond_module, "remember_episode", lambda *args, **kw: w.episodes.append(args) or False)
+    monkeypatch.setattr(providers.LLMProvider, "chat", no_model)
+    monkeypatch.setattr(thread_store, "generate_and_save_title", lambda *a, **k: None)
+    monkeypatch.setattr(gate, "INTERACTIVE_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(manager_module, "_manager", TaskManager())
+    w.graph = graph_module.build_graph()
+    monkeypatch.setattr(agent_runner, "get_app_graph", lambda: w.graph)
+    yield w
+    for event in w.gates.values():
+        event.set()
+    assert _until(lambda: not manager_module.get_manager().running()), "un task è rimasto in esecuzione"
+
+
+@pytest.fixture
+def thread():
+    tid = f"t-task-{uuid.uuid4().hex[:10]}"
+    yield tid
+    agent_runner._queues.pop(tid, None)
+    agent_runner._running.pop(tid, None)
+    remove_session(tid)
+
+
+@pytest.fixture
+def client():
+    return TestClient(api)
+
+
+def _idle(thread_id):
+    def idle():
+        with agent_runner._thread_lock(thread_id):
+            return thread_id not in agent_runner._running and not agent_runner._queues.get(thread_id)
+    return _until(idle)
+
+
+def _turn(text, thread_id, **kwargs):
+    """Un turno in streaming (Web UI): la risposta finale, dopo che il turno ha chiuso."""
+    sess = agent_runner.submit_turn(text, thread_id, model="m", **kwargs).session
+    assert sess is not None and _idle(thread_id)
+    return sess.final_response
+
+
+def _status(task_id, status, timeout=5.0):
+    assert _until(lambda: store.get(task_id)["status"] == status, timeout), \
+        f"task {task_id}: {store.get(task_id)['status']} invece di {status}"
+    return store.get(task_id)
+
+
+def _finished(task_id, status=store.COMPLETED):
+    task = _status(task_id, status)
+    assert _until(lambda: task_id not in manager_module.get_manager().running())
+    return task
+
+
+def _messages(thread_id):
+    return thread_store.get_thread_messages(thread_id)
+
+
+# --- Quando nasce un task ----------------------------------------------------------------------------
+
+def test_an_act_turn_creates_a_task_and_ends_with_the_fixed_reply_without_calling_the_model(world, thread):
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+
+    final = _turn("sposta la cena", thread)
+
+    assert final["response"] == FIXED_REPLY and final["mode"] == "task"
+    task_id = final["task"]["task_id"]
+    assert final["task"] == {"task_id": task_id, "status": "submitted", "request": "sposta la cena"}
+    assert task_id.startswith("tsk_") and len(task_id) == 16
+    # La risposta fissa non porta i dati della conversazione: un canale la consegna senza conferma
+    assert final["sensitivity"]["label"] == "public"
+    # La conversazione è libera mentre il task lavora
+    assert world.entered["sposta la cena"].wait(5)
+    assert not agent_runner.thread_has_active_turn(thread)
+    stored = _messages(thread)
+    assert [(m["sender"], m["content"]) for m in stored] == [("user", "sposta la cena"), ("assistant", FIXED_REPLY)]
+    assert stored[1]["task"]["task_id"] == task_id and stored[1]["task_id"] is None and stored[1]["mode"] == "task"
+    # Dopo il router, nel turno che delega, nessun nodo: la memoria letta è solo quella del task, il router una volta
+    assert [r["key"] for r in world.memory_reads] == [task_key(task_id)]
+    assert world.router_calls == ["sposta la cena"]
+    assert world.model_calls == 0
+    assert [s["thread_id"] for s in world.node_states] == [task_key(task_id)]
+
+    gate_event.set()
+    task = _finished(task_id)
+    result = _messages(thread)[-1]
+    assert result["content"] == "fatto: sposta la cena" and result["task_id"] == task_id and result["task"] is None
+    assert result["sensitivity"]["label"] == "private" and result["metrics"] is not None
+    assert task["result_message_id"] == result["id"] and task["tag"]["label"] == "private"
+    # L'episodio è del task, salvato nella conversazione di partenza; il turno che delega non ne salva
+    assert [e[3] for e in world.episodes] == [thread]
+
+
+def test_a_plan_turn_becomes_a_task_too(world, thread):
+    world.routes["prepara la migrazione"] = "plan"
+    final = _turn("prepara la migrazione", thread)
+    assert final["mode"] == "task"
+    task = _finished(final["task"]["task_id"])
+    assert task["mode"] == "plan" and world.node_states[0]["force_mode"] == "plan"
+
+
+@pytest.mark.parametrize("case", ["sync", "chat_mode", "disabled", "incognito", "shown_plan"])
+def test_the_turns_that_stay_inline(world, thread, monkeypatch, case):
+    world.routes["accendi il 101"] = "chat" if case == "chat_mode" else "act"
+    kwargs = {}
+    if case == "disabled":
+        monkeypatch.setattr(settings, "tasks_enabled", False)
+    if case == "incognito":
+        kwargs["incognito"] = True
+    if case == "shown_plan":
+        # Il thread ha un piano strutturato mostrato prima: "esegui" con `execute` è la conferma dell'utente
+        _turn("ciao", thread)
+        world.graph.update_state({"configurable": {"thread_id": thread}},
+                                 {"plan_structure": {"steps": [{"id": 1, "tool": "start_container"}]}}, as_node="respond")
+        kwargs["execute"] = True
+    if case == "sync":
+        final = agent_runner.run_agent_flow("accendi il 101", thread, model="m").model_dump()
+    else:
+        final = _turn("accendi il 101", thread, **kwargs)
+
+    assert final["task"] is None and final["mode"] != "task"
+    assert store.list_tasks("all", thread) == []
+    if case != "chat_mode":
+        assert final["response"] == "fatto: accendi il 101"
+        assert world.node_states[-1]["thread_id"] == thread
+
+
+def test_execute_without_a_shown_plan_still_delegates(world, thread):
+    """La Web UI manda `execute` acceso di base: senza un piano da eseguire il turno act diventa un task."""
+    world.routes["accendi il 101"] = "act"
+    final = _turn("accendi il 101", thread, execute=True)
+    assert final["mode"] == "task"
+    _finished(final["task"]["task_id"])
+
+
+def test_a_sync_turn_on_a_thread_that_delegated_before_does_not_inherit_the_permission(world, thread):
+    """Il permesso di delegare sta nel config del turno, non nello stato che il checkpointer conserva."""
+    world.routes["accendi il 101"] = "act"
+    first = _turn("accendi il 101", thread)
+    _finished(first["task"]["task_id"])
+    final = agent_runner.run_agent_flow("accendi il 101", thread, model="m")
+    assert final.mode != "task" and final.task is None and len(store.list_tasks("all", thread)) == 1
+
+
+def test_resuming_a_conversation_turn_after_an_approval_does_not_create_a_task(world, thread, client, monkeypatch):
+    req = approvals.create_approval_request("stop_container", {}, thread_id=thread, mode="act", risk_reason="mutazione")
+    turn_checkpoints.save(req.request_id, "loop", {"constructor": {"meta": {"thread_id": thread, "task": "ferma", "mode": "act"}}})
+    monkeypatch.setattr(agent_runner, "resume_checkpoint", lambda *a: {"final_response": "Turno finito.", "execution_trace": []})
+    res = client.post(f"/v1/approvals/{req.request_id}/resolve", json={"action": "approve"})
+    assert res.status_code == 200 and "task_id" not in res.json()
+    assert _until(lambda: any(m["content"] == "Turno finito." for m in _messages(thread)))
+    assert store.list_tasks("all", thread) == []
+
+
+# --- Dove gira -----------------------------------------------------------------------------------------
+
+def test_the_task_runs_on_its_own_key_with_the_history_of_the_conversation(world, thread):
+    _turn("ciao", thread)
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    key = task_key(task_id)
+    assert world.entered["sposta la cena"].wait(5)
+
+    state = world.node_states[0]
+    assert state["thread_id"] == key and state["context_thread_id"] == thread and state["task_id"] == task_id
+    assert state["force_mode"] == "act" and state["mode"] == "act"
+    # Cronologia della conversazione di partenza, senza il messaggio che il task esegue
+    read = world.memory_reads[-1]
+    assert read["thread"] == thread and read["history"] == ["ciao", "chat: ciao"]
+    # La sessione del task ha la sua chiave; quella della conversazione è libera e un messaggio parte subito
+    assert get_session(key) is manager_module.get_manager().session(task_id) and get_session(key).is_active()
+    assert agent_runner.submit_turn("ciao di nuovo", thread, model="m").session is not None
+    assert _idle(thread)
+
+    gate_event.set()
+    _finished(task_id)
+    # Il checkpointer tiene due stati separati: il task non ha scritto in quello della conversazione
+    assert world.graph.get_state({"configurable": {"thread_id": key}}).values["final_response"] == "fatto: sposta la cena"
+    assert world.graph.get_state({"configurable": {"thread_id": thread}}).values["final_response"] == "chat: ciao di nuovo"
+    assert get_session(key) is None
+
+
+def test_each_run_of_a_task_is_a_turn_with_source_task(world, thread):
+    world.routes["sposta la cena"] = "act"
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    _finished(task_id)
+    rows = metrics_store.select("SELECT source, mode, status FROM turns WHERE turn_key = ?", (task_key(task_id),))
+    assert rows == [{"source": "task", "mode": "act", "status": "ok"}]
+
+
+# --- Quanti alla volta -----------------------------------------------------------------------------------
+
+def test_one_local_task_at_a_time_and_the_others_start_in_order(world, thread):
+    texts = ["uno", "due", "tre"]
+    for text in texts:
+        world.routes[text] = "act"
+        world.gate(text)
+    ids = [_turn(text, thread)["task"]["task_id"] for text in texts]
+    assert world.entered["uno"].wait(5)
+    time.sleep(0.1)
+    assert [store.get(i)["status"] for i in ids] == ["working", "submitted", "submitted"]
+
+    world.gates["uno"].set()
+    assert world.entered["due"].wait(5)
+    assert [store.get(i)["status"] for i in ids][1:] == ["working", "submitted"]
+    world.gates["due"].set()
+    world.gates["tre"].set()
+    for task_id in ids:
+        _finished(task_id)
+    assert [s["task"] for s in world.node_states] == texts
+
+
+def test_cloud_tasks_run_up_to_the_parallel_limit(world, thread, monkeypatch):
+    monkeypatch.setattr(settings, "tasks_cloud_parallel", 2)
+    texts = ["uno", "due", "tre"]
+    for text in texts:
+        world.routes[text] = "act"
+        world.gate(text)
+    ids = [_turn(text, thread, provider=CLOUD)["task"]["task_id"] for text in texts]
+    assert world.entered["uno"].wait(5) and world.entered["due"].wait(5)
+    time.sleep(0.1)
+    assert [store.get(i)["status"] for i in ids] == ["working", "working", "submitted"]
+    assert store.get(ids[0])["provider"] == CLOUD
+    # Un task locale non aspetta i cloud: il suo posto è libero
+    world.routes["locale"] = "act"
+    local_id = _turn("locale", thread)["task"]["task_id"]
+    _finished(local_id)
+    world.gates["uno"].set()
+    assert world.entered["tre"].wait(5)
+    world.gates["due"].set()
+    world.gates["tre"].set()
+    for task_id in ids:
+        _finished(task_id)
+
+
+# --- Eventi, fine, errori --------------------------------------------------------------------------------
+
+def test_the_steps_are_saved_and_the_summary_follows_them(world, thread, client):
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    assert _until(lambda: client.get(f"/v1/tasks/{task_id}").json()["current_step"] == "create_event(title: cena)")
+    detail = client.get(f"/v1/tasks/{task_id}").json()
+    assert detail["status"] == "working" and detail["steps_done"] == 1
+    # La sessione del task sa il tool in corso e i passi fatti (ISS-34)
+    sess = manager_module.get_manager().session(task_id)
+    assert sess.active_tool == "create_event" and sess.execution_trace[0]["tool_name"] == "list_events"
+
+    gate_event.set()
+    _finished(task_id)
+    detail = client.get(f"/v1/tasks/{task_id}").json()
+    assert detail["steps_done"] == 2 and detail["current_step"] is None
+    steps = [(e["data"]["phase"], e["data"]["index"], e["data"]["ok"]) for e in detail["events"] if e["type"] == "step"]
+    assert steps == [("start", 1, None), ("end", 1, True), ("start", 2, None), ("end", 2, True)]
+    statuses = [e["data"]["status"] for e in detail["events"] if e["type"] == "status"]
+    assert statuses == ["submitted", "working", "completed"]
+
+
+def test_an_error_fails_the_task_with_the_message(world, thread):
+    world.routes["rompi tutto"] = "act"
+
+    def boom(state):
+        raise RuntimeError("server MCP irraggiungibile")
+
+    world.behaviours["rompi tutto"] = boom
+    task_id = _turn("rompi tutto", thread)["task"]["task_id"]
+    task = _finished(task_id, store.FAILED)
+    assert "server MCP irraggiungibile" in task["status_reason"]
+    message = _messages(thread)[-1]
+    assert message["content"].startswith("Il task non è andato a buon fine: ") and message["task_id"] == task_id
+    assert message["isError"] is True
+
+
+# --- Approvazioni dentro un task --------------------------------------------------------------------------
+
+def _approval_loop(monkeypatch, world, text):
+    """Il sottografo act è l'agent loop vero: `stop_container` chiede conferma; il registry è finto."""
+    registry = MagicMock()
+    registry.get_tools_for_mode.return_value = [{"name": "stop_container", "description": "",
+                                                 "parameters": {"type": "object", "properties": {}}}]
+    asked = {}
+
+    def execute_tool(tool, args, *a, **kw):
+        if "approved_request" not in kw:
+            req = approvals.create_approval_request(tool, args, thread_id=kw["thread_id"], mode="act", risk_reason="mutazione")
+            asked["request"] = req
+            return approvals.approval_response(req, "Confermi lo stop del 101?")
+        return {"status": "stopped"}
+
+    registry.execute_tool.side_effect = execute_tool
+    select = MagicMock(side_effect=[ToolSelection(tool_needed=True, tool_name="stop_container", arguments={}, reasoning="serve"),
+                                    ToolSelection(tool_needed=False, final_answer="Fatto: il 101 è fermo come chiesto.")])
+    fns = {"call_llm_fn": MagicMock(), "call_llm_structured_fn": select, "interleaved": False}
+    monkeypatch.setattr("app.agent.agent_loop.get_registry_manager", lambda: registry)
+    monkeypatch.setattr(llm_calls, "agent_loop_llm_fns", lambda *a: fns)
+    world.routes[text] = "act"
+    world.behaviours[text] = lambda state: run_agent_loop(text, "act", thread_id=state["thread_id"], meta=turn_meta(state),
+                                                          **fns)
+    return registry, asked
+
+
+@pytest.mark.parametrize("action", ["approve", "deny"])
+def test_an_approval_inside_a_task_waits_in_the_conversation_and_resolving_resumes_the_task(world, thread, client,
+                                                                                             monkeypatch, action):
+    registry, asked = _approval_loop(monkeypatch, world, "ferma il 101")
+    task_id = _turn("ferma il 101", thread)["task"]["task_id"]
+    task = _finished(task_id, store.INPUT_REQUIRED)
+    request_id = asked["request"].request_id
+
+    card = _messages(thread)[-1]
+    assert card["task_id"] == task_id and card["content"].startswith("Confermi lo stop del 101?")
+    # La scheda di approvazione con gli stessi campi di un turno (nella traccia salvata, come oggi)
+    assert card["execution_trace"][-1]["approval_required"] is True and card["execution_trace"][-1]["request_id"] == request_id
+    assert turn_checkpoints.load(request_id)["state"]["constructor"]["meta"]["task_id"] == task_id
+    assert task["started_at"] and task["finished_at"] is None
+    # Il task in attesa non occupa il posto del provider locale
+    world.routes["altro"] = "act"
+    _finished(_turn("altro", thread)["task"]["task_id"])
+
+    res = client.post(f"/v1/approvals/{request_id}/resolve", json={"action": action})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["resumed"] is True and body["task_id"] == task_id and body["thread_id"] == thread
+    # Nessun turno della conversazione è ripreso: lavora il task, con la sua sessione
+    assert not agent_runner.thread_has_active_turn(thread)
+    task = _finished(task_id)
+    result = _messages(thread)[-1]
+    assert result["task_id"] == task_id and result["content"] == "Fatto: il 101 è fermo come chiesto."
+    approved_calls = [c for c in registry.execute_tool.call_args_list if "approved_request" in c.kwargs]
+    assert len(approved_calls) == (1 if action == "approve" else 0)
+    events = store.events(task_id)
+    assert [e["data"].get("decision") for e in events if e["type"] == "approval"] == [None, "approved" if action == "approve" else "denied"]
+    assert store.summary(task)["steps_done"] == (1 if action == "approve" else 0)
+    assert turn_checkpoints.load(request_id) is None
+    # Risolvere di nuovo: la richiesta è chiusa
+    assert client.post(f"/v1/approvals/{request_id}/resolve", json={"action": "approve"}).status_code == 409
+
+
+# --- Comandi -----------------------------------------------------------------------------------------------
+
+def test_cancel_a_queued_task_removes_it_from_the_queue(world, thread, client):
+    world.routes["uno"] = world.routes["due"] = "act"
+    gate_event = world.gate("uno")
+    first = _turn("uno", thread)["task"]["task_id"]
+    second = _turn("due", thread)["task"]["task_id"]
+    assert world.entered["uno"].wait(5)
+
+    res = client.post(f"/v1/tasks/{second}/cancel")
+    assert res.status_code == 200 and res.json()["status"] == "canceled" and res.json()["cancel_requested"] is True
+    assert _messages(thread)[-1]["content"] == CANCELED_TEXT.format(steps="nessun passo eseguito.")
+    gate_event.set()
+    _finished(first)
+    time.sleep(0.1)
+    assert [s["task"] for s in world.node_states] == ["uno"]
+    assert client.post(f"/v1/tasks/{second}/cancel").json() == {"detail": {"code": "task_finished"}}
+
+
+def test_cancel_a_working_task_lists_the_steps_already_done(world, thread, client):
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    assert world.entered["sposta la cena"].wait(5)
+
+    res = client.post(f"/v1/tasks/{task_id}/cancel")
+    # Cooperativo: lo stato finale lo scrive il lavoratore quando si ferma
+    assert res.status_code == 200 and res.json()["cancel_requested"] is True and res.json()["status"] == "working"
+    assert manager_module.get_manager().session(task_id).is_stopped()
+    gate_event.set()
+    task = _finished(task_id, store.CANCELED)
+    message = _messages(thread)[-1]
+    assert message["content"] == "Task annullato. Ciò che aveva già fatto resta: \n- list_events(day: oggi)\n- create_event(title: cena)"
+    assert message["task_id"] == task_id and task["result_message_id"] == message["id"]
+
+
+def test_pause_and_resume_use_the_session_of_the_task(world, thread, client):
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    assert world.entered["sposta la cena"].wait(5)
+    sess = manager_module.get_manager().session(task_id)
+
+    assert client.post(f"/v1/tasks/{task_id}/resume").json() == {"detail": {"code": "not_paused"}}
+    res = client.post(f"/v1/tasks/{task_id}/pause")
+    assert res.status_code == 200 and res.json()["status"] == "paused" and sess.is_paused()
+    # La pausa di un task non finisce da sola dopo qualche minuto
+    assert sess.pause_waits_forever
+    res = client.post(f"/v1/tasks/{task_id}/resume")
+    assert res.status_code == 200 and res.json()["status"] == "working" and not sess.is_paused()
+
+    gate_event.set()
+    _finished(task_id)
+    for command in ("pause", "resume", "cancel"):
+        res = client.post(f"/v1/tasks/{task_id}/{command}")
+        assert res.status_code == 409 and res.json() == {"detail": {"code": "task_finished"}}
+    assert client.post("/v1/tasks/tsk_000000000000/pause").status_code == 404
+
+
+# --- Riavvio ---------------------------------------------------------------------------------------------
+
+def test_restart_recovery(world, thread):
+    def row(status, request="sposta la cena"):
+        task = store.create(thread, request, "act", {"provider": None}, None, PRIVATE)
+        return store.set_status(task["task_id"], status)["task_id"]
+
+    working, paused, waiting_lost = row("working"), row("paused"), row("input_required")
+    waiting = row("input_required")
+    req = approvals.create_approval_request("stop_container", {}, thread_id=task_key(waiting), mode="act", risk_reason="x")
+    turn_checkpoints.save(req.request_id, "loop", {"constructor": {"meta": {"task_id": waiting}}})
+    store.add_event(waiting, "approval", {"request_id": req.request_id})
+    store.add_event(waiting_lost, "approval", {"request_id": "req-perso"})
+    world.routes["in coda"] = "act"
+    queued = row("submitted", "in coda")
+
+    manager_module.get_manager().recover()
+
+    for task_id in (working, paused, waiting_lost):
+        task = store.get(task_id)
+        assert task["status"] == "failed" and task["status_reason"] == RESTART_REASON
+    assert store.get(waiting)["status"] == "input_required"
+    _finished(queued)
+    assert any(m["content"] == f"Il task non è andato a buon fine: {RESTART_REASON}" for m in _messages(thread))
+
+
+# --- Canali ----------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def channel_env(monkeypatch):
+    monkeypatch.setattr(settings, "web_ui_url", LINK_BASE)
+    monkeypatch.setattr(settings, "channel_reply_timeout_seconds", 10)
+    hub = ChannelHub()
+    channel = FakeChannel(capabilities=Capabilities(max_message_length=200, text_format="markdown", buttons=True,
+                                                    clearance=Label.INTERNAL))
+    hub.register(channel)
+    monkeypatch.setattr(hub_module, "_hub", hub)
+    return hub, channel
+
+
+@pytest.mark.parametrize("label, delivered", [("internal", True), ("private", False)])
+def test_a_task_from_a_channel_notifies_the_chat_with_the_flow_check(world, channel_env, label, delivered):
+    hub, channel = channel_env
+    chat = f"chat-{uuid.uuid4().hex[:8]}"
+    world.routes["sposta la cena"] = "act"
+    world.results["sposta la cena"] = {"final_response": "Cena spostata a venerdì.", "tag": INTERNAL if label == "internal" else PRIVATE}
+
+    hub.handle_inbound(InboundMessage("fake", chat, "u1", "sposta la cena"))
+
+    assert channel.texts(chat)[0] == FIXED_REPLY
+    task = store.list_tasks("all")[0]
+    assert task["origin_channel"] == "fake" and task["origin_chat"] == chat and task["request"] == "sposta la cena"
+    _finished(task["task_id"])
+    assert _until(lambda: len(channel.sent) == 2)
+    if delivered:
+        assert channel.texts(chat)[1] == "Cena spostata a venerdì."
+    else:
+        assert "Il task è finito: il risultato è nell'app." in channel.texts(chat)[1]
+        assert channel.sent[1][1].link == f"{LINK_BASE}/c/{task['thread_id']}"
+    # Lo stile del canale arriva anche al task
+    assert world.node_states[0]["channel"] == "fake"
+    remove_session(task["thread_id"])
+
+
+# --- API -------------------------------------------------------------------------------------------------
+
+def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detail(world, thread, client):
+    world.routes["uno"] = world.routes["due"] = "act"
+    gate_event = world.gate("uno")
+    first = _turn("uno", thread)["task"]["task_id"]
+    second = _turn("due", thread)["task"]["task_id"]
+    other = f"{thread}-altro"
+    world.routes["tre"] = "act"
+    third = _turn("tre", other)["task"]["task_id"]
+    assert world.entered["uno"].wait(5)
+
+    active = client.get("/v1/tasks", params={"status": "active", "thread_id": thread}).json()
+    assert [t["task_id"] for t in active] == [second, first]
+    assert set(active[0]) == {"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested",
+                              "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step"}
+    # Un task in coda non gira: lo stream manda il suo TaskSummary e chiude
+    with client.stream("GET", f"/v1/tasks/{second}/stream") as res:
+        lines = [line for line in res.iter_lines() if line.startswith("data: ")]
+    assert lines[0].startswith('data: {"type": "task"') and second in lines[0] and lines[-1] == "data: [DONE]"
+
+    detail = client.get(f"/v1/threads/{thread}").json()
+    assert {t["task_id"] for t in detail["tasks"]} == {first, second}
+    assert detail["messages"][1]["task"]["task_id"] == first
+
+    gate_event.set()
+    for task_id in (first, second, third):
+        _finished(task_id)
+    assert client.get("/v1/tasks", params={"thread_id": thread}).json() == []
+    assert {t["task_id"] for t in client.get("/v1/tasks", params={"status": "all", "thread_id": thread}).json()} == {first, second}
+    # I task finiti nell'ultima ora restano nel dettaglio della conversazione
+    assert {t["task_id"] for t in client.get(f"/v1/threads/{thread}").json()["tasks"]} == {first, second}
+    assert client.get("/v1/tasks/tsk_000000000000").status_code == 404
+    # La sessione di un task non compare tra le conversazioni
+    assert not any(t["thread_id"].startswith("task:") for t in client.get("/v1/threads").json())
+    remove_session(other)
+
+
+def test_the_stream_of_a_running_task_starts_with_a_sync(world, thread, client):
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    assert world.entered["sposta la cena"].wait(5)
+    threading.Timer(0.3, gate_event.set).start()
+    with client.stream("GET", f"/v1/tasks/{task_id}/stream") as res:
+        lines = [line for line in res.iter_lines() if line.startswith("data: ")]
+    assert '"type": "sync"' in lines[0] and '"tool_used": "create_event"' in lines[0]
+    assert any('"type": "step"' in line for line in lines)
+    assert any('"type": "final"' in line and "fatto: sposta la cena" in line for line in lines)
+    _finished(task_id)
+
+
+def test_the_switch_and_the_parallel_limit_are_runtime_settings(world, thread, client):
+    assert client.get("/v1/settings/tasks").json()["enabled"]["value"] is True
+    assert client.patch("/v1/settings/tasks", json={"fields": {"cloud_parallel": 0}}).status_code == 422
+    try:
+        assert client.patch("/v1/settings/tasks", json={"fields": {"enabled": False}}).status_code == 200
+        world.routes["accendi il 101"] = "act"
+        # Vale dal turno dopo, senza riavvio
+        assert _turn("accendi il 101", thread)["mode"] != "task" and store.list_tasks("all", thread) == []
+    finally:
+        client.post("/v1/settings/tasks/reset")
