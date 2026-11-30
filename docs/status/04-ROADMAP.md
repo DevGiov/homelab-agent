@@ -53,8 +53,8 @@ Valutazione dei file sopra 600 righe (2026-10-27): `calendar/db.py`, `registry/c
 | # | Attività | Issue |
 | :--- | :--- | :--- |
 | C1 | ~~Code-splitting con `React.lazy` per le viste Automations, Calendar, Knowledge e Settings; highlight.js caricato on demand~~ ✅ 2026-10-27 (chunk iniziale 947 → 291 kB; in più: card delle proposte lazy, chunk vendor `react`, header di cache in nginx) | ISS-11 |
-| C2 | ~~`api.ts` diviso per dominio (`api/chat.ts`, `api/automations.ts`, …)~~ ✅ 2026-10-27 (in più: client `fetch` con `ApiError` al posto di axios, parser SSE unico in `api/sse.ts`, rimosse 8 funzioni inutilizzate) | ISS-11 |
-| C3 | ~~`Chat.tsx`, `AutomationsView.tsx`, `CalendarView.tsx` divisi in sotto-componenti con hook dedicati~~ ✅ 2026-10-27 (in più: `useChat` 830 → 436 righe; restano 6 componenti tra 504 e 938 righe fuori dall'elenco) | ISS-11 |
+| C2 | ~~**Approvazioni** con i pulsanti, scadenza del canale~~ ✅ 2026-11-30 (con T2): Approva, Per questa chat, Rifiuta; anteprima solo se il livello del canale lo permette; il turno ripreso si consegna come un turno normale | Provate con il canale finto dei test; la prova con il bot vero si fa con il maintainer |
+| C3 | ~~**Notifiche**: `NotificationPolicy` letta dal runner delle automazioni~~ ✅ 2026-11-30 (con T2): esito della run secondo `on_success`/`on_failure`, approvazioni con `on_approval_needed`, niente per le prove; destinatario: il primo utente ammesso del canale | Come C2 |
 | C4 | ~~Test frontend minimi (Vitest) per `useChat` (parsing SSE) e per i client API~~ ✅ 2026-10-27 (58 test, ~1 s; in CI e in `make test`) | — |
 | C5 | ~~Divisione dei 6 componenti rimasti sopra le 500 righe~~ ✅ 2026-10-28 (8 bug corretti, vedi [ISS-11](02-ISSUES.md#iss-11); test a 81) | ISS-11 |
 
@@ -175,7 +175,7 @@ La conversazione resta libera mentre il lavoro agentico gira in background: task
 | :--- | :--- | :--- |
 | T0 | ~~**Nessun messaggio perso**: coda per thread, Web UI e Telegram che accettano un messaggio durante un turno ([ISS-41](02-ISSUES.md#iss-41)); ISS-37, ISS-42~~ ✅ 2026-11-30: coda per thread con lock e passaggio atomico, "In coda" nella Web UI, Telegram in coda; in più ISS-43 (rollback tramite registry), ISS-44 (annullamento delle run), ISS-45 (automazione dalla chat in background). Provato dal vivo: API, Web UI a 1280 e 390 px (axe 0) | Coda in memoria: un riavvio la perde |
 | T1 | ~~**Task del nostro loop**: tabelle `tasks` e `task_events`, `act` e `plan` delegati, risposta immediata, scheda e pannello "Attività", precedenza alla conversazione sulla GPU ([ISS-45](02-ISSUES.md#iss-45), ISS-34)~~ ✅ 2026-11-30 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)); in più [ISS-46](02-ISSUES.md#iss-46). Provato dal vivo sul modello locale: il turno `act` diventa un task con la risposta in 0,2 s, una domanda in chat durante il task risponde in 1,0 s, il task finisce in 44 s con 2 passi e il risultato compare nella conversazione; Web UI a 1280 e 390 px, axe 0 | Due slot sul server dei modelli: da decidere con il maintainer (misura in TASKS_DESIGN 5.2) |
-| T2 | **Comandi sui task** da Web UI e Telegram, notifiche di fine task | Insieme a C2 e C3 |
+| T2 | ~~**Comandi sui task** da Web UI e Telegram, notifiche di fine task~~ ✅ 2026-11-30 ([T2_CONTRACT.md](../tasks/T2_CONTRACT.md)): note per un task in corso (lette prima del passo successivo; in un piano registrate come non applicate), pulsanti Pausa/Riprendi/Annulla su Telegram, risposta a un messaggio del task come nota, `/task` | Il riconoscimento in linguaggio naturale dei comandi resta fuori |
 | T3 | **Effetti e ritorno indietro**: inverse dichiarate dai tool, rollback tramite registry ([ISS-43](02-ISSUES.md#iss-43)) | |
 | T4 | **Progetti**: fasi, grafo dei task, cartella di contesto, sezione "Progetti" | |
 | T5 | **Esecutori esterni** sul runner del brief "coding agents" del workspace (ACP) | Chiede il runner e una scelta sui conti |
