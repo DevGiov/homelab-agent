@@ -227,6 +227,13 @@ def queued_turns(thread_id: str) -> List[Dict[str, Any]]:
                 for q in _queues.get(thread_id, [])]
 
 
+def thread_state(thread_id: str) -> Tuple[Optional[StreamSession], List[Dict[str, Any]]]:
+    """Sessione del thread e messaggi in coda letti insieme, sotto il lock: il passaggio da un turno al primo della coda
+    avviene sotto lo stesso lock, quindi chi legge non vede mai "nessun turno attivo e coda vuota" a metà passaggio."""
+    with _thread_lock(thread_id):
+        return get_session(thread_id), queued_turns(thread_id)
+
+
 def queued_count(thread_id: str) -> int:
     with _thread_lock(thread_id):
         return len(_queues.get(thread_id, []))

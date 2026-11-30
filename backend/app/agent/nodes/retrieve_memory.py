@@ -341,7 +341,8 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
         f"riassunto={'sì' if summary else 'no'}, finestra={len(recent)}/{len(window)}, "
         f"fatti={max(len(recalled.splitlines()) - 1, 0)}, episodi={max(len(executions.splitlines()) - 1, 0)}, piani={templates.count("**") // 2}, {(time.monotonic() - started) * 1000:.0f} ms"
     )
-    result: AgentState = {"memory_context": "\n\n".join(parts), "tag": turn_tag.to_dict()}
+    # Sempre presente: lo stato del grafo resta salvato tra un turno e l'altro, e un avviso vecchio non deve restare
+    result: AgentState = {"memory_context": "\n\n".join(parts), "tag": turn_tag.to_dict(), "memory_withheld": None}
     if withheld.count:
         logger.info(f"Memoria [{mode}] del thread '{thread_id}': {withheld.count} ricordi esclusi per il livello del provider "
                     f"({destination.id}, al massimo {destination.clearance.key}), {withheld.relevant} pertinenti, "

@@ -95,10 +95,11 @@ async def get_thread(thread_id: str):
         count = cursor.fetchone()[0]
         conn.close()
 
+        # Turno e coda letti insieme, prima dei messaggi (agent_runner.thread_state)
+        sess, queued = agent_runner.thread_state(thread_id)
         stored_messages = thread_store.get_thread_messages(thread_id)
 
         # Sessione attiva: lo stato in tempo reale non è ancora nello store
-        sess = get_session(thread_id)
         is_active = sess is not None and sess.is_active()
         is_paused = sess.is_paused() if sess else False
         active_snapshot = sess.get_snapshot() if is_active else None
@@ -145,7 +146,7 @@ async def get_thread(thread_id: str):
             "is_paused": is_paused,
             "active_snapshot": active_snapshot,
             # Messaggi mandati a turno in corso: partono in quest'ordine, non sono ancora nella conversazione
-            "queued": agent_runner.queued_turns(thread_id),
+            "queued": queued,
         }
 
     except Exception as e:

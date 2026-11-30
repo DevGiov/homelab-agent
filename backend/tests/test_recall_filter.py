@@ -105,7 +105,7 @@ def test_an_internal_provider_gets_internal_facts_and_procedures_but_not_private
 def test_a_local_provider_gets_everything_exactly_as_before(memory):
     res = _run("casa")
     assert llm_calls.recall_destination() is None
-    assert "memory_withheld" not in res
+    assert res["memory_withheld"] is None  # sempre presente: azzera l'avviso di un turno precedente
     assert res["tag"]["label"] == "private"
     facts_block = ("### Fatti ricordati da altre conversazioni (possono essere superati: verificali con i tool prima di agire):\n"
                    "- [2026-10-01] Il codice cliente è 4458812\n- [2026-10-01] Il NAS è in cantina\n"
@@ -177,7 +177,7 @@ def test_nothing_withheld_leaves_the_state_without_the_key(memory, monkeypatch):
     profile.save_profile("")
     monkeypatch.setattr(memory_node.facts, "search_facts", lambda *a, **kw: [_fact(2, "Il NAS è in cantina", "public")])
     res = _run("nuvola", mode="ask")
-    assert "memory_withheld" not in res and res["tag"]["label"] == "public"
+    assert res["memory_withheld"] is None and res["tag"]["label"] == "public"
 
 
 def test_the_chat_response_carries_memory_withheld():
