@@ -1,0 +1,82 @@
+import React, { useState } from 'react';
+import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, XCircle } from 'lucide-react';
+import type { TaskRef, TaskSummary } from '../../api/tasks';
+import { useConfirm } from '../../hooks/useConfirm';
+import { useTaskActions } from '../../hooks/useTaskActions';
+import { useTaskLive } from '../../hooks/useTaskLive';
+import { TONE_CLASSES, taskStatusInfo } from '../../utils/taskLabels';
+import { ConfirmDialog } from '../ConfirmDialog';
+import { TaskControls } from './TaskControls';
+
+interface TaskCardProps {
+  taskRef: TaskRef;
+  /** Il testo corto della risposta immediata ("Ci penso io…"). */
+  text?: string;
+  /** La scheda ha visto il task finire: la conversazione rilegge la cronologia. */
+  onFinished?: (task: TaskSummary) => void;
+}
+
+export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
+  const { label, tone } = taskStatusInfo(status);
+  return <span className={`px-2 py-0.5 rounded-full text-xs font-medium w-fit ${TONE_CLASSES[tone]}`}>{label}</span>;
+};
+
+/** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
+export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished }) => {
+  const [expanded, setExpanded] = useState(false);
+  const { task, status, merge } = useTaskLive(taskRef.task_id, taskRef.status, onFinished);
+  const { confirm, dialog } = useConfirm();
+  const actions = useTaskActions(confirm, merge);
+
+  const steps = (task?.events ?? []).filter((e) => e.type === 'step' && e.data?.phase === 'end');
+  const stepsDone = task?.steps_done ?? 0;
+
+  return (
+    <div className="stack-y-2 min-w-0" data-testid="task-card">
+      {text && <p className="text-xs sm:text-sm">{text}</p>}
+      <div className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <ListChecks size={14} className="text-accent-text shrink-0" aria-hidden="true" />
+          <TaskStatusChip status={status} />
+          <span className="text-xs text-fg-muted">
+            {stepsDone} {stepsDone === 1 ? 'passo fatto' : 'passi fatti'}
+          </span>
+        </div>
+        <p className="text-xs text-fg [overflow-wrap:anywhere]">{task?.request ?? taskRef.request}</p>
+        {task?.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
+        {task?.status_reason && status !== 'completed' && (
+          <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{task.status_reason}</p>
+        )}
+        <TaskControls task={{ task_id: taskRef.task_id, status, cancel_requested: task?.cancel_requested }} actions={actions} />
+        {steps.length > 0 && (
+          <div>
+            <button
+              type="button"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
+            >
+              {expanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+              {expanded ? 'Nascondi i passi' : 'Mostra i passi'}
+            </button>
+            {expanded && (
+              <ol aria-label="Passi del task" className="mt-1 stack-y-1">
+                {steps.map((e, i) => (
+                  <li key={e.id ?? i} className="flex items-start gap-1.5 text-xs text-fg-muted [overflow-wrap:anywhere]">
+                    {e.data.ok === false ? (
+                      <XCircle size={12} className="text-rose-400 shrink-0 mt-0.5" aria-label="Non riuscito" />
+                    ) : (
+                      <CheckCircle2 size={12} className="text-emerald-400 shrink-0 mt-0.5" aria-label="Riuscito" />
+                    )}
+                    <span>{e.data.summary || e.data.tool || `Passo ${i + 1}`}</span>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        )}
+      </div>
+      <ConfirmDialog request={dialog.request} onAnswer={dialog.onAnswer} />
+    </div>
+  );
+};

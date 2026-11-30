@@ -15,6 +15,8 @@ interface ChatHeaderProps {
   onOpenMobileToolLog?: () => void;
   /** Stato accanto al titolo, visibile a ogni larghezza (la chip dei dati quando l'avviso è nascosto). */
   status?: React.ReactNode;
+  /** Pulsanti in più accanto al tema (il pannello Attività). */
+  actions?: React.ReactNode;
 }
 
 export const ChatHeader: React.FC<ChatHeaderProps> = ({
@@ -26,6 +28,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
   onOpenMobileSidebar,
   onOpenMobileToolLog,
   status,
+  actions,
 }) => (
   <div className="h-14 border-b border-border glass-header px-2.5 @2xl/chat:px-6 flex items-center justify-between z-10 shrink-0 gap-2">
     <div className="flex items-center gap-2 min-w-0 shrink">
@@ -111,6 +114,8 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         <Play size={12} className={execute ? 'text-emerald-400' : 'text-fg-muted'} />
         <span className="text-xs hidden @xl/chat:inline">Execute</span>
       </label>
+
+      {actions}
 
       {/* Quick Theme Selector */}
       <div className="shrink-0">

@@ -11,6 +11,7 @@ import { STATUS_FILL } from '../../theme/statusFill';
 import { AssistantDetails } from './AssistantDetails';
 import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
+import { TaskCard } from './TaskCard';
 import { ThinkingIndicator } from './ThinkingIndicator';
 
 export interface MessageActions {
@@ -23,6 +24,8 @@ export interface MessageActions {
   onSwitchVersion?: (messageId: string, index: number) => void;
   onApprovalResolved?: (action: string, res?: any) => void;
   onInspect?: (messageId: string) => void;
+  /** Una scheda ha visto finire il suo task: la conversazione rilegge la cronologia. */
+  onTaskFinished?: () => void;
 }
 
 interface ChatMessageProps {
@@ -131,7 +134,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
       {msg.reasoning_content && (
         <ReasoningBlock content={msg.reasoning_content} isStreaming={isGenerating && !msg.content} />
       )}
-      {msg.content && <MarkdownRenderer content={msg.content} />}
+      {msg.task ? (
+        <TaskCard taskRef={msg.task} text={msg.content} onFinished={actions.onTaskFinished} />
+      ) : (
+        msg.content && <MarkdownRenderer content={msg.content} />
+      )}
     </>
   );
 

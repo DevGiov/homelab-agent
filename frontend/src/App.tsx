@@ -222,6 +222,7 @@ function MainLayout() {
             onPause={handlePause}
             onResume={handleResume}
             onApprovalResolved={handleApprovalResolved}
+            onTaskFinished={() => currentThreadId && void loadThreadHistory(currentThreadId)}
             isPaused={isPaused}
             isLoading={isLoadingChat}
             error={activeError}
