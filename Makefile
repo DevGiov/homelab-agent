@@ -48,12 +48,14 @@ embed-model: ## Scarica il modello di embedding in FASTEMBED_CACHE_PATH (rete so
 	@mkdir -p $(FASTEMBED_CACHE_PATH)
 	@cd backend && .venv/bin/python -c "from app.memory.vector_store import EMBEDDING_MODEL; from fastembed import TextEmbedding; TextEmbedding(EMBEDDING_MODEL)"
 
-test: embed-model ## pytest (backend) + Vitest (frontend); ARGS va a pytest: make test ARGS="tests/test_x.py -q"
+test: embed-model ## pytest (backend, runner) + Vitest (frontend); ARGS va a pytest: make test ARGS="tests/test_x.py -q"
 	cd backend && .venv/bin/python -m pytest $(ARGS)
+	$(BACKEND_VENV)/bin/python -m pytest runner/tests -q
 	cd frontend && npm test
 
-lint: ## Ruff (backend) + oxlint (frontend)
+lint: ## Ruff (backend, runner) + oxlint (frontend)
 	cd backend && .venv/bin/python -m ruff check .
+	$(BACKEND_VENV)/bin/python -m ruff check runner
 	cd frontend && npm run lint
 
 test-container: ## Esegue pytest nel container di test isolato

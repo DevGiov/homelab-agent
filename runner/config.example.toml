@@ -1,0 +1,34 @@
+# agent-runner — configurazione d'esempio.
+# Copiala in ~/.config/agent-runner/config.toml (o dove indica AGENT_RUNNER_CONFIG) e sostituisci i segnaposto.
+
+# Radice del workspace: i repository delle richieste sono percorsi relativi a questa cartella
+workspace_root = "/path/to/workspace"
+# Database SQLite e worktree dei job (data_dir/runs/<job_id>)
+data_dir = "~/.local/share/agent-runner"
+# File con il token condiviso (una riga, almeno 16 caratteri, permessi 600)
+token_file = "~/.config/agent-runner/token"
+# Indirizzo d'ascolto: 127.0.0.1 per default; l'indirizzo di rete locale solo con un firewall davanti
+host = "127.0.0.1"
+port = 8095
+
+# Repository sotto work/ autorizzati (relativi a workspace_root). Vuoto: work/ è rifiutato
+allow_work = []
+
+# Il wrapper di ogni CLI. Una CLI senza wrapper non è disponibile
+[wrappers]
+claude = "/path/to/workspace/scripts/claude-delegate"
+agy = "/path/to/workspace/scripts/agy-call"
+grok = "/path/to/workspace/scripts/grok-delegate"
+
+# Tetti del runner: una richiesta può chiedere meno, mai di più
+[limits]
+max_parallel_total = 2
+max_parallel_per_cli = 1
+max_jobs_per_day_per_cli = 10
+max_minutes_per_job = 45
+stop_grace_seconds = 10      # SIGINT, poi SIGTERM dopo questi secondi, poi SIGKILL
+test_timeout_seconds = 900   # tempo massimo del comando di test
+
+# I comandi di test ammessi per repository (argv, senza shell). La richiesta ne sceglie uno, identico
+[test_commands]
+"progetti/example-repo" = [["make", "test"], ["python", "-m", "pytest", "-q"]]

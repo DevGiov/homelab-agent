@@ -1,0 +1,112 @@
+"""The git commands of the runner. Always argv, never a shell."""
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+PATCH_CAP = 200 * 1024
+AUTHOR = ("agent-runner", "agent-runner@localhost")
+REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def _env() -> dict[str, str]:
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+
+
+async def git(*args: str, cwd: Path, check: bool = True) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        "git", *args, cwd=cwd, env=_env(),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if check and proc.returncode != 0:
+        raise GitError(f"git {args[0]}: {err.decode(errors='replace').strip()[-500:]}")
+    return out.decode(errors="replace")
+
+
+async def toplevel(path: Path) -> Path | None:
+    """The repository root that contains `path`, or None if it is not in a git repository."""
+    if not path.is_dir():
+        return None
+    try:
+        out = await git("rev-parse", "--show-toplevel", cwd=path)
+    except GitError:
+        return None
+    return Path(out.strip()).resolve()
+
+
+def valid_ref(ref: str) -> bool:
+    return bool(REF_RE.match(ref)) and ".." not in ref and len(ref) <= 200
+
+
+async def resolve_commit(repo: Path, ref: str) -> str | None:
+    try:
+        out = await git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{ref}^{{commit}}", cwd=repo)
+    except GitError:
+        return None
+    return out.strip() or None
+
+
+async def add_worktree(repo: Path, path: Path, branch: str, base_sha: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    await git("worktree", "add", "--quiet", "-b", branch, str(path), base_sha, cwd=repo)
+
+
+async def remove_worktree(repo: Path, path: Path) -> None:
+    if path.exists():
+        await git("worktree", "remove", "--force", str(path), cwd=repo, check=False)
+    await git("worktree", "prune", cwd=repo, check=False)
+
+
+async def branch_exists(repo: Path, branch: str) -> bool:
+    out = await git("branch", "--list", branch, cwd=repo, check=False)
+    return bool(out.strip())
+
+
+async def delete_branch(repo: Path, branch: str) -> None:
+    await git("branch", "-D", branch, cwd=repo)
+
+
+@dataclass
+class Diff:
+    stat: str
+    patch: str
+    patch_truncated: bool
+    paths: list[str]
+
+    @property
+    def empty(self) -> bool:
+        return not self.paths
+
+
+async def staged_diff(worktree: Path, base_sha: str) -> Diff:
+    """Stage everything in the worktree and diff the index against the base commit."""
+    await git("add", "--all", cwd=worktree)
+    stat = await git("diff", "--cached", "--no-renames", "--stat", base_sha, cwd=worktree)
+    names = await git("diff", "--cached", "--no-renames", "--name-only", "-z", base_sha, cwd=worktree)
+    patch = await git("diff", "--cached", "--no-renames", base_sha, cwd=worktree)
+    truncated = len(patch.encode()) > PATCH_CAP
+    if truncated:
+        patch = patch.encode()[:PATCH_CAP].decode(errors="ignore")
+    return Diff(stat=stat.strip(), patch=patch, patch_truncated=truncated, paths=[p for p in names.split("\0") if p])
+
+
+def touches_agents_md(paths: list[str]) -> list[str]:
+    return [path for path in paths if Path(path).name.lower() == "agents.md"]
+
+
+async def commit_index(worktree: Path, message: str) -> str:
+    """Commit what is staged on the job's branch with the runner's fixed identity."""
+    name, email = AUTHOR
+    await git(
+        "-c", f"user.name={name}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
+        "commit", "--quiet", "--no-verify", "-m", message, cwd=worktree,
+    )
+    return (await git("rev-parse", "HEAD", cwd=worktree)).strip()
