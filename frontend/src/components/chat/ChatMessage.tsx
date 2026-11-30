@@ -17,6 +17,8 @@ export interface MessageActions {
   onExecutePlan: (summary: string) => void;
   onOpenImage: (url: string) => void;
   onRegenerate?: (messageId: string) => void;
+  /** Rigenera la risposta con il provider di ripiego, che riceve i ricordi esclusi (SENSITIVITY_DESIGN 9.7). */
+  onAnswerLocally?: (messageId: string, provider: string) => void;
   onEditPrompt?: (messageId: string, edit: PromptEdit) => void;
   onSwitchVersion?: (messageId: string, index: number) => void;
   onApprovalResolved?: (action: string, res?: any) => void;
@@ -155,6 +157,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 isLoading={isLoading}
                 onExecutePlan={actions.onExecutePlan}
                 onApprovalResolved={actions.onApprovalResolved}
+                onAnswerLocally={
+                  actions.onAnswerLocally && msg.memory_withheld?.local_provider
+                    ? () => actions.onAnswerLocally?.(msg.id, msg.memory_withheld!.local_provider!)
+                    : undefined
+                }
               />
             </>
           )}

@@ -37,6 +37,7 @@ interface ChatProps {
   isBusyElsewhere?: boolean;
   onSendMessage: (input: string, options: SendOptions) => Promise<void>;
   onRegenerate?: (assistantMsgId: string) => Promise<void> | void;
+  onAnswerLocally?: (assistantMsgId: string, provider: string) => Promise<void> | void;
   onEditPrompt?: (userMsgId: string, edit: PromptEdit) => Promise<void> | void;
   onSwitchVersion?: (messageId: string, targetIndex: number) => void;
   onStop?: () => void;
@@ -64,6 +65,7 @@ export const Chat: React.FC<ChatProps> = ({
   isBusyElsewhere = false,
   onSendMessage,
   onRegenerate,
+  onAnswerLocally,
   onEditPrompt,
   onSwitchVersion,
   onStop,
@@ -106,6 +108,7 @@ export const Chat: React.FC<ChatProps> = ({
     // Con la coda non vuota la conversazione sta per cambiare: rigenerare o modificare qui la riscriverebbe
     onRegenerate: queuedMessages.length > 0 ? undefined : onRegenerate,
     onEditPrompt: queuedMessages.length > 0 ? undefined : onEditPrompt,
+    onAnswerLocally: queuedMessages.length > 0 ? undefined : onAnswerLocally,
     onSwitchVersion,
     onApprovalResolved,
     onInspect: onInspectMessage,

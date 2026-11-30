@@ -87,7 +87,8 @@ def test_a_public_provider_gets_only_public_memory_and_the_turn_stays_public(mem
     assert res["tag"]["label"] == "public" and "memoria:profilo" not in res["tag"]["reasons"]
     # Esclusi: 3 fatti (2 private, 1 internal), 2 episodi, 1 procedura, il profilo. Pertinenti (>= 0.55): fatto 1 (0.8),
     # fatto 4 (0.6), episodi 10 (0.9) e 12 (0.7), profilo; la procedura non ha punteggio, il fatto 3 è 0.4
-    assert res["memory_withheld"] == {"count": 7, "relevant": 5, "labels": ["internal", "private"]}
+    assert {k: v for k, v in res["memory_withheld"].items() if k != "local_provider"} == {"count": 7, "relevant": 5, "labels": ["internal", "private"]}
+    assert res["memory_withheld"]["local_provider"] == llm_calls.fallback_provider_name()
 
 
 def test_an_internal_provider_gets_internal_facts_and_procedures_but_not_private(memory):
@@ -99,7 +100,7 @@ def test_an_internal_provider_gets_internal_facts_and_procedures_but_not_private
     assert PROFILE not in context
     assert res["tag"]["label"] == "internal"
     # Esclusi: fatti 1 (0.8) e 3 (0.4), episodio 12 (0.7), profilo
-    assert res["memory_withheld"] == {"count": 4, "relevant": 3, "labels": ["private"]}
+    assert {k: v for k, v in res["memory_withheld"].items() if k != "local_provider"} == {"count": 4, "relevant": 3, "labels": ["private"]}
 
 
 def test_a_local_provider_gets_everything_exactly_as_before(memory):

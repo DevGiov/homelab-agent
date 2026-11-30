@@ -347,5 +347,6 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
         logger.info(f"Memoria [{mode}] del thread '{thread_id}': {withheld.count} ricordi esclusi per il livello del provider "
                     f"({destination.id}, al massimo {destination.clearance.key}), {withheld.relevant} pertinenti, "
                     f"etichette {sorted(withheld.labels)}")
-        result["memory_withheld"] = withheld.to_dict()
+        # Il provider di ripiego riceve tutto: la Web UI lo usa per "Rispondi in locale"
+        result["memory_withheld"] = {**withheld.to_dict(), "local_provider": llm_calls.fallback_provider_name()}
     return result

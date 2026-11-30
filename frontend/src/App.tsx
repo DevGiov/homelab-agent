@@ -215,6 +215,7 @@ function MainLayout() {
             onRemoveQueued={handleRemoveQueued}
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}
+            onAnswerLocally={(id: string, provider: string) => handleRegenerateMessage(id, undefined, { provider })}
             onEditPrompt={handleEditPrompt}
             onSwitchVersion={handleSwitchVersion}
             onStop={handleStop}

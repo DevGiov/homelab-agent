@@ -138,6 +138,7 @@ export interface ChatResponse {
   /** Sensibilità del turno: etichetta, non attendibilità e motivi. */
   sensitivity?: SensitivityTag;
   fallbacks?: ProviderFallback[] | null;
+  memory_withheld?: MemoryWithheld | null;
   /** Un messaggio in coda parte subito dopo questo turno: la UI si ricollega al thread. */
   queued_next?: boolean;
 }
@@ -174,6 +175,7 @@ export interface MessageVersion {
   sensitivity?: SensitivityTag;
   /** Senza ripetizioni: una per (da, a, motivo). */
   fallbacks?: ProviderFallback[] | null;
+  memory_withheld?: MemoryWithheld | null;
 }
 
 export interface FormattedMessage extends MessageVersion {
@@ -202,6 +204,15 @@ export interface QueuedEvent {
   thread_id: string;
   queue_id: string;
   position: number;
+}
+
+/** Ricordi di altri contesti esclusi perché il provider del turno non può riceverli (SENSITIVITY_DESIGN 9.7). */
+export interface MemoryWithheld {
+  count: number;
+  relevant: number;
+  labels: string[];
+  /** Il provider di ripiego, che riceve tutto: con lui "Rispondi in locale" rigenera la risposta. */
+  local_provider?: string | null;
 }
 
 export interface StreamHandlers {

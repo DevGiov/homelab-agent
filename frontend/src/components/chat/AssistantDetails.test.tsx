@@ -1,5 +1,5 @@
-import { cleanup, render, screen, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FormattedMessage } from '../../api/chat';
 import { AssistantDetails } from './AssistantDetails';
 
@@ -37,5 +37,30 @@ describe('AssistantDetails — avvisi di ripiego', () => {
   it('senza ripieghi non mostra nulla', () => {
     renderDetails(message({ fallbacks: null }));
     expect(screen.queryByRole('list')).toBeNull();
+  });
+});
+
+describe('AssistantDetails — ricordi esclusi (SENSITIVITY_DESIGN 9.7)', () => {
+  const withheld = { count: 3, relevant: 2, labels: ['private'], local_provider: 'llamacpp' };
+
+  it('avvisa dei ricordi pertinenti esclusi e rigenera in locale', () => {
+    const onAnswerLocally = vi.fn();
+    render(
+      <AssistantDetails message={message({ memory_withheld: withheld })} threadId="t1" isLoading={false} onExecutePlan={() => {}} onAnswerLocally={onAnswerLocally} />
+    );
+    expect(screen.getByTestId('memory-withheld').textContent).toContain('2 ricordi pertinenti sono rimasti fuori');
+    fireEvent.click(screen.getByRole('button', { name: 'Rispondi in locale' }));
+    expect(onAnswerLocally).toHaveBeenCalledTimes(1);
+  });
+
+  it('senza ricordi pertinenti esclusi non mostra nulla', () => {
+    renderDetails(message({ memory_withheld: { ...withheld, relevant: 0 } }));
+    expect(screen.queryByTestId('memory-withheld')).toBeNull();
+  });
+
+  it('senza azione (coda non vuota) mostra l\'avviso ma non il pulsante', () => {
+    renderDetails(message({ memory_withheld: withheld }));
+    expect(screen.getByTestId('memory-withheld')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Rispondi in locale' })).toBeNull();
   });
 });

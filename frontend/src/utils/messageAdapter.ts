@@ -49,5 +49,6 @@ export function adaptChatResponseToMessage(
     security_mode: response.security_mode,
     sensitivity: response.sensitivity,
     fallbacks: response.fallbacks,
+    memory_withheld: response.memory_withheld,
   };
 }

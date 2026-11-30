@@ -328,7 +328,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
 
   /** Rigenera la risposta; `editedPrompt` è il prompt appena modificato, non ancora visibile nello stato. */
   const handleRegenerateMessage = useCallback(
-    async (assistantMsgId: string, editedPrompt?: FormattedMessage) => {
+    async (assistantMsgId: string, editedPrompt?: FormattedMessage, override?: { provider: string }) => {
       if (!currentThreadId || isLoadingChat || queuedMessages.length > 0) return;
       const threadId = currentThreadId;
       const msgs = threadMessagesMap[threadId] || [];
@@ -354,6 +354,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
         plan_structure: undefined,
         metrics: undefined,
         fallbacks: undefined,
+        memory_withheld: undefined,
         isError: false,
         versionIndex,
         versions,
@@ -371,8 +372,9 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
             force_mode: (userMsg.mode as AgentMode) || undefined,
             execute: true,
             reasoning_budget: userMsg.reasoningBudget,
-            provider: userMsg.provider,
-            model: userMsg.model,
+            // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
+            provider: override ? override.provider : userMsg.provider,
+            model: override ? undefined : userMsg.model,
             images: userMsg.images,
             security_mode: userMsg.security_mode,
           },

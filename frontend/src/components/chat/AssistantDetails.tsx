@@ -1,5 +1,5 @@
 import React from 'react';
-import { Globe, AlertTriangle } from 'lucide-react';
+import { Globe, AlertTriangle, Lock } from 'lucide-react';
 import type { FormattedMessage } from '../../api/chat';
 import { fallbackNotice } from '../../utils/chatMessages';
 import { ExecutionTraceViewer } from '../ExecutionTraceViewer';
@@ -11,6 +11,8 @@ interface AssistantDetailsProps {
   threadId: string | null;
   isLoading: boolean;
   onExecutePlan: (summary: string) => void;
+  /** Presente se la risposta si può rigenerare con il provider di ripiego. */
+  onAnswerLocally?: () => void;
   onApprovalResolved?: (action: string, res?: any) => void;
 }
 
@@ -31,6 +33,13 @@ function pendingApproval(msg: FormattedMessage) {
   };
 }
 
+/** Avviso dei ricordi pertinenti che il provider del turno non poteva ricevere (SENSITIVITY_DESIGN 9.7). */
+function withheldNotice(relevant: number): string {
+  return relevant === 1
+    ? 'Un ricordo pertinente è rimasto fuori: il provider di questo turno non può riceverlo.'
+    : `${relevant} ricordi pertinenti sono rimasti fuori: il provider di questo turno non può riceverli.`;
+}
+
 function domainOf(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -46,10 +55,12 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
   isLoading,
   onExecutePlan,
   onApprovalResolved,
+  onAnswerLocally,
 }) => {
   const approval = pendingApproval(msg);
   const sources = msg.web_prefetch?.sources ?? [];
   const fallbacks = msg.fallbacks ?? [];
+  const withheld = msg.memory_withheld;
   const hasTrace = Boolean(msg.reasoning || msg.execution_trace?.length || msg.rollback_trace?.length);
 
   return (
@@ -98,6 +109,26 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
             </li>
           ))}
         </ul>
+      )}
+
+      {withheld && withheld.relevant > 0 && (
+        <div
+          className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border/80 bg-panel/60 px-2 py-1.5 text-xs text-fg-muted"
+          data-testid="memory-withheld"
+        >
+          <Lock size={12} className="shrink-0" aria-hidden="true" />
+          <span>{withheldNotice(withheld.relevant)}</span>
+          {onAnswerLocally && (
+            <button
+              type="button"
+              onClick={onAnswerLocally}
+              disabled={isLoading}
+              className="ml-auto rounded-md border border-border px-2 py-0.5 text-fg hover:border-accent hover:text-accent-text transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
+            >
+              Rispondi in locale
+            </button>
+          )}
+        </div>
       )}
 
       {sources.length > 0 && (
