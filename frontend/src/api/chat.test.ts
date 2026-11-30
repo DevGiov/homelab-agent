@@ -89,3 +89,20 @@ describe('attachToThreadStream', () => {
     expect(Object.values(h).every((fn) => fn.mock.calls.length === 0)).toBe(true);
   });
 });
+
+describe('eventi della coda (T0)', () => {
+  it('smista `queued` a onQueued e passa `queued_next` di `final` a onFinal', async () => {
+    mockBackend({
+      'POST /v1/invoke_stream': () => sseResponse([{ type: 'queued', thread_id: 't1', queue_id: 'q1', position: 2 }, '[DONE]']),
+      'GET /v1/threads/t1/stream': () =>
+        sseResponse([{ type: 'final', response: { thread_id: 't1', mode: 'chat', response: 'ok', queued_next: true } }, '[DONE]']),
+    });
+    const onQueued = vi.fn();
+    await sendStreamMessage({ input: 'ciao', thread_id: 't1', execute: true }, { onQueued });
+    expect(onQueued).toHaveBeenCalledWith({ thread_id: 't1', queue_id: 'q1', position: 2 });
+
+    const onFinal = vi.fn();
+    await attachToThreadStream('t1', { onFinal });
+    expect(onFinal).toHaveBeenCalledWith(expect.objectContaining({ queued_next: true }));
+  });
+});

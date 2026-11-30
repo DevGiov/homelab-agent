@@ -3,7 +3,9 @@ import { Bot, Sparkles } from 'lucide-react';
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
+import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { ChatMessage, type MessageActions } from './ChatMessage';
+import { QueuedMessages } from './QueuedMessages';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { scrollBehavior } from '../../utils/motion';
 
@@ -17,6 +19,9 @@ interface MessageListProps {
   editDefaults: { mode: AgentMode | 'auto'; model: ModelRef | null };
   /** Cambia quando la vista va riportata in fondo oltre ai nuovi messaggi (es. immagini allegate). */
   scrollKey?: unknown;
+  /** Messaggi in coda, mostrati dopo la conversazione. */
+  queued?: QueuedMessage[];
+  onRemoveQueued?: (queueId: string) => void;
 }
 
 const EmptyState = () => (
@@ -44,12 +49,14 @@ export const MessageList: React.FC<MessageListProps> = ({
   models,
   editDefaults,
   scrollKey,
+  queued = [],
+  onRemoveQueued,
 }) => {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: scrollBehavior() });
-  }, [messages, isLoading, scrollKey]);
+  }, [messages, isLoading, scrollKey, queued.length]);
 
   return (
     // Regione con focus: chi usa la tastiera può scorrere i messaggi anche quando non contengono controlli
@@ -58,7 +65,7 @@ export const MessageList: React.FC<MessageListProps> = ({
       tabIndex={0}
       className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 stack-y-4 sm:stack-y-6 focus-visible:outline-offset-[-2px]"
     >
-      {messages.length === 0 && !isLoading && <EmptyState />}
+      {messages.length === 0 && queued.length === 0 && !isLoading && <EmptyState />}
 
       {messages.map((msg, index) => (
         <ChatMessage
@@ -73,6 +80,8 @@ export const MessageList: React.FC<MessageListProps> = ({
           editDefaults={editDefaults}
         />
       ))}
+
+      {onRemoveQueued && <QueuedMessages messages={queued} onRemove={onRemoveQueued} />}
 
       {/* Caricamento iniziale del thread, prima che arrivi qualsiasi messaggio */}
       {isLoading && messages.length === 0 && (

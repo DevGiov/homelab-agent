@@ -36,7 +36,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const submit = (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!canSend || isLoading) return;
+    if (!canSend) return;
     onSend(input.trim());
     setInput('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
@@ -47,8 +47,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   // Brevi: a 16 px (schermi piccoli) un testo più lungo va a capo e la casella di una riga lo taglia
   const placeholder = isLoading
     ? isPaused
-      ? 'Esecuzione in pausa...'
-      : 'Generazione in corso...'
+      ? 'In pausa: scrivi per mettere in coda...'
+      : 'Scrivi: andrà in coda...'
     : images.length > 0
     ? "Istruzioni per l'immagine (facoltative)..."
     : 'Scrivi un messaggio...';
@@ -135,7 +135,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         <button
           type="button"
           onClick={openFilePicker}
-          disabled={isLoading}
           className="absolute left-2 sm:left-2.5 p-1.5 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer z-10 disabled:opacity-40"
           title="Allega immagine (o trascina/incolla con Ctrl+V)"
         >
@@ -154,11 +153,20 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           }}
           placeholder={placeholder}
           aria-label="Messaggio"
-          disabled={isLoading}
-          className="w-full bg-input-bg border border-input-border rounded-xl pl-9 sm:pl-10 pr-20 py-2.5 sm:py-3 text-xs sm:text-sm text-fg focus:border-accent resize-none transition"
+          className={`w-full bg-input-bg border border-input-border rounded-xl pl-9 sm:pl-10 ${isLoading && canSend ? 'pr-28' : 'pr-20'} py-2.5 sm:py-3 text-xs sm:text-sm text-fg focus:border-accent resize-none transition`}
         />
         {isLoading ? (
           <div className="absolute right-1.5 sm:right-2 flex items-center gap-1">
+            {canSend && (
+              <button
+                type="submit"
+                className="p-1.5 sm:p-2 bg-accent hover:bg-accent-hover text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
+                title="Metti in coda: parte quando finisce il turno in corso"
+                aria-label="Invia"
+              >
+                <Send size={14} />
+              </button>
+            )}
             <button
               type="button"
               onClick={isPaused ? onResume : onPause}

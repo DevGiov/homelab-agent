@@ -1,0 +1,153 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { jsonResponse, mockBackend, sseResponse } from '../test/backend';
+import { useChat } from './useChat';
+
+const THREAD = 't1';
+const queuedEvent = (id = 'q1', position = 1) => ({ type: 'queued', thread_id: THREAD, queue_id: id, position });
+const queuedItem = (id: string, task: string) => ({ queue_id: id, task, created_at: '2026-11-30T10:00:00Z', images: 0 });
+
+/** Il primo POST resta aperto finché non si chiama `finish`; i successivi rispondono `queued`. */
+function setupBusy(extra: Record<string, any> = {}) {
+  let finish: (r: Response) => void = () => {};
+  let posts = 0;
+  const backend = mockBackend({
+    [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [] }),
+    'POST /v1/invoke_stream': () => {
+      posts += 1;
+      if (posts === 1) return new Promise<Response>((resolve) => (finish = resolve));
+      return sseResponse([queuedEvent(`q${posts - 1}`, posts - 1), '[DONE]']);
+    },
+    ...extra,
+  });
+  return { ...backend, finish: (r: Response) => finish(r) };
+}
+
+async function renderBusy() {
+  const hook = renderHook(() => useChat(THREAD));
+  await waitFor(() => expect(hook.result.current.isLoadingChat).toBe(false));
+  return hook;
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+
+describe('useChat — coda dei messaggi', () => {
+  it('un messaggio mandato durante un turno va in coda e non entra nella conversazione', async () => {
+    const { requests, finish } = setupBusy();
+    const { result } = await renderBusy();
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.handleSendMessage('uno', { execute: true });
+    });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(true));
+
+    await act(() => result.current.handleSendMessage('due', { execute: true, mode: 'act' }));
+
+    expect(result.current.queuedMessages.map((q) => [q.queue_id, q.task])).toEqual([['q1', 'due']]);
+    expect(result.current.currentMessages.map((m) => m.content)).toEqual(['uno', '']);
+    const posts = requests.filter((r) => r.path === '/v1/invoke_stream');
+    expect(posts[1].body).toMatchObject({ input: 'due', thread_id: THREAD, force_mode: 'act' });
+    expect(result.current.isLoadingChat).toBe(true);
+
+    await act(async () => {
+      finish(sseResponse([{ type: 'final', response: { thread_id: THREAD, mode: 'chat', response: 'fatto' } }, '[DONE]']));
+      await first;
+    });
+  });
+
+  it('dopo una ricarica le bolle in coda vengono da `queued` del thread', async () => {
+    mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [], queued: [queuedItem('qa', 'in attesa')] }),
+    });
+    const { result } = await renderBusy();
+    expect(result.current.queuedMessages.map((q) => q.task)).toEqual(['in attesa']);
+  });
+
+  it('togliere un messaggio chiama DELETE e toglie la bolla, anche su 404 (già partito)', async () => {
+    let deleteStatus = 204;
+    const { requests } = mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () =>
+        jsonResponse({ thread_id: THREAD, messages: [], queued: [queuedItem('qa', 'uno'), queuedItem('qb', 'due')] }),
+      [`DELETE /v1/threads/${THREAD}/queue/qa`]: () =>
+        deleteStatus === 204 ? new Response(null, { status: 204 }) : jsonResponse({ detail: { code: 'not_queued' } }, 404),
+      [`DELETE /v1/threads/${THREAD}/queue/qb`]: () => jsonResponse({ detail: { code: 'not_queued' } }, 404),
+    });
+    const { result } = await renderBusy();
+
+    await act(() => result.current.handleRemoveQueued('qa'));
+    expect(result.current.queuedMessages.map((q) => q.queue_id)).toEqual(['qb']);
+    await act(() => result.current.handleRemoveQueued('qb'));
+    expect(result.current.queuedMessages).toEqual([]);
+    expect(result.current.chatError).toBeNull();
+    expect(requests.filter((r) => r.method === 'DELETE').map((r) => r.path)).toEqual([
+      `/v1/threads/${THREAD}/queue/qa`,
+      `/v1/threads/${THREAD}/queue/qb`,
+    ]);
+    expect(deleteStatus).toBe(204);
+  });
+
+  it('con `queued_next` la UI rilegge la cronologia e si aggancia al turno nuovo, riprovando finché è attivo', async () => {
+    let reads = 0;
+    const { requests } = mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () => {
+        reads += 1;
+        // 1: apertura; 2: turno non ancora partito; 3: turno partito
+        if (reads === 1) return jsonResponse({ thread_id: THREAD, messages: [] });
+        const saved = [
+          { id: 'u1', sender: 'user', content: 'uno', timestamp: '10:00' },
+          { id: 'a1', sender: 'assistant', content: 'risposta uno', timestamp: '10:00' },
+          { id: 'u2', sender: 'user', content: 'due', timestamp: '10:01' },
+        ];
+        return jsonResponse({ thread_id: THREAD, messages: saved, is_active: reads >= 3, queued: [] });
+      },
+      'POST /v1/invoke_stream': () =>
+        sseResponse([{ type: 'final', response: { thread_id: THREAD, mode: 'chat', response: 'risposta uno', queued_next: true } }, '[DONE]']),
+      [`GET /v1/threads/${THREAD}/stream`]: () =>
+        sseResponse([
+          { type: 'content', delta: 'risposta due' },
+          { type: 'final', response: { thread_id: THREAD, mode: 'chat', response: 'risposta due' } },
+          '[DONE]',
+        ]),
+    });
+    const { result } = await renderBusy();
+
+    await act(() => result.current.handleSendMessage('uno', { execute: true }));
+
+    await waitFor(() => expect(result.current.currentMessages.map((m) => m.content)).toContain('risposta due'));
+    expect(reads).toBe(3);
+    expect(requests.some((r) => r.method === 'GET' && r.path === `/v1/threads/${THREAD}/stream`)).toBe(true);
+    expect(result.current.currentMessages.map((m) => `${m.sender}: ${m.content}`)).toEqual([
+      'user: uno',
+      'assistant: risposta uno',
+      'user: due',
+      'assistant: risposta due',
+    ]);
+    expect(result.current.queuedMessages).toEqual([]);
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+  });
+
+  it('rigenera e modifica restano bloccati finché la coda non è vuota', async () => {
+    const { requests } = mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () =>
+        jsonResponse({
+          thread_id: THREAD,
+          messages: [
+            { id: 'u1', sender: 'user', content: 'uno', timestamp: '10:00' },
+            { id: 'a1', sender: 'assistant', content: 'risposta', timestamp: '10:00' },
+          ],
+          queued: [queuedItem('qa', 'due')],
+        }),
+      'POST /v1/invoke_stream': () => sseResponse(['[DONE]']),
+    });
+    const { result } = await renderBusy();
+    await waitFor(() => expect(result.current.queuedMessages).toHaveLength(1));
+
+    await act(() => result.current.handleRegenerateMessage('a1'));
+    await act(() => result.current.handleEditPrompt('u1', { content: 'uno bis' }));
+
+    expect(requests.filter((r) => r.path === '/v1/invoke_stream')).toHaveLength(0);
+  });
+});

@@ -69,6 +69,8 @@ function MainLayout() {
 
   const {
     currentMessages,
+    queuedMessages,
+    handleRemoveQueued,
     currentThreadTitle,
     threadLevel,
     threadModel,
@@ -207,6 +209,8 @@ function MainLayout() {
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
             messages={currentMessages}
+            queuedMessages={queuedMessages}
+            onRemoveQueued={handleRemoveQueued}
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}
             onEditPrompt={handleEditPrompt}
