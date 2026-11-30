@@ -113,6 +113,10 @@ export function resumeAutomationRun(runId: string): Promise<{ resumed: boolean; 
   return http.post(`${runPath(runId)}/resume`);
 }
 
+export function cancelAutomationRun(runId: string): Promise<{ cancelled: boolean; run_id: string; status: string }> {
+  return http.post(`${runPath(runId)}/cancel`);
+}
+
 // --- Approvazioni richieste dagli step delle run ---
 
 export function fetchAutomationApprovals(runId?: string): Promise<AutomationApprovalItem[]> {

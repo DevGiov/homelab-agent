@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Eye, FileText, Lock, Pause, Play, Star, Trash2, Unlock } from 'lucide-react';
+import { Eye, FileText, Lock, Pause, Play, Star, Trash2, Unlock, XCircle } from 'lucide-react';
 import type { AutomationRunSummary } from '../../api/automationRuns';
 import type { RunActions } from '../../hooks/useRunActions';
 import { runStatusLabel, triggerLabel } from '../../utils/runLabels';
 
+/** Stati di una run ancora annullabile. */
+const CANCELABLE = ['running', 'paused', 'waiting_approval'];
 const STATUS_FILTERS = ['all', 'completed', 'waiting_approval', 'failed', 'running', 'paused', 'dry_run'];
 
 /** Etichette dei filtri; i valori restano quelli del backend. */
@@ -228,6 +230,16 @@ export const RunsTab: React.FC<RunsTabProps> = ({ runs, runActions, onInspect, o
                           title="Riprendi"
                         >
                           <Play size={14} />
+                        </button>
+                      )}
+                      {CANCELABLE.includes(r.status) && (
+                        <button
+                          onClick={() => runActions.cancel(r.run_id)}
+                          className="p-1.5 text-fg-muted hover:text-rose-400 rounded-lg hover:bg-panel transition cursor-pointer"
+                          aria-label={`Annulla l'esecuzione ${r.run_id}`}
+                          title="Annulla la run"
+                        >
+                          <XCircle size={14} />
                         </button>
                       )}
                       <button
