@@ -13,6 +13,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from fastapi import HTTPException
+
 from app.agent.stream_session import StreamSession
 from app.api import agent_runner
 from app.channels import render, threads
@@ -33,7 +35,8 @@ MAX_PENDING = 100
 
 _COMMAND = re.compile(r"^/(nuova|stop|link)(?:@\w+)?$")
 
-BUSY_TEXT = "c'è già un turno in corso: /stop per fermarlo"
+# Un messaggio in coda aspetta fino a tanto che il suo turno parta; poi il turno ha il suo timeout di risposta
+QUEUE_WAIT_SECONDS = 30 * 60
 
 
 # Il livello come aggettivo di "dati", per gli avvisi
@@ -150,15 +153,26 @@ class ChannelHub:
             return
 
         thread_id = threads.current_thread(channel.id, chat_id)
-        if agent_runner.thread_has_active_turn(thread_id):
-            # La Web UI qui salverebbe il messaggio e si aggancerebbe al turno; per un canale è confuso: non si salva
-            self._reply(channel, chat_id, BUSY_TEXT)
-            return
-
         extra_tag = flows.tag_of(Label.PUBLIC, "messaggio inoltrato", untrusted=True) if message.forwarded else None
-        sess = agent_runner.start_turn(
-            message.text, thread_id, images=list(message.images) or None, channel=channel.id, extra_tag=extra_tag,
-            style_hint=channel.capabilities.style_hint)
+        try:
+            submission = agent_runner.submit_turn(
+                message.text, thread_id, images=list(message.images) or None, channel=channel.id, extra_tag=extra_tag,
+                style_hint=channel.capabilities.style_hint)
+        except HTTPException as e:
+            if isinstance(e.detail, dict) and e.detail.get("code") == "queue_full":
+                self._reply(channel, chat_id, "Troppi messaggi in coda: riprova tra poco.")
+                return
+            raise
+        sess = submission.session
+        if submission.queued is not None:
+            queued = submission.queued
+            self._reply(channel, chat_id, f"In coda (n. {queued.position}): rispondo appena finisce il turno in corso.")
+            sess = queued.wait_started(QUEUE_WAIT_SECONDS)
+            if sess is None:
+                if not queued.removed:
+                    self._notice(channel, chat_id, "Il turno in corso richiede più tempo: il messaggio resta in coda, "
+                                 "la risposta la troverai nell'app.", thread_id)
+                return
         outcome, payload = _wait(sess, runtime_settings.get("channels", "reply_timeout_seconds"))
         # Le impostazioni possono aver sostituito il canale mentre il turno girava: si risponde con quello di adesso,
         # e con il suo livello; se il canale non c'è più, la risposta resta nell'app
@@ -181,8 +195,11 @@ class ChannelHub:
             self._reply(channel, chat_id, "Conversazione nuova aperta.")
         elif name == "stop":
             thread_id = threads.current_thread(channel.id, chat_id)
-            stopped = agent_runner.thread_has_active_turn(thread_id) and agent_runner.stop_turn(thread_id)
-            self._reply(channel, chat_id, "Turno fermato." if stopped else "Nessun turno in corso.")
+            if not agent_runner.stop_turn(thread_id):
+                self._reply(channel, chat_id, "Nessun turno in corso.")
+                return
+            left = agent_runner.queued_count(thread_id)
+            self._reply(channel, chat_id, f"Fermato. In coda restano {left} messaggi." if left else "Fermato.")
         else:  # link
             link = self.thread_link(threads.current_thread(channel.id, chat_id))
             self._reply(channel, chat_id, link or "Nessun link configurato: imposta l'indirizzo della Web UI in Impostazioni > Canali (o WEB_UI_URL nel .env).")

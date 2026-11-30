@@ -9,12 +9,12 @@ from unittest.mock import patch
 import pytest
 
 from app import startup
-from app.agent.stream_session import create_session, get_session, remove_session
+from app.agent.stream_session import get_session, remove_session
 from app.api import agent_runner
 from app.channels import hub as hub_module
 from app.channels import render, threads
 from app.channels.base import Capabilities, Channel, InboundMessage
-from app.channels.hub import BUSY_TEXT, ChannelHub
+from app.channels.hub import ChannelHub
 from app.core.config import settings
 from app.memory import thread_store
 from app.security import audit_log, flows
@@ -165,15 +165,58 @@ def test_the_user_message_may_carry_images(env):
 
 # --- Turno in corso, /stop, /link -----------------------------------------------------------------
 
-def test_a_busy_thread_refuses_the_message_and_saves_nothing(env):
+def test_a_busy_thread_queues_the_message_and_delivers_its_answer_when_it_starts(env):
+    gate = threading.Event()
+    graph = env.graph(gate=gate)
+    first = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "primo"))
+    assert graph.entered.wait(5)
     thread = env.thread()
-    sess = create_session(thread, task="in corso")
-    env.say("secondo messaggio")
-    assert env.channel.texts() == [BUSY_TEXT]
-    assert env.current_graph.states == []
-    assert thread_store.get_thread_messages(thread) == []
-    assert get_session(thread) is sess
-    sess.put(None)
+    second = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "secondo"))
+    for _ in range(200):
+        if agent_runner.queued_count(thread):
+            break
+        time.sleep(0.01)
+    assert env.channel.texts() == ["In coda (n. 1): rispondo appena finisce il turno in corso."]
+    assert [m["content"] for m in thread_store.get_thread_messages(thread)] == ["primo"]  # il secondo non è ancora salvato
+    gate.set()
+    first.join(10)
+    second.join(10)
+    assert [t for t in env.channel.texts() if not t.startswith("In coda")] == ["Risposta del grafo"] * 2
+    assert [m["sender"] for m in thread_store.get_thread_messages(thread)] == ["user", "assistant", "user", "assistant"]
+    assert [s["task"] for s in graph.states] == ["primo", "secondo"]
+
+
+def test_a_queued_message_that_is_removed_gets_no_answer(env):
+    gate = threading.Event()
+    graph = env.graph(gate=gate)
+    first = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "primo"))
+    assert graph.entered.wait(5)
+    thread = env.thread()
+    second = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "secondo"))
+    for _ in range(200):
+        if agent_runner.queued_count(thread):
+            break
+        time.sleep(0.01)
+    queue_id = agent_runner.queued_turns(thread)[0]["queue_id"]
+    assert agent_runner.remove_queued(thread, queue_id)
+    second.join(5)
+    assert not second.is_alive()
+    gate.set()
+    first.join(10)
+    assert [s["task"] for s in graph.states] == ["primo"]
+    assert env.channel.texts() == ["In coda (n. 1): rispondo appena finisce il turno in corso.", "Risposta del grafo"]
+
+
+def test_a_full_queue_tells_the_user_instead_of_dropping_silently(env, monkeypatch):
+    monkeypatch.setattr(agent_runner, "MAX_QUEUED_PER_THREAD", 0)
+    gate = threading.Event()
+    graph = env.graph(gate=gate)
+    first = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "primo"))
+    assert graph.entered.wait(5)
+    env.say("secondo")
+    assert env.channel.texts() == ["Troppi messaggi in coda: riprova tra poco."]
+    gate.set()
+    first.join(10)
 
 
 def test_stop_stops_the_running_turn_of_the_chat_thread(env):
@@ -185,13 +228,33 @@ def test_stop_stops_the_running_turn_of_the_chat_thread(env):
     sess = get_session(thread)
     assert sess.is_active()
     env.say("/stop")
-    assert env.channel.texts() == ["Turno fermato."]
+    assert env.channel.texts() == ["Fermato."]
     assert sess.is_stopped()
     worker.join(5)
     assert not worker.is_alive()
     gate.set()
-    assert env.channel.texts() == ["Turno fermato."]  # la risposta tardiva non viene consegnata
+    assert env.channel.texts() == ["Fermato."]  # la risposta tardiva non viene consegnata
     assert thread_store.get_thread_messages(thread)[-1]["content"] == "[Esecuzione interrotta dall'utente]"
+
+
+def test_stop_tells_how_many_queued_messages_remain(env):
+    gate = threading.Event()
+    graph = env.graph(gate=gate)
+    first = env.hub.dispatch(InboundMessage("fake", env.chat, "u1", "primo"))
+    assert graph.entered.wait(5)
+    thread = env.thread()
+    queued = [env.hub.dispatch(InboundMessage("fake", env.chat, "u1", t)) for t in ("due", "tre")]
+    for _ in range(200):
+        if agent_runner.queued_count(thread) == 2:
+            break
+        time.sleep(0.01)
+    env.say("/stop")
+    assert env.channel.texts()[-1] == "Fermato. In coda restano 2 messaggi."
+    gate.set()
+    first.join(10)
+    for worker in queued:
+        worker.join(10)
+    assert [s["task"] for s in graph.states] == ["primo", "due", "tre"]
 
 
 def test_stop_without_a_turn_says_so_and_does_not_touch_the_conversation(env):

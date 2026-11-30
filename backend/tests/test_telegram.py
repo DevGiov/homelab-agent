@@ -17,7 +17,7 @@ from app.api import agent_runner
 from app.channels import hub as hub_module
 from app.channels import render, telegram, threads
 from app.channels.base import Action, Capabilities, OutgoingMessage
-from app.channels.hub import BUSY_TEXT, ChannelHub
+from app.channels.hub import ChannelHub
 from app.channels.telegram import TelegramChannel, TelegramError
 from app.core.config import Settings, settings
 from app.memory import thread_store
@@ -303,18 +303,24 @@ def test_nuova_stop_and_link(tg):
     assert tg.api.texts()[-1] == "Nessun turno in corso."
 
 
-def test_stop_reaches_a_running_turn_and_busy_is_refused(tg):
+def test_stop_reaches_a_running_turn_and_the_queued_message_still_runs(tg):
     gate = threading.Event()
     tg.graph = FakeGraph(gate=gate)
     running = tg.channel._take(message(1, tg.alice, "lungo"))
     assert tg.graph.entered.wait(5)
-    tg.take(message(2, tg.alice, "altro"))
-    assert tg.api.texts()[-1] == render.literal(BUSY_TEXT, tg.channel.capabilities)
+    queued = tg.channel._take(message(2, tg.alice, "altro"))
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and not any("In coda" in t for t in tg.api.texts()):
+        time.sleep(0.01)
+    assert tg.api.texts()[-1] == render.literal("In coda (n. 1): rispondo appena finisce il turno in corso.", tg.channel.capabilities)
     tg.take(message(3, tg.alice, "/stop"))
-    assert tg.api.texts()[-1] == "Turno fermato."
+    assert tg.api.texts()[-1] == "Fermato. In coda restano 1 messaggi."
     running.join(5)
     gate.set()
-    assert "Risposta del grafo" not in tg.api.texts()
+    queued.join(10)
+    assert not queued.is_alive()
+    assert tg.api.texts()[-1] == "Risposta del grafo"  # la risposta del turno fermato non c'è: arriva quella del messaggio in coda
+    assert tg.api.texts().count("Risposta del grafo") == 1
 
 
 def test_typing_is_shown_while_the_turn_runs(tg, monkeypatch):

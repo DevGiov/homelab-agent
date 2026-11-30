@@ -111,18 +111,22 @@ def test_stream_keeps_the_requested_security_mode_and_level():
     remove_session(thread)
 
 
-def test_stream_attaches_to_an_active_turn_without_starting_another():
+def test_stream_on_a_busy_thread_sends_one_queued_event_and_saves_nothing():
     thread = f"t-stream-busy-{time.time_ns()}"
     sess = agent_runner.create_session(thread, task="x")
     graph = _Graph()
     with patch.object(agent_runner, "get_app_graph", return_value=graph):
         response = agent_runner.run_agent_flow_stream("secondo", thread, model="m")
+        events = _collect(response)
     assert get_session(thread) is sess
     assert graph.states == []
-    # Il messaggio viene salvato anche se non parte un secondo turno (comportamento della Web UI)
-    assert thread_store.get_thread_messages(thread)[0]["content"] == "secondo"
-    sess.put(None)
-    _collect(response)
+    assert [e["type"] for e in events if isinstance(e, dict)] == ["queued"]
+    assert events[0]["thread_id"] == thread and events[0]["position"] == 1 and events[0]["queue_id"]
+    assert events[-1] == "[DONE]"
+    # Il messaggio in coda non è nella conversazione finché il suo turno non parte
+    assert thread_store.get_thread_messages(thread) == []
+    assert agent_runner.queued_count(thread) == 1
+    agent_runner._queues.pop(thread, None)
     remove_session(thread)
 
 
