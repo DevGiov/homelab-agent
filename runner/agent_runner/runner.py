@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import signal
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -253,12 +254,19 @@ class Runner:
             self.store.mark_delivered([note["id"] for note in early])
             prompt += "\n\n" + "\n\n".join("Nota dell'utente: " + note["text"] for note in early)
 
+        if job["cli"] == "claude" and not run.session_id:
+            # L'id della sessione si sceglie prima: una nota può interrompere anche la prima esecuzione
+            run.session_id = str(uuid.uuid4())
+            self.store.update(job_id, session_id=run.session_id)
+        new_session = run.session_id if job["cli"] == "claude" else None
+
         while not run.cancel_requested:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 failure = f"tempo massimo superato ({job['minutes']} minuti)"
                 break
-            inv = await self._invoke(run, job, worktree, prompt, kind, resume, remaining, len(invocations) + 1)
+            inv = await self._invoke(run, job, worktree, prompt, kind, resume, remaining, len(invocations) + 1,
+                                     new_session=new_session if not invocations else None)
             invocations.append(inv)
             if inv.session_id:
                 run.session_id = inv.session_id
@@ -322,23 +330,26 @@ class Runner:
         self.store.update(job_id, status=status, reason=reason, result=result, finished_at=now())
         self.event(job_id, "status", {"status": status, "reason": reason})
 
-    def _command(self, job: dict, worktree: Path, resume: str | None, minutes: int) -> list[str]:
+    def _command(self, job: dict, worktree: Path, resume: str | None, minutes: int,
+                 new_session: str | None = None) -> list[str]:
         command = [str(self.config.wrappers[job["cli"]]), "--dir", str(worktree), "--timeout", f"{minutes}m"]
         if job["cli"] == "claude":
             command.append("--json")
             if resume:
                 command += ["--resume", resume]
+            elif new_session:
+                command += ["--session-id", new_session]
         if self.under_work(self.repo_path(job)):  # only reachable when the repo is in allow_work
             command.append("--allow-work")
         return command + ["-"]  # the prompt goes on stdin
 
     async def _invoke(
         self, run: Run, job: dict, worktree: Path, prompt: str, kind: str, resume: str | None,
-        remaining: float, number: int,
+        remaining: float, number: int, new_session: str | None = None,
     ) -> Invocation:
         inv = Invocation(number=number, kind=kind, resume=resume)
         minutes = max(1, math.ceil(remaining / 60))
-        command = self._command(job, worktree, resume, minutes)
+        command = self._command(job, worktree, resume, minutes, new_session)
         self.event(job["id"], "invocation", {"number": number, "kind": kind, "resume": resume, "minutes": minutes})
         loop = asyncio.get_running_loop()
         began = loop.time()

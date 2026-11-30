@@ -74,7 +74,7 @@ def main():
             log({"event": "end", "cli": name, "code": 3})
             return 3
     if "--json" in argv:
-        print(json.dumps({"session_id": opt(argv, "--resume") or "sess-1", "result": f"report of {name}",
+        print(json.dumps({"session_id": opt(argv, "--resume") or opt(argv, "--session-id") or "sess-1", "result": f"report of {name}",
                           "usage": {"output_tokens": 7}, "total_cost_usd": 0}))
     else:
         print(f"report of {name}")

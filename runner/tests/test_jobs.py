@@ -26,7 +26,7 @@ def test_worktree_branch_and_diff(client, workspace, tmp_path):
 
     result = job["result"]
     assert result["report"] == "report of claude-delegate"
-    assert job["session_id"] == "sess-1"
+    assert job["session_id"] == argv[argv.index("--session-id") + 1]  # scelto dal runner prima della prima esecuzione
     assert "new.txt" in result["diff_stat"] and "README.md" in result["diff_stat"]
     assert "+hello" in result["patch"] and "-hello" in result["patch"] and "+changed" in result["patch"]
     assert sorted(result["changed_paths"]) == ["README.md", "new.txt"]
@@ -106,33 +106,35 @@ def test_wrapper_failure_is_failed_with_diff(client):
 
 
 def test_note_for_claude_resumes_the_session(client, tmp_path):
-    job_id = submit(client, "SLEEP:1.5")
+    job_id = submit(client, "SLEEP:30")
     wait_until(lambda: starts(tmp_path, "claude"), what="first invocation")
-    # the session id is not known until the first answer: the note waits for it
-    first = client.post(f"/jobs/{job_id}/notes", json={"text": "SLEEP:30\nEDIT:n1.txt=1"})
-    assert first.status_code == 202 and first.json()["mode"] == "queued"
-    wait_until(lambda: len(starts(tmp_path, "claude")) == 2, what="resume with the first note")
-    # now the session is known: a note stops the running invocation and resumes with the note
+    # the runner chooses the session id before the first run: a note interrupts it at once
     began = time.monotonic()
+    first = client.post(f"/jobs/{job_id}/notes", json={"text": "SLEEP:30\nEDIT:n1.txt=1"})
+    assert first.status_code == 202 and first.json()["mode"] == "interrupt"
+    wait_until(lambda: len(starts(tmp_path, "claude")) == 2, what="resume with the first note")
     second = client.post(f"/jobs/{job_id}/notes", json={"text": "EDIT:n2.txt=2"})
     assert second.json()["mode"] == "interrupt"
     job = wait_status(client, job_id, "completed")
-    assert time.monotonic() - began < 10
+    assert time.monotonic() - began < 20
 
     runs = starts(tmp_path, "claude")
     assert len(runs) == 3
-    assert "--resume" not in runs[0]["argv"]
+    session = runs[0]["argv"][runs[0]["argv"].index("--session-id") + 1]
+    assert "--resume" not in runs[0]["argv"] and len(session) == 36
+    assert job["session_id"] == session
     for run, note in zip(runs[1:], ("SLEEP:30\nEDIT:n1.txt=1", "EDIT:n2.txt=2"), strict=True):
-        assert run["argv"][run["argv"].index("--resume") + 1] == "sess-1"
+        assert run["argv"][run["argv"].index("--resume") + 1] == session
+        assert "--session-id" not in run["argv"]
         assert run["prompt"] == note
         assert run["cwd"] == runs[0]["cwd"]  # same worktree
     sigints = [e for e in fake_log(tmp_path) if e["event"] == "sigint"]
-    assert [e["pid"] for e in sigints] == [runs[1]["pid"]]
+    assert [e["pid"] for e in sigints] == [runs[0]["pid"], runs[1]["pid"]]
     assert job["result"]["changed_paths"] == ["n2.txt"]
     invocations = job["result"]["invocations"]
-    assert [inv["interrupted_for_note"] for inv in invocations] == [False, True, False]
+    assert [inv["interrupted_for_note"] for inv in invocations] == [True, True, False]
     assert [n["delivered_at"] is not None for n in job["notes"]] == [True, True]
-    assert [e["data"]["mode"] for e in job["events"] if e["kind"] == "note"] == ["queued", "interrupt"]
+    assert [e["data"]["mode"] for e in job["events"] if e["kind"] == "note"] == ["interrupt", "interrupt"]
 
 
 def test_note_for_agy_is_a_second_invocation(client, tmp_path):
