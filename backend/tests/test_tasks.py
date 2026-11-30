@@ -625,3 +625,15 @@ def test_the_stream_of_a_running_task_starts_with_a_sync(world, thread, client):
     assert any('"type": "step"' in line for line in lines)
     assert any('"type": "final"' in line and "fatto: sposta la cena" in line for line in lines)
     _finished(task_id)
+
+
+def test_the_switch_and_the_parallel_limit_are_runtime_settings(world, thread, client):
+    assert client.get("/v1/settings/tasks").json()["enabled"]["value"] is True
+    assert client.patch("/v1/settings/tasks", json={"fields": {"cloud_parallel": 0}}).status_code == 422
+    try:
+        assert client.patch("/v1/settings/tasks", json={"fields": {"enabled": False}}).status_code == 200
+        world.routes["accendi il 101"] = "act"
+        # Vale dal turno dopo, senza riavvio
+        assert _turn("accendi il 101", thread)["mode"] != "task" and store.list_tasks("all", thread) == []
+    finally:
+        client.post("/v1/settings/tasks/reset")
