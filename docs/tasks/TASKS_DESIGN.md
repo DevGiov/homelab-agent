@@ -136,6 +136,20 @@ Il server locale carica un modello alla volta e lo serve con `--parallel 1` (ver
 | C. Esecutore su un provider cloud | Parallelismo reale: il task su Bedrock, la conversazione in locale, o il contrario | Solo per i task il cui livello lo permette (oggi Bedrock riceve solo `public`); costa crediti |
 | D. Modello piccolo separato per la conversazione | Risposte rapide | Con un solo modello caricato alla volta lo scambio costa più di quanto si risparmia. Scartata finché resta `--models-max 1` |
 
+**Misura di B, 30/11/2026.** Sul modello in uso, Qwen3.8 Flash su Strata, dal server dei modelli, con un prompt di circa 4.600 token per il task e una domanda di circa 670 token che arriva 3 s dopo:
+
+| | 1 slot (oggi) | 2 slot |
+| :--- | ---: | ---: |
+| Domanda durante il task: prima parola | 12,9 s | **3,7 s** |
+| Domanda durante il task: risposta completa | 13,4 s | **5,3 s** |
+| Task con la domanda in parallelo: durata | 13,6 s | 19,4 s |
+| Richiesta da sola: lettura del prompt | 11,0 s | 12,5 s |
+| Richiesta da sola: generazione | 40 token/s | 34 token/s (Strata non usa il drafting con più slot) |
+| Riuso della cache del prompt (stessa radice dopo un'altra conversazione) | 4.550 token su 4.564 | uguale |
+| Memoria della GPU | 15,4 GB | uguale |
+
+Con due slot la conversazione risponde mentre il task lavora, e il task rallenta del 40% solo finché entrambi girano. Il prezzo fisso è circa il 14% su ogni richiesta, anche quando ce n'è una sola. Finché non esistono i task (T1) le richieste non si sovrappongono mai, quindi la configurazione è tornata a uno slot dopo la prova. Proposta: passare a due slot insieme a T1, e tenere la precedenza della conversazione (A) per i modelli che non hanno slot paralleli.
+
 **Proposta:** A subito, insieme al passo T1. Poi una misura di B, che è un cambio sul server dei modelli e quindi una decisione del maintainer. C viene da sé dove il livello dei dati lo consente: la scelta del provider per chiamata esiste già. Un task alla volta per provider locale: gli altri restano `submitted` in coda.
 
 ### 5.3 Il task
