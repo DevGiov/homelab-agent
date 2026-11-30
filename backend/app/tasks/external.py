@@ -1,0 +1,296 @@
+"""Il lavoratore dei task esterni (docs/tasks/T5A_CONTRACT.md, punto 6.2): un task per Claude Code, agy o Grok non chiama
+nessun modello. Manda il brief al runner, segue il job (`GET /jobs/{id}` ogni `POLL_SECONDS`), ne fa passi, inoltra le note e
+l'annullamento, e alla fine scrive il risultato nella conversazione con diff e test veri. Gira nello stesso `TaskManager`,
+con la sua `StreamSession` sulla chiave `task:<id>`; i posti dello scheduler sono separati da quelli del grafo.
+
+Il job vive sul runner: dopo un riavvio del backend `TaskManager.recover` riprende a seguirlo (il task ha `job_id`).
+"""
+import logging
+import threading
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+from app.agent.stream_session import StreamSession
+from app.core import runtime_settings
+from app.executors import client
+from app.executors.config import CLI_NAMES, ready
+from app.security import flows
+from app.tasks import store
+from app.tasks.store import COMPLETED
+
+logger = logging.getLogger("tasks.external")
+
+# Ogni quanto si legge il job; dopo quanto senza risposta il task fallisce; quanto si aspetta la fine di un job annullato
+POLL_SECONDS = 3.0
+UNREACHABLE_SECONDS = 300.0
+CANCEL_WAIT_SECONDS = 60.0
+
+TERMINAL = ("completed", "failed", "canceled")
+NOTE_IN_REQUEST = "Nota dell'utente: {text}"
+BRIEF_FOOTER = ("Repository: {repo}. Lavori in una worktree, su un ramo solo tuo: il runner fa il commit e riporta il diff.\n"
+                "Alla fine scrivi un rapporto breve: cosa hai cambiato, cosa hai verificato, cosa non hai potuto fare.")
+NO_REPORT = "L'esecutore non ha scritto un rapporto."
+NO_CHANGES = "Nessun file cambiato."
+REPORT_MAX = 20000
+# Gli indici dei passi che non sono un'invocazione (queste usano il loro numero): fissi, così un task ripreso dopo un
+# riavvio non ripete i passi già registrati
+SUBMIT_STEP, WORKTREE_STEP, TESTS_STEP = 0, 9001, 9002
+
+
+_forward_lock = threading.Lock()
+
+
+class ExternalFailure(Exception):
+    """Il task esterno non può andare avanti: il messaggio è il motivo che l'utente legge."""
+
+
+def _seconds(value: Any) -> str:
+    try:
+        total = round(float(value))
+    except (TypeError, ValueError):
+        return "?"
+    minutes, rest = divmod(total, 60)
+    if not minutes:
+        return f"{rest} s"
+    return f"{minutes} min {rest} s" if rest else f"{minutes} min"
+
+
+def _tests_line(tests: Optional[Dict[str, Any]]) -> str:
+    if not tests or (tests.get("exit_code") is None and not tests.get("timed_out")):
+        return "non eseguiti"
+    if tests.get("timed_out"):
+        return "oltre il tempo"
+    return "passati" if tests.get("exit_code") == 0 else f"falliti (codice {tests.get('exit_code')})"
+
+
+def result_text(task: Dict[str, Any], job: Dict[str, Any]) -> str:
+    """Il messaggio di un job `completed` (6.2, punto 8)."""
+    result = job.get("result") or {}
+    branch = job.get("branch") or f"agent/{job.get('job_id')}"
+    report = (result.get("report") or "").strip() or NO_REPORT
+    if len(report) > REPORT_MAX:
+        report = report[:REPORT_MAX] + "\n…"
+    stat = (result.get("diff_stat") or "").rstrip()
+    changes = (f"**Modifiche** sul ramo `{branch}`, non pubblicato:\n```\n{stat}\n```" if result.get("changed_paths") or stat
+               else NO_CHANGES)
+    return (f"**{CLI_NAMES.get(task['executor'], task['executor'])}** ha finito su `{task['repo']}` in "
+            f"{_seconds(result.get('seconds'))}.\n\n{report}\n\n{changes}\n**Test:** {_tests_line(result.get('tests'))}")
+
+
+def forward_notes(task_id: str, job_id: str) -> None:
+    """Le note non lette del task al job del runner, segnate lette. Se il runner non le prende restano non lette: le
+    riprova il lavoratore al giro dopo (o finiscono in fondo al risultato, se il job è già chiuso)."""
+    with _forward_lock:  # chi aggiunge la nota e il lavoratore non la mandano due volte
+        notes = store.unread_notes(task_id)
+        task = store.get(task_id)
+        if not notes or task is None:
+            return
+        # Una nota è un'altra uscita di dati verso la CLI: una che non può andarci (e l'utente non ha confermato l'uscita)
+        # resta non letta, e finisce in fondo al risultato
+        if not any(e["type"] == "exit_confirmed" for e in store.events(task_id)):
+            destination = flows.executor_destination(task["executor"])
+            notes = [n for n in notes if flows.can_flow(flows.Tag.from_dict(n.get("tag")), destination).allowed]
+        try:
+            rc = client.from_settings()
+            for note in notes:
+                rc.note(job_id, note["text"])
+                store.mark_notes_read([note["id"]])
+                logger.info(f"Task '{task_id}': nota inoltrata al job '{job_id}'")
+        except client.RunnerError as e:
+            logger.warning(f"Task '{task_id}': nota non inoltrata al job '{job_id}', riprovo: {e}")
+
+
+def cancel_job(task_id: str, job_id: str) -> None:
+    """Chiede al runner di annullare il job (un job già finito risponde 409: non è un errore)."""
+    try:
+        client.from_settings().cancel(job_id)
+        logger.info(f"Task '{task_id}': annullamento chiesto al job '{job_id}'")
+    except client.RunnerError as e:
+        logger.warning(f"Task '{task_id}': il runner non ha annullato il job '{job_id}': {e}")
+
+
+class ExternalWorker:
+    """Un lavoratore per task; `manager` è il `TaskManager` che ne chiude lo stato e scrive i messaggi."""
+
+    def __init__(self, manager: Any):
+        self.manager = manager
+
+    def run(self, task: Dict[str, Any], sess: StreamSession) -> None:
+        task_id = task["task_id"]
+        try:
+            self._run(task, sess)
+        except Exception as e:
+            if not isinstance(e, ExternalFailure):
+                logger.error(f"Task esterno '{task_id}' non riuscito: {e}", exc_info=True)
+            self.manager._end_with_error(task_id, str(e), sess)
+
+    def _canceled(self, task_id: str, sess: StreamSession) -> bool:
+        task = store.get(task_id)
+        return sess.is_stopped() or bool(task and task["cancel_requested"])
+
+    def _run(self, task: Dict[str, Any], sess: StreamSession) -> None:
+        task_id = task["task_id"]
+        snap = runtime_settings.snapshot("executors")
+        if not ready(snap):
+            raise ExternalFailure("gli agenti esterni non sono attivi nelle impostazioni")
+        rc = client.from_settings()
+        job_id = store.get(task_id)["job_id"]
+        if not job_id:
+            if self._canceled(task_id, sess):
+                self.manager._end_canceled(store.get(task_id), sess)
+                return
+            job_id = self._submit(task, sess, rc, snap.value("max_minutes_per_job"))
+        job = self._follow(task, sess, rc, job_id)
+        if job is None:  # annullato e il runner non ha risposto con lo stato finale
+            self.manager._end_canceled(store.get(task_id), sess)
+            return
+        self._finish(task_id, sess, job)
+
+    # --- invio -----------------------------------------------------------------------------------
+
+    def _brief(self, task_id: str) -> Tuple[str, flows.Tag]:
+        """La richiesta con le note arrivate in coda e le istruzioni sul lavoro; l'etichetta del brief è quella del task."""
+        task = store.get(task_id)
+        notes = store.take_notes(task_id)
+        brief = "\n\n".join([task["request"], *(NOTE_IN_REQUEST.format(text=n["text"]) for n in notes),
+                             BRIEF_FOOTER.format(repo=task["repo"])])
+        return brief, flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict(), *(n.get("tag") for n in notes))
+
+    def _submit(self, task: Dict[str, Any], sess: StreamSession, rc: client.RunnerClient, minutes: int) -> str:
+        task_id, cli = task["task_id"], task["executor"]
+        brief, tag = self._brief(task_id)
+        # L'uscita dei dati: salvo che l'utente l'abbia già confermata (exit_confirmed), il brief deve poter andare alla CLI
+        if not any(e["type"] == "exit_confirmed" for e in store.events(task_id)):
+            decision = flows.can_flow(tag, flows.executor_destination(cli))
+            if not decision.allowed:
+                raise ExternalFailure(decision.reason)
+        try:
+            created = rc.create_job(cli, task["repo"], brief, minutes)
+        except client.RunnerError as e:
+            raise ExternalFailure(f"il runner non ha preso il lavoro: {e}") from None
+        job_id = created["job_id"]
+        store.update(task_id, job_id=job_id)
+        store.add_event(task_id, "job", {"job_id": job_id, "branch": f"agent/{job_id}"})
+        self._put(sess, cli, "start", SUBMIT_STEP, f"Inviato a {CLI_NAMES[cli]}")
+        self._put(sess, cli, "end", SUBMIT_STEP, f"Inviato a {CLI_NAMES[cli]}", True)
+        logger.info(f"Task '{task_id}': job '{job_id}' sul runner ({cli}, {task['repo']})")
+        return job_id
+
+    # --- il follow -------------------------------------------------------------------------------
+
+    def _follow(self, task: Dict[str, Any], sess: StreamSession, rc: client.RunnerClient,
+                job_id: str) -> Optional[Dict[str, Any]]:
+        """Segue il job fino allo stato finale; `None` se l'annullamento non ha avuto risposta in tempo."""
+        task_id, cli = task["task_id"], task["executor"]
+        seen: Set[Tuple[Any, Any]] = {(e["data"].get("index"), e["data"].get("phase"))
+                                      for e in store.events(task_id) if e["type"] == "step"}
+        down_since: Optional[float] = None
+        cancel_deadline: Optional[float] = None
+        while True:
+            if cancel_deadline is None and self._canceled(task_id, sess):
+                cancel_job(task_id, job_id)
+                cancel_deadline = time.monotonic() + CANCEL_WAIT_SECONDS
+            try:
+                if cancel_deadline is None:
+                    forward_notes(task_id, job_id)
+                job = rc.job(job_id)
+                down_since = None
+            except client.RunnerError as e:
+                if e.status is not None and e.status < 500:
+                    raise ExternalFailure(f"il runner non trova più il lavoro: {e}") from None
+                down_since = down_since if down_since is not None else time.monotonic()
+                if time.monotonic() - down_since > UNREACHABLE_SECONDS:
+                    raise ExternalFailure("runner irraggiungibile") from None
+                logger.warning(f"Task '{task_id}': runner non raggiungibile, riprovo: {e}")
+                job = None
+            if job is not None:
+                self._steps(sess, cli, job.get("events") or [], seen)
+                if job["status"] in TERMINAL:
+                    return job
+            if cancel_deadline is not None and time.monotonic() > cancel_deadline:
+                return None
+            if cancel_deadline is None:
+                sess.stop_event.wait(POLL_SECONDS)  # un annullamento sveglia l'attesa
+            else:
+                time.sleep(POLL_SECONDS)
+
+    @staticmethod
+    def _put(sess: StreamSession, cli: str, phase: str, index: int, summary: str, ok: Optional[bool] = None) -> None:
+        sess.put({"type": "step", "phase": phase, "index": index, "tool": cli, "summary": summary, "ok": ok})
+
+    def _steps(self, sess: StreamSession, cli: str, events: List[Dict[str, Any]], seen: Set[Tuple[Any, Any]]) -> None:
+        """Gli eventi nuovi del runner come passi (6.2, punto 4). Un passo già registrato non si ripete."""
+        name = CLI_NAMES[cli]
+        for event in events:
+            data = event.get("data") or {}
+            kind = event.get("kind")
+            steps: List[Tuple[str, int, str, Optional[bool]]] = []
+            if kind == "worktree":
+                text = f"Worktree pronta sul ramo {data.get('branch')}"
+                steps = [("start", WORKTREE_STEP, text, None), ("end", WORKTREE_STEP, text, True)]
+            elif kind == "invocation":
+                text = f"{name} riprende con la nota" if data.get("kind") == "note" else f"{name} al lavoro"
+                steps = [("start", data.get("number"), text, None)]
+            elif kind == "invocation_end":
+                ok = data.get("exit_code") == 0 or bool(data.get("interrupted_for_note"))
+                steps = [("end", data.get("number"), f"Finito in {_seconds(data.get('seconds'))}", ok)]
+            elif kind == "tests":
+                steps = [("start", TESTS_STEP, f"Test: {' '.join(map(str, data.get('command') or []))}", None)]
+            elif kind == "tests_end":
+                if data.get("timed_out"):
+                    steps = [("end", TESTS_STEP, "Test oltre il tempo", False)]
+                elif data.get("exit_code") == 0:
+                    steps = [("end", TESTS_STEP, "Test passati", True)]
+                else:
+                    steps = [("end", TESTS_STEP, f"Test falliti (codice {data.get('exit_code')})", False)]
+            for phase, index, summary, ok in steps:
+                if (index, phase) not in seen:
+                    seen.add((index, phase))
+                    self._put(sess, cli, phase, index, summary, ok)
+
+    # --- la fine ---------------------------------------------------------------------------------
+
+    def _finish(self, task_id: str, sess: StreamSession, job: Dict[str, Any]) -> None:
+        self._record_result(task_id, job)
+        task = store.get(task_id)
+        if task is None:  # la conversazione è stata eliminata intanto
+            return
+        if task["cancel_requested"] or sess.is_stopped() or job["status"] == "canceled":
+            self.manager._end_canceled(task, sess)
+        elif job["status"] == "failed":
+            self.manager._end_with_error(task_id, job.get("reason") or "il job è fallito", sess)
+        else:
+            self._conclude(task, job, sess)
+
+    def _record_result(self, task_id: str, job: Dict[str, Any]) -> None:
+        """Il risultato del job (diff, commit, test) tra gli eventi del task e, se il runner ha fatto un commit, l'effetto
+        con l'inversa che elimina il ramo (6.2, punto 9). Una volta sola: un task ripreso non lo ripete."""
+        result = job.get("result")
+        if not result or any(e["type"] == "job_result" for e in store.events(task_id)):
+            return
+        tests = result.get("tests")
+        store.add_event(task_id, "job_result", {
+            "diff_stat": result.get("diff_stat"), "changed_paths": result.get("changed_paths") or [],
+            "commit": result.get("commit"), "seconds": result.get("seconds"),
+            "tests": {k: tests.get(k) for k in ("command", "exit_code", "timed_out")} if tests else None})
+        if result.get("commit") and result.get("changed_paths"):
+            task = store.get(task_id)
+            branch = job.get("branch") or f"agent/{job['job_id']}"
+            store.add_event(task_id, "effect", {
+                "tool": "start_external_task", "args": {"job_id": job["job_id"]},
+                "summary": f"Ramo {branch} in {task['repo']} ({len(result['changed_paths'])} file)",
+                "inverse": {"tool": store.DELETE_BRANCH_TOOL, "args": {"job_id": job["job_id"]}},
+                "reversible": True, "note": ""})
+
+    def _conclude(self, task: Dict[str, Any], job: Dict[str, Any], sess: StreamSession) -> None:
+        task_id = task["task_id"]
+        text = result_text(task, job)
+        # Il rapporto lo ha scritto l'esecutore, che ha letto il repository: non è attendibile e vale `internal`
+        tag = flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict(),
+                         flows.tag_of(flows.Label.INTERNAL, "agente esterno", untrusted=True))
+        resp = {"response": text, "mode": task["mode"], "task_id": task_id, "sensitivity": tag.to_dict()}
+        self.manager._append_unread_notes(task_id, resp)
+        message_id = self.manager._save_message(task, resp)
+        store.set_status(task_id, COMPLETED, tag=resp["sensitivity"], result_message_id=message_id)
+        self.manager._announce(task_id, sess, COMPLETED, resp)
+        self.manager._notify(task, resp["response"], resp["sensitivity"])
