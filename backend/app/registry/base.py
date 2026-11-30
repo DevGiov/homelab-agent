@@ -1,5 +1,10 @@
+import contextvars
 from abc import ABC, abstractmethod
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+# Il thread della chiamata che il registry sta eseguendo (la chiave del task, dentro un task): per i tool che devono
+# sapere in quale conversazione agiscono
+current_thread_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("registry_thread", default=None)
 
 
 class BaseToolRegistry(ABC):

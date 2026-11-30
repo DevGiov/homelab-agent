@@ -1,0 +1,24 @@
+"""Gli esecutori esterni per la Web UI (docs/tasks/T5A_CONTRACT.md, punto 7): lo stato di CLI e limiti, e i repository del
+runner. Con la sezione `executors` non pronta `GET /v1/executors` non chiama il runner."""
+from fastapi import APIRouter, Depends, HTTPException
+
+from app.api.deps import verify_api_key
+from app.executors import service
+from app.executors.service import ExecutorError
+
+router = APIRouter(tags=["executors"])
+
+
+@router.get("/v1/executors", dependencies=[Depends(verify_api_key)])
+def get_executors():
+    """`{"ready", "clis": [{id, name, enabled, available, running, today}], "limits", "runner": {reachable, error}}`."""
+    return service.overview()
+
+
+@router.get("/v1/executors/repos", dependencies=[Depends(verify_api_key)])
+def get_repos():
+    """`{"repos": [{path, branch, kind}]}` come li dà il runner. 409 `executors_disabled`, 502 `runner_unreachable`."""
+    try:
+        return {"repos": service.repos()}
+    except ExecutorError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from e

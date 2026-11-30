@@ -176,6 +176,9 @@ REVERSALS: Dict[str, Reversal] = {
     "calendar_create_event": Reversal(True, _created_events),
     "calendar_update_event": Reversal(True, _updated_event, _event_before),
     "calendar_delete_event": Reversal(True, _deleted_event, _event_before),
+    # Esecutori esterni: la chiamata affida il lavoro e non modifica nulla da sola. L'effetto (il ramo del job) lo
+    # registra il lavoratore del task esterno quando il job finisce, con `external_delete_branch` come inversa
+    "start_external_task": Reversal(True, lambda args, result, before: []),
 }
 
 
