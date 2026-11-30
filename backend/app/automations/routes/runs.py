@@ -5,6 +5,7 @@ from typing import List, Optional
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from pydantic import BaseModel
 
+from app.automations.db import approvals as approvals_db
 from app.automations.db import runs as runs_db
 from app.automations.models import (
     AutomationRun,
@@ -13,6 +14,7 @@ from app.automations.models import (
 )
 from app.automations.routes.common import get_runner
 from app.core.config import settings
+from app.security import approvals
 
 logger = logging.getLogger("automations.routes")
 
@@ -165,11 +167,21 @@ async def resume_run(
         raise HTTPException(status_code=400, detail=str(e)) from e
 
 
+CANCELLABLE = {RunStatus.PENDING.value, RunStatus.RUNNING.value, RunStatus.PAUSED.value, RunStatus.WAITING_APPROVAL.value}
+
+
 @router.post("/runs/{run_id}/cancel")
 async def cancel_run(run_id: str):
-    """Annulla forzatamente una run."""
+    """Annulla una run non ancora finita. Il runner se ne accorge prima dello step successivo (cooperativo); le
+    approvazioni in attesa della run vengono negate, così un click tardivo non riprende una run annullata."""
     r = runs_db.get_run(run_id, db_path=settings.automations_db_path)
     if not r:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' non trovata.")
+    if r["status"] not in CANCELLABLE:
+        raise HTTPException(status_code=409, detail={"code": "not_cancellable", "status": r["status"]})
     runs_db.update_run_status(run_id, RunStatus.CANCELLED.value, error_message="Annullata dall'utente.", db_path=settings.automations_db_path)
+    for pending in approvals_db.list_pending_approvals(run_id=run_id, db_path=settings.automations_db_path):
+        approvals_db.resolve_automation_approval(pending["request_id"], "deny", resolved_by="system:cancel",
+                                                 db_path=settings.automations_db_path)
+        approvals.resolve_approval(pending["request_id"], action="deny", resolved_by="system:cancel")
     return {"cancelled": True, "run_id": run_id}

@@ -303,3 +303,35 @@ class TestAutomationsAPI(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+class TestRunCancel(unittest.TestCase):
+    """ISS-44: si annulla solo una run non finita, e le sue approvazioni in attesa vengono negate."""
+
+    setUpClass = classmethod(TestAutomationsAPI.setUpClass.__func__)
+    tearDownClass = classmethod(TestAutomationsAPI.tearDownClass.__func__)
+    _payload = TestAutomationsAPI._payload
+
+    def _run(self, run_id, status):
+        from app.automations.db import runs as runs_db
+        self.client.post("/v1/automations", json=self._payload("auto_cancel"), headers=self.headers)
+        runs_db.create_run({"run_id": run_id, "automation_id": "auto_cancel", "status": status}, db_path=self.db_path)
+
+    def test_finished_run_is_not_cancellable(self):
+        self._run("run_cancel_done", "completed")
+        res = self.client.post("/v1/automations/runs/run_cancel_done/cancel", headers=self.headers)
+        self.assertEqual(res.status_code, 409)
+        self.assertEqual(res.json()["detail"]["code"], "not_cancellable")
+        self.assertEqual(self.client.get("/v1/automations/runs/run_cancel_done", headers=self.headers).json()["status"], "completed")
+
+    def test_cancel_denies_the_pending_approval_of_the_run(self):
+        self._run("run_cancel_wait", "waiting_approval")
+        approvals_db.create_automation_approval({"request_id": "apr_cancel_1", "run_id": "run_cancel_wait",
+                                                 "tool_name": "proxmox-mcp__stop_container", "status": "pending",
+                                                 "expires_at": "2099-01-01T00:00:00+00:00"},
+                                                db_path=self.db_path)
+        res = self.client.post("/v1/automations/runs/run_cancel_wait/cancel", headers=self.headers)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(self.client.get("/v1/automations/runs/run_cancel_wait", headers=self.headers).json()["status"], "cancelled")
+        self.assertEqual(approvals_db.get_automation_approval("apr_cancel_1", db_path=self.db_path)["status"], "denied")
+        self.assertEqual(approvals_db.list_pending_approvals(run_id="run_cancel_wait", db_path=self.db_path), [])
