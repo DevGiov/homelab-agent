@@ -150,4 +150,68 @@ describe('useChat — coda dei messaggi', () => {
 
     expect(requests.filter((r) => r.path === '/v1/invoke_stream')).toHaveLength(0);
   });
+
+  it('se il primo evento non è `queued` (il turno era appena finito) smette di leggere invece di consumare il turno', async () => {
+    let posts = 0;
+    let secondSignal: AbortSignal | undefined;
+    let finishFirst: (r: Response) => void = () => {};
+    const { requests } = mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [] }),
+      'POST /v1/invoke_stream': (_req, init) => {
+        posts += 1;
+        if (posts === 1) return new Promise<Response>((resolve) => (finishFirst = resolve));
+        secondSignal = init?.signal ?? undefined;
+        // Turno partito subito: un delta, poi lo stream resta aperto finché la richiesta non viene annullata
+        const encoder = new TextEncoder();
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode('data: {"type":"content","delta":"parto"}\n\n'));
+              init?.signal?.addEventListener('abort', () => controller.error(new DOMException('aborted', 'AbortError')));
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } }
+        );
+      },
+    });
+    const { result } = await renderBusy();
+    let first: Promise<void> = Promise.resolve();
+    act(() => {
+      first = result.current.handleSendMessage('uno', { execute: true });
+    });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(true));
+
+    await act(() => result.current.handleSendMessage('due', { execute: true }));
+
+    expect(secondSignal?.aborted).toBe(true);
+    expect(result.current.queuedMessages).toEqual([]);
+    expect(requests.filter((r) => r.path === '/v1/invoke_stream')).toHaveLength(2);
+    await act(async () => {
+      finishFirst(sseResponse(['[DONE]']));
+      await first;
+    });
+  });
+
+  it("scrivendo in un altro thread mentre uno streama non parte nulla e il campo risulta occupato altrove", async () => {
+    const { requests } = mockBackend({
+      'GET /v1/threads/tA': () => jsonResponse({ thread_id: 'tA', messages: [] }),
+      'GET /v1/threads/tB': () => jsonResponse({ thread_id: 'tB', messages: [] }),
+      'POST /v1/invoke_stream': () => new Promise<Response>(() => {}),
+    });
+    const { result, rerender } = renderHook(({ id }) => useChat(id), { initialProps: { id: 'tA' } });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    act(() => {
+      void result.current.handleSendMessage('uno', { execute: true });
+    });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(true));
+    expect(result.current.isBusyElsewhere).toBe(false);
+
+    rerender({ id: 'tB' });
+    await waitFor(() => expect(result.current.isBusyElsewhere).toBe(true));
+    await act(() => result.current.handleSendMessage('due', { execute: true }));
+
+    expect(requests.filter((r) => r.path === '/v1/invoke_stream')).toHaveLength(1);
+    expect(result.current.queuedMessages).toEqual([]);
+    expect(result.current.currentMessages).toEqual([]);
+  });
 });

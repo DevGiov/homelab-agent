@@ -82,6 +82,8 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
   const isSendingRef = useRef<boolean>(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
+  // Thread a cui appartiene lo stream in corso (stato, per la UI)
+  const [streamThreadId, setStreamThreadId] = useState<string | null>(null);
   const { queued: queuedMessages, setQueue, submit: submitQueued, remove: handleRemoveQueued } = useTurnQueue(currentThreadId, setChatError);
   // Thread dopo il cui turno ne parte uno dalla coda (da `final.queued_next`, o da uno stop con la coda non vuota)
   const followQueueRef = useRef<string | null>(null);
@@ -122,10 +124,12 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     []
   );
 
-  const startStream = useCallback(() => {
+  const startStream = useCallback((threadId: string) => {
     const controller = new AbortController();
     abortControllerRef.current = controller;
     isSendingRef.current = true;
+    activeThreadIdRef.current = threadId;
+    setStreamThreadId(threadId);
     setIsLoadingChat(true);
     return controller.signal;
   }, []);
@@ -134,6 +138,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     setIsLoadingChat(false);
     setIsPaused(false);
     isSendingRef.current = false;
+    setStreamThreadId(null);
     abortControllerRef.current = null;
   }, []);
 
@@ -182,7 +187,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
         ]);
       }
       const update = messageUpdater(threadId, assistantMsgId);
-      const signal = startStream();
+      const signal = startStream(threadId);
       attachToThreadStream(
         threadId,
         {
@@ -220,7 +225,9 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
 
       // Turno in corso: il messaggio va in coda e compare a parte; parte quando finisce il turno attuale
       if (isSendingRef.current) {
-        if (!(await submitQueued(threadId, input, options))) await loadThreadHistory(threadId);
+        // Un altro thread sta lavorando: qui non si parte (la UI blocca il campo, `isBusyElsewhere`)
+        if (activeThreadIdRef.current !== threadId) return;
+        if (!(await submitQueued(threadId, input, options))) await loadThreadHistory(threadId, true);
         return;
       }
 
@@ -238,7 +245,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
 
       const request = toChatRequest(threadId, input, options, images);
       const update = messageUpdater(threadId, assistantMsgId);
-      const signal = startStream();
+      const signal = startStream(threadId);
       try {
         await sendStreamMessage(
           request,
@@ -355,7 +362,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
       const live = liveHandlers(updateWithVersion, userMsg.content);
       let streamedReasoning = '';
 
-      const signal = startStream();
+      const signal = startStream(threadId);
       try {
         await sendStreamMessage(
           {
@@ -452,7 +459,7 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
           { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp: nowTime() },
         ]);
         const update = messageUpdater(threadId, assistantMsgId);
-        const signal = startStream();
+        const signal = startStream(threadId);
         let finished = false;
         try {
           await attachToThreadStream(
@@ -521,6 +528,8 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     currentMessages,
     queuedMessages,
     handleRemoveQueued,
+    /** Un turno di un'altra conversazione è in corso: qui non si può scrivere finché non finisce. */
+    isBusyElsewhere: streamThreadId !== null && streamThreadId !== currentThreadId,
     currentThreadTitle,
     threadLevel,
     setThreadLevel,

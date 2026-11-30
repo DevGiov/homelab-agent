@@ -41,8 +41,20 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
   const submit = useCallback(async (threadId: string, input: string, options: SendOptions) => {
     const images = options.images?.length ? options.images : undefined;
     let queued = false;
+    // Se il primo evento non è `queued` il turno è partito subito (l'altro era appena finito): si smette di leggere
+    const controller = new AbortController();
+    const bail = () => {
+      if (!queued) controller.abort();
+    };
     try {
       await sendStreamMessage(toChatRequest(threadId, input, options, images), {
+        onSync: bail,
+        onReasoning: bail,
+        onContent: bail,
+        onMetrics: bail,
+        onFallback: bail,
+        onRetrieval: bail,
+        onFinal: bail,
         onQueued: (event) => {
           queued = true;
           const item: QueuedMessage = {
@@ -54,7 +66,7 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
           };
           setQueueMap((prev) => ({ ...prev, [threadId]: [...(prev[threadId] ?? []), item] }));
         },
-      });
+      }, controller.signal);
     } catch (err) {
       onError(`Errore dell'API: ${formatApiError(err, 'Messaggio non messo in coda')}`);
       return true;

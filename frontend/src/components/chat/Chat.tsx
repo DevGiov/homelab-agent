@@ -33,6 +33,8 @@ interface ChatProps {
   /** Messaggi mandati durante un turno e in attesa di partire. */
   queuedMessages?: QueuedMessage[];
   onRemoveQueued?: (queueId: string) => void;
+  /** Un'altra conversazione sta lavorando: il campo di questa resta chiuso. */
+  isBusyElsewhere?: boolean;
   onSendMessage: (input: string, options: SendOptions) => Promise<void>;
   onRegenerate?: (assistantMsgId: string) => Promise<void> | void;
   onEditPrompt?: (userMsgId: string, edit: PromptEdit) => Promise<void> | void;
@@ -59,6 +61,7 @@ export const Chat: React.FC<ChatProps> = ({
   messages,
   queuedMessages = [],
   onRemoveQueued,
+  isBusyElsewhere = false,
   onSendMessage,
   onRegenerate,
   onEditPrompt,
@@ -180,6 +183,7 @@ export const Chat: React.FC<ChatProps> = ({
         <ChatComposer
           attachments={attachments}
           isLoading={isLoading}
+          isBusyElsewhere={isBusyElsewhere}
           isPaused={isPaused}
           textOnlyModel={textOnlyModel}
           onSend={send}

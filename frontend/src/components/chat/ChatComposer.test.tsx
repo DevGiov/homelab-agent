@@ -50,4 +50,12 @@ describe('ChatComposer durante un turno', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Invia' }));
     expect(onSend).toHaveBeenLastCalledWith('secondo');
   });
+
+  it("con un'altra conversazione al lavoro la casella e l'allegato sono chiusi", () => {
+    render(
+      <ChatComposer attachments={attachments} isLoading isBusyElsewhere isPaused={false} textOnlyModel={null} onSend={vi.fn()} onOpenImage={vi.fn()} />,
+    );
+    expect((screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByTitle(/Allega immagine/) as HTMLButtonElement).disabled).toBe(true);
+  });
 });

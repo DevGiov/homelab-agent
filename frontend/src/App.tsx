@@ -71,6 +71,7 @@ function MainLayout() {
     currentMessages,
     queuedMessages,
     handleRemoveQueued,
+    isBusyElsewhere,
     currentThreadTitle,
     threadLevel,
     threadModel,
@@ -210,6 +211,7 @@ function MainLayout() {
             onThreadLevelSaved={setThreadLevel}
             messages={currentMessages}
             queuedMessages={queuedMessages}
+            isBusyElsewhere={isBusyElsewhere}
             onRemoveQueued={handleRemoveQueued}
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}
