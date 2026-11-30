@@ -95,7 +95,7 @@ agente (backend) ──HTTP, token──► runner (macchina del workspace)
 
 ## 5. I progetti (T4)
 
-- **La cartella.** Una cartella di progetto nel workspace, `agent-projects/<slug>/` (nome da decidere, sezione 8), con:
+- **La cartella.** Una cartella di progetto nel workspace, `agent-projects/<slug>/` (repository dedicato, sezione 9), con:
 
   | File | Contenuto |
   | :--- | :--- |
@@ -130,7 +130,7 @@ agente (backend) ──HTTP, token──► runner (macchina del workspace)
 
 ## 8. Da decidere
 
-**La cartella dei progetti (T4)** è l'unica scelta rimasta; le opzioni sono nella [sezione 9](#9-la-cartella-dei-progetti-opzioni).
+Nulla. **La cartella dei progetti (T4)** è decisa (utente, 30/11/2026): opzione A, un repository privato dedicato, una cartella per progetto. Le opzioni considerate sono nella [sezione 9](#9-la-cartella-dei-progetti-opzioni).
 
 ## 9. La cartella dei progetti: opzioni
 
