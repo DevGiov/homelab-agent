@@ -4,7 +4,15 @@ from typing import Any, Dict, List, Optional, TypedDict
 class AgentState(TypedDict, total=False):
     task: str
     images: Optional[List[str]]
+    # La chiave del turno: il thread della conversazione, o `task:<id>` per un task (checkpointer e sessione suoi)
     thread_id: Optional[str]
+    # La conversazione da cui vengono cronologia, riassunto e memoria quando non è `thread_id` (un task: quella di
+    # partenza). Assente nei turni della conversazione
+    context_thread_id: Optional[str]
+    # Il task che il turno sta eseguendo (app.tasks), assente nei turni della conversazione
+    task_id: Optional[str]
+    # Il task creato da questo turno, che si chiude con la risposta fissa: {"task_id", "status", "request"}
+    delegated_task: Optional[Dict[str, Any]]
     force_mode: Optional[str]
     reasoning_budget: Optional[int]
     # Il provider del turno (app.llm.providers.turn_provider_var) e il modello scelto (None = il predefinito)
@@ -19,6 +27,8 @@ class AgentState(TypedDict, total=False):
     previous_mode: Optional[str]
     last_tool_used: Optional[str]
     route_decision: Optional[Dict[str, Any]]
+    # La decisione del router presa dal turno che ha creato il task: il task la riusa senza chiamare il router
+    preset_route: Optional[Dict[str, Any]]
     mode: str
     plan: Dict[str, Any]
     plan_structure: Optional[Dict[str, Any]]

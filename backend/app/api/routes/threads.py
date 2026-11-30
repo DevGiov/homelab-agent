@@ -20,6 +20,8 @@ from app.api.schemas import (
 )
 from app.core.config import settings
 from app.memory import thread_store
+from app.tasks import store as task_store
+from app.tasks.manager import is_task_key
 
 logger = logging.getLogger("api")
 
@@ -71,7 +73,8 @@ async def list_threads():
         with _sessions_lock:
             active_items = [(tid, s) for tid, s in _active_sessions.items() if s.is_active()]
         for atid, asess in active_items:
-            if atid not in found_tids:
+            # La sessione di un task (`task:<id>`) non è una conversazione: il task sta in quella di partenza
+            if atid not in found_tids and not is_task_key(atid):
                 summaries.insert(0, ThreadSummary(
                     thread_id=atid,
                     title=titles_map.get(atid),
@@ -147,6 +150,8 @@ async def get_thread(thread_id: str):
             "active_snapshot": active_snapshot,
             # Messaggi mandati a turno in corso: partono in quest'ordine, non sono ancora nella conversazione
             "queued": queued,
+            # Task nati da questa conversazione: quelli non finiti e quelli finiti nell'ultima ora (TaskSummary)
+            "tasks": [task_store.summary(t) for t in task_store.thread_tasks(thread_id)],
         }
 
     except Exception as e:

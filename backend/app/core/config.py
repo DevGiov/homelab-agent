@@ -76,6 +76,13 @@ class Settings(BaseSettings):
     # Livello consegnato senza conferma: public o internal. `private` passa solo con il pulsante "Mostra qui"
     telegram_clearance: str = Field(default="internal", alias="TELEGRAM_CLEARANCE")
 
+    # --- Task in background (app.tasks, docs/tasks/T1_CONTRACT.md) ---
+    # Base della sezione `tasks` delle impostazioni a runtime: la Web UI le cambia mentre il servizio gira.
+    # Spento = i turni act e plan restano nel turno, come prima dei task
+    tasks_enabled: bool = Field(default=True, alias="TASKS_ENABLED")
+    # Quanti task girano insieme sui provider cloud (sul provider locale, quello di ripiego, sempre uno alla volta)
+    tasks_cloud_parallel: int = Field(default=2, alias="TASKS_CLOUD_PARALLEL")
+
     # --- Storage ---
     # Unica directory dei dati persistenti (database, memoria, artefatti, upload, knowledge base).
     # Default: <repo>/data, che dentro il container (backend in /app) coincide con il volume /data.
@@ -142,6 +149,11 @@ class Settings(BaseSettings):
     def checkpoint_db_path(self) -> str:
         """Checkpoint LangGraph, thread, audit, permessi e memoria vettoriale."""
         return str(Path(self.data_dir) / "checkpoints.db")
+
+    @property
+    def tasks_db_path(self) -> str:
+        """Task in background e i loro eventi (app.tasks.store)."""
+        return str(Path(self.data_dir) / "tasks.db")
 
     @property
     def automations_db_path(self) -> str:

@@ -1,0 +1,447 @@
+"""Scheduler, lavoratori e comandi dei task del nostro loop (docs/tasks/T1_CONTRACT.md).
+
+- **Nascita.** Il nodo `delegate` del grafo chiama `create_task`: il task è `submitted` nel database. Parte con
+  `schedule`, che il turno che lo ha creato chiama dopo aver salvato la risposta fissa, così il risultato arriva sempre
+  dopo di lei nella conversazione.
+- **Quanti alla volta.** Uno sul provider locale (quello di ripiego), fino a `tasks.cloud_parallel` sugli altri. Gli
+  altri restano `submitted` e partono in ordine di creazione. Un task in attesa di un'approvazione non occupa il posto.
+- **Dove gira.** Lo stesso grafo, con la modalità già decisa e la decisione del router riusata, sulla chiave
+  `task:<id>` (checkpointer e `StreamSession`); cronologia e memoria dalla conversazione di partenza
+  (`context_thread_id`). Le chiamate al provider locale hanno la classe "task" del semaforo (app.tasks.gate).
+- **Fine.** Il risultato è un messaggio dell'agente nella conversazione di partenza, con `task_id`; un'approvazione
+  porta il task a `input_required` con la scheda nella conversazione, e la risoluzione lo riprende qui
+  (`resume_from_approval`). Un task nato da un canale manda lì la notifica (`ChannelHub.notify`).
+- **Comandi.** Pausa e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
+  sessione, e lo stato `canceled` lo scrive il lavoratore quando si ferma davvero (subito, se il task non gira).
+- **Riavvio.** `recover`: i task che giravano diventano `failed`, quelli in attesa di un'approvazione con il suo
+  checkpoint restano, i `submitted` ripartono.
+"""
+import contextvars
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
+
+from app.agent import turn_checkpoints
+from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count
+from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
+from app.core import runtime_settings
+from app.llm import providers
+from app.memory import thread_store
+from app.observability.turns import observe_turn
+from app.security import flows
+from app.tasks import gate, store
+from app.tasks.store import CANCELED, COMPLETED, FAILED, FINISHED, INPUT_REQUIRED, PAUSED, SUBMITTED, WORKING
+
+logger = logging.getLogger("tasks")
+
+KEY_PREFIX = "task:"
+FAILED_TEXT = "Il task non è andato a buon fine: {reason}"
+CANCELED_TEXT = "Task annullato. Ciò che aveva già fatto resta: {steps}"
+NO_STEPS = "nessun passo eseguito."
+RESTART_REASON = "interrotto dal riavvio del servizio"
+CHANNEL_APPROVAL_TEXT = "Il task ha bisogno di un'approvazione: apri l'app."
+
+
+def task_key(task_id: str) -> str:
+    """La chiave del task per il checkpointer di LangGraph e per la `StreamSession`."""
+    return f"{KEY_PREFIX}{task_id}"
+
+
+def is_task_key(key: Optional[str]) -> bool:
+    return bool(key) and key.startswith(KEY_PREFIX)
+
+
+class TaskCommandError(Exception):
+    """Un comando che il task nel suo stato non accetta: 409 con `code` (`task_finished`, `not_paused`, ...)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass
+class _Run:
+    task_id: str
+    session: StreamSession
+    local: bool
+
+
+@dataclass(frozen=True)
+class _Resume:
+    checkpoint: Dict[str, Any]
+    request_id: str
+    approved: bool
+
+
+def _cancel_text(task_events: List[Dict[str, Any]]) -> str:
+    done = store.steps(task_events)["done"]
+    return CANCELED_TEXT.format(steps="\n" + "\n".join(f"- {s}" for s in done) if done else NO_STEPS)
+
+
+class TaskManager:
+    def __init__(self) -> None:
+        # Le decisioni dello scheduler e i comandi passano da qui: chi parte, chi si ferma, chi occupa un posto
+        self._lock = threading.RLock()
+        self._runs: Dict[str, _Run] = {}
+
+    # --- nascita e scheduling ------------------------------------------------------------------
+
+    def create_task(self, thread_id: str, request: str, mode: str, options: Dict[str, Any],
+                    tag: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Un task `submitted` con gli argomenti del turno (`options`: provider, modello, ricerca web, immagini,
+        sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`."""
+        options = dict(options)
+        channel, chat = options.pop("channel", None), options.pop("channel_chat", None)
+        task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat)
+        logger.info(f"Task '{task['task_id']}' creato dal thread '{thread_id}' ({mode}, provider {task['provider']})")
+        return task
+
+    def _is_local(self, task: Dict[str, Any]) -> bool:
+        return (task["provider"] or providers.default_provider_name()) == providers.fallback_provider_name()
+
+    def schedule(self) -> List[str]:
+        """Fa partire i task `submitted` che hanno un posto, in ordine di creazione. Restituisce quelli partiti."""
+        started = []
+        with self._lock:
+            local_busy = any(r.local for r in self._runs.values())
+            cloud_busy = sum(1 for r in self._runs.values() if not r.local)
+            cloud_limit = runtime_settings.get("tasks", "cloud_parallel")
+            for task in store.by_status(SUBMITTED):
+                if task["task_id"] in self._runs:
+                    continue
+                local = self._is_local(task)
+                if local:
+                    if local_busy:
+                        continue
+                    local_busy = True
+                else:
+                    if cloud_busy >= cloud_limit:
+                        continue
+                    cloud_busy += 1
+                self._start(task, local)
+                started.append(task["task_id"])
+        return started
+
+    def _start(self, task: Dict[str, Any], local: bool, resume: Optional[_Resume] = None) -> StreamSession:
+        task_id = task["task_id"]
+        key = task_key(task_id)
+        # La sessione nasce in un contesto vuoto: `create_session` imposta la sessione corrente, e chi chiama (il turno
+        # che ha creato il task, una route) deve tenere la sua
+        sess = contextvars.Context().run(create_session, key, task=task["request"], mode=task["mode"])
+        sess.pause_waits_forever = True
+        sess.on_step = lambda event: store.add_event(task_id, "step", {
+            k: event.get(k) for k in ("phase", "index", "tool", "summary", "ok")})
+        self._runs[task_id] = _Run(task_id, sess, local)
+        store.set_status(task_id, WORKING)
+        sess.broadcast({"type": "status", "status": WORKING})
+        # Un thread nuovo parte con un contesto vuoto: il lavoratore imposta il suo
+        threading.Thread(target=self._work, args=(task, sess, resume), name=f"task-{task_id}", daemon=True).start()
+        how = "ripresa dopo l'approvazione" if resume else "locale" if local else "cloud"
+        logger.info(f"Task '{task_id}' avviato ({how})")
+        return sess
+
+    # --- il lavoratore -------------------------------------------------------------------------
+
+    def _initial_state(self, task: Dict[str, Any]) -> Dict[str, Any]:
+        options = task["options"]
+        state = {
+            "task": task["request"],
+            "images": options.get("images"),
+            "thread_id": task_key(task["task_id"]),
+            "context_thread_id": task["thread_id"],
+            "task_id": task["task_id"],
+            "force_mode": task["mode"],
+            "preset_route": options.get("route_decision") or {"mode": task["mode"]},
+            "reasoning_budget": options.get("reasoning_budget"),
+            "provider": task["provider"],
+            "model": options.get("model"),
+            "execute": bool(options.get("execute")),
+            "web_search": options.get("web_search", "auto"),
+            "web_prefetch_data": None,
+            "web_prefetch_metadata": None,
+            "memory_context": None,
+            "mode": "",
+            "plan": {},
+            "tool_result": None,
+            "final_response": "",
+            "incognito": False,
+            "security_mode": options.get("security_mode") or "normal",
+            "tag": task["tag"] or flows.PUBLIC_TAG.to_dict(),
+        }
+        if task["origin_channel"]:
+            state["channel"] = task["origin_channel"]
+        return state
+
+    def _resumed_state(self, task: Dict[str, Any], resume: _Resume) -> Dict[str, Any]:
+        from app.agent.nodes.respond import respond_node
+        from app.agent.turn_resume import meta_of, resume_checkpoint
+
+        meta = meta_of(resume.checkpoint)
+        result = resume_checkpoint(resume.checkpoint, resume.request_id, resume.approved)
+        state = {"task": meta.get("task", task["request"]), "thread_id": task_key(task["task_id"]),
+                 "context_thread_id": task["thread_id"], "task_id": task["task_id"], "mode": meta.get("mode") or task["mode"],
+                 "provider": task["provider"], "model": meta.get("model"), "incognito": False,
+                 "security_mode": meta.get("security_mode", "normal"), **result}
+        state.update(respond_node(state))
+        return state
+
+    def _work(self, task: Dict[str, Any], sess: StreamSession, resume: Optional[_Resume]) -> None:
+        from app.api import agent_runner
+
+        task_id, key = task["task_id"], task_key(task["task_id"])
+        stream_queue.set(sess)
+        stream_reasoning_phase_count.set(0)
+        current_session_var.set(sess)
+        channel_style_var.set(task["options"].get("style_hint") or None)
+        providers.turn_provider_var.set(task["provider"])
+        gate.task_id_var.set(task_id)
+        try:
+            try:
+                with observe_turn(key, "task", stopped=sess.is_stopped) as turn:
+                    turn.mode = task["mode"]
+                    if resume is not None:
+                        state = self._resumed_state(task, resume)
+                    else:
+                        state = agent_runner.get_app_graph().invoke(self._initial_state(task),
+                                                                    config={"configurable": {"thread_id": key}})
+                self._conclude(task_id, state, sess)
+            except Exception as e:
+                logger.error(f"Task '{task_id}' non riuscito: {e}", exc_info=True)
+                self._end_with_error(task_id, str(e), sess)
+        finally:
+            sess.put(None)
+            if get_session(key) is sess:
+                remove_session(key)
+            with self._lock:
+                self._runs.pop(task_id, None)
+            self.schedule()
+
+    def _response(self, task: Dict[str, Any], state: Dict[str, Any], sess: StreamSession) -> Dict[str, Any]:
+        from app.api import agent_runner
+
+        options = task["options"]
+        resp = agent_runner._chat_response(state, task["thread_id"], task["mode"], task["provider"], options.get("model"),
+                                           options.get("security_mode") or "normal", sess).model_dump()
+        resp["task_id"] = task["task_id"]
+        return resp
+
+    def _conclude(self, task_id: str, state: Dict[str, Any], sess: StreamSession) -> None:
+        task = store.get(task_id)
+        if task is None:  # la conversazione è stata eliminata intanto
+            return
+        if task["cancel_requested"] or sess.is_stopped():
+            self._end_canceled(task, sess)
+            return
+        resp = self._response(task, state, sess)
+        message_id = self._save_message(task, resp)
+        if state.get("approval_required"):
+            store.add_event(task_id, "approval", {"request_id": state.get("request_id"), "message_id": message_id,
+                                                  "approval_prompt": state.get("approval_prompt"),
+                                                  "expires_at": state.get("expires_at")})
+            store.set_status(task_id, INPUT_REQUIRED, tag=resp.get("sensitivity"))
+            self._announce(task_id, sess, INPUT_REQUIRED, resp)
+            self._notify(task, CHANNEL_APPROVAL_TEXT, flows.PUBLIC_TAG.to_dict())
+            return
+        store.set_status(task_id, COMPLETED, tag=resp.get("sensitivity"), result_message_id=message_id)
+        self._share_plan(task, state)
+        self._announce(task_id, sess, COMPLETED, resp)
+        self._notify(task, resp.get("response") or "", resp.get("sensitivity"))
+
+    def _end_with_error(self, task_id: str, reason: str, sess: Optional[StreamSession]) -> None:
+        task = store.get(task_id)
+        if task is None:
+            return
+        if task["cancel_requested"] or (sess is not None and sess.is_stopped()):
+            self._end_canceled(task, sess)
+            return
+        text = FAILED_TEXT.format(reason=reason)
+        resp = {"response": text, "error": True, "mode": task["mode"], "task_id": task_id, "sensitivity": task["tag"]}
+        message_id = self._save_message(task, resp)
+        store.set_status(task_id, FAILED, reason=reason, result_message_id=message_id)
+        self._announce(task_id, sess, FAILED, resp)
+        self._notify(task, text, task["tag"])
+
+    def _end_canceled(self, task: Dict[str, Any], sess: Optional[StreamSession]) -> None:
+        text = _cancel_text(store.events(task["task_id"]))
+        # I passi elencati vengono dagli argomenti dei tool: il messaggio porta l'etichetta del task
+        resp = {"response": text, "mode": task["mode"], "task_id": task["task_id"], "sensitivity": task["tag"]}
+        message_id = self._save_message(task, resp)
+        store.set_status(task["task_id"], CANCELED, reason="annullato dall'utente", result_message_id=message_id)
+        self._announce(task["task_id"], sess, CANCELED, resp)
+
+    def _save_message(self, task: Dict[str, Any], resp: Dict[str, Any]) -> str:
+        """Il messaggio dell'agente nella conversazione di partenza. L'id porta il task: due messaggi salvati nello stesso
+        millisecondo (la risposta fissa e un task velocissimo) non si sovrascrivono."""
+        return thread_store.save_assistant_message(task["thread_id"], resp,
+                                                   ast_msg_id=f"msg_{int(time.time() * 1000)}_{task['task_id']}")
+
+    def _announce(self, task_id: str, sess: Optional[StreamSession], status: str, resp: Dict[str, Any]) -> None:
+        if sess is None:
+            return
+        sess.broadcast({"type": "status", "status": status})
+        sess.put({"type": "final", "response": resp, "task": self.summary(task_id)})
+
+    def _share_plan(self, task: Dict[str, Any], state: Dict[str, Any]) -> None:
+        """Un piano steso dal task si esegue dalla conversazione ("Esegui il piano"): il piano strutturato va nello stato
+        del thread di partenza, dove il turno che lo esegue lo cerca."""
+        plan_structure = state.get("plan_structure")
+        if task["mode"] != "plan" or not plan_structure:
+            return
+        from app.api import agent_runner
+        try:
+            agent_runner.get_app_graph().update_state({"configurable": {"thread_id": task["thread_id"]}},
+                                                      {"plan_structure": plan_structure, "plan": state.get("plan") or {}},
+                                                      as_node="respond")
+        except Exception as e:
+            logger.warning(f"Piano del task '{task['task_id']}' non copiato nella conversazione: {e}")
+
+    def _notify(self, task: Dict[str, Any], text: str, tag: Optional[Dict[str, Any]]) -> None:
+        """Il task nato da un canale manda lì l'esito, con il controllo della risposta di un turno."""
+        if not task["origin_channel"] or not task["origin_chat"]:
+            return
+        from app.channels.hub import get_hub
+        try:
+            get_hub().notify(task["origin_channel"], task["origin_chat"], text, tag, thread_id=task["thread_id"])
+        except Exception as e:
+            logger.error(f"Notifica del task '{task['task_id']}' al canale '{task['origin_channel']}' non riuscita: {e}")
+
+    # --- approvazioni ------------------------------------------------------------------------------
+
+    def waiting_on(self, task_id: str) -> bool:
+        task = store.get(task_id)
+        return bool(task) and task["status"] == INPUT_REQUIRED and task_id not in self._runs
+
+    def resume_from_approval(self, checkpoint: Dict[str, Any], request_id: str, approved: bool) -> Dict[str, Any]:
+        """La decisione su un'approvazione chiesta dal task: lo riprende nel suo lavoratore, con la sua sessione.
+        Parte subito, anche se un altro task occupa il posto: le chiamate passano comunque una alla volta dal semaforo."""
+        from app.agent.turn_resume import meta_of
+
+        task_id = meta_of(checkpoint)["task_id"]
+        with self._lock:
+            task = store.get(task_id)
+            if task is None or not self.waiting_on(task_id):
+                raise TaskCommandError("task_not_waiting")
+            turn_checkpoints.delete(request_id)
+            store.add_event(task_id, "approval", {"request_id": request_id, "decision": "approved" if approved else "denied"})
+            self._start(task, self._is_local(task), _Resume(checkpoint, request_id, approved))
+        return self.summary(task_id)
+
+    def fail_waiting(self, task_id: str, reason: str) -> None:
+        """Il task aspettava un'approvazione che non arriverà più (scaduta): `failed`, con il motivo."""
+        with self._lock:
+            if self.waiting_on(task_id):
+                self._end_with_error(task_id, reason, None)
+
+    def _pending_request(self, task_id: str) -> Optional[str]:
+        """La richiesta di approvazione che il task aspetta (l'ultima chiesta)."""
+        for event in reversed(store.events(task_id)):
+            if event["type"] == "approval" and event["data"].get("request_id") and "decision" not in event["data"]:
+                return event["data"]["request_id"]
+        return None
+
+    # --- comandi -------------------------------------------------------------------------------------
+
+    def summary(self, task_id: str) -> Optional[Dict[str, Any]]:
+        task = store.get(task_id)
+        return store.summary(task) if task else None
+
+    def _active(self, task_id: str) -> Dict[str, Any]:
+        task = store.get(task_id)
+        if task is None:
+            raise LookupError(task_id)
+        if task["status"] in FINISHED:
+            raise TaskCommandError("task_finished")
+        return task
+
+    def pause(self, task_id: str) -> Dict[str, Any]:
+        """Pausa del task che gira: si ferma al prossimo passo e aspetta la ripresa. Su un task che non gira (in coda,
+        in attesa di un'approvazione) o già in pausa non cambia nulla."""
+        with self._lock:
+            task = self._active(task_id)
+            run = self._runs.get(task_id)
+            if task["status"] == WORKING and run is not None and not task["cancel_requested"]:
+                run.session.pause()
+                store.set_status(task_id, PAUSED)
+        return self.summary(task_id)
+
+    def resume(self, task_id: str) -> Dict[str, Any]:
+        with self._lock:
+            task = self._active(task_id)
+            if task["status"] != PAUSED:
+                raise TaskCommandError("not_paused")
+            run = self._runs.get(task_id)
+            if run is not None:
+                run.session.resume()
+            store.set_status(task_id, WORKING)
+        return self.summary(task_id)
+
+    def cancel(self, task_id: str) -> Dict[str, Any]:
+        """Annullamento cooperativo. Un task che gira si ferma al prossimo punto di controllo e il lavoratore scrive
+        `canceled`; uno in coda o in attesa di un'approvazione non ha un lavoratore, e lo diventa subito."""
+        from app.security import approvals
+
+        with self._lock:
+            task = self._active(task_id)
+            store.update(task_id, cancel_requested=True)
+            run = self._runs.get(task_id)
+            if run is not None:
+                run.session.stop()
+                logger.info(f"Task '{task_id}': annullamento chiesto, il lavoratore si ferma al prossimo passo")
+                return self.summary(task_id)
+            if task["status"] == INPUT_REQUIRED:
+                request_id = self._pending_request(task_id)
+                if request_id:
+                    # La richiesta non vale più: chi la approva dopo riceve "già risolta" e il task non riparte
+                    approvals.resolve_approval(request_id, action="deny", resolved_by="task_canceled")
+                    turn_checkpoints.delete(request_id)
+            self._end_canceled(store.get(task_id), None)
+        return self.summary(task_id)
+
+    # --- riavvio ---------------------------------------------------------------------------------
+
+    def recover(self) -> None:
+        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione con il checkpoint resta, la coda riparte."""
+        for task in store.by_status(WORKING, PAUSED, INPUT_REQUIRED):
+            if task["status"] == INPUT_REQUIRED:
+                request_id = self._pending_request(task["task_id"])
+                if request_id and turn_checkpoints.load(request_id) is not None:
+                    continue
+            logger.warning(f"Task '{task['task_id']}' ({task['status']}): {RESTART_REASON}")
+            self._end_with_error(task["task_id"], RESTART_REASON, None)
+        self.schedule()
+
+    def running(self) -> List[str]:
+        with self._lock:
+            return list(self._runs)
+
+    def session(self, task_id: str) -> Optional[StreamSession]:
+        with self._lock:
+            run = self._runs.get(task_id)
+            return run.session if run else None
+
+
+_manager: Optional[TaskManager] = None
+_manager_lock = threading.Lock()
+
+
+def get_manager() -> TaskManager:
+    global _manager
+    with _manager_lock:
+        if _manager is None:
+            _manager = TaskManager()
+        return _manager
+
+
+def create_task(thread_id: str, request: str, mode: str, options: Dict[str, Any],
+                tag: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    return get_manager().create_task(thread_id, request, mode, options, tag)
+
+
+def schedule() -> List[str]:
+    return get_manager().schedule()
+
+
+def task_summaries(tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    return [store.summary(t) for t in tasks]

@@ -38,6 +38,9 @@ _COMMAND = re.compile(r"^/(nuova|stop|link)(?:@\w+)?$")
 # Un messaggio in coda aspetta fino a tanto che il suo turno parta; poi il turno ha il suo timeout di risposta
 QUEUE_WAIT_SECONDS = 30 * 60
 
+# L'esito di un task che il canale non può ricevere: solo l'avviso, con il link alla conversazione
+TASK_DONE_NOTICE = "Il task è finito: il risultato è nell'app."
+
 
 # Il livello come aggettivo di "dati", per gli avvisi
 _PLURAL = {Label.PUBLIC: "pubblici", Label.INTERNAL: "interni", Label.PRIVATE: "privati"}
@@ -156,8 +159,8 @@ class ChannelHub:
         extra_tag = flows.tag_of(Label.PUBLIC, "messaggio inoltrato", untrusted=True) if message.forwarded else None
         try:
             submission = agent_runner.submit_turn(
-                message.text, thread_id, images=list(message.images) or None, channel=channel.id, extra_tag=extra_tag,
-                style_hint=channel.capabilities.style_hint)
+                message.text, thread_id, images=list(message.images) or None, channel=channel.id, channel_chat=chat_id,
+                extra_tag=extra_tag, style_hint=channel.capabilities.style_hint)
         except HTTPException as e:
             if isinstance(e.detail, dict) and e.detail.get("code") == "queue_full":
                 self._reply(channel, chat_id, "Troppi messaggi in coda: riprova tra poco.")
@@ -231,6 +234,28 @@ class ChannelHub:
             self._record(channel, thread_id, tag.label, DENY, text)
             what = "un segreto" if tag.label == Label.SECRET else f"dati {_PLURAL.get(tag.label, tag.label.key)}"
             self._notice(channel, chat_id, f"La risposta contiene {what} e non la mostro qui.", thread_id)
+
+    def notify(self, channel_id: str, chat_id: str, text: str, tag: Any, *, thread_id: Optional[str] = None) -> bool:
+        """L'esito di un task nato da questa chat (T1_CONTRACT, punto 7), con il controllo della risposta di un turno:
+        se il livello del canale non lo permette, solo l'avviso che il task è finito, con il link. `thread_id`: la
+        conversazione del task (senza, quella attuale della chat). False se il canale non c'è più."""
+        channel = self._channels.get(channel_id)
+        if channel is None:
+            logger.info(f"Notifica per il canale '{channel_id}', che non c'è più: l'esito resta nell'app")
+            return False
+        thread_id = thread_id or threads.current_thread(channel_id, chat_id)
+        if isinstance(tag, Tag):
+            note_tag = tag
+        else:
+            # Senza etichetta non si presume `public`, come per le risposte
+            note_tag = Tag.from_dict(tag) if tag else flows.tag_of(Label.PRIVATE, "sensibilità non indicata")
+        if flows.can_flow(note_tag, channel.destination()).allowed:
+            self._record(channel, thread_id, note_tag.label, ALLOW, text)
+            self._send_text(channel, chat_id, thread_id, text)
+        else:
+            self._record(channel, thread_id, note_tag.label, DENY, text)
+            self._notice(channel, chat_id, TASK_DONE_NOTICE, thread_id)
+        return True
 
     def _confirmable(self, channel: Channel, label: Label) -> bool:
         """Oltre il livello del canale, ma entro quello che l'utente può confermare (serve un modo di confermare)."""

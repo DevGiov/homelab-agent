@@ -8,7 +8,13 @@ logger = logging.getLogger("graph")
 
 
 def mode_router_node(state: AgentState) -> AgentState:
-    """Classifies user task into one of 4 modes (chat, ask, act, plan) and evaluates web prefetch."""
+    """Classifies user task into one of 4 modes (chat, ask, act, plan) and evaluates web prefetch.
+
+    Un task arriva con la decisione del turno che l'ha creato (`preset_route`): la riusa, senza un'altra chiamata."""
+    preset = state.get("preset_route")
+    if preset and preset.get("mode"):
+        logger.info(f"Mode Router: decisione del turno che ha creato il task, mode='{preset['mode']}'")
+        return {"mode": preset["mode"], "route_decision": preset}
     task = state.get("task", "")
     force_mode = state.get("force_mode")
     model = state.get("model")

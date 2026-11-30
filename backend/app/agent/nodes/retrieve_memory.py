@@ -133,10 +133,23 @@ def conversation_window(thread_id: str, history: List[Dict[str, Any]], model: Op
     return summary, window[-keep:]
 
 
+def context_thread(state: AgentState) -> Optional[str]:
+    """La conversazione del turno: quella di partenza per un task (`context_thread_id`), altrimenti il thread."""
+    return state.get("context_thread_id") or state.get("thread_id")
+
+
 def _history(state: AgentState) -> List[Dict[str, Any]]:
-    """Cronologia del thread senza il messaggio corrente."""
-    history = thread_store.get_history(state["thread_id"])
-    if history and history[-1]["role"] == "user" and history[-1]["content"] == state.get("task", "").strip():
+    """Cronologia della conversazione senza il messaggio corrente. Per un task, quella fino al turno che lo ha creato:
+    la richiesta è il messaggio corrente, e la risposta fissa che la segue non è una risposta."""
+    history = thread_store.get_history(context_thread(state))
+    task = state.get("task", "").strip()
+    if state.get("context_thread_id"):
+        from app.agent.nodes.delegate import FIXED_REPLY
+        for i in range(len(history) - 2, -1, -1):
+            if (history[i]["role"] == "user" and history[i]["content"] == task
+                    and history[i + 1]["role"] == "assistant" and history[i + 1]["content"] == FIXED_REPLY):
+                return history[:i]
+    if history and history[-1]["role"] == "user" and history[-1]["content"] == task:
         history = history[:-1]
     return history
 
@@ -289,7 +302,7 @@ def recent_turns_node(state: AgentState) -> AgentState:
 
 def retrieve_memory_node(state: AgentState) -> AgentState:
     """Dopo il router: memoria del turno secondo la modalità scelta. Saltata in incognito."""
-    thread_id = state.get("thread_id")
+    thread_id = context_thread(state)
     if not thread_id or state.get("incognito"):
         return {"memory_context": None}
 
