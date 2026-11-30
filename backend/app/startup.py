@@ -13,6 +13,7 @@ from app.automations.db.schema import init_automations_db
 from app.automations.scheduler import get_scheduler
 from app.calendar.db import init_calendar_db
 from app.channels import hub as channel_hub
+from app.channels import messages as channel_messages
 from app.channels import telegram as telegram_channel
 from app.channels import threads as channel_threads
 from app.core import runtime_settings
@@ -42,6 +43,7 @@ def init_storage() -> None:
     get_checkpointer().setup()
     thread_store.init_db()
     channel_threads.init_db()
+    channel_messages.init_db()
     profile.init_profile_db()
     procedures.init_procedures_db()
     memory_consolidation.init_consolidation_db()

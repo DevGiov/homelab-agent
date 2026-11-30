@@ -42,19 +42,22 @@ class Capabilities:
 
 @dataclass(frozen=True)
 class InboundMessage:
-    """Un messaggio dell'utente, come lo consegna il canale. `forwarded`: testo scritto da altri (messaggio inoltrato)."""
+    """Un messaggio dell'utente, come lo consegna il canale. `forwarded`: testo scritto da altri (messaggio inoltrato).
+    `reply_to`: l'id del messaggio della chat a cui risponde (una risposta a un messaggio di un task è una nota)."""
     channel: str
     chat_id: str
     user_id: str
     text: str
     images: Tuple[str, ...] = ()
     forwarded: bool = False
+    reply_to: Optional[str] = None
 
 
 @dataclass(frozen=True)
 class Action:
-    """Un'azione che il canale offre sotto un messaggio: `reveal` (mostra qui, con `token`) o `open` (apri nell'app, con
-    il `link` del messaggio). Il token è opaco: il canale lo restituisce a `ChannelHub.reveal` quando l'utente sceglie."""
+    """Un'azione che il canale offre sotto un messaggio: `reveal` (mostra qui, con `token`), `callback` (un pulsante con
+    i dati `token`, che il canale restituisce a `ChannelHub.callback`) o `open` (apri nell'app, con il `link` del
+    messaggio). Il token è opaco: il canale lo restituisce al hub (`reveal`, `callback`) quando l'utente sceglie."""
     kind: str
     label: str
     token: Optional[str] = None
@@ -97,5 +100,11 @@ class Channel(ABC):
         ...
 
     @abstractmethod
-    def deliver(self, chat_id: str, message: OutgoingMessage) -> None:
-        """Manda il messaggio alla chat. Un errore di consegna si solleva: il hub lo registra."""
+    def deliver(self, chat_id: str, message: OutgoingMessage) -> Optional[List[str]]:
+        """Manda il messaggio alla chat e restituisce gli id dei messaggi mandati (se il canale li ha). Un errore di
+        consegna si solleva: il hub lo registra."""
+
+    def owner_chat(self) -> Optional[str]:
+        """La chat dove l'agente scrive per primo (notifiche e approvazioni delle automazioni), o None se il canale non
+        ne ha una."""
+        return None

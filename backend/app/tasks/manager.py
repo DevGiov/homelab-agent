@@ -47,7 +47,6 @@ FAILED_TEXT = "Il task non è andato a buon fine: {reason}"
 CANCELED_TEXT = "Task annullato. Ciò che aveva già fatto resta: {steps}"
 NO_STEPS = "nessun passo eseguito."
 RESTART_REASON = "interrotto dal riavvio del servizio"
-CHANNEL_APPROVAL_TEXT = "Il task ha bisogno di un'approvazione: apri l'app."
 NOTE_MESSAGE = "Nota per il task: {text}"
 NOTE_IN_REQUEST = "Nota dell'utente: {text}"
 NOTES_UNREAD = "Note arrivate dopo l'ultimo passo, non lette dal task:"
@@ -256,7 +255,7 @@ class TaskManager:
                                                   "expires_at": state.get("expires_at")})
             store.set_status(task_id, INPUT_REQUIRED, tag=resp.get("sensitivity"))
             self._announce(task_id, sess, INPUT_REQUIRED, resp)
-            self._notify(task, CHANNEL_APPROVAL_TEXT, flows.PUBLIC_TAG.to_dict())
+            self._ask_approval(task, state.get("request_id"), resp.get("sensitivity"))
             return
         self._append_unread_notes(task_id, resp)
         message_id = self._save_message(task, resp)
@@ -295,6 +294,7 @@ class TaskManager:
         message_id = self._save_message(task, resp)
         store.set_status(task["task_id"], CANCELED, reason="annullato dall'utente", result_message_id=message_id)
         self._announce(task["task_id"], sess, CANCELED, resp)
+        self._notify(task, text, task["tag"])
 
     def _save_message(self, task: Dict[str, Any], resp: Dict[str, Any]) -> str:
         """Il messaggio dell'agente nella conversazione di partenza. L'id porta il task: due messaggi salvati nello stesso
@@ -328,9 +328,22 @@ class TaskManager:
             return
         from app.channels.hub import get_hub
         try:
-            get_hub().notify(task["origin_channel"], task["origin_chat"], text, tag, thread_id=task["thread_id"])
+            get_hub().notify(task["origin_channel"], task["origin_chat"], text, tag, thread_id=task["thread_id"],
+                             task_id=task["task_id"])
         except Exception as e:
             logger.error(f"Notifica del task '{task['task_id']}' al canale '{task['origin_channel']}' non riuscita: {e}")
+
+    def _ask_approval(self, task: Dict[str, Any], request_id: Optional[str], tag: Optional[Dict[str, Any]]) -> None:
+        """Il task nato da un canale chiede lì l'approvazione, con i pulsanti (C2); l'anteprima passa il controllo con
+        l'etichetta del task in quel momento."""
+        if not task["origin_channel"] or not task["origin_chat"] or not request_id:
+            return
+        from app.channels.hub import get_hub
+        try:
+            get_hub().ask_approval(task["origin_channel"], task["origin_chat"], request_id, tag,
+                                   thread_id=task["thread_id"], task_id=task["task_id"])
+        except Exception as e:
+            logger.error(f"Approvazione del task '{task['task_id']}' al canale '{task['origin_channel']}' non inviata: {e}")
 
     # --- approvazioni ------------------------------------------------------------------------------
 

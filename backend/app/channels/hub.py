@@ -3,7 +3,14 @@
 Ogni messaggio che esce verso un canale è un'uscita di dati (design 4.3): prima di consegnare la risposta si applica
 `can_flow(sensibilità della risposta, destinazione del canale)`, e ogni consegna finisce nell'audit con destinazione
 `channel:<id>`, etichetta ed esito, dove la vista delle uscite di dati della Web UI la legge.
+
+Il hub è l'unico posto che conosce i canali: i task (`notify`, `ask_approval`) e il runner delle automazioni
+(`notify` verso l'utente del canale) passano da qui. I pulsanti tornano come `callback`: `reveal:<token>` (C0),
+`task:<azione>:<task_id>` e `approval:<once|chat|deny>:<request_id>` (T2_CONTRACT, punti 2 e 3). Un pulsante vale solo
+nella chat a cui il hub l'ha mandato: il task deve essere nato lì, la richiesta deve essere stata mandata lì
+(`channels.messages`). Ogni testo del bot è fisso (`render.literal`) o è contenuto passato dal controllo.
 """
+import json
 import logging
 import queue
 import re
@@ -15,13 +22,14 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from app.agent.stream_session import StreamSession
+from app.agent.stream_session import StreamSession, get_session
 from app.api import agent_runner
-from app.channels import render, threads
+from app.channels import messages, render, threads
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.core import runtime_settings
-from app.security import audit_log, flows
+from app.security import audit_log, detectors, flows
 from app.security.flows import Label, Tag
+from app.tasks import store as task_store
 
 logger = logging.getLogger("channels")
 
@@ -33,13 +41,45 @@ EXIT_TOOL_NAME = "channel_delivery"
 REVEAL_TTL_SECONDS = 600
 MAX_PENDING = 100
 
-_COMMAND = re.compile(r"^/(nuova|stop|link)(?:@\w+)?$")
+_COMMAND = re.compile(r"^/(nuova|stop|link|task)(?:@\w+)?$")
 
 # Un messaggio in coda aspetta fino a tanto che il suo turno parta; poi il turno ha il suo timeout di risposta
 QUEUE_WAIT_SECONDS = 30 * 60
 
 # L'esito di un task che il canale non può ricevere: solo l'avviso, con il link alla conversazione
 TASK_DONE_NOTICE = "Il task è finito: il risultato è nell'app."
+
+# Un pulsante che non vale più (o che non è di questa chat)
+GONE = "Non più disponibile: apri l'app."
+
+# I task dal canale (T2_CONTRACT, punto 2)
+TASK_PREFIX = "task:"
+TASK_FINISHED = "Il task è già finito."
+NOTE_ADDED = "Nota aggiunta al task."
+NOTE_TOO_LONG = "La nota è troppo lunga: al massimo 2000 caratteri."
+NOTE_LATE = "Il task era già finito: lo tratto come un messaggio nuovo."
+CANCEL_QUESTION = "Annullo il task? Ciò che ha già fatto resta."
+CANCELING = "Annullo il task."
+KEEP_GOING = "Il task continua."
+TASK_PAUSED = "Task in pausa."
+TASK_RESUMED = "Task ripreso."
+NOT_WORKING = "Il task non sta lavorando: la pausa vale solo mentre lavora."
+NOT_PAUSED = "Il task non è in pausa."
+NO_TASKS = "Nessun task attivo in questa chat."
+REQUEST_HIDDEN = "(richiesta non mostrata qui)"
+REQUEST_PREVIEW = 80
+_TASK_STATUS = {"submitted": "in coda", "working": "al lavoro", "paused": "in pausa",
+                "input_required": "aspetta un'approvazione"}
+
+# Le approvazioni dal canale (C2, T2_CONTRACT punto 3). "Sempre" resta nella Web UI
+APPROVAL_PREFIX = "approval:"
+_APPROVAL_ACTIONS = {"once": "approve", "chat": "approve_thread", "deny": "deny"}
+_APPROVAL_DONE = {"once": "Approvata.", "chat": "Approvata per questa chat.", "deny": "Rifiutata."}
+APPROVAL_WITHHELD = "Serve una conferma: apri l'app."
+APPROVAL_EXPIRED = "Richiesta scaduta."
+APPROVAL_CLOSED = "Richiesta già decisa."
+APPROVAL_BUSY = "La chat ha un altro turno in corso: riprova quando finisce."
+PREVIEW_LIMIT = 300
 
 
 # Il livello come aggettivo di "dati", per gli avvisi
@@ -155,6 +195,9 @@ class ChannelHub:
         if not text and not message.images:
             return
 
+        if message.reply_to and not message.forwarded and text and self._note_for_task(channel, chat_id, message.reply_to, text):
+            return
+
         thread_id = threads.current_thread(channel.id, chat_id)
         extra_tag = flows.tag_of(Label.PUBLIC, "messaggio inoltrato", untrusted=True) if message.forwarded else None
         try:
@@ -176,14 +219,17 @@ class ChannelHub:
                     self._notice(channel, chat_id, "Il turno in corso richiede più tempo: il messaggio resta in coda, "
                                  "la risposta la troverai nell'app.", thread_id)
                 return
+        self._answer(channel.id, chat_id, thread_id, sess)
+
+    def _answer(self, channel_id: str, chat_id: str, thread_id: str, sess: StreamSession) -> None:
+        """Aspetta la fine del turno e consegna la risposta (anche quella di un turno ripreso dopo un'approvazione)."""
         outcome, payload = _wait(sess, runtime_settings.get("channels", "reply_timeout_seconds"))
         # Le impostazioni possono aver sostituito il canale mentre il turno girava: si risponde con quello di adesso,
         # e con il suo livello; se il canale non c'è più, la risposta resta nell'app
-        current = self._channels.get(channel.id)
-        if current is None:
-            logger.info(f"Canale '{channel.id}' tolto durante il turno: la risposta resta nell'app")
+        channel = self._channels.get(channel_id)
+        if channel is None:
+            logger.info(f"Canale '{channel_id}' tolto durante il turno: la risposta resta nell'app")
             return
-        channel = current
         if outcome == "final":
             self._deliver_answer(channel, chat_id, thread_id, payload)
         elif outcome == "timeout":
@@ -191,6 +237,28 @@ class ChannelHub:
         elif outcome == "error":
             self._notice(channel, chat_id, "Il turno non è riuscito: i dettagli sono nell'app.", thread_id)
         # "stopped": l'utente ha già avuto la risposta di /stop
+
+    def _note_for_task(self, channel: Channel, chat_id: str, reply_to: str, text: str) -> bool:
+        """Un messaggio che risponde a un messaggio di un task è una nota per quel task. True se la nota è andata; se il
+        task è finito il messaggio resta un turno normale, e il bot lo dice prima."""
+        task_id = messages.task_for(channel.id, chat_id, reply_to)
+        if task_id is None:
+            return False
+        from app.tasks.manager import TaskCommandError, get_manager
+        task = task_store.get(task_id)
+        if task is not None and task["origin_channel"] == channel.id and task["origin_chat"] == str(chat_id) \
+                and task["status"] in task_store.ACTIVE:
+            try:
+                get_manager().add_note(task_id, text, source=channel.id)
+                self._reply(channel, chat_id, NOTE_ADDED)
+                return True
+            except ValueError:
+                self._reply(channel, chat_id, NOTE_TOO_LONG)
+                return True
+            except TaskCommandError:
+                pass  # finito intanto
+        self._reply(channel, chat_id, NOTE_LATE)
+        return False
 
     def _command(self, channel: Channel, chat_id: str, name: str) -> None:
         if name == "nuova":
@@ -203,6 +271,8 @@ class ChannelHub:
                 return
             left = agent_runner.queued_count(thread_id)
             self._reply(channel, chat_id, ("Fermato. In coda resta 1 messaggio." if left == 1 else f"Fermato. In coda restano {left} messaggi.") if left else "Fermato.")
+        elif name == "task":
+            self._list_tasks(channel, chat_id)
         else:  # link
             link = self.thread_link(threads.current_thread(channel.id, chat_id))
             self._reply(channel, chat_id, link or "Nessun link configurato: imposta l'indirizzo della Web UI in Impostazioni > Canali (o WEB_UI_URL nel .env).")
@@ -211,16 +281,19 @@ class ChannelHub:
 
     def _deliver_answer(self, channel: Channel, chat_id: str, thread_id: str, final: Dict[str, Any]) -> None:
         if final.get("approval_required"):
-            # Le approvazioni da canale arrivano con la fase C2: per ora si aprono nell'app
-            self._notice(channel, chat_id, "Serve un'approvazione: apri l'app.", thread_id)
+            # L'anteprima passa il controllo con l'etichetta del turno in quel momento (C2)
+            self._ask_approval(channel, chat_id, final.get("request_id"), final.get("sensitivity"), thread_id=thread_id)
             return
         text = final.get("response") or ""
-        raw_tag = final.get("sensitivity")
-        # Senza etichetta nella risposta non si presume `public`: si tratta come `private`
-        tag = Tag.from_dict(raw_tag) if raw_tag else flows.tag_of(Label.PRIVATE, "sensibilità non indicata")
+        tag = _tag(final.get("sensitivity"))
         if flows.can_flow(tag, channel.destination()).allowed:
             self._record(channel, thread_id, tag.label, ALLOW, text)
-            self._send_text(channel, chat_id, thread_id, text)
+            # Il turno ha creato un task: la risposta immediata porta i suoi pulsanti, e rispondere a lei è una nota
+            task = task_store.get((final.get("task") or {}).get("task_id") or "")
+            actions = _task_actions(task) if task and task["status"] in task_store.ACTIVE else []
+            ids = self._send_text(channel, chat_id, thread_id, text, actions)
+            if task:
+                messages.remember(channel.id, chat_id, ids, task["task_id"])
         elif self._confirmable(channel, tag.label):
             token = self._hold(channel.id, chat_id, thread_id, text, tag.label)
             link = self.thread_link(thread_id)
@@ -235,27 +308,198 @@ class ChannelHub:
             what = "un segreto" if tag.label == Label.SECRET else f"dati {_PLURAL.get(tag.label, tag.label.key)}"
             self._notice(channel, chat_id, f"La risposta contiene {what} e non la mostro qui.", thread_id)
 
-    def notify(self, channel_id: str, chat_id: str, text: str, tag: Any, *, thread_id: Optional[str] = None) -> bool:
-        """L'esito di un task nato da questa chat (T1_CONTRACT, punto 7), con il controllo della risposta di un turno:
-        se il livello del canale non lo permette, solo l'avviso che il task è finito, con il link. `thread_id`: la
-        conversazione del task (senza, quella attuale della chat). False se il canale non c'è più."""
+    def notify(self, channel_id: str, chat_id: Optional[str], text: str, tag: Any, *, thread_id: Optional[str] = None,
+               task_id: Optional[str] = None, run_id: Optional[str] = None, withheld: str = TASK_DONE_NOTICE) -> bool:
+        """L'agente scrive per primo: l'esito di un task nato da questa chat (T1_CONTRACT, punto 7) o di una run (C3),
+        con il controllo della risposta di un turno. Se il livello del canale non lo permette arriva solo `withheld`, con
+        il link. `chat_id` None: la chat dell'utente del canale (`Channel.owner_chat`). `thread_id`: la conversazione del
+        task (senza, quella attuale della chat); `run_id`: una run, con il link alle run al posto della conversazione.
+        `task_id`: i messaggi mandati sono del task (rispondere a loro è una nota). False se il canale o la chat non ci
+        sono."""
         channel = self._channels.get(channel_id)
         if channel is None:
             logger.info(f"Notifica per il canale '{channel_id}', che non c'è più: l'esito resta nell'app")
             return False
-        thread_id = thread_id or threads.current_thread(channel_id, chat_id)
-        if isinstance(tag, Tag):
-            note_tag = tag
-        else:
-            # Senza etichetta non si presume `public`, come per le risposte
-            note_tag = Tag.from_dict(tag) if tag else flows.tag_of(Label.PRIVATE, "sensibilità non indicata")
+        chat_id = chat_id or channel.owner_chat()
+        if not chat_id:
+            logger.info(f"Notifica per il canale '{channel_id}' senza una chat a cui mandarla: l'esito resta nell'app")
+            return False
+        link, actions = None, []
+        if run_id:
+            link = self.runs_link()
+            actions = [Action("open", "Apri nell'app")] if link else []
+        elif thread_id is None:
+            thread_id = threads.current_thread(channel_id, chat_id)
+        # Senza etichetta non si presume `public`, come per le risposte
+        note_tag = _tag(tag)
+        audit_thread = thread_id or run_id
         if flows.can_flow(note_tag, channel.destination()).allowed:
-            self._record(channel, thread_id, note_tag.label, ALLOW, text)
-            self._send_text(channel, chat_id, thread_id, text)
+            self._record(channel, audit_thread, note_tag.label, ALLOW, text)
+            ids = self._send_text(channel, chat_id, thread_id, text, actions, link=link)
         else:
-            self._record(channel, thread_id, note_tag.label, DENY, text)
-            self._notice(channel, chat_id, TASK_DONE_NOTICE, thread_id)
+            self._record(channel, audit_thread, note_tag.label, DENY, text)
+            ids = self._notice(channel, chat_id, withheld, thread_id, link=link)
+        if task_id:
+            messages.remember(channel.id, chat_id, ids, task_id)
         return True
+
+    # --- approvazioni (C2) ------------------------------------------------------------------------
+
+    def ask_approval(self, channel_id: str, chat_id: Optional[str], request_id: str, tag: Any, *,
+                     thread_id: Optional[str] = None, task_id: Optional[str] = None, run_id: Optional[str] = None,
+                     details: Optional[Dict[str, Any]] = None) -> bool:
+        """Una richiesta di approvazione nata da un turno o da un task di questa chat, o da una run (`run_id`, verso la
+        chat dell'utente del canale se `chat_id` è None). `details`: tool, argomenti, anteprima e motivo, se chi chiama li
+        ha già (le run); altrimenti si leggono dalla richiesta. False se il canale o la chat non ci sono."""
+        channel = self._channels.get(channel_id)
+        if channel is None:
+            logger.info(f"Approvazione per il canale '{channel_id}', che non c'è più: la richiesta resta nell'app")
+            return False
+        chat_id = chat_id or channel.owner_chat()
+        if not chat_id:
+            return False
+        self._ask_approval(channel, chat_id, request_id, tag, thread_id=thread_id, task_id=task_id, run_id=run_id,
+                           details=details)
+        return True
+
+    def _ask_approval(self, channel: Channel, chat_id: str, request_id: Optional[str], tag: Any, *,
+                      thread_id: Optional[str] = None, task_id: Optional[str] = None, run_id: Optional[str] = None,
+                      details: Optional[Dict[str, Any]] = None) -> None:
+        """Il messaggio con il tool, l'anteprima accorciata degli argomenti, il motivo e i pulsanti Approva, Per questa
+        chat (non per le run) e Rifiuta. L'anteprima è un'uscita: se il livello del canale non la lascia partire, solo
+        "Serve una conferma" con il link e nessun pulsante di risposta."""
+        link = self.runs_link() if run_id else (self.thread_link(thread_id) if thread_id else None)
+        details = details or (_approval_details(request_id) if request_id else None)
+        approval_tag = _tag(tag)
+        caps = channel.capabilities
+        audit_thread = thread_id or run_id or ""
+        if details is None or not caps.buttons or not flows.can_flow(approval_tag, channel.destination()).allowed:
+            self._record(channel, audit_thread, approval_tag.label, DENY, "")
+            ids = self._notice(channel, chat_id, APPROVAL_WITHHELD, thread_id, link=link)
+        else:
+            text = _approval_text(details)
+            self._record(channel, audit_thread, approval_tag.label, ALLOW, text)
+            actions = [Action("callback", "Approva", f"{APPROVAL_PREFIX}once:{request_id}")]
+            if not run_id:
+                # Una run non ha una chat: "per questa chat" non ha senso, e la risoluzione delle run non lo conosce
+                actions.append(Action("callback", "Per questa chat", f"{APPROVAL_PREFIX}chat:{request_id}"))
+            actions.append(Action("callback", "Rifiuta", f"{APPROVAL_PREFIX}deny:{request_id}"))
+            ids = self._deliver(channel, chat_id, OutgoingMessage([render.literal(text, caps)], actions, link))
+            messages.remember_approval(channel.id, chat_id, request_id)
+        if task_id:
+            messages.remember(channel.id, chat_id, ids, task_id)
+
+    # --- pulsanti -----------------------------------------------------------------------------------
+
+    def callback(self, channel_id: str, chat_id: str, user_id: str, data: str) -> Optional[str]:
+        """Un pulsante premuto nella chat `chat_id` (il canale ha già controllato utente e chat). Restituisce il testo
+        breve con cui il canale risponde al tocco, o None. `reveal:` resta a `reveal`."""
+        channel = self._channels.get(channel_id)
+        if channel is None:
+            return GONE
+        try:
+            if data.startswith(TASK_PREFIX):
+                return self._task_callback(channel, str(chat_id), data)
+            if data.startswith(APPROVAL_PREFIX):
+                return self._approval_callback(channel, str(chat_id), str(user_id), data)
+        except Exception as e:
+            logger.error(f"Pulsante del canale '{channel_id}' non gestito: {e}", exc_info=True)
+        return GONE
+
+    def _task_callback(self, channel: Channel, chat_id: str, data: str) -> Optional[str]:
+        from app.tasks.manager import TaskCommandError, get_manager
+
+        parts = data.split(":")
+        if len(parts) != 3:
+            return GONE
+        _, action, task_id = parts
+        task = task_store.get(task_id)
+        # Un task di un'altra chat (o di un altro canale) non si comanda da qui
+        if task is None or task["origin_channel"] != channel.id or task["origin_chat"] != chat_id:
+            return GONE
+        if task["status"] in task_store.FINISHED:
+            return TASK_FINISHED
+        manager = get_manager()
+        try:
+            if action == "pause":
+                if manager.pause(task_id)["status"] != task_store.PAUSED:
+                    return NOT_WORKING
+                self._task_message(channel, chat_id, task_id, TASK_PAUSED)
+                return None
+            if action == "resume":
+                manager.resume(task_id)
+                self._task_message(channel, chat_id, task_id, TASK_RESUMED)
+                return None
+            if action == "cancel":
+                ids = self._deliver(channel, chat_id, OutgoingMessage(
+                    [render.literal(CANCEL_QUESTION, channel.capabilities)],
+                    [Action("callback", "Sì, annulla", f"{TASK_PREFIX}cancel_yes:{task_id}"),
+                     Action("callback", "No", f"{TASK_PREFIX}cancel_no:{task_id}")]))
+                messages.remember(channel.id, chat_id, ids, task_id)
+                return None
+            if action == "cancel_yes":
+                manager.cancel(task_id)
+                return CANCELING
+            if action == "cancel_no":
+                return KEEP_GOING
+        except TaskCommandError as e:
+            return TASK_FINISHED if e.code == "task_finished" else NOT_PAUSED
+        return GONE
+
+    def _task_message(self, channel: Channel, chat_id: str, task_id: str, text: str) -> None:
+        """Un messaggio di stato del task, con i pulsanti per lo stato di adesso."""
+        task = task_store.get(task_id)
+        ids = self._deliver(channel, chat_id, OutgoingMessage([render.literal(text, channel.capabilities)],
+                                                              _task_actions(task) if task else []))
+        messages.remember(channel.id, chat_id, ids, task_id)
+
+    def _approval_callback(self, channel: Channel, chat_id: str, user_id: str, data: str) -> Optional[str]:
+        """La stessa risoluzione della Web UI, con `resolved_by = "<canale>:<id utente>"`. Un turno di conversazione
+        ripreso si segue fino alla risposta, consegnata come un turno normale; un task e una run mandano il loro esito."""
+        from app.api.approval_resolution import resolve_request
+
+        parts = data.split(":")
+        if len(parts) != 3 or parts[1] not in _APPROVAL_ACTIONS:
+            return GONE
+        scope, request_id = parts[1], parts[2]
+        if not messages.approval_sent(channel.id, chat_id, request_id):
+            return GONE
+        try:
+            result = resolve_request(request_id, _APPROVAL_ACTIONS[scope], resolved_by=f"{channel.id}:{user_id}")
+        except HTTPException as e:
+            return _closed_answer(e)
+        if result.get("resumed") and not result.get("task_id"):
+            thread_id = result["thread_id"]
+            sess = get_session(thread_id)
+            if sess is not None:
+                threading.Thread(target=self._answer, args=(channel.id, chat_id, thread_id, sess),
+                                 name="channel-resumed-turn", daemon=True).start()
+        elif result.get("response") and result.get("sensitivity"):
+            # Una richiesta senza il turno salvato (dopo un riavvio): il tool è stato eseguito e la sintesi è pronta
+            thread_id = threads.current_thread(channel.id, chat_id)
+            threading.Thread(target=self._deliver_answer, args=(channel, chat_id, thread_id, result),
+                             name="channel-approved-tool", daemon=True).start()
+        return _APPROVAL_DONE[scope]
+
+    # --- /task ------------------------------------------------------------------------------------
+
+    def _list_tasks(self, channel: Channel, chat_id: str) -> None:
+        """I task attivi della chat, dal più vecchio: la richiesta accorciata (se il livello lo permette) e lo stato,
+        ciascuno con i suoi pulsanti."""
+        tasks = [t for t in task_store.list_tasks("active")
+                 if t["origin_channel"] == channel.id and t["origin_chat"] == str(chat_id)]
+        if not tasks:
+            self._reply(channel, chat_id, NO_TASKS)
+            return
+        for task in reversed(tasks):
+            tag = _tag(task["tag"])
+            allowed = flows.can_flow(tag, channel.destination()).allowed
+            request = _shorten(task["request"], REQUEST_PREVIEW) if allowed else REQUEST_HIDDEN
+            self._record(channel, task["thread_id"], tag.label, ALLOW if allowed else DENY, request)
+            text = f"{request} — {_TASK_STATUS.get(task['status'], task['status'])}"
+            ids = self._deliver(channel, chat_id, OutgoingMessage([render.literal(text, channel.capabilities)],
+                                                                  _task_actions(task)))
+            messages.remember(channel.id, chat_id, ids, task["task_id"])
 
     def _confirmable(self, channel: Channel, label: Label) -> bool:
         """Oltre il livello del canale, ma entro quello che l'utente può confermare (serve un modo di confermare)."""
@@ -299,43 +543,112 @@ class ChannelHub:
     # --- invio ----------------------------------------------------------------------------------
 
     def thread_link(self, thread_id: str) -> Optional[str]:
-        base = (runtime_settings.get("channels", "web_ui_url") or "").strip().rstrip("/")
+        base = self._web_ui()
         return f"{base}/c/{thread_id}" if base else None
 
-    def _record(self, channel: Channel, thread_id: str, label: Label, outcome: str, text: str) -> None:
+    def runs_link(self) -> Optional[str]:
+        """Le run delle automazioni nella Web UI."""
+        base = self._web_ui()
+        return f"{base}/automazioni" if base else None
+
+    def _web_ui(self) -> str:
+        return (runtime_settings.get("channels", "web_ui_url") or "").strip().rstrip("/")
+
+    def _record(self, channel: Channel, thread_id: Optional[str], label: Label, outcome: str, text: str) -> None:
         """Ogni consegna è un'uscita di dati: destinazione, etichetta ed esito nell'audit (mai il testo della risposta)."""
         audit_log.log_tool_call(
             EXIT_TOOL_NAME, {"summary": f"risposta sul canale {channel.id} ({len(text)} caratteri)"},
             thread_id=thread_id, registry="channel", result={"outcome": outcome},
             flow={"label": label.key, "destination": channel.destination().id, "flow": outcome})
 
-    def _send_text(self, channel: Channel, chat_id: str, thread_id: str, text: str) -> None:
+    def _send_text(self, channel: Channel, chat_id: str, thread_id: Optional[str], text: str,
+                   actions: Optional[List[Action]] = None, link: Optional[str] = None) -> List[str]:
+        """Il contenuto nel formato del canale, con le azioni sotto l'ultimo pezzo. `link`: quello dei pulsanti "Apri
+        nell'app" (senza, la conversazione). Restituisce gli id dei messaggi mandati."""
         caps = channel.capabilities
+        actions = list(actions or [])
+        link = link or (self.thread_link(thread_id) if thread_id else None)
         chunks: List[str] = render.render_chunks(text, caps) or [render.literal("(risposta vuota)", caps)]
         if caps.max_messages is None or len(chunks) <= caps.max_messages:
-            self._deliver(channel, chat_id, OutgoingMessage(chunks))
-            return
+            return self._deliver(channel, chat_id, OutgoingMessage(chunks, actions, link if actions else None))
         # Troppo lunga per la chat (design 4.3): l'inizio, poi l'avviso con il link alla conversazione
-        link = self.thread_link(thread_id)
         rest = "La risposta continua nell'app." if link else "La risposta continua nell'app (nessun link configurato)."
-        self._deliver(channel, chat_id, OutgoingMessage(
+        return self._deliver(channel, chat_id, OutgoingMessage(
             chunks[:caps.max_messages - 1] + [render.literal(rest, caps)],
-            [Action("open", "Apri nell'app")] if link else [], link))
+            actions + ([Action("open", "Apri nell'app")] if link else []), link))
 
-    def _notice(self, channel: Channel, chat_id: str, text: str, thread_id: str) -> None:
-        """Un avviso con il link alla conversazione (o senza, se WEB_UI_URL è vuoto: lo dice)."""
-        link = self.thread_link(thread_id)
+    def _notice(self, channel: Channel, chat_id: str, text: str, thread_id: Optional[str],
+                link: Optional[str] = None) -> List[str]:
+        """Un avviso con il link alla conversazione, o a `link` (senza nessuno dei due, se WEB_UI_URL è vuoto: lo dice)."""
+        link = link or (self.thread_link(thread_id) if thread_id else None)
         text = render.literal(text if link else f"{text} (nessun link configurato)", channel.capabilities)
-        self._deliver(channel, chat_id, OutgoingMessage([text],
-                                                       [Action("open", "Apri nell'app")] if link and channel.capabilities.buttons else [], link))
+        return self._deliver(channel, chat_id, OutgoingMessage(
+            [text], [Action("open", "Apri nell'app")] if link and channel.capabilities.buttons else [], link))
 
     def _reply(self, channel: Channel, chat_id: str, text: str) -> None:
         self._deliver(channel, chat_id, OutgoingMessage([render.literal(text, channel.capabilities)]))
 
-    def _deliver(self, channel: Channel, chat_id: str, message: OutgoingMessage) -> None:
+    def _deliver(self, channel: Channel, chat_id: str, message: OutgoingMessage) -> List[str]:
         if not channel.capabilities.buttons:
             message.actions = []
-        channel.deliver(chat_id, message)
+        return [str(m) for m in channel.deliver(chat_id, message) or []]
+
+
+def _tag(raw: Any) -> Tag:
+    """L'etichetta di ciò che esce. Senza etichetta non si presume `public`: si tratta come `private`."""
+    if isinstance(raw, Tag):
+        return raw
+    return Tag.from_dict(raw) if raw else flows.tag_of(Label.PRIVATE, "sensibilità non indicata")
+
+
+def _shorten(text: str, limit: int) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def _task_actions(task: Dict[str, Any]) -> List[Action]:
+    """Pausa e Annulla; con il task in pausa, Riprendi e Annulla."""
+    task_id = task["task_id"]
+    first = (Action("callback", "Riprendi", f"{TASK_PREFIX}resume:{task_id}") if task["status"] == task_store.PAUSED
+             else Action("callback", "Pausa", f"{TASK_PREFIX}pause:{task_id}"))
+    return [first, Action("callback", "Annulla", f"{TASK_PREFIX}cancel:{task_id}")]
+
+
+def _approval_details(request_id: str) -> Optional[Dict[str, Any]]:
+    """Tool, argomenti, anteprima e motivo della richiesta (in memoria, o la riga salvata); None se non c'è."""
+    from app.security import approvals
+    req = approvals.get_approval_request(request_id)
+    if req is not None:
+        return {"tool_name": req.tool_name, "arguments": req.arguments, "command_preview": req.command_preview,
+                "risk_reason": req.risk_reason}
+    from app.automations.db import approvals as approvals_db
+    try:
+        row = approvals_db.get_automation_approval(request_id)
+    except Exception as e:
+        logger.warning(f"Richiesta '{request_id}' non letta: {e}")
+        return None
+    return row
+
+
+def _approval_text(details: Dict[str, Any]) -> str:
+    preview = details.get("command_preview") or json.dumps(details.get("arguments") or {}, ensure_ascii=False, default=str)
+    preview, _ = detectors.redact_secrets(_shorten(preview, PREVIEW_LIMIT))
+    lines = [f"Serve una conferma per {details.get('tool_name') or 'un tool'}.", f"Argomenti: {preview}"]
+    if details.get("risk_reason"):
+        lines.append(f"Motivo: {_shorten(details['risk_reason'], PREVIEW_LIMIT)}")
+    return "\n".join(lines)
+
+
+def _closed_answer(error: HTTPException) -> str:
+    """Il tocco su una richiesta che non si può più decidere."""
+    detail = error.detail if isinstance(error.detail, dict) else {}
+    if error.status_code == 410:
+        return APPROVAL_EXPIRED
+    if detail.get("code") in ("already_resolved", "task_not_waiting"):
+        return APPROVAL_CLOSED
+    if error.status_code == 409:
+        return APPROVAL_BUSY
+    return GONE
 
 
 def _wait(sess: StreamSession, timeout: float):

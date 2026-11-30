@@ -439,11 +439,11 @@ def test_a_rate_limited_send_waits_and_retries_once(tg):
         tg.channel.deliver(str(tg.alice), OutgoingMessage(["ciao"]))
 
 
-def test_an_answer_that_needs_an_approval_points_to_the_app(tg):
+def test_an_approval_that_is_not_known_points_to_the_app(tg):
     tg.graph = FakeGraph(answer="rm -rf /", extra={"approval_required": True, "request_id": "apr_1"})
     tg.take(message(1, tg.alice, "cancella"))
     sent = tg.api.of("sendMessage")[-1]
-    assert sent["text"] == "Serve un'approvazione: apri l'app." and "rm -rf" not in json.dumps(tg.api.calls)
+    assert sent["text"] == "Serve una conferma: apri l'app." and "rm -rf" not in json.dumps(tg.api.calls)
     assert sent["reply_markup"]["inline_keyboard"][0] == [{"text": "Apri nell'app", "url": f"{LINK_BASE}/c/{tg.thread()}"}]
 
 
