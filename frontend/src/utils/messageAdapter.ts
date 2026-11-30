@@ -50,5 +50,7 @@ export function adaptChatResponseToMessage(
     sensitivity: response.sensitivity,
     fallbacks: response.fallbacks,
     memory_withheld: response.memory_withheld,
+    task: response.task,
+    task_id: response.task_id ?? response.task?.task_id,
   };
 }

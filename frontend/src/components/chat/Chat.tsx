@@ -10,6 +10,7 @@ import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatComposer } from './ChatComposer';
 import { ChatErrorBanner } from './ChatErrorBanner';
 import { ChatHeader } from './ChatHeader';
+import { TasksButton } from '../tasks/TasksButton';
 import type { MessageActions } from './ChatMessage';
 import { ChatOptionsBar } from './ChatOptionsBar';
 import { ImageLightbox } from './ImageLightbox';
@@ -51,6 +52,8 @@ interface ChatProps {
   onOpenMobileSidebar?: () => void;
   onOpenMobileToolLog?: () => void;
   onInspectMessage?: (assistantMsgId: string) => void;
+  /** Un task della conversazione è finito: se ne rilegge la cronologia. */
+  onTaskFinished?: () => void;
 }
 
 export const Chat: React.FC<ChatProps> = ({
@@ -79,6 +82,7 @@ export const Chat: React.FC<ChatProps> = ({
   onOpenMobileSidebar,
   onOpenMobileToolLog,
   onInspectMessage,
+  onTaskFinished,
 }) => {
   const models = useModelCatalog();
   const options = useChatOptions(currentThreadId, models.defaultModel, threadModel);
@@ -112,6 +116,7 @@ export const Chat: React.FC<ChatProps> = ({
     onSwitchVersion,
     onApprovalResolved,
     onInspect: onInspectMessage,
+    onTaskFinished,
   };
 
   return (
@@ -158,6 +163,7 @@ export const Chat: React.FC<ChatProps> = ({
         onExecuteChange={options.setExecute}
         onOpenMobileSidebar={onOpenMobileSidebar}
         onOpenMobileToolLog={onOpenMobileToolLog}
+        actions={<TasksButton refreshKey={messages.filter((m) => m.task).length} />}
         status={sensitivityBar.hidden ? <SensitivityHeaderChip tag={conversationTag} onShow={sensitivityBar.show} /> : null}
       />
 
