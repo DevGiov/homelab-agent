@@ -7,10 +7,13 @@
   quando l'esecutore la legge (`read_at`) e se l'ha applicata (`applied`: False in un piano, che non cambia i passi).
   `effect` (le modifiche fatte dal task, con l'inversa, T3_CONTRACT punto 1) e `revert` (l'esito dell'inversa di un
   effetto, con `effect` l'id del suo evento; `by: "rollback"` se l'ha annullato il rollback di un piano).
+  Un task esterno (T5A_CONTRACT, punto 3) ha in più `executor`, `repo` e `job_id` nella riga, e negli eventi `job` (il job
+  del runner e il suo ramo), `job_result` (diff, commit e test a job finito) ed `exit_confirmed` (l'utente ha confermato
+  l'uscita dei dati verso l'esecutore).
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
 cominciato e non ancora chiuso, `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
-quando è partito il ritorno indietro.
+quando è partito il ritorno indietro; `external` riassume il job del runner di un task esterno.
 """
 import json
 import secrets
@@ -27,12 +30,15 @@ COMPLETED, FAILED, CANCELED, REJECTED = "completed", "failed", "canceled", "reje
 ACTIVE = (SUBMITTED, WORKING, PAUSED, INPUT_REQUIRED)
 FINISHED = (COMPLETED, FAILED, CANCELED, REJECTED)
 
+# L'inversa del job di un task esterno: elimina il suo ramo (T5A_CONTRACT, punto 6.9)
+DELETE_BRANCH_TOOL = "external_delete_branch"
+
 # Un task finito resta nella conversazione (GET /v1/threads/{id}) per questo tempo
 RECENT_FINISHED = timedelta(hours=1)
 
 _COLUMNS = ("task_id", "thread_id", "origin_channel", "origin_chat", "request", "mode", "options_json", "provider",
             "status", "cancel_requested", "status_reason", "tag_json", "result_message_id", "created_at", "started_at",
-            "finished_at", "reverted_at")
+            "finished_at", "reverted_at", "executor", "repo", "job_id")
 
 
 def now() -> str:
@@ -76,12 +82,20 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 started_at TEXT,
                 finished_at TEXT,
-                reverted_at TEXT
+                reverted_at TEXT,
+                executor TEXT,
+                repo TEXT,
+                job_id TEXT
             )
         """)
         # Database creati prima di T3
         if "reverted_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}:
             conn.execute("ALTER TABLE tasks ADD COLUMN reverted_at TEXT")
+        # Database creati prima di T5a: l'esecutore esterno, il repository e il job del runner
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
+        for column in ("executor", "repo", "job_id"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS task_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,17 +123,20 @@ def _row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
 
 def create(thread_id: str, request: str, mode: str, options: Dict[str, Any], provider: Optional[str],
            tag: Optional[Dict[str, Any]], origin_channel: Optional[str] = None,
-           origin_chat: Optional[str] = None) -> Dict[str, Any]:
-    """Un task nuovo, `submitted`, con il suo primo evento di stato."""
+           origin_chat: Optional[str] = None, executor: Optional[str] = None,
+           repo: Optional[str] = None) -> Dict[str, Any]:
+    """Un task nuovo, `submitted`, con il suo primo evento di stato. `executor` e `repo`: un task per un esecutore
+    esterno."""
     task_id = new_task_id()
     created = now()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO tasks (task_id, thread_id, origin_channel, origin_chat, request, mode, options_json, provider, "
-            "status, cancel_requested, tag_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            "status, cancel_requested, tag_json, created_at, executor, repo) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
             (task_id, thread_id, origin_channel, origin_chat, request, mode,
              json.dumps(options, ensure_ascii=False, default=str), provider, SUBMITTED,
-             json.dumps(tag, ensure_ascii=False) if tag else None, created))
+             json.dumps(tag, ensure_ascii=False) if tag else None, created, executor, repo))
         _insert_event(conn, task_id, "status", {"status": SUBMITTED})
     return get(task_id)
 
@@ -200,6 +217,35 @@ def take_notes(task_id: str, applied: bool = True) -> List[Dict[str, Any]]:
     return notes
 
 
+def unread_notes(task_id: str) -> List[Dict[str, Any]]:
+    """Le note del task non ancora lette, in ordine, senza segnarle (chi le inoltra le segna dopo, con `mark_notes_read`)."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT id, data_json FROM task_events WHERE task_id = ? AND type = 'note' ORDER BY id",
+                            (task_id,)).fetchall()
+    notes = [{"id": r["id"], **json.loads(r["data_json"])} for r in rows]
+    return [n for n in notes if not n.get("read_at")]
+
+
+def mark_notes_read(note_ids: List[int], applied: bool = True) -> None:
+    """Segna lette le note indicate (come `take_notes`)."""
+    with _connect() as conn:
+        for note_id in note_ids:
+            row = conn.execute("SELECT data_json FROM task_events WHERE id = ?", (note_id,)).fetchone()
+            if row is None:
+                continue
+            data = json.loads(row["data_json"])
+            data.update(read_at=now(), applied=applied)
+            conn.execute("UPDATE task_events SET data_json = ? WHERE id = ?",
+                         (json.dumps(data, ensure_ascii=False, default=str), note_id))
+
+
+def count_executor_since(executor: str, since: str) -> int:
+    """I task per l'esecutore creati da `since` (ISO, UTC) in poi, di qualunque stato."""
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM tasks WHERE executor = ? AND created_at >= ?",
+                            (executor, since)).fetchone()[0]
+
+
 def claim_revert(task_id: str) -> bool:
     """Segna l'inizio del ritorno indietro; False se era già segnato (una seconda richiesta non lo ripete)."""
     with _connect() as conn:
@@ -267,6 +313,20 @@ def steps(task_events: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"done": done, "current": open_steps[-1].get("summary") if open_steps else None}
 
 
+def external(task: Dict[str, Any], task_events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Il job del runner di un task esterno: `None` finché il runner non ha dato un job; i campi del risultato sono `None`
+    finché il job non è finito. `branch_deleted`: il ritorno indietro ha eliminato il ramo."""
+    job = next((e["data"] for e in task_events if e["type"] == "job"), None)
+    if not task.get("executor") or job is None:
+        return None
+    result = next((e["data"] for e in reversed(task_events) if e["type"] == "job_result"), {})
+    deleted = any(e["undone"] and (e["data"].get("inverse") or {}).get("tool") == DELETE_BRANCH_TOOL
+                  for e in effects(task_events))
+    return {"job_id": job.get("job_id"), "branch": job.get("branch"), "diff_stat": result.get("diff_stat"),
+            "changed_paths": result.get("changed_paths"), "commit": result.get("commit"), "tests": result.get("tests"),
+            "seconds": result.get("seconds"), "branch_deleted": deleted}
+
+
 def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Il `TaskSummary` delle API."""
     task_events = task_events if task_events is not None else events(task["task_id"])
@@ -288,4 +348,7 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "reverted_at": task.get("reverted_at"),  # quando il ritorno indietro è partito (blocca un secondo clic)
         "revert_done": any(e["type"] == "revert_done" for e in task_events),
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
+        "executor": task.get("executor"),
+        "repo": task.get("repo"),
+        "external": external(task, task_events),
     }
