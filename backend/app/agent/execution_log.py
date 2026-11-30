@@ -2,18 +2,20 @@
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.agent import llm_calls, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
+from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import get_rollback_info, get_tool_catalog
 from app.llm import roles
-from app.mcp.hub import get_mcp_hub
 from app.registry.manager import get_registry_manager
 from app.security import approvals, flows
 from app.security.flows import Tag
 
 logger = logging.getLogger("graph")
+
+SESSION_PAUSE_TIMEOUT_SECONDS = 300
 
 
 def extract_output_var(result: Any, output_var: str, step_id: int) -> Any:
@@ -122,9 +124,12 @@ class ExecutionLog:
         return entry
 
 
-def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict]) -> bool:
+def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict], execute: Callable[[str, Dict[str, Any]], Any]) -> bool:
     """
     Esegue il rollback per un singolo step, usando info dichiarative e popolamento template.
+    `execute(tool, args)` esegue la compensazione: il piano passa dal ToolRegistryManager (guardrail, controllo delle
+    uscite, audit), come per i passi. Una compensazione che chiederebbe una conferma non si esegue: la richiesta viene
+    chiusa e il passo resta da annullare a mano (il rollback non sospende il piano).
     Ritorna True se successo, False se fallito.
     """
     tool_name = log.tool_name
@@ -173,8 +178,16 @@ def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict]) -> b
     logger.info(f"Rollback step {step_id}: `{rollback_tool}` con args {rollback_args}")
 
     try:
-        rollback_result = get_mcp_hub().call_tool(rollback_tool, rollback_args)
-        if isinstance(rollback_result, dict) and "error" in rollback_result:
+        rollback_result = execute(rollback_tool, rollback_args)
+        if isinstance(rollback_result, dict) and rollback_result.get("approval_required"):
+            request_id = rollback_result.get("request_id")
+            if request_id:
+                approvals.resolve_approval(request_id, action="deny", resolved_by="system:rollback")
+            log.rollback_executed = False
+            log.rollback_error = "Serve una conferma: va annullato a mano"
+            logger.warning(f"Rollback step {step_id}: `{rollback_tool}` chiede una conferma, non eseguito")
+            return False
+        if isinstance(rollback_result, dict) and rollback_result.get("error"):
             log.rollback_executed = False
             log.rollback_error = rollback_result["error"]
             logger.error(f"Rollback fallito per step {step_id}: {rollback_result['error']}")
@@ -226,6 +239,16 @@ Rollback plan:"""
     return plan.strip() if plan else None
 
 
+def _session_stopped() -> bool:
+    """Stop e pausa della sessione di streaming, come nell'agent loop: la pausa attende fino a 5 minuti."""
+    sess = current_session_var.get()
+    if not sess:
+        return False
+    if not sess.is_stopped():
+        sess.pause_event.wait(timeout=SESSION_PAUSE_TIMEOUT_SECONDS)
+    return sess.is_stopped()
+
+
 class _PlanRun:
     """Esecuzione di un piano come Saga: passi in ordine, rollback al primo errore.
 
@@ -252,6 +275,7 @@ class _PlanRun:
             "### Esito Esecuzione Tool Real-Time:\n"
         ]
         self.has_error = False
+        self.stopped = False
 
     def _checkpoint(self) -> Dict[str, Any]:
         return {
@@ -334,6 +358,11 @@ class _PlanRun:
         while self.index < len(self.steps):
             step = self.steps[self.index]
             step_id, desc, tool_name = step.get("id", 1), step.get("description", ""), step.get("tool", "")
+            if _session_stopped():
+                # Fermare non è annullare: i passi già eseguiti restano, e il riepilogo lo dice (TASKS_DESIGN 5.5)
+                self.stopped = True
+                self.exec_lines.append(f"{step_id}. ⏹️ `{desc}` — Non eseguito: piano interrotto dall'utente")
+                break
             logger.info(f"Esecuzione step {step_id} (dipende da: {step.get('depends_on')}): {tool_name}")
             resolved_args = self._resolve_args(step.get("args", {}))
 
@@ -396,9 +425,14 @@ class _PlanRun:
             self.exec_lines.append("\n### 🔄 Rollback parziale degli step eseguiti:\n")
             tools_catalog = get_tool_catalog()
 
+            def compensate(tool: str, args: Dict[str, Any]) -> Any:
+                return get_registry_manager().execute_tool(
+                    tool, args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id, mode="plan",
+                    security_mode=self.security_mode, task=f"Rollback: {self.task}", tag=self.tag)
+
             for log_entry in reversed(self.execution_log):
                 if not log_entry.error:  # Rollback solo degli step eseguiti con successo
-                    success = execute_rollback_for_step(log_entry, tools_catalog)
+                    success = execute_rollback_for_step(log_entry, tools_catalog, compensate)
                     step_id = log_entry.step.get("id")
                     if success:
                         self.exec_lines.append(f"  ✅ Rollback step {step_id}: `{log_entry.tool_name}`")
@@ -417,7 +451,10 @@ class _PlanRun:
 
             self.exec_lines.append("\n⚠️ **Rollback parziale completato. Verifica dello stato raccomandata.**")
 
-        if not self.has_error:
+        if self.stopped and not self.has_error:
+            done = sum(1 for e in self.execution_log if not e.error)
+            self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** I {done} passi già eseguiti restano come sono.")
+        elif not self.has_error:
             self.exec_lines.append("\n🎉 **Tutti i passaggi del piano sono stati eseguiti con successo su Proxmox!**")
 
         ans = "\n".join(self.exec_lines)

@@ -1,7 +1,7 @@
 # Task in background e progetti: proposta
 
 **Data:** 30 novembre 2026
-**Stato:** proposta, nessuna modifica al codice. Le decisioni che servono al maintainer sono nella [sezione 9](#9-decisioni-da-prendere).
+**Stato:** decisioni prese dal maintainer il 30/11/2026 ([sezione 9](#9-decisioni-da-prendere)); T0 in costruzione.
 **Contesto:** oggi un turno con tool blocca la conversazione finché l'agente non ha finito. L'obiettivo è separare la conversazione, che resta sempre libera su ogni canale, dall'esecuzione dei compiti, che passa a esecutori in background (il nostro loop, le automazioni, più avanti agenti esterni come Claude Code o agy). Per il lavoro lungo e di peso serve anche un "progetto", che si ricerca e si pianifica prima di eseguirlo.
 **Fonti:** la ricerca con le fonti e il loro grado di affidabilità è in [TASKS_RESEARCH.md](TASKS_RESEARCH.md) (in inglese, verificata il 30/11/2026).
 
@@ -318,6 +318,21 @@ T0 è utile da solo e non dipende da nessuna decisione. T1 e T2 insieme risolvon
 
    È una scelta di costo e di conto, da fare quando si arriva a T5.
 6. **Ordine rispetto al resto.** Proposta: T0 subito; T1–T2 prima di C2–C3, o insieme, perché le notifiche servono ai task; R2 dopo.
+
+### Decisioni prese
+
+Il 30/11/2026 il maintainer ha accettato le raccomandazioni:
+
+| # | Decisione |
+| :--- | :--- |
+| 1 | `act` e `plan` diventano task, tranne una lista di tool brevi; `chat` e `ask` restano nel turno |
+| 2 | Precedenza alla conversazione sulla GPU (5.2 A); in più una misura di `--parallel 2` sul modello principale, con la configurazione ripristinata dopo la prova |
+| 3 | Un task alla volta per provider locale, più quelli che il livello dei dati permette sui provider cloud |
+| 4 | Progetti: stato nel database, contesto in una cartella, repository collegato per il codice. Da confermare a T4 |
+| 5 | Conti per gli esecutori esterni: si decide a T5; l'orientamento è Claude Code su Bedrock |
+| 6 | T0 subito, con le correzioni di ISS-42, ISS-43, ISS-44, ISS-37 e ISS-45 |
+
+Lo stesso giorno, per la memoria: prima il filtro della memoria richiamata secondo il livello ammesso dal provider, poi il classificatore delle etichette in modalità "proposte".
 
 ## 10. Alternative scartate
 

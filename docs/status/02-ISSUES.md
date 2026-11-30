@@ -45,8 +45,8 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-39](#iss-39) | Un'immagine sul modello Vision esaurisce la VRAM, chiude il modello e in chat compare HTTP 502 | S1 | vision / LLM | 🟢 Parte nel codice fatta (2026-11-26); resta il preset sull'host della GPU |
 | [ISS-40](#iss-40) | Un'approvazione di chat scaduta risponde 404, oppure viene accettata dopo i 5 minuti | S1 | approvazioni | 🟢 Fatto nel codice (2026-11-26); resta la classificazione dei server Minecraft sull'istanza |
 | [ISS-41](#iss-41) | Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato; Telegram lo scarta | S2 | backend/streaming | 🟡 Aperto |
-| [ISS-42](#iss-42) | Lo stop non ferma il piano e il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto | S3 | backend/agent | 🟡 Aperto |
-| [ISS-43](#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit | S2 | backend/agent, sicurezza | 🟡 Aperto |
+| [ISS-42](#iss-42) | Lo stop non ferma il piano e il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto | S3 | backend/agent | 🟢 Piano fermato (2026-11-30); resta il resto del grafo e `timeout_seconds` |
+| [ISS-43](#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit | S2 | backend/agent, sicurezza | ✅ Risolto (2026-11-30); restano le inverse dei tool interni (T3) |
 | [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | 🟡 Aperto |
 | [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | 🟡 Aperto |
 
@@ -406,12 +406,14 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 
 - **Evidenza** (lettura del codice, 30/11/2026): `_PlanRun.advance` ([execution_log.py:332](../../backend/app/agent/execution_log.py)) esegue i passi senza controllare lo stop della sessione: un piano in esecuzione continua fino alla fine. Nel loop lo stop è controllato prima di ogni passo e di ogni chiamata al modello, ma il grafo prosegue fino a `respond` con chiamate che restituiscono vuoto. Un tool già partito non viene interrotto. `ModePolicy.timeout_seconds` (15/30/120/300 s, [mode_policy.py](../../backend/app/agent/mode_policy.py)) non è usato da nessuna parte.
 - **Proposta**: controllo dello stop prima di ogni passo del piano; dopo lo stop il grafo salta a una chiusura breve; `timeout_seconds` applicato o tolto.
+- **Fatto il 30/11/2026**: `_PlanRun.advance` controlla stop e pausa della sessione prima di ogni passo. Fermato, il piano non esegue altri passi, **non** fa il rollback (fermare non è annullare) e il riepilogo dice quanti passi già eseguiti restano. Restano la chiusura breve del grafo dopo lo stop e `timeout_seconds`.
 
 ## ISS-43
 **Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit** — S2
 
 - **Evidenza** (lettura del codice, 30/11/2026): i passi del piano passano dal `ToolRegistryManager`, ma il rollback dichiarativo chiama `get_mcp_hub().call_tool` ([execution_log.py:176](../../backend/app/agent/execution_log.py)): niente guardrail, controllo delle uscite di dati né audit per un'azione che modifica qualcosa. Le dichiarazioni di rollback esistono solo per i tool di Proxmox ([tool_catalog.py](../../backend/app/agent/tool_catalog.py)).
 - **Proposta**: rollback tramite il registry, come i passi; dichiarazioni di inversa anche per i tool interni (calendario). Passo T3 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#55-precisare-fermare-annullare-tornare-indietro).
+- **Fatto il 30/11/2026**: `execute_rollback_for_step` riceve chi esegue la compensazione, e il piano gli passa `ToolRegistryManager.execute_tool` con il task `Rollback: …`, la modalità di sicurezza e l'etichetta del piano. Guardrail, impostazioni dei tool, controllo delle uscite e audit valgono anche per le compensazioni. Una compensazione che chiederebbe una conferma non si esegue: la richiesta viene chiusa (`resolved_by = system:rollback`) e il passo finisce tra quelli "da annullare a mano", con il piano del modello. Un tool bloccato nelle impostazioni resta bloccato anche nel rollback. I test lo hanno mostrato: `test_mcp_hub` lasciava `stop_container` bloccato nel database dei test, e prima il rollback lo eseguiva lo stesso. Restano da fare le inverse dei tool interni (T3).
 
 ## ISS-44
 **Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run** — S3

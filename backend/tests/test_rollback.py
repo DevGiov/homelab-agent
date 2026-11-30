@@ -78,9 +78,8 @@ def _run_plan(security_mode: str):
         return mock_call_tool(tool_name, arguments)
 
     thread_id = f"test_rollback_{security_mode}_{time.time_ns()}"
-    with patch("app.agent.execution_log.get_mcp_hub") as get_hub, \
-            patch("app.agent.execution_log.get_registry_manager") as get_manager:
-        get_hub.return_value.call_tool.side_effect = mock_call_tool  # il rollback chiama ancora il server direttamente
+    with patch("app.agent.execution_log.get_registry_manager") as get_manager:
+        # Passi e compensazioni passano entrambi dal ToolRegistryManager (ISS-43)
         get_manager.return_value.execute_tool.side_effect = manager_execute
         build_graph().invoke(_plan_state(thread_id, security_mode), config={"configurable": {"thread_id": thread_id}})
     return forward_calls, rollback_calls
@@ -107,8 +106,93 @@ def test_non_reversible_tool_is_skipped():
     log = ExecutionLog({"id": 1}, "proxmox-mcp__exec_lxc_command", {"vmid": 100, "command": "rm -rf /tmp/test"})
     log.result = {"output": "ok"}
 
-    assert execute_rollback_for_step(log, get_tool_catalog()) is False
+    assert execute_rollback_for_step(log, get_tool_catalog(), lambda tool, args: {"status": "success"}) is False
     assert log.rollback_error == "Tool non reversibile"
+
+
+def _reversible_log() -> ExecutionLog:
+    log = ExecutionLog({"id": 1}, "proxmox-mcp__allocate_ip", {"vmid": 200, "hostname": "x"})
+    log.result = {"ip": "10.0.0.9", "status": "allocated"}
+    return log
+
+
+def test_rollback_goes_through_the_given_executor():
+    calls = []
+    log = _reversible_log()
+
+    assert execute_rollback_for_step(log, get_tool_catalog(), lambda tool, args: calls.append((tool, args)) or {"ok": True})
+    assert calls == [("proxmox-mcp__release_ip", {"ip": "10.0.0.9"})]
+    assert log.rollback_executed is True
+
+
+def test_rollback_that_needs_approval_is_not_run_and_its_request_is_closed():
+    log = _reversible_log()
+    with patch("app.agent.execution_log.approvals.resolve_approval") as resolve:
+        ok = execute_rollback_for_step(log, get_tool_catalog(),
+                                       lambda tool, args: {"approval_required": True, "request_id": "apr_x"})
+
+    assert ok is False
+    assert log.rollback_executed is False
+    assert "a mano" in log.rollback_error
+    resolve.assert_called_once_with("apr_x", action="deny", resolved_by="system:rollback")
+
+
+def test_rollback_blocked_by_guardrail_is_reported():
+    log = _reversible_log()
+    ok = execute_rollback_for_step(log, get_tool_catalog(),
+                                   lambda tool, args: {"error": "bloccato", "blocked_by_guardrail": True})
+
+    assert ok is False
+    assert log.rollback_error == "bloccato"
+
+
+def test_plan_compensations_are_audited_through_the_registry():
+    """Il rollback del piano usa execute_tool con il task marcato come rollback, non il server MCP diretto."""
+    seen = []
+
+    def manager_execute(tool_name, arguments, allowed_registries, **kw):
+        seen.append((tool_name, kw.get("task", "")))
+        if tool_name == "proxmox-mcp__add_pihole_dns_record":
+            return {"error": "Simulated failure"}
+        if tool_name == "proxmox-mcp__allocate_ip":
+            return {"ip": "10.0.0.7"}
+        if tool_name == "proxmox-mcp__create_lxc_from_template":
+            return {"vmid": 251}
+        return {"status": "success"}
+
+    thread_id = f"test_rollback_registry_{time.time_ns()}"
+    with patch("app.agent.execution_log.get_registry_manager") as get_manager, \
+            patch("app.agent.execution_log.generate_rollback_plan_with_llm", return_value=None):
+        get_manager.return_value.execute_tool.side_effect = manager_execute
+        build_graph().invoke(_plan_state(thread_id, "dangerous"), config={"configurable": {"thread_id": thread_id}})
+
+    rollback = [(t, task) for t, task in seen if task.startswith("Rollback:")]
+    assert [t for t, _ in rollback] == ["proxmox-mcp__stop_container", "proxmox-mcp__release_ip"]
+
+
+def test_stopped_plan_runs_no_more_steps_and_keeps_what_was_done():
+    from app.agent.execution_log import _PlanRun
+    from app.agent.stream_session import StreamSession, current_session_var
+
+    sess = StreamSession("t_stop_plan")
+    executed = []
+
+    def manager_execute(tool_name, arguments, allowed_registries, **kw):
+        executed.append(tool_name)
+        sess.stop()  # l'utente ferma il turno durante il primo passo
+        return {"ip": "10.0.0.8"}
+
+    token = current_session_var.set(sess)
+    try:
+        with patch("app.agent.execution_log.get_registry_manager") as get_manager:
+            get_manager.return_value.execute_tool.side_effect = manager_execute
+            out = _PlanRun(PLAN_WITH_FAILING_LAST_STEP, "t", "t_stop_plan", "dangerous", None, tag=PUBLIC_TAG).advance()
+    finally:
+        current_session_var.reset(token)
+
+    assert executed == ["proxmox-mcp__allocate_ip"]
+    assert "interrotto dall'utente" in out["final_response"]
+    assert "Rollback" not in out["final_response"]
 
 
 def test_llm_rollback_plan_uses_model_output():

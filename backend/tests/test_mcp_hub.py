@@ -185,3 +185,5 @@ class TestApi:
         assert "proxmox-mcp__stop_container" in [t["name"] for t in api.get("/v1/mcp/tools").json()]
         assert api.put("/v1/mcp/tools/assente", json={"enabled": True, "risk": "auto"}).status_code == 404
         assert api.put("/v1/mcp/tools/proxmox-mcp__stop_container", json={"enabled": True, "risk": "x"}).status_code == 422
+        # Torna al default: il database dei test è condiviso, e un tool bloccato qui bloccherebbe il rollback dei piani altrove
+        assert api.put("/v1/mcp/tools/proxmox-mcp__stop_container", json={"enabled": True, "risk": "auto"}).status_code == 200
