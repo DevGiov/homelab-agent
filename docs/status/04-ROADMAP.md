@@ -169,11 +169,11 @@ Raggiungere l'agente fuori dalla Web UI (Telegram per primo) e permettergli di s
 
 ## Fase T — Task in background e progetti
 
-La conversazione resta libera mentre il lavoro agentico gira in background: task con stato ed eventi, esecutori (il nostro loop, le automazioni, poi agenti esterni), comandi per precisare, fermare, annullare e tornare indietro, progetti pianificati prima dell'esecuzione. Proposta del 30/11/2026, **decisioni da prendere**: [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#9-decisioni-da-prendere). Ricerca: [TASKS_RESEARCH.md](../tasks/TASKS_RESEARCH.md).
+La conversazione resta libera mentre il lavoro agentico gira in background: task con stato ed eventi, esecutori (il nostro loop, le automazioni, poi agenti esterni), comandi per precisare, fermare, annullare e tornare indietro, progetti pianificati prima dell'esecuzione. Decisioni prese il 30/11/2026: [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#9-decisioni-da-prendere). Ricerca: [TASKS_RESEARCH.md](../tasks/TASKS_RESEARCH.md).
 
 | # | Passo | Note |
 | :--- | :--- | :--- |
-| T0 | **Nessun messaggio perso**: coda per thread, Web UI e Telegram che accettano un messaggio durante un turno ([ISS-41](02-ISSUES.md#iss-41)); ISS-37, ISS-42 | Non dipende da decisioni |
+| T0 | ~~**Nessun messaggio perso**: coda per thread, Web UI e Telegram che accettano un messaggio durante un turno ([ISS-41](02-ISSUES.md#iss-41)); ISS-37, ISS-42~~ ✅ 2026-11-30: coda per thread con lock e passaggio atomico, "In coda" nella Web UI, Telegram in coda; in più ISS-43 (rollback tramite registry), ISS-44 (annullamento delle run), ISS-45 (automazione dalla chat in background). Provato dal vivo: API, Web UI a 1280 e 390 px (axe 0) | Coda in memoria: un riavvio la perde |
 | T1 | **Task del nostro loop**: tabelle `tasks` e `task_events`, `act` e `plan` delegati, risposta immediata, scheda e pannello "Attività", precedenza alla conversazione sulla GPU ([ISS-45](02-ISSUES.md#iss-45), ISS-34) | Il server locale serve un modello con un solo slot |
 | T2 | **Comandi sui task** da Web UI e Telegram, notifiche di fine task | Insieme a C2 e C3 |
 | T3 | **Effetti e ritorno indietro**: inverse dichiarate dai tool, rollback tramite registry ([ISS-43](02-ISSUES.md#iss-43)) | |
