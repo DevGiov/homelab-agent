@@ -222,7 +222,7 @@ class TestRunApprovals(_Base):
         runner = MagicMock()
         with patch("app.automations.db.runs.get_run", return_value={"run_id": "run_iss40"}), \
                 patch("app.automations.routes.common.get_runner", return_value=runner), \
-                patch("app.api.routes.approvals.threading.Thread") as thread:
+                patch("app.api.approval_resolution.threading.Thread") as thread:
             response = self.resolve(request_id, "approve")
         return response, thread
 

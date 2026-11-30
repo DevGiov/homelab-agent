@@ -697,7 +697,7 @@ def test_the_answer_saved_after_an_approval_without_checkpoint_keeps_the_label_o
     registry = MagicMock()
     registry.execute_approved_tool.return_value = result
     with patch("app.registry.manager.get_registry_manager", return_value=registry), \
-            patch("app.api.routes.approvals.call_llm", return_value={"content": "Il container è acceso da tre giorni."}):
+            patch("app.api.approval_resolution.call_llm", return_value={"content": "Il container è acceso da tre giorni."}):
         res = client.post(f"/v1/approvals/{request.request_id}/resolve", json={"action": "approve", "resolved_by": "user"})
     assert res.status_code == 200
     expected = flows.result_tag(request.tool_name, arguments, result).label

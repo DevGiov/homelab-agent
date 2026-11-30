@@ -3,7 +3,8 @@
 - `tasks`: un task per riga, con la conversazione e il canale di partenza, la richiesta, la modalità, gli argomenti del
   turno (`options_json`), il provider risolto, lo stato A2A e il motivo, l'etichetta e i tempi.
 - `task_events`: si aggiunge e basta. `status` (cambi di stato), `step` (inizio e fine dei passi), `approval`
-  (richieste di conferma), `note`.
+  (richieste di conferma), `note` (le note dell'utente, T2_CONTRACT punto 1). Di una nota si scrive solo, una volta,
+  quando l'esecutore la legge (`read_at`) e se l'ha applicata (`applied`: False in un piano, che non cambia i passi).
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
 cominciato e non ancora chiuso.
@@ -156,14 +157,14 @@ def set_status(task_id: str, status: str, reason: Optional[str] = None, **fields
     return update(task_id, status=status, status_reason=reason, **fields)
 
 
-def _insert_event(conn: sqlite3.Connection, task_id: str, event_type: str, data: Dict[str, Any]) -> None:
-    conn.execute("INSERT INTO task_events (task_id, ts, type, data_json) VALUES (?, ?, ?, ?)",
-                 (task_id, now(), event_type, json.dumps(data, ensure_ascii=False, default=str)))
+def _insert_event(conn: sqlite3.Connection, task_id: str, event_type: str, data: Dict[str, Any]) -> int:
+    return conn.execute("INSERT INTO task_events (task_id, ts, type, data_json) VALUES (?, ?, ?, ?)",
+                 (task_id, now(), event_type, json.dumps(data, ensure_ascii=False, default=str))).lastrowid
 
 
-def add_event(task_id: str, event_type: str, data: Dict[str, Any]) -> None:
+def add_event(task_id: str, event_type: str, data: Dict[str, Any]) -> int:
     with _connect() as conn:
-        _insert_event(conn, task_id, event_type, data)
+        return _insert_event(conn, task_id, event_type, data)
 
 
 def events(task_id: str) -> List[Dict[str, Any]]:
@@ -171,6 +172,25 @@ def events(task_id: str) -> List[Dict[str, Any]]:
         rows = conn.execute("SELECT id, ts, type, data_json FROM task_events WHERE task_id = ? ORDER BY id",
                             (task_id,)).fetchall()
     return [{"id": r["id"], "ts": r["ts"], "type": r["type"], "data": json.loads(r["data_json"])} for r in rows]
+
+
+def take_notes(task_id: str, applied: bool = True) -> List[Dict[str, Any]]:
+    """Le note del task non ancora lette, in ordine, segnate come lette ora (`applied`: l'esecutore le ha applicate).
+    Lettura e segno nella stessa transazione: due letture insieme non danno due volte la stessa nota."""
+    with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        rows = conn.execute("SELECT id, data_json FROM task_events WHERE task_id = ? AND type = 'note' ORDER BY id",
+                            (task_id,)).fetchall()
+        notes = []
+        for row in rows:
+            data = json.loads(row["data_json"])
+            if data.get("read_at"):
+                continue
+            data.update(read_at=now(), applied=applied)
+            conn.execute("UPDATE task_events SET data_json = ? WHERE id = ?",
+                         (json.dumps(data, ensure_ascii=False, default=str), row["id"]))
+            notes.append({"id": row["id"], **data})
+    return notes
 
 
 def list_tasks(status: str = "active", thread_id: Optional[str] = None) -> List[Dict[str, Any]]:

@@ -151,7 +151,7 @@ EXPECTED_ROLES = {
     "agent/nodes/retrieve_memory.py": {"roles.SUMMARIZE"},
     "agent/nodes/web_prefetch.py": {"roles.PREFETCH"},
     "agent/procedure_distillation.py": {"roles.CONSOLIDATE"},
-    "api/routes/approvals.py": {"roles.ANSWER"},
+    "api/approval_resolution.py": {"roles.ANSWER"},
     "evals/suites.py": {"roles.EVAL"},
     "memory/thread_store.py": {"roles.TITLE"},
     "registry/vision.py": {"roles.VISION"},

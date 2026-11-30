@@ -420,14 +420,15 @@ def test_an_answer_without_a_label_is_treated_as_private(env):
     assert env.exits() == [("channel:fake", "private", "ask")]
 
 
-def test_an_answer_that_needs_an_approval_gives_a_notice(env):
+def test_an_approval_that_is_not_known_gives_a_notice(env):
     env.graph(answer="Eseguo il comando rm -rf?", label="public",
               extra={"approval_required": True, "request_id": "apr_1"})
     env.say("cancella tutto")
     message = env.channel.sent[-1][1]
-    assert message.chunks == ["Serve un'approvazione: apri l'app."] and message.link
+    assert message.chunks == ["Serve una conferma: apri l'app."] and message.link
+    assert [a.kind for a in message.actions] == ["open"]
     assert "rm -rf" not in " ".join(env.channel.texts())
-    assert env.exits() == []  # nessun dato è uscito
+    assert env.exits() == [("channel:fake", "public", "deny")]  # nessun dato è uscito
 
 
 def test_every_delivery_is_a_data_exit_the_ui_view_reads(env):

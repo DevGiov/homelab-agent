@@ -5,7 +5,8 @@
 - **Chi può scrivere**: solo gli utenti di `TELEGRAM_ALLOWED_USERS`, solo in chat privata con il bot. Gli altri messaggi
   (e i pulsanti premuti da altri) si contano e si scartano senza leggerne il testo.
 - **Uscita**: il hub decide cosa può partire (regola di sensibilità); qui si manda l'HTML di Telegram, con "sta
-  scrivendo" mentre il turno gira e i pulsanti "Mostra qui" (callback) e "Apri nell'app" (link alla Web UI).
+  scrivendo" mentre il turno gira e i pulsanti "Mostra qui" e quelli dei task e delle approvazioni (callback, i cui dati
+  li sceglie il hub) e "Apri nell'app" (link alla Web UI). Un messaggio che risponde a un altro porta il suo id al hub.
 - **Il token** sta nel percorso degli URL della Bot API. Lo aggiunge solo `_BotTransport`, dopo che httpx ha costruito
   la richiesta: la richiesta che httpx scrive nei log e allega alle eccezioni non lo contiene. In più ogni messaggio di
   errore passa da `redact`, e un filtro lo toglie dai log di questo modulo e di httpx.
@@ -17,13 +18,13 @@ import re
 import threading
 import time
 from collections import Counter
-from typing import Any, Callable, Dict, FrozenSet, Optional
+from typing import Any, Callable, Dict, FrozenSet, List, Optional
 
 import httpx
 
 from app.channels import render
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
-from app.channels.hub import ChannelHub
+from app.channels.hub import GONE, ChannelHub
 from app.core import runtime_settings
 from app.security.flows import Label
 
@@ -49,9 +50,10 @@ STYLE_HINT = ("Rispondi in una chat di Telegram, letta spesso dal telefono: vai 
 START_TEXT = ("Ciao! Scrivimi e ti risponde l'agente.\n"
               "/nuova apre una conversazione nuova\n"
               "/stop ferma il turno in corso\n"
-              "/link dà il link alla conversazione nell'app")
+              "/link dà il link alla conversazione nell'app\n"
+              "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota")
 TEXT_ONLY = "Per ora leggo solo messaggi di testo."
-REVEAL_GONE = "Non più disponibile: apri l'app."
+REVEAL_GONE = GONE
 # Un messaggio rimasto in coda da Telegram mentre il backend era fermo (fino a 24 h) non avvia un turno da solo
 STALE_MESSAGE_SECONDS = 600
 STALE_TEXT = ("Questo messaggio è arrivato {minutes} minuti fa, mentre il servizio era fermo: non l'ho eseguito. "
@@ -240,12 +242,20 @@ class TelegramChannel(Channel):
     def _make_client(self) -> httpx.Client:
         return _make_bot_client(self._token, self._transport)
 
-    def deliver(self, chat_id: str, message: OutgoingMessage) -> None:
+    def owner_chat(self) -> Optional[str]:
+        """L'utente ammesso a cui l'agente scrive per primo: il primo dell'elenco (che le impostazioni tengono in ordine)."""
+        return str(min(self._allowed))
+
+    def deliver(self, chat_id: str, message: OutgoingMessage) -> List[str]:
         chunks = [c for c in message.chunks if render.html_to_text(c).strip()] or [render.literal("(vuoto)", self._caps)]
         markup = self._keyboard(message)
+        ids = []
         for i, chunk in enumerate(chunks):
             last = i == len(chunks) - 1
-            self._send_message(chat_id, chunk, markup if last else None, message.link if last else None)
+            sent = self._send_message(chat_id, chunk, markup if last else None, message.link if last else None)
+            if sent is not None:
+                ids.append(sent)
+        return ids
 
     # --- chiamate alla Bot API -------------------------------------------------------------------
 
@@ -269,14 +279,14 @@ class TelegramChannel(Channel):
             self._sleep(float(e.retry_after))
             return self._call(method, params)
 
-    def _send_message(self, chat_id: str, text: str, markup: Optional[Dict[str, Any]], link: Optional[str]) -> None:
+    def _send_message(self, chat_id: str, text: str, markup: Optional[Dict[str, Any]], link: Optional[str]) -> Optional[str]:
+        """Manda un messaggio; restituisce il suo id (None se Telegram non lo dice)."""
         params: Dict[str, Any] = {"chat_id": _chat(chat_id), "text": text, "parse_mode": "HTML",
                                   "link_preview_options": {"is_disabled": True}}
         if markup:
             params["reply_markup"] = markup
         try:
-            self._call_sending("sendMessage", params)
-            return
+            return _message_id(self._call_sending("sendMessage", params))
         except TelegramError as e:
             if e.code != 400:
                 raise
@@ -292,15 +302,17 @@ class TelegramChannel(Channel):
                                     "link_preview_options": {"is_disabled": True}}
         if callbacks:
             fallback["reply_markup"] = {"inline_keyboard": callbacks}
-        self._call_sending("sendMessage", fallback)
+        return _message_id(self._call_sending("sendMessage", fallback))
 
     def _keyboard(self, message: OutgoingMessage) -> Optional[Dict[str, Any]]:
         row = []
         for action in message.actions:
-            if action.kind == "reveal" and action.token:
-                data = REVEAL_PREFIX + action.token
+            if action.kind in ("reveal", "callback") and action.token:
+                data = REVEAL_PREFIX + action.token if action.kind == "reveal" else action.token
                 if len(data.encode()) <= CALLBACK_DATA_LIMIT:
                     row.append({"text": action.label, "callback_data": data})
+                else:
+                    logger.warning("Pulsante tolto: i suoi dati superano i 64 byte di Telegram")
             elif action.kind == "open" and message.link:
                 row.append({"text": action.label, "url": message.link})
         return {"inline_keyboard": [row]} if row else None
@@ -397,7 +409,10 @@ class TelegramChannel(Channel):
         forwarded = any(field in message for field in FORWARD_FIELDS)
         if not forwarded and _START.match(text.strip()):
             return self._spawn(self._reply, chat_id, START_TEXT)
-        return self._spawn(self._run_inbound, InboundMessage(CHANNEL_ID, chat_id, str(user_id), text, forwarded=forwarded))
+        replied = (message.get("reply_to_message") or {}).get("message_id")
+        reply_to = str(replied) if isinstance(replied, int) else None
+        return self._spawn(self._run_inbound, InboundMessage(CHANNEL_ID, chat_id, str(user_id), text, forwarded=forwarded,
+                                                             reply_to=reply_to))
 
     def _on_callback(self, query: Dict[str, Any]) -> Optional[threading.Thread]:
         """Un pulsante premuto: vale solo dall'utente ammesso e nella chat del messaggio che lo porta (il hub controlla
@@ -407,13 +422,17 @@ class TelegramChannel(Channel):
         if not self._allowed_private(user_id, chat) or not query.get("id"):
             self._ignore("callback", user_id)
             return None
-        return self._spawn(self._resolve_callback, str(query["id"]), str(chat["id"]), str(query.get("data") or ""))
+        return self._spawn(self._resolve_callback, str(query["id"]), str(chat["id"]), str(user_id),
+                           str(query.get("data") or ""))
 
-    def _resolve_callback(self, query_id: str, chat_id: str, data: str) -> None:
-        shown = data.startswith(REVEAL_PREFIX) and self._hub.reveal(data[len(REVEAL_PREFIX):], chat_id)
+    def _resolve_callback(self, query_id: str, chat_id: str, user_id: str, data: str) -> None:
+        if data.startswith(REVEAL_PREFIX):
+            answer = None if self._hub.reveal(data[len(REVEAL_PREFIX):], chat_id) else REVEAL_GONE
+        else:
+            answer = self._hub.callback(CHANNEL_ID, chat_id, user_id, data)
         params: Dict[str, Any] = {"callback_query_id": query_id}
-        if not shown:
-            params["text"] = REVEAL_GONE
+        if answer:
+            params["text"] = answer
         try:
             self._call("answerCallbackQuery", params)
         except TelegramError as e:
@@ -447,6 +466,11 @@ class TelegramChannel(Channel):
         worker = threading.Thread(target=target, args=args, name="telegram-update", daemon=True)
         worker.start()
         return worker
+
+
+def _message_id(result: Any) -> Optional[str]:
+    message_id = result.get("message_id") if isinstance(result, dict) else None
+    return str(message_id) if isinstance(message_id, int) else None
 
 
 def _chat(chat_id: str) -> Any:

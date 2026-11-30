@@ -252,10 +252,12 @@ def save_user_message(
     version_index: int = 0,
     images: Optional[List[str]] = None,
     sensitivity: Optional[str] = None,
+    task_id: Optional[str] = None,
 ) -> str:
     """Salva o aggiorna il messaggio dell'utente in SQLite con supporto a versioni multiple e immagini.
 
-    `sensitivity`: etichetta del messaggio (livello della conversazione e rilevatori)."""
+    `sensitivity`: etichetta del messaggio (livello della conversazione e rilevatori). `task_id`: il task a cui il
+    messaggio è rivolto (una nota, T2_CONTRACT punto 1)."""
     if not thread_id:
         return ""
     if not user_input and not images:
@@ -270,9 +272,10 @@ def save_user_message(
     try:
         cursor.execute("""
             INSERT OR REPLACE INTO thread_messages
-            (thread_id, message_id, sender, content, timestamp, versions_json, version_index, images_json, sensitivity)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (thread_id, msg_id, "user", user_input or "", time_str, versions_json, version_index, images_json, sensitivity))
+            (thread_id, message_id, sender, content, timestamp, versions_json, version_index, images_json, sensitivity, task_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (thread_id, msg_id, "user", user_input or "", time_str, versions_json, version_index, images_json, sensitivity,
+              task_id))
         conn.commit()
         return msg_id
     except Exception as e:

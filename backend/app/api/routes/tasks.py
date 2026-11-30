@@ -1,17 +1,18 @@
 """Task in background del nostro loop (docs/tasks/T1_CONTRACT.md, "API"): elenco, dettaglio con gli eventi, stream della
-sessione del task e i comandi pausa, ripresa e annullamento."""
+sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1)."""
 import asyncio
 import json
 import logging
 import queue
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, StringConstraints
 
 from app.api.deps import verify_api_key
 from app.tasks import store
-from app.tasks.manager import TaskCommandError, get_manager
+from app.tasks.manager import NOTE_MAX_LENGTH, TaskCommandError, get_manager
 
 logger = logging.getLogger("api")
 
@@ -101,3 +102,18 @@ def resume_task(task_id: str):
 def cancel_task(task_id: str):
     """Annullamento cooperativo: `cancel_requested` subito, `canceled` quando il task si ferma davvero."""
     return _command(task_id, "cancel")
+
+
+class TaskNote(BaseModel):
+    # Vuoto (anche solo spazi) o oltre 2000 caratteri: 422
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NOTE_MAX_LENGTH)]
+
+
+@router.post("/v1/tasks/{task_id}/notes", dependencies=[Depends(verify_api_key)])
+def add_task_note(task_id: str, body: TaskNote):
+    """Una nota per il task attivo: il `TaskSummary`; 409 `task_finished` su un task finito."""
+    _task_or_404(task_id)
+    try:
+        return get_manager().add_note(task_id, body.text, source="web")
+    except TaskCommandError as e:
+        raise HTTPException(status_code=409, detail={"code": e.code}) from e
