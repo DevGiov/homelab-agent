@@ -198,9 +198,21 @@ async def update_message_versions(thread_id: str, message_id: str, req: SaveVers
     return {"status": "ok", "thread_id": thread_id, "message_id": message_id}
 
 
+def _cancel_tasks(thread_id: Optional[str]) -> None:
+    """I task ancora attivi di una conversazione eliminata (o di tutte) si annullano: il risultato non avrebbe dove andare."""
+    from app.tasks import store as task_store
+    from app.tasks.manager import get_manager
+    for task in task_store.list_tasks("active", thread_id):
+        try:
+            get_manager().cancel(task["task_id"])
+        except Exception as e:
+            logger.warning(f"Task '{task['task_id']}' non annullato con la conversazione: {e}")
+
+
 @router.delete("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def delete_single_thread(thread_id: str):
     agent_runner.clear_queue(thread_id)
+    _cancel_tasks(thread_id)
     try:
         conn = sqlite3.connect(settings.checkpoint_db_path)
         cursor = conn.cursor()
@@ -219,6 +231,7 @@ async def delete_single_thread(thread_id: str):
 @router.delete("/v1/threads", dependencies=[Depends(verify_api_key)])
 async def delete_all_threads():
     agent_runner.clear_queue()
+    _cancel_tasks(None)
     try:
         conn = sqlite3.connect(settings.checkpoint_db_path)
         cursor = conn.cursor()

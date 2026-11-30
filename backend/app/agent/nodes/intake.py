@@ -1,4 +1,5 @@
 from app.agent.state import AgentState
+from app.memory import thread_store
 
 
 def intake_node(state: AgentState) -> AgentState:
@@ -11,4 +12,20 @@ def intake_node(state: AgentState) -> AgentState:
         task = "Analizza e descrivi l'immagine allegata."
         state["task"] = task
     state["delegated_task"] = None
+    # Il piano strutturato resta nello stato salvato del thread: vale solo nel turno subito dopo averlo mostrato
+    # (il pulsante "Esegui il piano" o una frase di esecuzione). Prima ogni turno act con `execute` (il default della
+    # Web UI) rieseguiva un piano vecchio della conversazione.
+    if not _plan_just_shown(state.get("context_thread_id") or state.get("thread_id")):
+        state["plan_structure"] = None
+        if state.get("plan"):
+            state["plan"] = {k: v for k, v in state["plan"].items() if k != "plan_structure"}
     return state
+
+
+def _plan_just_shown(thread_id) -> bool:
+    """L'ultima risposta dell'agente nella conversazione è un piano strutturato non ancora eseguito."""
+    if not thread_id:
+        return False
+    messages = thread_store.get_thread_messages(thread_id)
+    last = next((m for m in reversed(messages) if m.get("sender") == "assistant"), None)
+    return bool(last and last.get("plan_structure") and not last.get("execution_trace"))

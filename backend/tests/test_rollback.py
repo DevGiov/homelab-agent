@@ -37,6 +37,11 @@ PLAN_WITH_FAILING_LAST_STEP = {
 
 
 def _plan_state(thread_id: str, security_mode: str) -> dict:
+    # Il piano si esegue solo subito dopo essere stato mostrato nella conversazione (intake_node)
+    from app.memory import thread_store
+    thread_store.init_db()
+    thread_store.save_assistant_message(thread_id, {"response": "Ecco il piano", "mode": "plan",
+                                                    "plan_structure": PLAN_WITH_FAILING_LAST_STEP})
     return {
         "task": "Test Rollback Execution",
         "thread_id": thread_id,

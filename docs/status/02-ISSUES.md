@@ -49,6 +49,7 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-43](#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit | S2 | backend/agent, sicurezza | ✅ Risolto (2026-11-30); restano le inverse dei tool interni (T3) |
 | [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | ✅ Risolto (2026-11-30) |
+| [ISS-46](#iss-46) | Un piano vecchio della conversazione veniva rieseguito da ogni turno `act` con `execute` | S1 | backend/agent | ✅ Risolto (2026-11-30) |
 
 ---
 
@@ -428,3 +429,9 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 - **Evidenza** (lettura del codice, 30/11/2026): il tool chiama `runner.execute_run` in modo sincrono ([automations_tool.py:631-646](../../backend/app/registry/automations_tool.py)): la chat resta bloccata per tutta la run, e la run eredita i contextvars del turno, quindi uno stop della chat svuota le chiamate al modello dello step. Le route avviano invece le run in background (`BackgroundTasks`, [routes/definitions.py](../../backend/app/automations/routes/definitions.py)).
 - **Proposta**: il tool avvia la run in background e restituisce subito il `run_id`; il risultato arriva come notifica. Passo T1 di [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md#8-ordine-di-costruzione-proposto).
 - **Fatto il 30/11/2026**: il tool crea la run e la esegue in un thread con un contesto vuoto, restituendo subito `status: started` e il `run_id`; uno stop della chat non tocca più la run. La notifica a fine run arriva con C3.
+
+## ISS-46
+**Un piano vecchio della conversazione veniva rieseguito da ogni turno `act` con `execute`** — S1
+
+- **Evidenza** (trovata dal worker di T1 e verificata nel codice il 30/11/2026): `plan_structure` resta nello stato che il checkpointer di LangGraph salva per conversazione, e lo stato iniziale di un turno non lo azzera. `act_graph_node` esegue il piano se c'è un `plan_structure` e `execute` è acceso, e la Web UI manda `execute` acceso di base: in una conversazione che aveva avuto un piano, ogni richiesta che il router mandava in `act` rieseguiva quel piano (sempre con guardrail e approvazioni, ma senza che l'utente lo chiedesse).
+- **Fatto il 30/11/2026**: `intake_node` tiene il piano solo se l'ultima risposta dell'agente nella conversazione è quel piano e non è ancora stato eseguito (nessuna traccia di esecuzione); altrimenti azzera `plan_structure`. Test in `tests/test_stale_plan.py`; i test del rollback e dei task ora mostrano il piano prima di eseguirlo.

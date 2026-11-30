@@ -225,8 +225,10 @@ def test_the_turns_that_stay_inline(world, thread, monkeypatch, case):
     if case == "shown_plan":
         # Il thread ha un piano strutturato mostrato prima: "esegui" con `execute` è la conferma dell'utente
         _turn("ciao", thread)
-        world.graph.update_state({"configurable": {"thread_id": thread}},
-                                 {"plan_structure": {"steps": [{"id": 1, "tool": "start_container"}]}}, as_node="respond")
+        plan = {"steps": [{"id": 1, "tool": "start_container"}]}
+        world.graph.update_state({"configurable": {"thread_id": thread}}, {"plan_structure": plan}, as_node="respond")
+        # L'ultima risposta della conversazione è il piano (intake_node lo tiene solo in questo caso)
+        thread_store.save_assistant_message(thread, {"response": "Ecco il piano", "mode": "plan", "plan_structure": plan})
         kwargs["execute"] = True
     if case == "sync":
         final = agent_runner.run_agent_flow("accendi il 101", thread, model="m").model_dump()
@@ -637,3 +639,18 @@ def test_the_switch_and_the_parallel_limit_are_runtime_settings(world, thread, c
         assert _turn("accendi il 101", thread)["mode"] != "task" and store.list_tasks("all", thread) == []
     finally:
         client.post("/v1/settings/tasks/reset")
+
+
+def test_deleting_the_conversation_cancels_its_active_tasks(world, thread, client):
+    world.routes["uno"] = world.routes["due"] = "act"
+    gate_event = world.gate("uno")
+    first = _turn("uno", thread)["task"]["task_id"]
+    second = _turn("due", thread)["task"]["task_id"]
+    assert world.entered["uno"].wait(5)
+
+    assert client.delete(f"/v1/threads/{thread}").status_code == 200
+    assert store.get(second)["status"] == store.CANCELED  # in coda: annullato subito
+    assert manager_module.get_manager().session(first).is_stopped()  # in corso: fermato
+    gate_event.set()
+    _finished(first, store.CANCELED)
+    assert [s["task"] for s in world.node_states] == ["uno"]
