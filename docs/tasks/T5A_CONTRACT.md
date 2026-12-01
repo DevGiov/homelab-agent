@@ -164,7 +164,7 @@ Un task esterno non occupa i posti del locale né del cloud. Parte se i task est
 ## 10. Verifica (orchestratore)
 
 - Gate: `make test`, `make lint`, `npm run build` e i test del frontend.
-- Dal vivo su CT 125:
+- Dal vivo, sull'installazione:
   - un job vero di Claude Code su `agent-projects`, lanciato dalla Web UI e uno dalla conversazione (tool, con approvazione);
   - una nota a metà lavoro;
   - un annullamento;
