@@ -2,7 +2,7 @@
 
 Un piccolo servizio HTTP che esegue **job delegati** sulla macchina del workspace: ogni job fa lavorare una CLI di coding (Claude Code, Antigravity/agy, Grok CLI) in una git worktree, attraverso i wrapper del workspace, e restituisce il rapporto della CLI, il diff e l'esito vero dei test. Per l'agente è l'esecutore `external` ([T5_DESIGN.md](../docs/tasks/T5_DESIGN.md#3-il-runner), passo R1).
 
-Il runner non fa push e non fa deploy: lascia un ramo locale `agent/<job_id>` e decide l'utente.
+Il runner non fa push dei job e non fa deploy (l'unico push è quello del repository dei progetti, [sotto](#i-progetti)): lascia un ramo locale `agent/<job_id>` e decide l'utente.
 
 ## Come lavora un job
 
@@ -43,7 +43,8 @@ Un file TOML: il percorso è in `AGENT_RUNNER_CONFIG`, altrimenti `~/.config/age
 | `token_file` | File con il token condiviso, almeno 16 caratteri |
 | `host`, `port` | Indirizzo d'ascolto, default `127.0.0.1:8095` |
 | `[wrappers]` | Eseguibile del wrapper per `claude`, `agy`, `grok` (nel workspace: `scripts/claude-delegate`, `scripts/agy-call`, `scripts/grok-delegate`) |
-| `[limits]` | Tetti: `max_parallel_total` (2), `max_parallel_per_cli` (1), `max_jobs_per_day_per_cli` (10, giorno locale della macchina), `max_minutes_per_job` (45), `stop_grace_seconds` (10), `test_timeout_seconds` (900) |
+| `[limits]` | Tetti: `max_parallel_total` (2), `max_parallel_per_cli` (1), `max_jobs_per_day_per_cli` (10, giorno locale della macchina), `max_minutes_per_job` (45), `stop_grace_seconds` (10), `test_timeout_seconds` (900), `projects_max_file_kib` (512) |
+| `projects_repo`, `projects_branch`, `projects_push` | Il repository dei progetti ([sotto](#i-progetti)): percorso relativo a `workspace_root` (radice di un repository git, non sotto `work/`), ramo (default `main`), push sì/no (default sì). Senza `projects_repo` le route `/projects` rispondono 404 `projects_disabled` |
 | `allow_work` | Repository sotto `work/` autorizzati; per gli altri `work/` è rifiutato |
 | `[test_commands]` | Per repository, i comandi di test ammessi come argv |
 
@@ -73,6 +74,22 @@ Controlli di `POST /jobs`:
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
 Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `branch_deleted`.
+
+## I progetti
+
+Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_repo` ([T4A_CONTRACT](../docs/tasks/T4A_CONTRACT.md#1-il-runner-r2)). Le route stanno dietro il token, e `GET /info` riporta `projects_repo` (o `null`).
+
+| Rotta | Funzione |
+| :--- | :--- |
+| `GET /projects` | `{repo, projects: [{slug, title, updated_at, files}]}`, i più recenti prima |
+| `POST /projects` | `{slug, title, goal}` → 201 `{slug, commit, pushed, push_error}`; crea `README.md`, `brief.md`, `plan.md` in un commit; 409 `project_exists`, 422 `bad_slug` |
+| `GET /projects/{slug}/files` | `{slug, files: [{path, size, etag}]}`; 404 `project_not_found` |
+| `GET /projects/{slug}/files/{path}` | `{path, content, size, etag}`; 404 `file_not_found`, 422 `bad_path` |
+| `PUT /projects/{slug}/files/{path}` | `{content, message?, etag?}` → `{path, etag, commit, created, pushed, push_error}` |
+
+- **Nomi:** slug `^[a-z0-9][a-z0-9-]{1,62}$`; percorso da 1 a 6 segmenti `^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$` (niente nascosti né `..`), estensione `.md .txt .json .yaml .yml .toml .csv`; nessun componente esistente è un link simbolico; un file `AGENTS.md` (in qualsiasi cartella) non si scrive. Violazione: 422 `bad_path`. Contenuto: UTF-8 senza NUL (422 `bad_content`), al massimo `projects_max_file_kib` (413 `too_large`).
+- **Concorrenza:** `etag` è lo sha256 esadecimale dei byte. Se `etag` è dato e non corrisponde, 409 `conflict` con l'`etag` attuale nel `detail`; `"etag": null` vuol dire "il file non deve esistere". Contenuto identico: nessun commit, `commit: null`. Un `PUT` su un progetto che non esiste dà 404 `project_not_found` (i progetti si creano con `POST`).
+- **Git:** ogni operazione prende `runner.lock(projects_repo)`, lo stesso dei job. Prima di scrivere: il checkout deve stare su `projects_branch` (409 `projects_wrong_branch`), poi `git pull --ff-only origin <ramo>` (20 s; un errore di rete va nel log e si continua; un ramo divergente dà 409 `projects_diverged`). Il commit contiene solo quel file (`git commit -m ... -- <file>`, identità del repository). Il push (`push_projects`, 30 s) manda solo `projects_repo` a `origin <ramo>`: se fallisce il commit resta, la risposta ha `pushed: false` e `push_error`, e la scrittura successiva riprova. Mai `--force`, `reset` o checkout di altri rami. Con `projects_push = false` la risposta ha `pushed: false` senza errore.
 
 ## Sicurezza
 

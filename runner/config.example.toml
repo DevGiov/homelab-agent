@@ -14,6 +14,12 @@ port = 8095
 # Repository sotto work/ autorizzati (relativi a workspace_root). Vuoto: work/ è rifiutato
 allow_work = []
 
+# Repository dei progetti (T4a): la radice di un repository git dentro workspace_root, non sotto work/.
+# Senza questa chiave le route /projects rispondono 404 projects_disabled. È l'unico repository in cui il runner fa push.
+# projects_repo = "progetti/agent-projects"
+# projects_branch = "main"    # il checkout deve stare su questo ramo
+# projects_push = true        # false: solo commit, senza push
+
 # Il wrapper di ogni CLI. Una CLI senza wrapper non è disponibile
 [wrappers]
 claude = "/path/to/workspace/scripts/claude-delegate"
@@ -28,6 +34,7 @@ max_jobs_per_day_per_cli = 10
 max_minutes_per_job = 45
 stop_grace_seconds = 10      # SIGINT, poi SIGTERM dopo questi secondi, poi SIGKILL
 test_timeout_seconds = 900   # tempo massimo del comando di test
+projects_max_file_kib = 512  # dimensione massima di un file di un progetto
 
 # I comandi di test ammessi per repository (argv, senza shell). La richiesta ne sceglie uno, identico
 [test_commands]

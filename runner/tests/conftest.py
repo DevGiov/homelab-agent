@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -92,7 +93,7 @@ def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callabl
     token_file.chmod(0o600)
 
     def factory(limits: dict | None = None, allow_work: list[str] | None = None,
-                test_commands: dict[str, list[list[str]]] | None = None) -> TestClient:
+                test_commands: dict[str, list[list[str]]] | None = None, extra: dict | None = None) -> TestClient:
         config = parse({
             "workspace_root": str(workspace),
             "data_dir": str(tmp_path / "data"),
@@ -101,12 +102,39 @@ def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callabl
             "limits": {"stop_grace_seconds": 1, **(limits or {})},
             "allow_work": allow_work or [],
             "test_commands": test_commands or {},
+            **(extra or {}),
         })
         client = TestClient(create_app(config))
         client.headers["X-Runner-Token"] = TOKEN
         return client
 
     return factory
+
+
+@dataclass
+class ProjectsRepo:
+    path: Path  # the checkout, ws/projects
+    remote: Path  # the local bare repository it pushes to
+
+
+@pytest.fixture
+def projects_repo(tmp_path: Path, workspace: Path) -> ProjectsRepo:
+    """ws/projects: a repository with a local bare `origin`, on `main`, with an identity of its own."""
+    remote = tmp_path / "remote.git"
+    git("init", "-q", "--bare", "-b", "main", str(remote), cwd=tmp_path)
+    path = workspace / "projects"
+    init_repo(path, {"README.md": "projects\n"})
+    git("config", "user.name", "Projects Test", cwd=path)
+    git("config", "user.email", "projects@example.invalid", cwd=path)
+    git("remote", "add", "origin", str(remote), cwd=path)
+    git("push", "-q", "-u", "origin", "main", cwd=path)
+    return ProjectsRepo(path, remote)
+
+
+@pytest.fixture
+def pclient(make_app: Callable[..., TestClient], projects_repo: ProjectsRepo) -> Iterator[TestClient]:
+    with make_app(extra={"projects_repo": "projects"}) as c:
+        yield c
 
 
 @pytest.fixture
