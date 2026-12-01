@@ -160,6 +160,56 @@ describe('App: una URL per ogni vista', () => {
   });
 });
 
+describe('App: i progetti', () => {
+  const SUMMARY = {
+    slug: 'casa',
+    title: 'Casa nuova',
+    phase: 'plan',
+    code_repo: null,
+    code_branch: null,
+    created_at: '2026-11-30T10:00:00Z',
+    updated_at: '2026-12-01T09:30:00Z',
+    tasks: { total: 0, active: 0 },
+  };
+
+  it('/progetti apre l\'elenco, segnato nella navigazione e nel titolo della scheda', async () => {
+    const { fetchMock } = setupBackend();
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) =>
+      new URL(String(input), 'http://localhost').pathname === '/v1/projects'
+        ? jsonResponse({ available: true, reason: null, projects: [SUMMARY] })
+        : base(input, init),
+    );
+    await renderAt('/progetti');
+    expect(await screen.findByRole('heading', { level: 2, name: 'Progetti' })).toBeTruthy();
+    expect(viewLink('Progetti').getAttribute('aria-current')).toBe('page');
+    expect(viewLink('Progetti').getAttribute('href')).toBe('/progetti');
+    expect(document.title).toBe('Progetti · Main-Agent UI');
+    expect(await screen.findByRole('link', { name: 'Casa nuova' })).toBeTruthy();
+  });
+
+  it('aprire un progetto dall\'elenco aggiunge /progetti/<slug>; indietro torna all\'elenco', async () => {
+    const { fetchMock } = setupBackend();
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const path = new URL(String(input), 'http://localhost').pathname;
+      if (path === '/v1/projects') return jsonResponse({ available: true, reason: null, projects: [SUMMARY] });
+      if (path === '/v1/projects/casa') return jsonResponse({ ...SUMMARY, tasks: [], files: [], files_error: null, events: [] });
+      if (path.startsWith('/v1/executors')) return jsonResponse({ ready: false, clis: [], limits: {}, runner: { reachable: false, error: null }, repos: [] });
+      return base(input, init);
+    });
+    await renderAt('/progetti');
+    fireEvent.click(await screen.findByRole('link', { name: 'Casa nuova' }));
+    expect(here()).toBe('/progetti/casa');
+    expect(await screen.findByRole('heading', { level: 3, name: 'Casa nuova' })).toBeTruthy();
+    expect(viewLink('Progetti').getAttribute('aria-current')).toBe('page');
+    await waitFor(() => expect(document.title).toBe('casa · Progetti · Main-Agent UI'));
+    await traverse(-1);
+    expect(here()).toBe('/progetti');
+    expect(await screen.findByRole('link', { name: 'Casa nuova' })).toBeTruthy();
+  });
+});
+
 describe('App: una URL per ogni conversazione', () => {
   it('/c/<id> carica quella conversazione una volta sola', async () => {
     const { requests } = setupBackend();

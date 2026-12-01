@@ -40,6 +40,8 @@ export interface ExternalTaskRequest {
   repo: string;
   request: string;
   allow_exit?: boolean;
+  /** Lo slug di un progetto (T4a): il task ne usa la cartella come contesto. */
+  project?: string;
 }
 
 export const EXTERNAL_REQUEST_MAX = 8000;
@@ -55,6 +57,7 @@ export const EXTERNAL_ERROR_MESSAGES: Record<string, string> = {
   unknown_repo: 'Il repository non è tra quelli che il runner offre: aggiorna l\'elenco.',
   runner_unreachable: 'Il runner non risponde: controlla che sia acceso e raggiungibile.',
   daily_limit: 'Questo agente ha raggiunto il limite di lavori di oggi.',
+  unknown_project: 'Il progetto non esiste più: aggiorna la pagina.',
 };
 
 /** Il codice dell'errore (`detail.code`) di una risposta del backend, se c'è. */

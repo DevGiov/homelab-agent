@@ -14,6 +14,7 @@ import {
   Calendar,
   Activity,
   Brain,
+  FolderKanban,
 } from 'lucide-react';
 import { LazyBoundary } from './components/LazyBoundary';
 import { STATUS_BUTTON } from './theme/statusFill';
@@ -22,6 +23,7 @@ import { formatRoute, isPlainClick, VIEW_LABELS, viewRoute, type AppView } from 
 const VIEWS: Array<{ id: AppView; title: string; icon: typeof MessageSquare }> = [
   { id: 'chat', title: "Chat con l'Agente", icon: MessageSquare },
   { id: 'automations', title: 'Automazioni e Task Periodici', icon: Workflow },
+  { id: 'projects', title: 'Progetti: obiettivo, contesto e piano di un lavoro lungo', icon: FolderKanban },
   { id: 'calendar', title: 'Calendario ed Eventi', icon: Calendar },
   { id: 'memory', title: "Memoria a lungo termine: fatti ed entità", icon: Brain },
   { id: 'metrics', title: 'Metriche di esecuzione e salute dei servizi', icon: Activity },
@@ -153,15 +155,14 @@ export const ThreadList: React.FC<ThreadListProps> = ({
 
       {/* Selettore della vista principale */}
       {onViewChange && (
-        <nav aria-label="Viste" className="p-2 border-b border-border bg-panel-header/30 grid grid-cols-6 gap-1 text-xs">
-          {VIEWS.map(({ id, title, icon: Icon }, i) => (
+        <nav aria-label="Viste" className="p-2 border-b border-border bg-panel-header/30 grid grid-cols-3 gap-1 text-xs">
+          {VIEWS.map(({ id, title, icon: Icon }) => (
             <a
               key={id}
               href={viewHref(id)}
               onClick={onPlainClick(() => onViewChange(id))}
               aria-current={currentView === id ? 'page' : undefined}
-              // Due viste nella prima riga (le etichette lunghe), tre nella seconda
-              className={`${i < 2 ? 'col-span-3' : 'col-span-2'} py-1.5 px-1 rounded-lg font-medium flex items-center justify-center gap-1 transition cursor-pointer ${
+              className={`py-1.5 px-1 rounded-lg font-medium flex items-center justify-center gap-1 transition cursor-pointer ${
                 currentView === id ? 'bg-accent text-accent-contrast shadow-xs' : 'text-fg-muted hover:text-fg hover:bg-panel'
               }`}
               title={title}

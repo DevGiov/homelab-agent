@@ -28,6 +28,8 @@ export interface TaskSummary {
   executor?: 'claude' | 'agy' | 'grok' | null;
   repo?: string | null;
   external?: ExternalResult | null;
+  /** Lo slug del progetto a cui il task appartiene (T4a), se ce n'è uno. */
+  project?: string | null;
 }
 
 /** Il job sul runner: i campi del risultato sono `null` finché il job non è finito. */

@@ -23,6 +23,10 @@ interface Props {
   threadId: string | null;
   onCreated: (task: TaskSummary) => void;
   onCancel: () => void;
+  /** Lo slug di un progetto (T4a): il lavoro ne usa la cartella come contesto. */
+  project?: string;
+  /** Il repository da proporre (per un progetto, quello di codice collegato) al posto dell'ultimo usato. */
+  defaultRepo?: string | null;
 }
 
 /** Modulo "Nuovo lavoro esterno": agente, repository (con ricerca) e richiesta. */
@@ -43,7 +47,7 @@ const saveLastRepo = (path: string) => {
   }
 };
 
-export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel }) => {
+export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel, project, defaultRepo }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
   const clis = useMemo(() => info.clis.filter((c) => c.enabled && c.available), [info]);
@@ -51,7 +55,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
   const [repos, setRepos] = useState<ExecutorRepo[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
-  const [repo, setRepo] = useState(readLastRepo);
+  const [repo, setRepo] = useState(() => defaultRepo || readLastRepo());
   const [request, setRequest] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,7 +83,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
     setBusy(true);
     setError(null);
     try {
-      const created = await createExternalTask({ thread_id: threadId, cli, repo: chosenRepo, request: text, ...(allowExit ? { allow_exit: true } : {}) });
+      const created = await createExternalTask({ thread_id: threadId, cli, repo: chosenRepo, request: text, ...(project ? { project } : {}), ...(allowExit ? { allow_exit: true } : {}) });
       saveLastRepo(chosenRepo);
       onCreated(created);
     } catch (err) {
