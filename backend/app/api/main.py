@@ -15,6 +15,7 @@ from app.api.routes import (
     mcp,
     memory,
     metrics,
+    projects,
     providers,
     security,
     system,
@@ -55,7 +56,7 @@ api.add_middleware(
 api.state.limiter = limiter
 api.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-for module in (system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, approvals, security, memory, mcp, metrics):
+for module in (system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, projects, approvals, security, memory, mcp, metrics):
     api.include_router(module.router)
 api.include_router(automations_webhook_router)
 api.include_router(automations_router)

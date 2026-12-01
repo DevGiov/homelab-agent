@@ -22,6 +22,7 @@ from app.llm import costs, provider_config
 from app.memory import facts, hybrid_search, procedures, profile, thread_store, vector_store
 from app.observability import health
 from app.observability.store import init_metrics_db
+from app.projects import store as projects_store
 from app.registry.manager import get_registry_manager
 from app.security import audit_log, flows, network, permissions
 from app.tasks import manager as task_manager
@@ -62,6 +63,7 @@ def init_storage() -> None:
     init_metrics_db()
     # tasks.db: task in background e i loro eventi
     task_store.init_db()
+    projects_store.init_db()
     # I provider dal .env e dalla configurazione della UI (provider_configs in mcp.db)
     provider_config.load_all()
     logger.info(f"Dati in {settings.data_dir}: directory e schemi pronti")

@@ -79,6 +79,9 @@ VIEW_TOOLS = {
     # Calendario ed Eventi
     "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
     "calendar_create_event", "calendar_update_event", "calendar_check_availability",
+
+    # Progetti (T4A_CONTRACT, punto 5)
+    "project_list", "project_read",
 }
 
 # Comandi shell diagnostici e di sola lettura (Safe-Read)
@@ -133,6 +136,9 @@ TOOL_CATEGORIES = {
     "calendar_create_calendar": "calendar.write", "calendar_update_calendar": "calendar.write",
     "calendar_delete_calendar": "calendar.destructive", "calendar_import_feed": "calendar.write",
     "start_external_task": "executors.exec",
+    "project_list": "projects.read", "project_read": "projects.read",
+    "project_create": "projects.write", "project_write_file": "projects.write", "project_restore_file": "projects.write",
+    "project_set_phase": "projects.phase",
 }
 
 
@@ -446,6 +452,14 @@ def enforce_guardrails(
     elif clean_name == "start_external_task":
         reason = (f"Affida un lavoro a un agente esterno ({args.get('cli')} su {args.get('repo')}): "
                   "lavora su un ramo suo e usa il tuo abbonamento")
+    elif clean_name == "project_write_file":
+        reason = (f"Scrive `{args.get('path')}` nel progetto `{args.get('slug')}` "
+                  "(commit e push nel repository dei progetti)")
+    elif clean_name == "project_create":
+        reason = (f"Crea il progetto `{args.get('title')}` (una cartella nel repository dei progetti, "
+                  "con commit e push)")
+    elif clean_name == "project_set_phase":
+        reason = f"Porta il progetto `{args.get('slug')}` alla fase `{args.get('phase')}`"
     else:
         reason = f"Modifica dello stato dell'infrastruttura tramite {clean_name}"
     reason += _carried_note(carried, permitted)

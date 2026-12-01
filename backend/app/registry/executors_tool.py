@@ -42,6 +42,9 @@ class ExecutorsRegistry(BaseToolRegistry):
                     "request": {"type": "string", "description": "Il brief completo, scritto con il contesto della "
                                                                  "conversazione: obiettivo, quando è fatto, file e limiti. "
                                                                  "L'agente non vede la conversazione."},
+                    "project": {"type": "string", "description": "Lo slug di un progetto, se il lavoro ne fa parte "
+                                                                 "(facoltativo): l'agente ne legge il contesto e il suo "
+                                                                 "rapporto resta nella cartella del progetto."},
                 },
                 "required": ["cli", "repo", "request"],
             },

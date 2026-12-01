@@ -112,7 +112,7 @@ def tag_of(label: Any, reason: str, untrusted: bool = False) -> Tag:
 @dataclass(frozen=True)
 class Destination:
     id: str          # "provider:llamacpp", "search:web", "http:example.org", "mcp:proxmox-mcp", "sandbox:code", "executor:claude"
-    kind: str        # model | search | http | mcp | sandbox | channel | executor
+    kind: str        # model | search | http | mcp | sandbox | channel | executor | projects
     clearance: Label  # l'etichetta più alta che può ricevere
 
 
@@ -169,6 +169,16 @@ def executor_destination(cli: str) -> Destination:
     return Destination(f"executor:{cli}", "executor", EXECUTOR_CLEARANCE)
 
 
+# Il livello ammesso verso la cartella dei progetti (il repository dei progetti del runner, con push): come `executor:*`
+# (T4A_CONTRACT, punto 3). Leggerne i file dà dati `internal` non attendibili, perché li possono aver scritti gli agenti esterni
+PROJECTS_CLEARANCE = Label.INTERNAL
+
+
+def projects_destination() -> Destination:
+    """Scrivere un file di un progetto, o crearne uno, è un'uscita di dati: finisce in un commit con push."""
+    return Destination("projects:files", "projects", PROJECTS_CLEARANCE)
+
+
 SEARCH_DESTINATION = Destination("search:web", "search", Label.PUBLIC)
 SANDBOX_DESTINATION = Destination("sandbox:code", "sandbox", Label.PRIVATE)  # microVM Firecracker: rete da verificare
 
@@ -180,7 +190,8 @@ class ToolFlow:
     """Come un tool tratta i dati: etichetta dei risultati, se sono non attendibili, dove vanno gli argomenti.
 
     `exit`: None se gli argomenti restano nel processo (memoria, database locali), altrimenti il tipo di destinazione;
-    "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`, "executor" dall'argomento `cli`."""
+    "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`, "executor" dall'argomento `cli`,
+    "projects" è sempre la cartella dei progetti."""
     result: Label
     untrusted: bool = False
     exit: Optional[str] = None
@@ -227,6 +238,13 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     # Esecutori esterni: il brief esce verso la CLI scelta; il ritorno indietro (elimina il ramo) resta in casa
     "start_external_task": ToolFlow(Label.INTERNAL, exit="executor"),
     "external_delete_branch": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro dei task"),
+    # Progetti: scrivere nella cartella è un'uscita; i file letti li possono aver scritti gli agenti esterni
+    "project_create": ToolFlow(Label.INTERNAL, exit="projects"),
+    "project_write_file": ToolFlow(Label.INTERNAL, exit="projects"),
+    "project_list": ToolFlow(Label.INTERNAL, untrusted=True),
+    "project_read": ToolFlow(Label.INTERNAL, untrusted=True),
+    "project_set_phase": ToolFlow(Label.PUBLIC),
+    "project_restore_file": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
 }
 
 # Tool del progetto ProxmoxMcp (nomi senza il prefisso del server): stato dell'infrastruttura `internal`, output di
@@ -353,6 +371,8 @@ def destination_for_tool(tool_name: str, args: Mapping[str, Any],
             return SANDBOX_DESTINATION
         if flow.exit == "executor":
             return executor_destination(str(args.get("cli") or "?"))
+        if flow.exit == "projects":
+            return projects_destination()
         if flow.exit == "url":
             url = _url_arg(args)
             return _url_destination(url) if url else None

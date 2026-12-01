@@ -44,7 +44,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "ask": ModePolicy(
         mode="ask",
         max_tool_calls=5,
-        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar"],
+        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read"],
         allow_react_loop=True,
         timeout_seconds=30,
         thinking=ThinkingPolicy(answer="low", select="low"),
@@ -53,7 +53,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "act": ModePolicy(
         mode="act",
         max_tool_calls=10,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
         allow_react_loop=True,
         timeout_seconds=120,
         thinking=ThinkingPolicy(answer="low", select="medium"),
@@ -62,7 +62,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "plan": ModePolicy(
         mode="plan",
         max_tool_calls=15,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
         allow_react_loop=True,
         timeout_seconds=300,
         thinking=ThinkingPolicy(answer="low", select="medium", plan="high"),

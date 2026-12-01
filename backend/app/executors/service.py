@@ -51,10 +51,15 @@ def _local_day_start() -> str:
     return local.astimezone(timezone.utc).isoformat()
 
 
-def _check(cli: str, repo: str, tag: flows.Tag, allow_exit: bool) -> Optional[Dict[str, Any]]:
+def _check(cli: str, repo: str, tag: flows.Tag, allow_exit: bool, project: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """I controlli di 5.1, nell'ordine della tabella. Restituisce i dati dell'evento `exit_confirmed` se l'utente ha
-    confermato un'uscita che altrimenti sarebbe negata."""
+    confermato un'uscita che altrimenti sarebbe negata. `project`: lo slug del progetto del task, che deve esistere
+    (T4A_CONTRACT, punto 6)."""
+    from app.projects import service as projects_service
+
     snap = snapshot()
+    if project and not projects_service.known(project):
+        raise ExecutorError(422, "unknown_project", f"Il progetto '{project}' non esiste.")
     if cli not in CLIS:
         raise ExecutorError(422, "unknown_cli", f"CLI sconosciuta: '{cli}'.")
     if not snap.value(cli):
@@ -77,19 +82,22 @@ def _check(cli: str, repo: str, tag: flows.Tag, allow_exit: bool) -> Optional[Di
 
 
 def create(thread_id: str, cli: str, repo: str, request: str, tag: flows.Tag, allow_exit: bool,
-           exit_tag: Optional[flows.Tag] = None) -> Dict[str, Any]:
+           exit_tag: Optional[flows.Tag] = None, project: Optional[str] = None) -> Dict[str, Any]:
     """Valida e crea il task `submitted` (non lo fa partire: chi chiama salva i suoi messaggi e poi chiama `schedule`).
-    `tag` è l'etichetta del task; `exit_tag` (se diverso) quella che si controlla per l'uscita verso l'esecutore."""
+    `tag` è l'etichetta del task; `exit_tag` (se diverso) quella che si controlla per l'uscita verso l'esecutore;
+    `project`: lo slug del progetto del task."""
     from app.tasks import manager
 
-    confirmed = _check(cli, repo, exit_tag or tag, allow_exit)
-    task = manager.create_task(thread_id, request, "act", {}, tag.to_dict(), executor=cli, repo=repo)
+    project = (project or "").strip() or None
+    confirmed = _check(cli, repo, exit_tag or tag, allow_exit, project)
+    task = manager.create_task(thread_id, request, "act", {}, tag.to_dict(), executor=cli, repo=repo, project=project)
     if confirmed:
         store.add_event(task["task_id"], "exit_confirmed", confirmed)
     return task
 
 
-def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, allow_exit: bool) -> Dict[str, Any]:
+def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, allow_exit: bool,
+                   project: Optional[str] = None) -> Dict[str, Any]:
     """`POST /v1/tasks/external`: il `TaskSummary` del task nato, con il messaggio dell'utente nella conversazione."""
     from app.api import agent_runner
     from app.memory import thread_store
@@ -101,7 +109,7 @@ def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, 
     # La richiesta che l'utente scrive passa per un messaggio come gli altri (un segreto resta `private`), ma uscire
     # verso un esecutore esterno un segreto non può mai
     exit_tag = flows.join(tag, detectors.tag_for(request, "messaggio", kinds=("secret",)))
-    task = create(thread_id, cli, repo, request, tag, allow_exit, exit_tag)
+    task = create(thread_id, cli, repo, request, tag, allow_exit, exit_tag, project)
     thread_store.save_user_message(thread_id, f"[{CLI_NAMES[cli]} · {repo}] {request}",
                                    user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                                    sensitivity=tag.label.key, task_id=task["task_id"])
@@ -127,14 +135,14 @@ def start_from_tool(args: Dict[str, Any]) -> Dict[str, Any]:
     chiamata (un'uscita sopra il livello chiede la conferma dell'utente, un segreto è bloccato): qui vale come conferma."""
     from app.tasks import manager
 
-    cli, repo, request = (str(args.get(k) or "").strip() for k in ("cli", "repo", "request"))
+    cli, repo, request, project = (str(args.get(k) or "").strip() for k in ("cli", "repo", "request", "project"))
     try:
         if not request or len(request) > MAX_REQUEST:
             raise ExecutorError(422, "invalid_request", f"La richiesta vuole da 1 a {MAX_REQUEST} caratteri.")
         thread_id = conversation()
         if not thread_id:
             raise ExecutorError(422, "no_conversation", "Nessuna conversazione a cui legare il lavoro.")
-        task = create(thread_id, cli, repo, request, flows.current_call_tag(), allow_exit=True)
+        task = create(thread_id, cli, repo, request, flows.current_call_tag(), allow_exit=True, project=project or None)
     except ExecutorError as e:
         return {"error": e.message, "code": e.code}
     manager.schedule()
