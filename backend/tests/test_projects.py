@@ -144,6 +144,7 @@ def _clean_projects():
         try:
             with sqlite3.connect(settings.tasks_db_path) as conn:
                 conn.execute("DELETE FROM project_events")
+                conn.execute("DELETE FROM project_items")
                 conn.execute("DELETE FROM projects")
                 conn.execute("DELETE FROM task_events WHERE task_id IN (SELECT task_id FROM tasks WHERE project IS NOT NULL)")
                 conn.execute("DELETE FROM tasks WHERE project IS NOT NULL")
@@ -293,7 +294,7 @@ def test_a_runner_folder_unknown_to_the_database_is_imported_as_a_draft(client, 
     assert by_slug["gia-noto"]["title"] == "Titolo mio"  # il database vince
     assert by_slug["dal-runner"]["tasks"] == {"total": 0, "active": 0}
     assert set(by_slug["dal-runner"]) == {"slug", "title", "phase", "code_repo", "code_branch", "created_at", "updated_at",
-                                          "tasks"}
+                                          "tasks", "thread_id", "items"}
     assert [e["type"] for e in pstore.events("dal-runner")] == ["created"]
     # Una seconda lettura non importa di nuovo
     client.get("/v1/projects")
@@ -481,7 +482,7 @@ def test_approve_gives_the_approved_phase_once(client, on):
     again = client.post(f"/v1/projects/{slug}/approve")
     assert (again.status_code, err(again)["code"]) == (409, "already_approved")
     for later in ("running", "verify", "done"):
-        client.patch(f"/v1/projects/{slug}", json={"phase": later})
+        pstore.update(slug, phase=later)
         res = client.post(f"/v1/projects/{slug}/approve")
         assert (res.status_code, err(res)["code"]) == (409, "already_approved"), later
     assert client.post("/v1/projects/non-c-e/approve").status_code == 404
@@ -713,7 +714,7 @@ def test_every_route_needs_the_api_key(on, monkeypatch):
 
 # --- I tool (punto 5) --------------------------------------------------------------------------------
 
-TOOLS = ["project_list", "project_read", "project_create", "project_write_file", "project_set_phase"]
+TOOLS = ["project_list", "project_read", "project_create", "project_write_file", "project_set_phase", "project_set_plan"]
 
 
 def test_the_tools_are_in_the_act_and_plan_modes_and_the_read_ones_in_ask(real_registry):
@@ -727,8 +728,8 @@ def test_the_tools_are_in_the_act_and_plan_modes_and_the_read_ones_in_ask(real_r
     # Il tool interno non lo vede nessuno
     for mode in ("act", "plan", "ask"):
         names_ = [t["name"] for t in real_registry.get_tools_for_mode(get_mode_policy(mode).allowed_registries)]
-        assert "project_restore_file" not in names_
-    assert [t["name"] for t in ProjectsRegistry().internal_tools()] == ["project_restore_file"]
+        assert "project_restore_file" not in names_ and "project_restore_plan" not in names_
+    assert [t["name"] for t in ProjectsRegistry().internal_tools()] == ["project_restore_file", "project_restore_plan"]
     assert ProjectsReadRegistry().internal_tools() == []
 
 

@@ -244,6 +244,9 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "project_list": ToolFlow(Label.INTERNAL, untrusted=True),
     "project_read": ToolFlow(Label.INTERNAL, untrusted=True),
     "project_set_phase": ToolFlow(Label.PUBLIC),
+    # Il piano resta nel database: nessuna uscita (l'uscita dei lavori esterni la conferma l'approvazione del piano)
+    "project_set_plan": ToolFlow(Label.PUBLIC),
+    "project_restore_plan": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
     "project_restore_file": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
 }
 

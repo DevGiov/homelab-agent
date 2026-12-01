@@ -134,6 +134,7 @@ class ExternalWorker:
                 logger.error(f"Task esterno '{task_id}' non riuscito: {e}", exc_info=True)
             self.manager._end_with_error(task_id, str(e), sess)
         self._write_report(task_id)
+        self.manager._finished(task_id, after_report=True)
 
     def _write_report(self, task_id: str) -> None:
         """Il task è finito (in qualsiasi modo): se è di un progetto, il suo messaggio finale in `tasks/<id>/report.md`.

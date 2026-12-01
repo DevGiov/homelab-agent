@@ -139,6 +139,7 @@ TOOL_CATEGORIES = {
     "project_list": "projects.read", "project_read": "projects.read",
     "project_create": "projects.write", "project_write_file": "projects.write", "project_restore_file": "projects.write",
     "project_set_phase": "projects.phase",
+    "project_set_plan": "projects.plan", "project_restore_plan": "projects.plan",
 }
 
 
@@ -460,6 +461,10 @@ def enforce_guardrails(
                   "con commit e push)")
     elif clean_name == "project_set_phase":
         reason = f"Porta il progetto `{args.get('slug')}` alla fase `{args.get('phase')}`"
+    elif clean_name == "project_set_plan":
+        count = len(args["items"]) if isinstance(args.get("items"), list) else 0
+        reason = (f"Scrive il piano del progetto `{args.get('slug')}` ({count} lavori): sostituisce quello di prima, e "
+                  "quando l'utente lo approva i lavori partono da soli")
     else:
         reason = f"Modifica dello stato dell'infrastruttura tramite {clean_name}"
     reason += _carried_note(carried, permitted)

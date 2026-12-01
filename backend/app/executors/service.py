@@ -82,15 +82,17 @@ def _check(cli: str, repo: str, tag: flows.Tag, allow_exit: bool, project: Optio
 
 
 def create(thread_id: str, cli: str, repo: str, request: str, tag: flows.Tag, allow_exit: bool,
-           exit_tag: Optional[flows.Tag] = None, project: Optional[str] = None) -> Dict[str, Any]:
+           exit_tag: Optional[flows.Tag] = None, project: Optional[str] = None,
+           project_item: Optional[str] = None) -> Dict[str, Any]:
     """Valida e crea il task `submitted` (non lo fa partire: chi chiama salva i suoi messaggi e poi chiama `schedule`).
     `tag` è l'etichetta del task; `exit_tag` (se diverso) quella che si controlla per l'uscita verso l'esecutore;
-    `project`: lo slug del progetto del task."""
+    `project`: lo slug del progetto del task; `project_item`: il lavoro del suo piano (T4B_CONTRACT)."""
     from app.tasks import manager
 
     project = (project or "").strip() or None
     confirmed = _check(cli, repo, exit_tag or tag, allow_exit, project)
-    task = manager.create_task(thread_id, request, "act", {}, tag.to_dict(), executor=cli, repo=repo, project=project)
+    task = manager.create_task(thread_id, request, "act", {}, tag.to_dict(), executor=cli, repo=repo, project=project,
+                               project_item=project_item)
     if confirmed:
         store.add_event(task["task_id"], "exit_confirmed", confirmed)
     return task
