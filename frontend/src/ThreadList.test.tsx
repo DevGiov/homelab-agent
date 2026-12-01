@@ -109,11 +109,12 @@ describe('ThreadList', () => {
     expect(links.map((a) => a.getAttribute('href'))).toEqual([
       '/c/thread_a',
       '/vista-automations',
+      '/vista-projects',
       '/vista-calendar',
       '/vista-memory',
       '/vista-metrics',
     ]);
-    expect(leftToBrowser(links[3], { ctrlKey: true })).toBe(true);
+    expect(leftToBrowser(links[4], { ctrlKey: true })).toBe(true);
     expect(props.onViewChange).not.toHaveBeenCalled();
   });
 
@@ -123,6 +124,7 @@ describe('ThreadList', () => {
     expect(within(nav).getAllByRole('link').map((a) => a.getAttribute('href'))).toEqual([
       '/',
       '/automazioni',
+      '/progetti',
       '/calendario',
       '/memoria',
       '/metriche',

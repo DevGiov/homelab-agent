@@ -8,6 +8,8 @@ describe('formatRoute e parseRoute', () => {
     [{ view: 'automations' }, '/automazioni'],
     [{ view: 'calendar', eventUid: null }, '/calendario'],
     [{ view: 'calendar', eventUid: 'evt-42@esempio.invalid' }, '/calendario?evento=evt-42%40esempio.invalid'],
+    [{ view: 'projects', slug: null }, '/progetti'],
+    [{ view: 'projects', slug: 'casa-nuova' }, '/progetti/casa-nuova'],
     [{ view: 'memory' }, '/memoria'],
     [{ view: 'metrics' }, '/metriche'],
   ];
@@ -59,6 +61,16 @@ describe('formatRoute e parseRoute', () => {
     expect(viewRoute('chat')).toEqual(HOME);
     expect(viewRoute('calendar')).toEqual({ view: 'calendar', eventUid: null });
     expect(viewRoute('memory')).toEqual({ view: 'memory' });
+    expect(viewRoute('projects')).toEqual({ view: 'projects', slug: null });
+  });
+
+  it('i progetti: elenco, progetto, barra finale, percorsi che non lo sono', () => {
+    expect(parseRoute('/progetti/')).toEqual({ view: 'projects', slug: null });
+    expect(parseRoute('/progetti/casa-nuova/')).toEqual({ view: 'projects', slug: 'casa-nuova' });
+    expect(parseRoute('/progetti/casa-nuova?x=1#y')).toEqual({ view: 'projects', slug: 'casa-nuova' });
+    expect(parseRoute('/progetti/%E0%A4%A')).toEqual({ view: 'projects', slug: null });
+    expect(formatRoute({ view: 'projects', slug: '' })).toBe('/progetti');
+    for (const url of ['/progetti/a/b', '/Progetti', '/progetto']) expect(parseRoute(url)).toEqual(HOME);
   });
 });
 
@@ -71,6 +83,8 @@ describe('documentTitle', () => {
     expect(documentTitle({ view: 'calendar', eventUid: 'x' })).toBe('Calendario · Main-Agent UI');
     expect(documentTitle({ view: 'automations' })).toBe('Automazioni · Main-Agent UI');
     expect(documentTitle({ view: 'metrics' })).toBe('Metriche · Main-Agent UI');
+    expect(documentTitle({ view: 'projects', slug: null })).toBe('Progetti · Main-Agent UI');
+    expect(documentTitle({ view: 'projects', slug: 'casa-nuova' })).toBe('casa-nuova · Progetti · Main-Agent UI');
   });
 });
 

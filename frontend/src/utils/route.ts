@@ -1,12 +1,14 @@
 // Percorsi dell'app: una URL per ogni vista e per ogni conversazione. Funzioni pure, la History API sta in useRoute.
 
-export type AppView = 'chat' | 'automations' | 'calendar' | 'memory' | 'metrics';
+export type AppView = 'chat' | 'automations' | 'projects' | 'calendar' | 'memory' | 'metrics';
 
 export type Route =
   /** `threadId` null: una conversazione nuova, che riceve il suo id al primo messaggio. */
   | { view: 'chat'; threadId: string | null }
   /** `eventUid`: l'evento aperto da un link della chat. */
   | { view: 'calendar'; eventUid: string | null }
+  /** `slug`: il progetto aperto; null è l'elenco. */
+  | { view: 'projects'; slug: string | null }
   | { view: 'automations' | 'memory' | 'metrics' };
 
 export const APP_TITLE = 'Main-Agent UI';
@@ -14,6 +16,7 @@ export const APP_TITLE = 'Main-Agent UI';
 export const VIEW_LABELS: Record<AppView, string> = {
   chat: 'Chat',
   automations: 'Automazioni',
+  projects: 'Progetti',
   calendar: 'Calendario',
   memory: 'Memoria',
   metrics: 'Metriche',
@@ -22,6 +25,7 @@ export const VIEW_LABELS: Record<AppView, string> = {
 /** Primo segmento del percorso delle viste diverse dalla chat, in italiano come l'interfaccia. */
 const VIEW_SLUGS = {
   automations: 'automazioni',
+  projects: 'progetti',
   calendar: 'calendario',
   memory: 'memoria',
   metrics: 'metriche',
@@ -37,10 +41,11 @@ const EVENT_PARAM = 'evento';
 /** La pagina iniziale: la chat su una conversazione nuova. */
 export const HOME: Route = { view: 'chat', threadId: null };
 
-/** Ingresso di una vista: la chat su una conversazione nuova, il calendario senza un evento aperto. */
+/** Ingresso di una vista: la chat su una conversazione nuova, il calendario senza un evento aperto, i progetti sull'elenco. */
 export function viewRoute(view: AppView): Route {
   if (view === 'chat') return HOME;
   if (view === 'calendar') return { view, eventUid: null };
+  if (view === 'projects') return { view, slug: null };
   return { view };
 }
 
@@ -70,9 +75,14 @@ export function parseRoute(url: string): Route {
     const threadId = decodeSegment(segments[1]);
     return threadId ? { view: 'chat', threadId } : HOME;
   }
+  if (segments.length === 2 && segments[0] === VIEW_SLUGS.projects) {
+    const slug = decodeSegment(segments[1]);
+    return slug ? { view: 'projects', slug } : { view: 'projects', slug: null };
+  }
   if (segments.length === 1) {
     const view = SLUG_VIEWS.get(segments[0]);
     if (view === 'calendar') return { view, eventUid: new URLSearchParams(query).get(EVENT_PARAM) || null };
+    if (view === 'projects') return { view, slug: null };
     if (view) return { view };
   }
   return HOME;
@@ -87,6 +97,8 @@ export function formatRoute(route: Route): string {
       return route.eventUid
         ? `/${VIEW_SLUGS.calendar}?${new URLSearchParams({ [EVENT_PARAM]: route.eventUid })}`
         : `/${VIEW_SLUGS.calendar}`;
+    case 'projects':
+      return route.slug ? `/${VIEW_SLUGS.projects}/${encodeURIComponent(route.slug)}` : `/${VIEW_SLUGS.projects}`;
     default:
       return `/${VIEW_SLUGS[route.view]}`;
   }
@@ -99,7 +111,9 @@ export function documentTitle(route: Route, threadTitle?: string | null): string
       ? route.threadId
         ? threadTitle || 'Conversazione'
         : 'Nuova conversazione'
-      : VIEW_LABELS[route.view];
+      : route.view === 'projects' && route.slug
+        ? `${route.slug} · ${VIEW_LABELS.projects}`
+        : VIEW_LABELS[route.view];
   return `${place} · ${APP_TITLE}`;
 }
 

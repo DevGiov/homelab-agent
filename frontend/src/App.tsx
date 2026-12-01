@@ -17,6 +17,9 @@ import { LazyBoundary } from './components/LazyBoundary';
 const AutomationsView = lazy(() =>
   import('./components/automations/AutomationsView').then((m) => ({ default: m.AutomationsView })),
 );
+const ProjectsView = lazy(() =>
+  import('./components/projects/ProjectsView').then((m) => ({ default: m.ProjectsView })),
+);
 const CalendarView = lazy(() =>
   import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView })),
 );
@@ -249,6 +252,10 @@ function MainLayout() {
               onOpenThread={openThread}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
             />
+          </LazyBoundary>
+        ) : route.view === 'projects' ? (
+          <LazyBoundary title="Errore nella vista progetti">
+            <ProjectsView slug={route.slug} onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)} />
           </LazyBoundary>
         ) : currentView === 'metrics' ? (
           <LazyBoundary title="Errore nella vista metriche">
