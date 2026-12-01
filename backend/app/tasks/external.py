@@ -4,6 +4,10 @@ l'annullamento, e alla fine scrive il risultato nella conversazione con diff e t
 con la sua `StreamSession` sulla chiave `task:<id>`; i posti dello scheduler sono separati da quelli del grafo.
 
 Il job vive sul runner: dopo un riavvio del backend `TaskManager.recover` riprende a seguirlo (il task ha `job_id`).
+
+Un task di un progetto (T4A_CONTRACT, punto 6) ha nel brief la riga del progetto, e il lavoratore scrive nella cartella del
+progetto, attraverso il runner, `tasks/<id>/brief.md` (quando il job nasce) e `tasks/<id>/report.md` (quando il task finisce
+in qualsiasi modo); un errore lì finisce nel log e non fa fallire il task.
 """
 import logging
 import threading
@@ -14,6 +18,7 @@ from app.agent.stream_session import StreamSession
 from app.core import runtime_settings
 from app.executors import client
 from app.executors.config import CLI_NAMES, ready
+from app.projects import service as projects_service
 from app.security import flows
 from app.tasks import store
 from app.tasks.store import COMPLETED
@@ -29,6 +34,10 @@ TERMINAL = ("completed", "failed", "canceled")
 NOTE_IN_REQUEST = "Nota dell'utente: {text}"
 BRIEF_FOOTER = ("Repository: {repo}. Lavori in una worktree, su un ramo solo tuo: il runner fa il commit e riporta il diff.\n"
                 "Alla fine scrivi un rapporto breve: cosa hai cambiato, cosa hai verificato, cosa non hai potuto fare.")
+PROJECT_FOOTER = ("Progetto: {slug}. Il contesto è nella cartella {repo}/{slug}/ del workspace: leggi README.md, brief.md e "
+                  "plan.md prima di cominciare.")
+REPORT_FAILED = "Il task non è andato a buon fine: {reason}"
+REPORT_CANCELED = "Task annullato."
 NO_REPORT = "L'esecutore non ha scritto un rapporto."
 NO_CHANGES = "Nessun file cambiato."
 REPORT_MAX = 20000
@@ -114,6 +123,7 @@ class ExternalWorker:
 
     def __init__(self, manager: Any):
         self.manager = manager
+        self._conclusion: Optional[str] = None  # il messaggio di un job finito bene (anche il `report.md` di un progetto)
 
     def run(self, task: Dict[str, Any], sess: StreamSession) -> None:
         task_id = task["task_id"]
@@ -123,6 +133,23 @@ class ExternalWorker:
             if not isinstance(e, ExternalFailure):
                 logger.error(f"Task esterno '{task_id}' non riuscito: {e}", exc_info=True)
             self.manager._end_with_error(task_id, str(e), sess)
+        self._write_report(task_id)
+
+    def _write_report(self, task_id: str) -> None:
+        """Il task è finito (in qualsiasi modo): se è di un progetto, il suo messaggio finale in `tasks/<id>/report.md`.
+        Un errore finisce nel log (`projects.write_task_file`)."""
+        task = store.get(task_id)
+        if task is None or not task.get("project") or task["status"] not in store.FINISHED:
+            return
+        if task["status"] == COMPLETED and self._conclusion:
+            body = self._conclusion
+        elif task["status"] == store.CANCELED:
+            done = store.steps(store.events(task_id))["done"]
+            body = "\n".join([REPORT_CANCELED, *(f"- {s}" for s in done)])
+        else:
+            body = REPORT_FAILED.format(reason=task["status_reason"] or "motivo sconosciuto")
+        projects_service.write_task_file(task["project"], f"tasks/{task_id}/report.md", f"# Rapporto del task {task_id}\n\n{body}\n",
+                                         task_id, f"task {task_id}: report")
 
     def _canceled(self, task_id: str, sess: StreamSession) -> bool:
         task = store.get(task_id)
@@ -148,17 +175,21 @@ class ExternalWorker:
 
     # --- invio -----------------------------------------------------------------------------------
 
-    def _brief(self, task_id: str) -> Tuple[str, flows.Tag]:
-        """La richiesta con le note arrivate in coda e le istruzioni sul lavoro; l'etichetta del brief è quella del task."""
+    def _brief(self, task_id: str, projects_repo: Optional[str] = None) -> Tuple[str, flows.Tag]:
+        """La richiesta con le note arrivate in coda e le istruzioni sul lavoro; l'etichetta del brief è quella del task.
+        Un task di un progetto ha in più la riga del progetto, con la cartella nel repository dei progetti del runner."""
         task = store.get(task_id)
         notes = store.take_notes(task_id)
-        brief = "\n\n".join([task["request"], *(NOTE_IN_REQUEST.format(text=n["text"]) for n in notes),
-                             BRIEF_FOOTER.format(repo=task["repo"])])
+        footer = BRIEF_FOOTER.format(repo=task["repo"])
+        if task.get("project"):
+            footer += "\n" + PROJECT_FOOTER.format(slug=task["project"], repo=projects_repo)
+        brief = "\n\n".join([task["request"], *(NOTE_IN_REQUEST.format(text=n["text"]) for n in notes), footer])
         return brief, flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict(), *(n.get("tag") for n in notes))
 
     def _submit(self, task: Dict[str, Any], sess: StreamSession, rc: client.RunnerClient, minutes: int) -> str:
         task_id, cli = task["task_id"], task["executor"]
-        brief, tag = self._brief(task_id)
+        projects_repo = self._projects_repo(task, rc)
+        brief, tag = self._brief(task_id, projects_repo)
         # L'uscita dei dati: salvo che l'utente l'abbia già confermata (exit_confirmed), il brief deve poter andare alla CLI
         if not any(e["type"] == "exit_confirmed" for e in store.events(task_id)):
             decision = flows.can_flow(tag, flows.executor_destination(cli))
@@ -174,7 +205,24 @@ class ExternalWorker:
         self._put(sess, cli, "start", SUBMIT_STEP, f"Inviato a {CLI_NAMES[cli]}")
         self._put(sess, cli, "end", SUBMIT_STEP, f"Inviato a {CLI_NAMES[cli]}", True)
         logger.info(f"Task '{task_id}': job '{job_id}' sul runner ({cli}, {task['repo']})")
+        if task.get("project"):
+            projects_service.write_task_file(task["project"], f"tasks/{task_id}/brief.md", brief.rstrip() + "\n", task_id,
+                                             f"task {task_id}: brief")
         return job_id
+
+    @staticmethod
+    def _projects_repo(task: Dict[str, Any], rc: client.RunnerClient) -> Optional[str]:
+        """Il repository dei progetti del runner (da `/info`) per il task di un progetto; `None` per gli altri."""
+        if not task.get("project"):
+            return None
+        try:
+            repo = rc.info().get("projects_repo")
+        except client.RunnerError as e:
+            raise ExternalFailure(f"il runner non risponde: {e}") from None
+        if not repo:
+            raise ExternalFailure(f"il runner non ha un repository dei progetti: il contesto del progetto "
+                                  f"'{task['project']}' non si trova")
+        return repo
 
     # --- il follow -------------------------------------------------------------------------------
 
@@ -285,6 +333,7 @@ class ExternalWorker:
     def _conclude(self, task: Dict[str, Any], job: Dict[str, Any], sess: StreamSession) -> None:
         task_id = task["task_id"]
         text = result_text(task, job)
+        self._conclusion = text
         # Il rapporto lo ha scritto l'esecutore, che ha letto il repository: non è attendibile e vale `internal`
         tag = flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict(),
                          flows.tag_of(flows.Label.INTERNAL, "agente esterno", untrusted=True))
