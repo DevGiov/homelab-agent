@@ -1,6 +1,6 @@
 """Task in background del nostro loop (docs/tasks/T1_CONTRACT.md, "API"): elenco, dettaglio con gli eventi, stream della
 sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1); il ritorno indietro
-(T3_CONTRACT.md, punto 2); i task per gli esecutori esterni (T5A_CONTRACT.md, punto 5.1)."""
+(T3_CONTRACT.md, punto 2); i task per gli esecutori esterni (T5A_CONTRACT.md, punto 5.1); la pubblicazione del ramo (T5B_CONTRACT.md, punto 2)."""
 import asyncio
 import json
 import logging
@@ -132,6 +132,18 @@ def revert_task(task_id: str):
     """Annulla quello che il task finito ha fatto, in background: 202 con il `TaskSummary`. 409 `task_active`,
     `already_reverted`, `nothing_to_revert`."""
     return _command(task_id, "revert")
+
+
+@router.post("/v1/tasks/{task_id}/publish", dependencies=[Depends(verify_api_key)])
+def publish_task(task_id: str):
+    """Pubblica il ramo del job di un task esterno sul remoto `origin` del repository, solo se l'utente lo chiede (T5B_CONTRACT,
+    punto 2): il `TaskSummary`. 409 `not_external`, `nothing_to_publish`, `branch_deleted`, `job_running`, `no_remote`,
+    `publish_rejected`, `executors_disabled`; 404 `branch_not_found`; 502 `publish_failed`, `runner_unreachable`."""
+    task = _task_or_404(task_id)
+    try:
+        return service.publish(task)
+    except ExecutorError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from e
 
 
 class TaskNote(BaseModel):

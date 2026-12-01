@@ -9,7 +9,7 @@
   effetto, con `effect` l'id del suo evento; `by: "rollback"` se l'ha annullato il rollback di un piano).
   Un task esterno (T5A_CONTRACT, punto 3) ha in più `executor`, `repo` e `job_id` nella riga, e negli eventi `job` (il job
   del runner e il suo ramo), `job_result` (diff, commit e test a job finito) ed `exit_confirmed` (l'utente ha confermato
-  l'uscita dei dati verso l'esecutore).
+  l'uscita dei dati verso l'esecutore), `published` (l'utente ha pubblicato il ramo: `remote`, `compare_url`, `at`).
   Un task di un progetto (T4A_CONTRACT, punto 6) ha `project`, lo slug, nella riga.
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
@@ -339,16 +339,20 @@ def steps(task_events: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def external(task: Dict[str, Any], task_events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Il job del runner di un task esterno: `None` finché il runner non ha dato un job; i campi del risultato sono `None`
-    finché il job non è finito. `branch_deleted`: il ritorno indietro ha eliminato il ramo."""
+    finché il job non è finito. `branch_deleted`: il ritorno indietro ha eliminato il ramo. `published`: l'ultimo evento
+    `published` (T5B_CONTRACT), o `None`."""
     job = next((e["data"] for e in task_events if e["type"] == "job"), None)
     if not task.get("executor") or job is None:
         return None
     result = next((e["data"] for e in reversed(task_events) if e["type"] == "job_result"), {})
+    published = next((e["data"] for e in reversed(task_events) if e["type"] == "published"), None)
     deleted = any(e["undone"] and (e["data"].get("inverse") or {}).get("tool") == DELETE_BRANCH_TOOL
                   for e in effects(task_events))
     return {"job_id": job.get("job_id"), "branch": job.get("branch"), "diff_stat": result.get("diff_stat"),
             "changed_paths": result.get("changed_paths"), "commit": result.get("commit"), "tests": result.get("tests"),
-            "seconds": result.get("seconds"), "branch_deleted": deleted}
+            "seconds": result.get("seconds"), "branch_deleted": deleted,
+            "published": ({"remote": published.get("remote"), "compare_url": published.get("compare_url"),
+                           "at": published.get("at")} if published else None)}
 
 
 def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:

@@ -119,6 +119,40 @@ def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, 
     return store.summary(store.get(task["task_id"]))
 
 
+# Gli errori del runner che la Web UI sa spiegare: passano con il loro codice e il loro status (T5B_CONTRACT, punto 2)
+PUBLISH_ERRORS = {(404, "not_found"), (404, "branch_not_found"), (409, "job_running"), (409, "nothing_to_publish"),
+                  (409, "no_remote"), (409, "publish_rejected"), (502, "publish_failed")}
+
+
+def publish(task: Dict[str, Any]) -> Dict[str, Any]:
+    """`POST /v1/tasks/{id}/publish`: il ramo del job del task va su `origin` del repository (T5B_CONTRACT, punto 2). Lo
+    fa solo l'utente, dalla Web UI: non c'è un tool. Restituisce il `TaskSummary`."""
+    task_id = task["task_id"]
+    if not task.get("executor"):
+        raise ExecutorError(409, "not_external", "Il task non è un lavoro di un agente esterno.")
+    events = store.events(task_id)
+    external = store.external(task, events) or {}
+    if not external.get("commit"):
+        raise ExecutorError(409, "nothing_to_publish", "Il lavoro non ha fatto nessun commit: non c'è niente da pubblicare.")
+    if external["branch_deleted"] or task.get("reverted_at"):
+        raise ExecutorError(409, "branch_deleted", "Il ramo del lavoro è stato eliminato: non si può pubblicare.")
+    snapshot()
+    try:
+        published = client.from_settings().publish(external["job_id"])
+    except client.RunnerUnreachable as e:
+        raise ExecutorError(502, "runner_unreachable", str(e)) from None
+    except client.RunnerError as e:
+        if (e.status, e.code) in PUBLISH_ERRORS:
+            raise ExecutorError(e.status or 502, e.code or "publish_failed", str(e)) from None
+        raise ExecutorError(502, "runner_unreachable", str(e)) from None
+    data = {"remote": published.get("remote"), "compare_url": published.get("compare_url"),
+            "at": published.get("published_at")}
+    last = next((e["data"] for e in reversed(events) if e["type"] == "published"), None)
+    if last != data:  # ripubblicare lo stesso ramo non aggiunge un evento uguale
+        store.add_event(task_id, "published", data)
+    return store.summary(store.get(task_id))
+
+
 def conversation() -> Optional[str]:
     """La conversazione del tool che gira: quella di partenza se il tool gira dentro un task, altrimenti il thread."""
     from app.tasks import manager

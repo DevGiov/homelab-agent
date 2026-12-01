@@ -14,6 +14,8 @@ from app.projects import names
 INFO_TIMEOUT = 3.0
 READ_TIMEOUT = 10.0
 WRITE_TIMEOUT = 15.0
+# Una pubblicazione è un push (60 s al massimo sul runner, T5B_CONTRACT 1); lo stesso vale per eliminare un ramo pubblicato
+PUBLISH_TIMEOUT = 70.0
 # Una scrittura nel repository dei progetti fa pull, commit e push (20 s + 30 s al massimo, T4A_CONTRACT 1.4)
 PROJECT_WRITE_TIMEOUT = 60.0
 
@@ -88,7 +90,11 @@ class RunnerClient:
         return self._call("POST", f"/jobs/{job_id}/cancel", WRITE_TIMEOUT)
 
     def delete_branch(self, job_id: str) -> Dict[str, Any]:
-        return self._call("DELETE", f"/jobs/{job_id}/branch", WRITE_TIMEOUT)
+        return self._call("DELETE", f"/jobs/{job_id}/branch", PUBLISH_TIMEOUT)
+
+    def publish(self, job_id: str) -> Dict[str, Any]:
+        """Il push del ramo del job su `origin` (T5B_CONTRACT, punto 1): `remote`, `compare_url` e `published_at`."""
+        return self._call("POST", f"/jobs/{job_id}/publish", PUBLISH_TIMEOUT)
 
     # --- I progetti (T4A_CONTRACT, punto 1.3) ------------------------------------------------------------
 
