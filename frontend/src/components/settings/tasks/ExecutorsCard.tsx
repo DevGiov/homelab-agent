@@ -122,7 +122,7 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
             type="button"
             onClick={() => resetField('enabled')}
             disabled={disabled}
-            aria-label="Riporta «Agenti esterni attivi» al .env"
+            aria-label="torna al .env: «Agenti esterni attivi»"
             className="px-1.5 py-0.5 rounded-md text-xs text-accent-text hover:bg-accent/10 cursor-pointer disabled:opacity-40"
           >
             torna al .env
@@ -270,7 +270,7 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
             if (await reset('executors')) clear();
           }}
           disabled={disabled}
-          aria-label="Ripristina gli agenti esterni al .env"
+          aria-label="Ripristina il .env degli agenti esterni"
           className={`${secondaryButtonClass} ml-auto`}
         >
           <Undo2 size={12} aria-hidden="true" /> Ripristina il .env

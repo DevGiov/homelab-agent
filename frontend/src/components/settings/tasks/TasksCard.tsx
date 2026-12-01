@@ -96,7 +96,7 @@ export const TasksCard: React.FC<Props> = ({ settings, apply, reset, disabled })
             if (await reset('tasks')) setDraft(null);
           }}
           disabled={disabled}
-          aria-label="Ripristina i task al .env"
+          aria-label="Ripristina il .env dei task"
           className={`${secondaryButtonClass} ml-auto`}
         >
           <Undo2 size={12} aria-hidden="true" /> Ripristina il .env

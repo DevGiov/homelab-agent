@@ -94,7 +94,7 @@ describe('scheda Task: sezione tasks', () => {
   it('il ripristino chiede conferma e chiama reset', async () => {
     const { requests } = setup();
     await ready();
-    fireEvent.click(tasksCard().getByRole('button', { name: 'Ripristina i task al .env' }));
+    fireEvent.click(tasksCard().getByRole('button', { name: 'Ripristina il .env dei task' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Ripristina' }));
     await waitFor(() => expect(sent(requests, 'POST', '/v1/settings/tasks/reset')).toHaveLength(1));
     expect(sent(requests, 'POST', '/v1/settings/executors/reset')).toHaveLength(0);
@@ -182,7 +182,7 @@ describe('scheda Task: agenti esterni', () => {
     fireEvent.click(card().getByRole('button', { name: /Togli il token del runner/ }));
     await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(1));
     expect(sent(requests, 'PATCH', '/v1/settings/executors')[0].body).toEqual({ secrets: { runner_token: null } });
-    fireEvent.click(card().getByRole('button', { name: 'Ripristina gli agenti esterni al .env' }));
+    fireEvent.click(card().getByRole('button', { name: 'Ripristina il .env degli agenti esterni' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Ripristina' }));
     await waitFor(() => expect(sent(requests, 'POST', '/v1/settings/executors/reset')).toHaveLength(1));
   });
