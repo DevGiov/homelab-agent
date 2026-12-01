@@ -1,6 +1,7 @@
 # T4b — Il piano che si esegue: contratto
 
 **Data:** 1° dicembre 2026. Secondo passo dei progetti ([TASKS_DESIGN 5.7](TASKS_DESIGN.md#57-i-progetti)), sopra T4a ([T4A_CONTRACT.md](T4A_CONTRACT.md)) e T5b.
+**Stato:** costruito e verificato dal vivo il 1° dicembre 2026 (merge `c5d379f` e `4d561db`, correzioni fino a `d1686dd`): esito nella [sezione 8](#8-esito-della-verifica-1122026).
 
 T4a ha dato ai progetti cartella, file, fasi e tool. T4b fa partire il lavoro:
 - **La conversazione del progetto:** i task che nascono lì appartengono al progetto.
@@ -189,3 +190,28 @@ Il ritorno indietro di un task non cambia lo stato del lavoro.
     - l'esecuzione in ordine, fino a `verify`.
   - **Un fallimento:** un lavoro fallito di proposito, con "Riprova".
   - **La Web UI** a 1280 e 390 px.
+
+## 8. Esito della verifica (1/12/2026)
+
+- **Gate:** backend 1829 test, runner 211, frontend 1096. Lint e build sono puliti.
+- **Conversazione del progetto:** creata una volta sola (la seconda chiamata restituisce la stessa). Il task nato lì ha preso il progetto.
+- **Piano scritto dall'agente** con `project_set_plan`: a1 locale `ask`, b1 Claude Code dopo a1, c1 locale `ask` dopo b1.
+  - Il modello locale al primo tentativo ha dimenticato `title`. Lo schema lo ha rifiutato, e il secondo tentativo era corretto.
+  - Dopo l'approvazione del tool il piano è stato salvato, con 3 lavori `planned`.
+- **Approvazione:** `approve-check` ha contato 1 lavoro esterno con testo sopra `internal`. `/approve` ha portato il progetto a `running` e ha avviato solo a1.
+- **Esecuzione:**
+  - a1, b1 e c1 sono andati in ordine. c1 ha usato il risultato di b1.
+  - Alla fine il progetto era in `verify`, con il messaggio nella conversazione.
+- **Fallimento e ripresa:**
+  - Un piano nuovo (x1 Grok, y1 locale dopo x1), con Grok spento nelle impostazioni: x1 `failed` con "Grok è spento nelle impostazioni.", e y1 non è partito.
+  - Grok riacceso, poi "Riprova": x1 `done`, y1 `done`, `verify`.
+- **Web UI a 1280 e 390 px:** il piano con stati e "Vai al task", "Conversazione del progetto", e l'etichetta "Progetto: <title>" in chat, che porta alla pagina del progetto. axe dà 0 e non c'è scorrimento orizzontale.
+- **Corretto durante la verifica:**
+  - i tipi delle risposte di piano, riprova e salta nella Web UI;
+  - un test di T5b che dipendeva dai tempi (`test_a_task_still_running_has_nothing_to_publish`).
+- **Resta aperto:**
+  - Se il progetto torna a `plan` con dei lavori `running`, i loro task continuano e restano senza lavoro.
+  - Un lavoro locale che si ferma a un'approvazione resta `running`: la scheda dell'approvazione è nella conversazione del progetto.
+  - `title` si potrebbe rendere facoltativo, ricavandolo dalla richiesta, per i modelli locali.
+  - La ricerca automatica e Telegram restano per T4c.
+
