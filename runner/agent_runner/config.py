@@ -6,6 +6,7 @@ The caps here are hard: a request can only ask for less.
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -13,7 +14,8 @@ from pathlib import Path
 DEFAULT_PATH = "~/.config/agent-runner/config.toml"
 CLIS = ("claude", "agy", "grok")
 
-TOP_KEYS = {"workspace_root", "data_dir", "token_file", "host", "port", "allow_work", "wrappers", "limits", "test_commands"}
+TOP_KEYS = {"workspace_root", "data_dir", "token_file", "host", "port", "allow_work", "wrappers", "limits", "test_commands",
+            "projects_repo", "projects_branch", "projects_push"}
 LIMIT_DEFAULTS: dict[str, int | float] = {
     "max_parallel_total": 2,
     "max_parallel_per_cli": 1,
@@ -21,7 +23,9 @@ LIMIT_DEFAULTS: dict[str, int | float] = {
     "max_minutes_per_job": 45,
     "stop_grace_seconds": 10,
     "test_timeout_seconds": 900,
+    "projects_max_file_kib": 512,
 }
+BRANCH_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 
 
 class ConfigError(ValueError):
@@ -42,6 +46,10 @@ class Config:
     max_minutes_per_job: int = 45
     stop_grace_seconds: float = 10
     test_timeout_seconds: int = 900
+    projects_max_file_kib: int = 512
+    projects_repo: Path | None = None
+    projects_branch: str = "main"
+    projects_push: bool = True
     allow_work: tuple[Path, ...] = ()
     test_commands: dict[Path, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
 
@@ -137,6 +145,23 @@ def parse(data: dict) -> Config:
             raise ConfigError(f"test_commands.{repo}: serve una lista di comandi, ognuno una lista di stringhe (argv)")
         test_commands[_repo_path(root, repo, "test_commands")] = tuple(tuple(cmd) for cmd in commands)
 
+    projects_repo = None
+    if "projects_repo" in data:
+        projects_repo = _repo_path(root, data["projects_repo"], "projects_repo")
+        work = (root / "work").resolve()
+        if root not in projects_repo.parents:
+            raise ConfigError("projects_repo deve stare dentro workspace_root")
+        if projects_repo == work or work in projects_repo.parents:
+            raise ConfigError("projects_repo non può stare sotto work/")
+        if not (projects_repo / ".git").exists():
+            raise ConfigError(f"projects_repo non è la radice di un repository git: {projects_repo}")
+    branch = data.get("projects_branch", "main")
+    if not isinstance(branch, str) or not BRANCH_RE.fullmatch(branch) or ".." in branch or branch.endswith((".lock", "/", ".")):
+        raise ConfigError("projects_branch deve essere il nome di un ramo")
+    push = data.get("projects_push", True)
+    if not isinstance(push, bool):
+        raise ConfigError("projects_push deve essere true o false")
+
     host = data.get("host", "127.0.0.1")
     port = data.get("port", 8095)
     if not isinstance(host, str) or not host:
@@ -152,6 +177,9 @@ def parse(data: dict) -> Config:
         host=host,
         port=port,
         allow_work=allow_work,
+        projects_repo=projects_repo,
+        projects_branch=branch,
+        projects_push=push,
         test_commands=test_commands,
         **limits,  # type: ignore[arg-type]
     )

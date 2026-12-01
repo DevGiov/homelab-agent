@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,16 +18,27 @@ class GitError(RuntimeError):
     pass
 
 
+class GitTimeout(GitError):
+    pass
+
+
 def _env() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
 
-async def git(*args: str, cwd: Path, check: bool = True) -> str:
+async def git(*args: str, cwd: Path, check: bool = True, timeout: float | None = None) -> str:
+    """Run git. With `timeout` the command runs in its own process group, killed whole when the time is up."""
     proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=cwd, env=_env(),
+        "git", *args, cwd=cwd, env=_env(), start_new_session=timeout is not None,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await proc.communicate()
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        raise GitTimeout(f"git {args[0]}: timeout dopo {timeout:g} s") from None
     if check and proc.returncode != 0:
         raise GitError(f"git {args[0]}: {err.decode(errors='replace').strip()[-500:]}")
     return out.decode(errors="replace")
