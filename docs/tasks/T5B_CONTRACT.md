@@ -1,6 +1,7 @@
 # T5b — Pubblicare il ramo di un lavoro esterno: contratto
 
 **Data:** 1° dicembre 2026. Passo T5b di [T5_DESIGN.md](T5_DESIGN.md#6-ordine-di-costruzione), sopra T5a ([T5A_CONTRACT.md](T5A_CONTRACT.md)) e T4a.
+**Stato:** costruito e verificato dal vivo il 1° dicembre 2026 (merge `51b5ab5`): esito nella [sezione 5](#5-esito-della-verifica-1122026).
 
 Un lavoro esterno finisce con un commit sul ramo `agent/<job_id>`, nel repository del runner, senza push. T5b aggiunge il passo dopo: l'utente pubblica quel ramo sul remoto `origin` del repository, dalla Web UI e con una conferma. Poi può aprire la pull request sul sito del remoto.
 
@@ -71,3 +72,17 @@ Le scelte:
   - il ritorno indietro, che elimina il ramo locale e quello remoto;
   - un job senza modifiche, che dà `nothing_to_publish`;
   - la Web UI a 1280 e 390 px.
+
+## 5. Esito della verifica (1/12/2026)
+
+- **Gate:** backend 1742 test, runner 211, frontend 1066. Lint e build sono puliti.
+- **Pubblicazione:** un job di Claude Code su `agent-projects` pubblicato dall'API della Web UI.
+  - Sul remoto è comparso solo `refs/heads/agent/<id>`, con lo stesso commit del ramo locale.
+  - `compare_url` punta al confronto su GitHub, a partire da `base_sha`.
+- **Ritorno indietro:** ha eliminato il ramo locale e quello remoto. Il messaggio dice "anche il ramo pubblicato su <remote>".
+- **Job senza modifiche:** `409 nothing_to_publish`.
+- **Web UI a 1280 e 390 px:** "Pubblica il ramo" nella riga del task, anche nella pagina del progetto. La conferma ha il testo del contratto, e axe dà 0 sia sulla pagina sia sulla finestra.
+- **Resta aperto:**
+  - se il ramo locale non c'è più, il runner risponde 404 prima di toccare il remoto, e il ritorno indietro chiede di eliminare a mano il ramo pubblicato;
+  - la conferma usa lo stile "pericolo" di `ConfirmDialog`, che non ha una variante neutra.
+
