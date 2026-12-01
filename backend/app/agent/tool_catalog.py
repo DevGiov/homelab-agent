@@ -28,6 +28,7 @@ Call = Dict[str, Any]
 MANUAL_NOTE = "da annullare a mano"
 # Tool interni, non esposti al modello: li usa solo chi annulla (rollback dei piani, ritorno indietro dei task)
 CALENDAR_RESTORE = "calendar_restore_event"
+PROJECT_RESTORE = "project_restore_file"
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,27 @@ def _deleted_event(args: Dict[str, Any], result: Any, before: Any) -> List[Call]
     return [{"tool": CALENDAR_RESTORE, "args": {"event": before}}]
 
 
+# --- Progetti ----------------------------------------------------------------------------------------
+
+def _project_file_before(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Il file di prima, letto dal runner: `{"exists", "content"}`. Un errore del runner lascia lo stato non letto."""
+    from app.projects import service as projects_service
+    return projects_service.file_before(str((args or {}).get("slug") or ""), str((args or {}).get("path") or ""))
+
+
+def _written_file(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`project_restore_file` con il contenuto di prima. Un file identico non ha cambiato nulla; un file nuovo non ha
+    inversa (non si cancellano file da qui): si annulla a mano."""
+    if isinstance(result, dict) and not result.get("commit") and not result.get("created"):
+        return []
+    if not isinstance(before, dict):
+        raise ValueError("stato di prima del file non disponibile")
+    if not before.get("exists"):
+        raise ValueError("file nuovo: da annullare a mano")
+    return [{"tool": PROJECT_RESTORE, "args": {"slug": args.get("slug"), "path": args.get("path"),
+                                               "content": before.get("content") or ""}}]
+
+
 REVERSALS: Dict[str, Reversal] = {
     # Proxmox (MetaMCP): il nome senza il prefisso del server vale anche con il prefisso
     "allocate_ip": Reversal(True, _template("proxmox-mcp__release_ip", {"ip": "{{ip}}"})),
@@ -179,6 +201,8 @@ REVERSALS: Dict[str, Reversal] = {
     # Esecutori esterni: la chiamata affida il lavoro e non modifica nulla da sola. L'effetto (il ramo del job) lo
     # registra il lavoratore del task esterno quando il job finisce, con `external_delete_branch` come inversa
     "start_external_task": Reversal(True, lambda args, result, before: []),
+    # Progetti: un file scritto torna com'era (il contenuto di prima, riscritto con un altro commit)
+    "project_write_file": Reversal(True, _written_file, _project_file_before),
 }
 
 

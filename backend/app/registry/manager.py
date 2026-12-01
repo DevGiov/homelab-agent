@@ -14,6 +14,7 @@ from app.registry.email_tool import EmailRegistry
 from app.registry.executors_tool import ExecutorsRegistry
 from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
+from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import approvals, audit_log, flows, network, permissions, policy
@@ -35,6 +36,8 @@ class ToolRegistryManager:
         self.register_registry(AutomationRegistry())
         self.register_registry(CalendarRegistry())
         self.register_registry(ExecutorsRegistry())
+        self.register_registry(ProjectsRegistry())
+        self.register_registry(ProjectsReadRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry
