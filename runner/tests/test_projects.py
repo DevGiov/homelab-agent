@@ -213,6 +213,22 @@ def test_symlinks_cannot_be_followed(pclient, projects_repo, tmp_path):
     assert "linked" not in [p["slug"] for p in pclient.get("/projects").json()["projects"]]
 
 
+def test_symlinks_inside_the_project_are_refused_too(pclient, projects_repo):
+    new_project(pclient)
+    folder = projects_repo.path / "alpha"
+    (folder / "real").mkdir()
+    (folder / "real" / "x.md").write_text("real\n")
+    (folder / "alias").symlink_to(folder / "real")  # points inside the project: still a link
+    (folder / "alias.md").symlink_to(folder / "README.md")
+    before = (folder / "README.md").read_text()
+    for response in (put(pclient, "alpha", "alias/x.md", "pwn\n"), pclient.get("/projects/alpha/files/alias/x.md"),
+                     put(pclient, "alpha", "alias.md", "pwn\n"), pclient.get("/projects/alpha/files/alias.md")):
+        assert (response.status_code, code(response)) == (422, "bad_path")
+    assert (folder / "README.md").read_text() == before and (folder / "real" / "x.md").read_text() == "real\n"
+    assert [f["path"] for f in pclient.get("/projects/alpha/files").json()["files"]] == [
+        "README.md", "brief.md", "plan.md", "real/x.md"]
+
+
 def test_a_file_in_the_middle_of_the_path_is_refused(pclient):
     new_project(pclient)
     response = put(pclient, "alpha", "README.md/x.md")
@@ -527,6 +543,23 @@ def test_a_failing_push_keeps_the_commit_and_the_next_write_retries(pclient, pro
     assert head(projects_repo.remote) == healed["commit"]
     assert git("log", "--format=%s", "-4", cwd=projects_repo.remote).splitlines() == [
         "project alpha: update c.md", "project alpha: update b.md", "project alpha: update a.md", "project alpha: create"]
+
+
+def test_a_rejected_push_is_never_forced(pclient, projects_repo, tmp_path, monkeypatch):
+    from agent_runner.projects import Projects
+    new_project(pclient)
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "elsewhere.md")
+    git("push", "-q", "origin", "main", cwd=clone)
+    remote_head = head(projects_repo.remote)
+
+    async def no_pull(self):  # the remote moves after our pull: the race a force would win
+        return None
+
+    monkeypatch.setattr(Projects, "prepare", no_pull)
+    body = put(pclient, "alpha", "a.md", "ours\n").json()
+    assert body["pushed"] is False and body["push_error"] and body["commit"]
+    assert head(projects_repo.remote) == remote_head
 
 
 def test_a_push_that_hangs_is_cut(pclient, projects_repo, monkeypatch):
