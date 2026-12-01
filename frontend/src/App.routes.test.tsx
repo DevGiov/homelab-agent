@@ -437,3 +437,18 @@ describe('App: cassetti e cronologia su schermi piccoli', () => {
     expect(sidebar.hasAttribute('inert')).toBe(true);
   });
 });
+
+describe('App: la conversazione di un progetto', () => {
+  const PROJECT = { slug: 'casa', title: 'Casa nuova', phase: 'running', thread_id: 'thr-2', code_repo: null, code_branch: null, tasks: { total: 0, active: 0 } };
+
+  it('mostra "Progetto: <titolo>" con il link alla pagina del progetto solo nella sua conversazione', async () => {
+    setupBackend(THREADS, [PROJECT]);
+    await renderAt('/c/thr-2');
+    const link = await screen.findByRole('link', { name: 'Progetto: Casa nuova' });
+    expect(link.getAttribute('href')).toBe('/progetti/casa');
+    cleanup();
+    await renderAt('/c/thr-1');
+    await screen.findByRole('textbox', { name: 'Messaggio' });
+    expect(screen.queryByRole('link', { name: /^Progetto:/ })).toBeNull();
+  });
+});
