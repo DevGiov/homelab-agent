@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, gitops
 from .config import Config
+from .projects import ProjectError, Projects
 from .repos import ManifestError, list_repos
 from .runner import Runner
 from .store import STATUSES, TERMINAL, Store, now, today
@@ -37,6 +38,20 @@ class JobRequest(BaseModel):
     base_ref: str | None = None
     test_command: list[str] | None = None
     limits: Limits | None = None
+
+
+class ProjectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    slug: str = Field(max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    goal: str = Field(default="", max_length=20_000)
+
+
+class FilePut(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    content: str
+    message: str | None = None
+    etag: str | None = None  # null means "the file must not exist"; absent means "no check"
 
 
 class NoteRequest(BaseModel):
@@ -81,6 +96,10 @@ def create_app(config: Config) -> FastAPI:
 
     app = FastAPI(title="agent-runner", version=__version__, lifespan=lifespan)
 
+    @app.exception_handler(ProjectError)
+    async def project_error(_: Request, err: ProjectError) -> JSONResponse:
+        return JSONResponse({"detail": err.detail()}, status_code=err.status)
+
     def check_token(x_runner_token: Annotated[str | None, Header()] = None) -> None:
         if x_runner_token is None or not hmac.compare_digest(x_runner_token.encode(), token):
             raise error(401, "unauthorized", "token mancante o errato")
@@ -123,6 +142,7 @@ def create_app(config: Config) -> FastAPI:
                        "max_jobs_per_day_per_cli": config.max_jobs_per_day_per_cli,
                        "max_minutes_per_job": config.max_minutes_per_job},
             "jobs_today": {cli: store.count_day(cli, day) for cli in clis},
+            "projects_repo": str(config.projects_repo.relative_to(config.workspace_root)) if config.projects_repo else None,
         }
 
     @app.get("/repos", dependencies=auth)
@@ -225,6 +245,35 @@ def create_app(config: Config) -> FastAPI:
         request.app.state.store.update(job_id, branch_deleted=1)
         request.app.state.store.add_event(job_id, "branch_deleted", {"branch": job["branch"]})
         return {"job_id": job_id, "branch": job["branch"], "deleted": True}
+
+    def projects_of(request: Request) -> Projects:
+        if config.projects_repo is None:
+            raise error(404, "projects_disabled", "i progetti non sono configurati sul runner (projects_repo)")
+        return Projects(config, request.app.state.runner)
+
+    @app.get("/projects", dependencies=auth)
+    async def list_projects(request: Request) -> dict:
+        return await projects_of(request).list_projects()
+
+    @app.post("/projects", status_code=201, dependencies=auth)
+    async def create_project(request: Request, body: ProjectCreate) -> dict:
+        return await projects_of(request).create(body.slug, body.title, body.goal)
+
+    @app.get("/projects/{slug}/files", dependencies=auth)
+    async def project_files(request: Request, slug: str) -> dict:
+        return await projects_of(request).list_files(slug)
+
+    @app.get("/projects/{slug}/files/{path:path}", dependencies=auth)
+    async def read_project_file(request: Request, slug: str, path: str) -> dict:
+        return await projects_of(request).read_file(slug, path)
+
+    @app.put("/projects/{slug}/files/{path:path}", dependencies=auth)
+    async def write_project_file(request: Request, slug: str, path: str, body: FilePut) -> dict:
+        written = await projects_of(request).write_file(
+            slug, path, body.content, body.message, body.etag, "etag" in body.model_fields_set,
+        )
+        return {"path": written.path, "etag": written.etag, "commit": written.commit, "created": written.created,
+                "pushed": written.pushed, "push_error": written.push_error}
 
     return app
 
