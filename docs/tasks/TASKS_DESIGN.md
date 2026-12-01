@@ -194,6 +194,8 @@ Tempi in secondi; "prima parola" vuol dire attesa del primo token.
 
 La precedenza alla conversazione del semaforo (opzione A) resta comunque attiva, perché copre i modelli con un solo slot. Il cambio va fatto sul server dei modelli e lo decide il maintainer.
 
+**Applicata il 1° dicembre 2026** (decisione del maintainer): Strata 3, PXQN 2, LFM2.5 Fast 2. Una verifica con domande contemporanee le ha servite insieme su tutti e tre.
+
 **Proposta:** A subito, insieme al passo T1. Poi una misura di B, che è un cambio sul server dei modelli e quindi una decisione del maintainer. C viene da sé dove il livello dei dati lo consente: la scelta del provider per chiamata esiste già. Un task alla volta per provider locale: gli altri restano `submitted` in coda.
 
 ### 5.3 Il task
