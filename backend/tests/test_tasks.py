@@ -61,6 +61,8 @@ class World:
         self.router_calls = []
         self.gates = {}  # testo -> evento che il sottografo aspetta tra il primo e il secondo passo
         self.entered = defaultdict(threading.Event)
+        # Il task è fermo al cancello, con il passo `create_event` già registrato
+        self.at_gate = defaultdict(threading.Event)
         self.node_states = []  # stato ricevuto da act e plan
         self.memory_reads = []
         self.episodes = []
@@ -84,6 +86,7 @@ class World:
         gate_event = self.gates.get(text)
         if gate_event is not None:
             emit_step("start", 2, "create_event", "create_event(title: cena)")
+            self.at_gate[text].set()
             assert gate_event.wait(10), f"cancello di '{text}' mai aperto"
             emit_step("end", 2, "create_event", "create_event(title: cena)", ok=True)
         return self.results.get(text, {"final_response": f"fatto: {text}", "execution_trace": [{"tool_name": "list_events"}],
@@ -623,7 +626,7 @@ def test_the_stream_of_a_running_task_starts_with_a_sync(world, thread, client):
     world.routes["sposta la cena"] = "act"
     gate_event = world.gate("sposta la cena")
     task_id = _turn("sposta la cena", thread)["task"]["task_id"]
-    assert world.entered["sposta la cena"].wait(5)
+    assert world.at_gate["sposta la cena"].wait(5)  # il sync deve già contenere il passo in corso
     threading.Timer(0.3, gate_event.set).start()
     with client.stream("GET", f"/v1/tasks/{task_id}/stream") as res:
         lines = [line for line in res.iter_lines() if line.startswith("data: ")]
