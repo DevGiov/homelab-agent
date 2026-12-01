@@ -1,6 +1,7 @@
 # T4a — I progetti: contratto
 
 **Data:** 1° dicembre 2026. Passo T4a di [T5_DESIGN.md](T5_DESIGN.md#6-ordine-di-costruzione) e [TASKS_DESIGN 5.7](TASKS_DESIGN.md#57-i-progetti), sopra T5a ([T5A_CONTRACT.md](T5A_CONTRACT.md)).
+**Stato:** costruito e verificato dal vivo il 1° dicembre 2026 (merge `743d780`, `2b4d751`, `e77175c`, correzioni fino a `c8ede43`): esito nella [sezione 10](#10-esito-della-verifica-1122026).
 
 Un **progetto** è un lavoro lungo con un obiettivo, un contesto e un piano.
 - **Il contesto** è una cartella di file di testo, `<slug>/`, nel repository dei progetti del runner. Gli agenti esterni la leggono, l'utente la apre dal PC, e ogni modifica è un commit con push.
@@ -218,3 +219,33 @@ Il motivo dell'approvazione in `policy.py` è chiaro, per esempio "Scrive `<path
 - **Le richieste da altri canali:** "a che punto è il progetto?" e le notifiche.
 - **Cancellare** file o progetti.
 - **Pubblicare** i rami dei job (T5b).
+
+## 10. Esito della verifica (1/12/2026)
+
+- **Gate:** backend 1720 test, runner 172, frontend 1047. Lint e build sono puliti.
+- **Creazione:** un progetto creato dall'API della Web UI. Il commit di `README.md`, `brief.md` e `plan.md`, con autore `agent-runner`, è arrivato su GitHub: il ramo remoto coincide con quello locale.
+- **Modifica e conflitto:** `brief.md` modificato con l'`etag` giusto (commit e push). Una seconda scrittura con l'`etag` vecchio ha dato `409 conflict` con l'`etag` attuale.
+- **Fasi:**
+  - `PATCH` a `plan` funziona;
+  - `PATCH` ad `approved` dà `422 use_approve`;
+  - `/approve` porta ad `approved`;
+  - un secondo `/approve` dà `409 already_approved`.
+- **Lavoro esterno nel progetto:**
+  - Claude Code ha letto il README del progetto, come chiede il footer del brief, e ha scritto la nota sul ramo del job.
+  - `tasks/<id>/brief.md` e `report.md` sono comparsi nella cartella del progetto.
+- **Dalla conversazione:**
+  - Un turno act è diventato un task, che ha usato `project_read` e poi `project_write_file`.
+  - Il task ha chiesto due approvazioni:
+    - quella dell'azione, con il motivo chiaro e l'avviso che il testo veniva da `project_read`, non attendibile;
+    - quella dell'uscita dei dati, perché la conversazione era `private` per un episodio della memoria.
+  - Il ritorno indietro del task ha riportato `plan.md` al contenuto di prima con `project_restore_file`.
+- **Web UI a 1280 e 390 px:** elenco, pagina del progetto e file aperto in Markdown. axe 0 e nessuno scorrimento orizzontale.
+- **Corretto durante la verifica:**
+  - **L'identità dei commit.** La macchina del runner non aveva un'identità git: i commit dei progetti ora usano quella fissa del runner, come i job.
+  - **Gli errori del runner.** Un errore suo con un codice (`commit_failed`) arrivava come `runner_unreachable`, e ora mantiene il codice.
+  - **Un test di T1** che dipendeva dai tempi: `test_the_stream_of_a_running_task_starts_with_a_sync`.
+  - **Il repository proposto.** Senza un repository di codice, la Web UI propone il repository dei progetti, che `GET /v1/projects` ora restituisce come `repo`.
+- **Resta aperto, per T4b:**
+  - un task locale nato da una conversazione non è collegato al progetto che usa;
+  - dalla Web UI la fase si può portare a `running` o `done` senza passare da `approved`: lo scheduler di T4b dovrà richiedere l'approvazione;
+  - progetti e file non si cancellano.
