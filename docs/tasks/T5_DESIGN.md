@@ -1,7 +1,7 @@
 # T4 e T5 — Progetti ed esecutori esterni in abbonamento: design
 
 **Data:** 30 novembre 2026
-**Stato:** proposta. Le decisioni prese sono nella [sezione 2](#2-decisioni); quelle che servono al maintainer sono nella [sezione 8](#8-da-decidere).
+**Stato:** decisioni prese ([sezione 2](#2-decisioni), [sezione 8](#8-da-decidere)). Costruiti il runner (R1) e T5a ([T5A_CONTRACT.md](T5A_CONTRACT.md), verificato dal vivo il 1/12/2026); restano T4 e T5b.
 **Contesto:** passi T4 e T5 di [TASKS_DESIGN.md](TASKS_DESIGN.md#8-ordine-di-costruzione-proposto). Questo documento è generico: dove gira il runner in questa installazione e come è configurato stanno nella documentazione privata dell'installazione, non in questo repository.
 
 ---

@@ -1,6 +1,7 @@
 # T5a — L'esecutore esterno: contratto
 
 **Data:** 30 novembre 2026. Passo T5a di [T5_DESIGN.md](T5_DESIGN.md#6-ordine-di-costruzione), sopra T1–T3 e il runner (R1).
+**Stato:** costruito e verificato dal vivo il 1° dicembre 2026 (merge `54e4274` e `0ef2d5c`, correzioni fino a `2caf7de`): esito nella [sezione 11](#11-esito-della-verifica-1122026).
 
 Un task può essere eseguito da **Claude Code, agy o Grok** sulla macchina del workspace, con gli abbonamenti dell'utente, attraverso il runner (`runner/`, [T5_DESIGN 3](T5_DESIGN.md#3-il-runner)). Il task segue il job: stato, passi, note, annullamento, risultato con diff e test, ritorno indietro (il ramo si elimina).
 
@@ -169,3 +170,29 @@ Un task esterno non occupa i posti del locale né del cloud. Parte se i task est
   - un annullamento;
   - il ritorno indietro che elimina il ramo;
   - Web UI a 1280 e 390 px.
+
+## 11. Esito della verifica (1/12/2026)
+
+- **Gate:** backend 1640 test, runner 44, frontend 921; lint e build puliti. Gli stessi 1640 passano nel container di test dell'installazione.
+- **Dalla Web UI (API `POST /v1/tasks/external`):** Claude Code su `agent-projects`, finito in 19 s. Il messaggio finale ha il rapporto, il diff stat e la riga dei test. Una nota mandata subito dopo l'avvio è arrivata al job: seconda invocazione, e la funzione chiesta è nel commit.
+- **Annullamento:** un job di Grok annullato a metà. Il task e il job sono `canceled` e sulla macchina del runner non resta nessun processo. La pausa risponde 409.
+- **Ritorno indietro:** il ramo del primo job è eliminato sul runner, e il task ha `branch_deleted` e `revert_done`.
+- **Dalla conversazione:** il modello locale ha scelto `start_external_task` con argomenti giusti. Sono arrivate due approvazioni, entrambe come previsto:
+  - quella dell'azione;
+  - quella dell'uscita dei dati, perché la conversazione era `private` per un fatto della memoria richiamato e `executor:*` ammette `internal`.
+  Dopo le due approvazioni il job è finito in 9 s e il risultato è arrivato nella stessa conversazione.
+- **Web UI a 1280 e 390 px:**
+  - la scheda Task mostra lo stato del runner, le CLI e i limiti;
+  - il token è un campo password vuoto;
+  - il pannello Attività ha le righe esterne con ramo, diff e "Elimina il ramo";
+  - il modulo carica i repository del runner;
+  - axe dà 0 violazioni nel pannello e nel modulo.
+- **Corretto durante la verifica:**
+  - il motivo dell'approvazione del tool (prima diceva "stato dell'infrastruttura");
+  - il diff stat, che perdeva il rientro della prima riga;
+  - le etichette dei pulsanti "Ripristina il .env";
+  - il modulo, che non sceglie più un repository a caso: la prima volta si sceglie, poi ricorda l'ultimo;
+  - la riga di un task esterno annullato, che ora dice "Ramo eliminato il".
+- **Resta aperto:**
+  - axe segnala `label-content-name-mismatch` sul pulsante "torna al .env" dei campi di impostazione: è il componente condiviso, ed è uguale nelle altre schede;
+  - nella conversazione il risultato di un job molto breve può arrivare prima della risposta del modello che l'ha affidato.
