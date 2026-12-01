@@ -23,10 +23,11 @@ const EVENT = {
  * Backend finto: elenco, dettaglio di ogni conversazione con un messaggio riconoscibile e una risposta con un link a un
  * evento, eliminazione, invio e un calendario con un evento.
  */
-function setupBackend(threads = THREADS) {
+function setupBackend(threads = THREADS, projects: unknown[] = []) {
   return mockBackend(
     {
       'GET /v1/threads': () => jsonResponse(threads),
+      'GET /v1/projects': () => jsonResponse({ available: true, reason: null, repo: null, projects }),
       'GET /v1/health': () => jsonResponse({ status: 'ok' }),
       'GET /v1/calendar/calendars': () =>
         jsonResponse([{ id: 'cal-1', name: 'Personale', color: '#3b82f6', source: 'local', is_visible: true, is_read_only: false }]),
@@ -165,6 +166,8 @@ describe('App: i progetti', () => {
     slug: 'casa',
     title: 'Casa nuova',
     phase: 'plan',
+    thread_id: null,
+    items: { planned: 0, running: 0, done: 0, failed: 0, canceled: 0, skipped: 0 },
     code_repo: null,
     code_branch: null,
     created_at: '2026-11-30T10:00:00Z',
@@ -194,7 +197,7 @@ describe('App: i progetti', () => {
     fetchMock.mockImplementation(async (input, init) => {
       const path = new URL(String(input), 'http://localhost').pathname;
       if (path === '/v1/projects') return jsonResponse({ available: true, reason: null, projects: [SUMMARY] });
-      if (path === '/v1/projects/casa') return jsonResponse({ ...SUMMARY, tasks: [], files: [], files_error: null, events: [] });
+      if (path === '/v1/projects/casa') return jsonResponse({ ...SUMMARY, tasks: [], items: [], files: [], files_error: null, events: [] });
       if (path.startsWith('/v1/executors')) return jsonResponse({ ready: false, clis: [], limits: {}, runner: { reachable: false, error: null }, repos: [] });
       return base(input, init);
     });
@@ -432,5 +435,20 @@ describe('App: cassetti e cronologia su schermi piccoli', () => {
     await traverse(-1);
     expect(here()).toBe('/');
     expect(sidebar.hasAttribute('inert')).toBe(true);
+  });
+});
+
+describe('App: la conversazione di un progetto', () => {
+  const PROJECT = { slug: 'casa', title: 'Casa nuova', phase: 'running', thread_id: 'thr-2', code_repo: null, code_branch: null, tasks: { total: 0, active: 0 } };
+
+  it('mostra "Progetto: <titolo>" con il link alla pagina del progetto solo nella sua conversazione', async () => {
+    setupBackend(THREADS, [PROJECT]);
+    await renderAt('/c/thr-2');
+    const link = await screen.findByRole('link', { name: 'Progetto: Casa nuova' });
+    expect(link.getAttribute('href')).toBe('/progetti/casa');
+    cleanup();
+    await renderAt('/c/thr-1');
+    await screen.findByRole('textbox', { name: 'Messaggio' });
+    expect(screen.queryByRole('link', { name: /^Progetto:/ })).toBeNull();
   });
 });

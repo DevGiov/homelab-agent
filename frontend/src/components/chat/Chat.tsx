@@ -10,6 +10,7 @@ import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatComposer } from './ChatComposer';
 import { ChatErrorBanner } from './ChatErrorBanner';
 import { ChatHeader } from './ChatHeader';
+import { ProjectThreadLabel } from '../projects/ProjectThreadLabel';
 import { TasksButton } from '../tasks/TasksButton';
 import type { MessageActions } from './ChatMessage';
 import { ChatOptionsBar } from './ChatOptionsBar';
@@ -166,6 +167,8 @@ export const Chat: React.FC<ChatProps> = ({
         actions={<TasksButton threadId={currentThreadId} refreshKey={messages.filter((m) => m.task).length} />}
         status={sensitivityBar.hidden ? <SensitivityHeaderChip tag={conversationTag} onShow={sensitivityBar.show} /> : null}
       />
+
+      <ProjectThreadLabel threadId={currentThreadId} />
 
       {!sensitivityBar.hidden && (
         <SensitivityBar tag={conversationTag} chosen={conversation.level} onHide={sensitivityBar.hide} />

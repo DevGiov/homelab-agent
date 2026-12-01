@@ -1,4 +1,5 @@
-// Progetti (T4a): l'elenco, il progetto con le sue fasi, i file attraverso il runner. Contratto: docs/tasks/T4A_CONTRACT.md.
+// Progetti (T4a, T4b): l'elenco, il progetto con le sue fasi, i file attraverso il runner, il piano eseguibile.
+// Contratti: docs/tasks/T4A_CONTRACT.md e docs/tasks/T4B_CONTRACT.md.
 import { errorCode, flowDenied } from './executors';
 import { ApiError, http } from './http';
 import type { TaskSummary } from './tasks';
@@ -27,7 +28,8 @@ export const PHASE_LABELS: Record<ProjectPhase, string> = {
 export function previousPhase(phase: ProjectPhase): ProjectPhase | null {
   const i = PROJECT_PHASES.indexOf(phase);
   if (i <= 0) return null;
-  return phase === 'running' ? 'plan' : PROJECT_PHASES[i - 1];
+  // `PATCH` non dà più "In esecuzione" (T4b, `use_approve`): da "Verifica" come da "In esecuzione" si torna a "Piano"
+  return phase === 'running' || phase === 'verify' ? 'plan' : PROJECT_PHASES[i - 1];
 }
 
 export function nextPhase(phase: ProjectPhase): ProjectPhase | null {
@@ -37,10 +39,53 @@ export function nextPhase(phase: ProjectPhase): ProjectPhase | null {
 
 export const phaseLabel = (phase: string): string => (PHASE_LABELS as Record<string, string>)[phase] ?? phase;
 
+export type ItemStatus = 'planned' | 'running' | 'done' | 'failed' | 'canceled' | 'skipped';
+export type ItemExecutor = 'local' | 'claude' | 'agy' | 'grok';
+
+/** Un lavoro del piano (T4b, punto 1): le righe complete di `GET /v1/projects/{slug}`. */
+export interface ProjectItem {
+  id: string;
+  slug?: string;
+  position?: number;
+  key: string;
+  title: string;
+  request?: string;
+  executor: ItemExecutor;
+  /** Obbligatorio per gli esecutori esterni. */
+  repo: string | null;
+  /** `act` o `ask`, solo per `local`. */
+  mode?: 'act' | 'ask' | null;
+  depends_on: string[];
+  status: ItemStatus;
+  /** Il motivo di un `failed`. */
+  reason: string | null;
+  /** L'ultimo task del lavoro. */
+  task_id: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** Il lavoro come lo scrive il piano (`PUT /plan`, `project_set_plan`). */
+export interface PlanItemInput {
+  key: string;
+  title: string;
+  request: string;
+  executor: ItemExecutor;
+  repo?: string | null;
+  mode?: 'act' | 'ask';
+  depends_on?: string[];
+}
+
+/** Il numero di lavori per stato. */
+export type ItemCounts = Record<ItemStatus, number>;
+
 export interface ProjectSummary {
   slug: string;
   title: string;
   phase: ProjectPhase;
+  /** La conversazione del progetto (T4b), `null` finché non è stata creata. */
+  thread_id: string | null;
+  items: ItemCounts;
   code_repo: string | null;
   code_branch: string | null;
   created_at: string;
@@ -71,7 +116,9 @@ export interface ProjectEvent {
   data: Record<string, any>;
 }
 
-export interface ProjectDetail extends Omit<ProjectSummary, 'tasks'> {
+export interface ProjectDetail extends Omit<ProjectSummary, 'tasks' | 'items'> {
+  /** Il piano, nell'ordine. */
+  items: ProjectItem[];
   /** `null` quando il runner non risponde: il motivo sta in `files_error`. */
   files: ProjectFile[] | null;
   files_error: string | null;
@@ -125,6 +172,22 @@ export const createProject = (body: NewProject): Promise<ProjectSummary> => http
 export const getProject = (slug: string): Promise<ProjectDetail> => http.get(projectPath(slug));
 export const patchProject = (slug: string, body: ProjectPatch): Promise<ProjectSummary> => http.patch(projectPath(slug), body);
 export const approveProject = (slug: string): Promise<ProjectSummary> => http.post(`${projectPath(slug)}/approve`);
+export const putProjectPlan = (slug: string, items: PlanItemInput[]): Promise<ProjectDetail> => http.put(`${projectPath(slug)}/plan`, { items });
+export const createProjectThread = (slug: string): Promise<{ thread_id: string }> => http.post(`${projectPath(slug)}/thread`);
+const itemPath = (slug: string, itemId: string) => `${projectPath(slug)}/items/${encodeURIComponent(itemId)}`;
+export const retryProjectItem = (slug: string, itemId: string): Promise<ProjectDetail> => http.post(`${itemPath(slug, itemId)}/retry`);
+export const skipProjectItem = (slug: string, itemId: string): Promise<ProjectDetail> => http.post(`${itemPath(slug, itemId)}/skip`);
+export const stopProject = (slug: string): Promise<ProjectSummary> => http.post(`${projectPath(slug)}/stop`);
+
+/** Cosa succede se il piano si approva: i lavori, quelli esterni, quelli con testo sopra `internal` e quelli con un segreto. */
+export interface ApproveCheck {
+  items: number;
+  external: number;
+  exits_above_internal: number;
+  secrets: number;
+}
+export const getApproveCheck = (slug: string): Promise<ApproveCheck> => http.get(`${projectPath(slug)}/approve-check`);
+
 export const getProjectFile = (slug: string, path: string): Promise<ProjectFileContent> => http.get(filePath(slug, path));
 
 /** `etag` dato: la scrittura fallisce con 409 se il file è cambiato; `null`: il file non deve esistere ancora. */
@@ -149,8 +212,11 @@ export const PROJECT_ERROR_MESSAGES: Record<string, string> = {
   bad_path: 'Il percorso non è valido: usa cartelle e nomi semplici, con un\'estensione ammessa.',
   too_large: 'Il file è troppo grande.',
   bad_content: 'Il contenuto non è testo valido: niente byte nulli, solo UTF-8.',
+  bad_plan: 'Il piano non è valido.',
   use_approve: 'La fase "Approvato" si dà solo con "Approva il piano".',
   already_approved: 'Il piano è già approvato.',
+  plan_locked: 'Il piano è chiuso: riporta il progetto alla fase "Piano" per cambiarlo.',
+  not_running: 'Il progetto non è in esecuzione: puoi riprovare o saltare un lavoro solo in "In esecuzione" o "Verifica".',
   projects_wrong_branch: 'Il repository dei progetti non è sul ramo atteso: va sistemato sulla macchina del runner.',
   projects_diverged: 'Il ramo dei progetti non è allineato al remoto: va sistemato a mano sulla macchina del runner.',
 };
@@ -160,6 +226,8 @@ export function projectErrorMessage(err: unknown, fallback = 'Operazione non riu
   const denied = flowDenied(err);
   if (denied) return denied.message;
   const code = errorCode(err);
+  // Il piano non valido porta il suo motivo (T4b, 422 `bad_plan`)
+  if (code === 'bad_plan') return err instanceof ApiError && err.message ? `${PROJECT_ERROR_MESSAGES.bad_plan} ${err.message}` : PROJECT_ERROR_MESSAGES.bad_plan;
   if (code && PROJECT_ERROR_MESSAGES[code]) return PROJECT_ERROR_MESSAGES[code];
   if (err instanceof ApiError && err.status === 404) return PROJECT_ERROR_MESSAGES.project_not_found;
   return formatApiError(err, fallback);
@@ -208,4 +276,36 @@ export async function withExitConfirm<T>(
     if (!denied?.canOverride) throw err;
     return (await ask(denied.message)) ? run(true) : null;
   }
+}
+
+export const ITEM_STATUS_LABELS: Record<ItemStatus, string> = {
+  planned: 'In attesa',
+  running: 'In corso',
+  done: 'Fatto',
+  failed: 'Non riuscito',
+  canceled: 'Annullato',
+  skipped: 'Saltato',
+};
+
+export const itemStatusLabel = (status: string): string => (ITEM_STATUS_LABELS as Record<string, string>)[status] ?? status;
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Il testo della finestra "Approva il piano": cosa parte e cosa avverte (uscite sopra `internal`, segreti). */
+export function approveMessage(check: ApproveCheck): string {
+  if (check.items === 0) return 'Approvo il piano? Non ha lavori: il progetto resta "Approvato" e non parte niente.';
+  const lines = [
+    `Approvo il piano? Ha ${plural(check.items, 'lavoro', 'lavori')}, ${check.external === 0 ? 'nessuno esterno' : plural(check.external, 'esterno', 'esterni')}. Partono da soli, quando le loro dipendenze sono finite.`,
+  ];
+  if (check.exits_above_internal > 0) {
+    lines.push(
+      check.exits_above_internal === 1
+        ? '1 lavoro esterno riceverà testo di livello privato.'
+        : `${check.exits_above_internal} lavori esterni riceveranno testo di livello privato.`,
+    );
+  }
+  if (check.secrets > 0) {
+    lines.push(check.secrets === 1 ? '1 lavoro contiene un segreto e non partirà.' : `${check.secrets} lavori contengono un segreto e non partiranno.`);
+  }
+  return lines.join('\n');
 }

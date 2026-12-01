@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecutorsInfo } from '../../api/executors';
-import type { ProjectDetail, ProjectFile, ProjectPhase } from '../../api/projects';
+import type { ApproveCheck, ProjectDetail, ProjectFile, ProjectItem, ProjectPhase } from '../../api/projects';
 import type { TaskSummary } from '../../api/tasks';
 import { jsonResponse, mockBackend, type RecordedRequest } from '../../test/backend';
 import { ProjectPage } from './ProjectPage';
@@ -26,8 +26,10 @@ const detail = (extra: Partial<ProjectDetail> = {}): ProjectDetail => ({
   phase: 'draft',
   code_repo: null,
   code_branch: null,
+  thread_id: null,
   created_at: '2026-11-30T10:00:00Z',
   updated_at: '2026-12-01T09:30:00Z',
+  items: [],
   files: FILES,
   files_error: null,
   tasks: [],
@@ -52,6 +54,9 @@ interface Opts {
   put?: (r: RecordedRequest) => Response;
   patch?: (r: RecordedRequest) => Response;
   approve?: (r: RecordedRequest) => Response;
+  check?: ApproveCheck | (() => Response);
+  /** Handler delle azioni del T4b, per percorso (`POST /v1/projects/casa/stop`, ...). */
+  extra?: Record<string, (r: RecordedRequest) => Response>;
   external?: (r: RecordedRequest) => Response;
   getFile?: (r: RecordedRequest) => Response;
   detailStatus?: Response;
@@ -67,6 +72,9 @@ function setup(opts: Opts = {}) {
       'GET /v1/projects': () => jsonResponse({ available: true, reason: null, repo: opts.projectsRepo ?? null, projects: [] }),
       'PATCH /v1/projects/casa': opts.patch ?? (() => jsonResponse(current())),
       'POST /v1/projects/casa/approve': opts.approve ?? (() => jsonResponse(current())),
+      'GET /v1/projects/casa/approve-check': () =>
+        typeof opts.check === 'function' ? opts.check() : jsonResponse(opts.check ?? { items: current().items.length, external: 0, exits_above_internal: 0, secrets: 0 }),
+      ...Object.fromEntries(Object.entries(opts.extra ?? {}).map(([k, h]) => [k, (r: RecordedRequest) => h(r)])),
       'GET /v1/executors': () => jsonResponse(opts.info ?? INFO),
       'GET /v1/executors/repos': () => jsonResponse(REPOS),
       'POST /v1/tasks/external': opts.external ?? (() => jsonResponse(task('n', 'submitted'), 201)),
@@ -207,7 +215,7 @@ describe('ProjectPage: fasi', () => {
     fireEvent.click(bar().getByRole('button', { name: 'Approva il piano' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(0);
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Approva il piano' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Approva' }));
     await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(1));
     expect(reqs(requests, 'PATCH', '/v1/projects/casa')).toHaveLength(0);
     await waitFor(() => expect(bar().getAllByRole('listitem').find((i) => i.getAttribute('aria-current'))?.textContent).toBe('Approvato'));
@@ -238,7 +246,7 @@ describe('ProjectPage: fasi', () => {
     setup({ project: detail({ phase: 'plan' }), approve: () => err(code, {}, 409) });
     await waitLoaded();
     fireEvent.click(bar().getByRole('button', { name: 'Approva il piano' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Approva il piano' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Approva' }));
     expect((await screen.findByRole('alert')).textContent).toContain(text);
   });
 });
@@ -584,5 +592,260 @@ describe('ProjectPage: eventi', () => {
       'Repository di codice: hackathon/demo (main)',
       'Progetto creato',
     ]);
+  });
+});
+
+const item = (key: string, status: ProjectItem['status'], extra: Partial<ProjectItem> = {}): ProjectItem => ({
+  id: `pi_${key}`,
+  key,
+  title: `Lavoro ${key}`,
+  request: `Fai ${key}`,
+  executor: 'local',
+  repo: null,
+  mode: 'act',
+  depends_on: [],
+  status,
+  reason: null,
+  task_id: null,
+  ...extra,
+});
+const planRegion = () => within(screen.getByRole('region', { name: 'Piano dei lavori' }));
+const planItem = (key: string) => within(screen.getByTestId(`plan-item-${key}`));
+const confirmDialog = async () => within(await screen.findByRole('alertdialog'));
+
+describe('ProjectPage: piano', () => {
+  const PLAN = [
+    item('cerca', 'done', { task_id: 't1' }),
+    item('sito', 'failed', { executor: 'claude', repo: 'hackathon/demo', depends_on: ['cerca'], reason: 'Limite di lavori di oggi raggiunto', task_id: 't2' }),
+    item('testo', 'planned', { depends_on: ['cerca', 'sito'], mode: 'ask' }),
+  ];
+
+  it('elenca i lavori nell\'ordine con titolo, esecutore, dipendenze, stato e motivo del fallimento', async () => {
+    setup({ project: detail({ phase: 'running', items: PLAN, tasks: [task('t1', 'completed'), task('t2', 'failed')] }) });
+    await waitLoaded();
+    const rows = planRegion().getAllByRole('listitem');
+    expect(rows.map((r) => r.getAttribute('data-testid'))).toEqual(['plan-item-cerca', 'plan-item-sito', 'plan-item-testo']);
+    expect(planItem('cerca').getByText('Lavoro cerca')).toBeTruthy();
+    expect(planItem('cerca').getByTestId('item-status').textContent).toBe('Fatto');
+    expect(planItem('cerca').getByTestId('item-executor').textContent).toBe('Agente locale');
+    expect(planItem('sito').getByTestId('item-executor').textContent).toBe('Claude Code · hackathon/demo');
+    expect(planItem('sito').getByTestId('item-status').textContent).toBe('Non riuscito');
+    expect(planItem('sito').getByText('Dopo:').textContent).toContain('cerca');
+    expect(planItem('sito').getByRole('note').textContent).toBe('Motivo: Limite di lavori di oggi raggiunto');
+    expect(planItem('testo').getByTestId('item-status').textContent).toBe('In attesa');
+    expect(planItem('testo').getByTestId('item-executor').textContent).toBe('Agente locale · ask');
+    expect(planItem('testo').getByText('Dopo:').textContent).toContain('cerca, sito');
+    expect(planItem('cerca').queryByText('Dopo:')).toBeNull();
+  });
+
+  it('senza lavori c\'è il testo che manda alla conversazione del progetto', async () => {
+    setup({ project: detail({ phase: 'plan' }) });
+    await waitLoaded();
+    expect(planRegion().getByText("Nessun lavoro nel piano: chiedi all'agente, nella conversazione del progetto, di scriverlo con project_set_plan.")).toBeTruthy();
+    expect(planRegion().queryByRole('list')).toBeNull();
+  });
+
+  it('"Riprova" chiama retry del lavoro e rilegge il progetto', async () => {
+    let status: ProjectItem['status'] = 'failed';
+    const { requests } = setup({
+      project: () => detail({ phase: 'running', items: [item('sito', status, { reason: 'x' })] }),
+      extra: { 'POST /v1/projects/casa/items/pi_sito/retry': () => ((status = 'planned'), jsonResponse(detail())) },
+    });
+    await waitLoaded();
+    fireEvent.click(planItem('sito').getByRole('button', { name: 'Riprova' }));
+    await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/items/pi_sito/retry')).toHaveLength(1));
+    await waitFor(() => expect(planItem('sito').getByTestId('item-status').textContent).toBe('In attesa'));
+    expect(planItem('sito').queryByRole('button', { name: 'Riprova' })).toBeNull();
+  });
+
+  it('le azioni seguono lo stato: Riprova e Salta per fallito e annullato, solo Salta per in attesa, niente per gli altri', async () => {
+    setup({
+      project: detail({ phase: 'running', items: [item('a', 'failed'), item('b', 'canceled'), item('c', 'planned'), item('d', 'running'), item('e', 'done'), item('f', 'skipped')] }),
+    });
+    await waitLoaded();
+    const names = (k: string) => planItem(k).queryAllByRole('button').map((b) => b.textContent?.trim());
+    expect(names('a')).toEqual(['Riprova', 'Salta']);
+    expect(names('b')).toEqual(['Riprova', 'Salta']);
+    expect(names('c')).toEqual(['Salta']);
+    expect(names('d')).toEqual([]);
+    expect(names('e')).toEqual([]);
+    expect(names('f')).toEqual([]);
+  });
+
+  it('nella fase "Verifica" si può ancora riprovare; prima dell\'esecuzione non ci sono azioni', async () => {
+    setup({ project: detail({ phase: 'verify', items: [item('a', 'failed')] }) });
+    await waitLoaded();
+    expect(planItem('a').getByRole('button', { name: 'Riprova' })).toBeTruthy();
+    cleanup();
+    setup({ project: detail({ phase: 'plan', items: [item('a', 'planned'), item('b', 'failed')] }) });
+    await waitLoaded();
+    expect(within(screen.getByRole('region', { name: 'Piano dei lavori' })).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('"Salta" chiede conferma; annullando non chiama il backend', async () => {
+    const { requests } = setup({ project: detail({ phase: 'running', items: [item('sito', 'failed')] }) });
+    await waitLoaded();
+    fireEvent.click(planItem('sito').getByRole('button', { name: 'Salta' }));
+    expect((await confirmDialog()).getByText(/Salto "Lavoro sito"/)).toBeTruthy();
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(reqs(requests, 'POST', '/v1/projects/casa/items/pi_sito/skip')).toHaveLength(0);
+  });
+
+  it('confermando "Salta" chiama skip del lavoro', async () => {
+    const { requests } = setup({
+      project: detail({ phase: 'running', items: [item('sito', 'failed')] }),
+      extra: { 'POST /v1/projects/casa/items/pi_sito/skip': () => jsonResponse(detail()) },
+    });
+    await waitLoaded();
+    fireEvent.click(planItem('sito').getByRole('button', { name: 'Salta' }));
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Salta' }));
+    await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/items/pi_sito/skip')).toHaveLength(1));
+  });
+
+  it('"Vai al task" porta alla riga del task nell\'elenco dei lavori del progetto, se c\'è', async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    setup({ project: detail({ phase: 'running', items: [item('a', 'running', { task_id: 't1' }), item('b', 'done', { task_id: 'sparito' })], tasks: [task('t1', 'working')] }) });
+    await waitLoaded();
+    expect(planItem('b').queryByRole('button', { name: 'Vai al task' })).toBeNull();
+    fireEvent.click(planItem('a').getByRole('button', { name: 'Vai al task' }));
+    expect(scroll).toHaveBeenCalledTimes(1);
+    expect(scroll.mock.instances[0]).toBe(document.getElementById('task-t1'));
+  });
+
+  it.each([
+    ['not_running', 'Il progetto non è in esecuzione'],
+    ['plan_locked', 'Il piano è chiuso'],
+  ])('l\'errore %s del retry ha un messaggio italiano', async (code, text) => {
+    setup({
+      project: detail({ phase: 'running', items: [item('sito', 'failed')] }),
+      extra: { 'POST /v1/projects/casa/items/pi_sito/retry': () => err(code) },
+    });
+    await waitLoaded();
+    fireEvent.click(planItem('sito').getByRole('button', { name: 'Riprova' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(text);
+  });
+});
+
+describe('ProjectPage: approvazione del piano', () => {
+  const PLAN2 = [item('a', 'planned'), item('b', 'planned', { executor: 'claude', repo: 'hackathon/demo', depends_on: ['a'] })];
+  const phaseClick = () => fireEvent.click(within(screen.getByRole('region', { name: 'Fasi' })).getByRole('button', { name: 'Approva il piano' }));
+
+  it('la finestra riassume i lavori, avvisa delle uscite private e dei segreti; il pulsante è "Approva e avvia"', async () => {
+    const { requests } = setup({ project: detail({ phase: 'plan', items: PLAN2 }), check: { items: 2, external: 1, exits_above_internal: 1, secrets: 2 } });
+    await waitLoaded();
+    phaseClick();
+    const dialog = await confirmDialog();
+    expect(reqs(requests, 'GET', '/v1/projects/casa/approve-check')).toHaveLength(1);
+    const text = (await screen.findByRole('alertdialog')).textContent ?? '';
+    expect(text).toContain('Ha 2 lavori, 1 esterno');
+    expect(text).toContain('1 lavoro esterno riceverà testo di livello privato.');
+    expect(text).toContain('2 lavori contengono un segreto e non partiranno.');
+    expect(dialog.getByRole('button', { name: 'Approva e avvia' })).toBeTruthy();
+  });
+
+  it('senza uscite né segreti la finestra non avverte di niente; i plurali seguono il numero', async () => {
+    setup({ project: detail({ phase: 'plan', items: PLAN2 }), check: { items: 2, external: 0, exits_above_internal: 0, secrets: 0 } });
+    await waitLoaded();
+    phaseClick();
+    const text = (await screen.findByRole('alertdialog')).textContent ?? '';
+    expect(text).toContain('nessuno esterno');
+    expect(text).not.toContain('livello privato');
+    expect(text).not.toContain('segreto');
+    cleanup();
+    setup({ project: detail({ phase: 'plan', items: PLAN2 }), check: { items: 2, external: 2, exits_above_internal: 2, secrets: 1 } });
+    await waitLoaded();
+    phaseClick();
+    const text2 = (await screen.findByRole('alertdialog')).textContent ?? '';
+    expect(text2).toContain('2 lavori esterni riceveranno testo di livello privato.');
+    expect(text2).toContain('1 lavoro contiene un segreto e non partirà.');
+  });
+
+  it('senza lavori il pulsante di conferma è "Approva"', async () => {
+    setup({ project: detail({ phase: 'plan' }), check: { items: 0, external: 0, exits_above_internal: 0, secrets: 0 } });
+    await waitLoaded();
+    phaseClick();
+    const dialog = await confirmDialog();
+    expect(dialog.getByRole('button', { name: 'Approva' })).toBeTruthy();
+    expect(dialog.queryByRole('button', { name: 'Approva e avvia' })).toBeNull();
+  });
+
+  it('confermare chiama /approve; annullare no', async () => {
+    const { requests } = setup({ project: detail({ phase: 'plan', items: PLAN2 }), approve: () => jsonResponse(detail({ phase: 'running', items: PLAN2 })) });
+    await waitLoaded();
+    phaseClick();
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(0);
+    phaseClick();
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Approva e avvia' }));
+    await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(1));
+    expect(reqs(requests, 'PATCH', '/v1/projects/casa')).toHaveLength(0);
+  });
+
+  it('se il controllo delle uscite non risponde non si approva alla cieca', async () => {
+    const { requests } = setup({ project: detail({ phase: 'plan', items: PLAN2 }), check: () => err('runner_unreachable', {}, 502) });
+    await waitLoaded();
+    phaseClick();
+    expect((await screen.findByRole('alert')).textContent).toContain('Il runner non risponde');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(0);
+  });
+
+  it('da "Approvato" con dei lavori "Avvia il piano" passa da /approve (PATCH darebbe use_approve); senza lavori è spento', async () => {
+    const { requests } = setup({ project: detail({ phase: 'approved', items: PLAN2 }), approve: () => jsonResponse(detail({ phase: 'running', items: PLAN2 })) });
+    await waitLoaded();
+    fireEvent.click(within(screen.getByRole('region', { name: 'Fasi' })).getByRole('button', { name: 'Avvia il piano' }));
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Approva e avvia' }));
+    await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/approve')).toHaveLength(1));
+    expect(reqs(requests, 'PATCH', '/v1/projects/casa')).toHaveLength(0);
+    cleanup();
+    setup({ project: detail({ phase: 'approved' }) });
+    await waitLoaded();
+    expect((within(screen.getByRole('region', { name: 'Fasi' })).getByRole('button', { name: 'Avvia il piano' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+});
+
+describe('ProjectPage: ferma e conversazione', () => {
+  const RUNNING = detail({ phase: 'running', items: [item('a', 'running')] });
+
+  it('"Ferma l\'esecuzione" c\'è solo in esecuzione, chiede conferma e chiama /stop', async () => {
+    let phase: ProjectPhase = 'running';
+    const { requests } = setup({
+      project: () => detail({ phase }),
+      extra: { 'POST /v1/projects/casa/stop': () => ((phase = 'approved'), jsonResponse(detail({ phase }))) },
+    });
+    await waitLoaded();
+    fireEvent.click(screen.getByRole('button', { name: "Ferma l'esecuzione" }));
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(reqs(requests, 'POST', '/v1/projects/casa/stop')).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: "Ferma l'esecuzione" }));
+    fireEvent.click((await confirmDialog()).getByRole('button', { name: 'Ferma' }));
+    await waitFor(() => expect(reqs(requests, 'POST', '/v1/projects/casa/stop')).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole('button', { name: "Ferma l'esecuzione" })).toBeNull());
+  });
+
+  it.each<ProjectPhase>(['plan', 'approved', 'verify'])('nella fase %s non c\'è "Ferma l\'esecuzione"', async (phase) => {
+    setup({ project: detail({ phase }) });
+    await waitLoaded();
+    expect(screen.queryByRole('button', { name: "Ferma l'esecuzione" })).toBeNull();
+  });
+
+  it('"Conversazione del progetto" crea o apre la conversazione e va alla chat', async () => {
+    const { requests } = setup({ project: RUNNING, extra: { 'POST /v1/projects/casa/thread': () => jsonResponse({ thread_id: 'th_casa' }) } });
+    await waitLoaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Conversazione del progetto' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/c/th_casa'));
+    expect(reqs(requests, 'POST', '/v1/projects/casa/thread')).toHaveLength(1);
+  });
+
+  it('se la conversazione non si apre resta sulla pagina con il motivo', async () => {
+    setup({ project: RUNNING, extra: { 'POST /v1/projects/casa/thread': () => err('runner_unreachable', {}, 502) } });
+    await waitLoaded();
+    fireEvent.click(screen.getByRole('button', { name: 'Conversazione del progetto' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Il runner non risponde');
+    expect(window.location.pathname).toBe('/');
   });
 });

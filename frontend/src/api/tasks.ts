@@ -30,6 +30,8 @@ export interface TaskSummary {
   external?: ExternalResult | null;
   /** Lo slug del progetto a cui il task appartiene (T4a), se ce n'è uno. */
   project?: string | null;
+  /** L'id del lavoro del piano a cui il task appartiene (T4b), se ce n'è uno. */
+  project_item?: string | null;
 }
 
 /** Il job sul runner: i campi del risultato sono `null` finché il job non è finito. */

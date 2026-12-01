@@ -6,11 +6,13 @@ import { secondaryButtonClass } from '../settings/channels/channelStyles';
 interface Props {
   phase: ProjectPhase;
   busy: boolean;
+  /** I lavori del piano: da "Approvato" l'esecuzione parte solo con almeno uno. */
+  itemCount: number;
   onMove: (to: ProjectPhase) => void;
 }
 
-/** Le 8 fasi del progetto (la corrente evidenziata) con i pulsanti per spostarsi; verso "Approvato" il pulsante è "Approva il piano". */
-export const PhaseBar: React.FC<Props> = ({ phase, busy, onMove }) => {
+/** Le 8 fasi del progetto (la corrente evidenziata) con i pulsanti per spostarsi; verso "Approvato" il pulsante è "Approva il piano", da "Approvato" verso "In esecuzione" "Avvia il piano" (due strade che passano da `/approve`). */
+export const PhaseBar: React.FC<Props> = ({ phase, busy, itemCount, onMove }) => {
   const current = PROJECT_PHASES.indexOf(phase);
   const prev = previousPhase(phase);
   const next = nextPhase(phase);
@@ -40,13 +42,13 @@ export const PhaseBar: React.FC<Props> = ({ phase, busy, onMove }) => {
         </button>
         <button
           type="button"
-          disabled={busy || !next}
+          disabled={busy || !next || (next === 'running' && itemCount === 0)}
           onClick={() => next && onMove(next)}
           title={next ? `Vai a "${PHASE_LABELS[next]}"` : undefined}
-          className={next === 'approved' ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-contrast text-xs font-semibold cursor-pointer disabled:opacity-40' : secondaryButtonClass}
+          className={next === 'approved' || next === 'running' ? 'flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-contrast text-xs font-semibold cursor-pointer disabled:opacity-40' : secondaryButtonClass}
         >
-          {busy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : next === 'approved' ? <CheckCircle2 size={12} aria-hidden="true" /> : <ArrowRight size={12} aria-hidden="true" />}{' '}
-          {next === 'approved' ? 'Approva il piano' : 'Fase successiva'}
+          {busy ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : next === 'approved' || next === 'running' ? <CheckCircle2 size={12} aria-hidden="true" /> : <ArrowRight size={12} aria-hidden="true" />}{' '}
+          {next === 'approved' ? 'Approva il piano' : next === 'running' ? 'Avvia il piano' : 'Fase successiva'}
         </button>
       </div>
     </section>
