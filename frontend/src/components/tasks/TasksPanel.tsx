@@ -54,7 +54,7 @@ const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   );
 };
 
-const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
+export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, onChanged);
   const route: Route = { view: 'chat', threadId: task.thread_id };
