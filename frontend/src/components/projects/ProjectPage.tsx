@@ -6,6 +6,7 @@ import {
   TITLE_MAX,
   approveProject,
   getProject,
+  listProjects,
   patchProject,
   projectErrorMessage,
   type ProjectDetail,
@@ -106,6 +107,7 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [busy, setBusy] = useState(false);
   const [executors, setExecutors] = useState<ExecutorsInfo | null>(null);
   const [repos, setRepos] = useState<ExecutorRepo[]>([]);
+  const [projectsRepo, setProjectsRepo] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
 
   // Rilegge il progetto senza scartare quello mostrato: il testo che si sta scrivendo nei file non si perde
@@ -130,6 +132,8 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
     // Senza gli agenti esterni pronti il pulsante dei lavori non compare; senza l'elenco dei repository il collegamento resta in sola lettura
     getExecutors().then((info) => alive && setExecutors(info)).catch(() => {});
     getExecutorRepos().then((r) => alive && setRepos(r.repos)).catch(() => {});
+    // Il repository dei progetti: quello proposto per un lavoro quando il progetto non ha un repository di codice
+    listProjects().then((l) => alive && setProjectsRepo(l.repo ?? null)).catch(() => {});
     return () => {
       alive = false;
     };
@@ -264,7 +268,7 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
             info={executors}
             threadId={null}
             project={slug}
-            defaultRepo={project.code_repo}
+            defaultRepo={project.code_repo ?? projectsRepo}
             onCancel={() => setFormOpen(false)}
             onCreated={() => {
               setFormOpen(false);

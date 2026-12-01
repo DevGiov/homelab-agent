@@ -51,6 +51,8 @@ export interface ProjectSummary {
 export interface ProjectsList {
   available: boolean;
   reason: string | null;
+  /** Il repository dei progetti del runner (`projects_repo`), null se non disponibile. */
+  repo: string | null;
   projects: ProjectSummary[];
 }
 

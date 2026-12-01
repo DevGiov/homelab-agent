@@ -55,6 +55,8 @@ interface Opts {
   external?: (r: RecordedRequest) => Response;
   getFile?: (r: RecordedRequest) => Response;
   detailStatus?: Response;
+  /** `repo` di GET /v1/projects: il repository dei progetti del runner. */
+  projectsRepo?: string | null;
 }
 
 function setup(opts: Opts = {}) {
@@ -62,6 +64,7 @@ function setup(opts: Opts = {}) {
   const backend = mockBackend(
     {
       'GET /v1/projects/casa': () => opts.detailStatus ?? jsonResponse(current()),
+      'GET /v1/projects': () => jsonResponse({ available: true, reason: null, repo: opts.projectsRepo ?? null, projects: [] }),
       'PATCH /v1/projects/casa': opts.patch ?? (() => jsonResponse(current())),
       'POST /v1/projects/casa/approve': opts.approve ?? (() => jsonResponse(current())),
       'GET /v1/executors': () => jsonResponse(opts.info ?? INFO),
@@ -517,6 +520,14 @@ describe('ProjectPage: lavori', () => {
     // Il progetto si rilegge e il modulo si chiude
     await waitFor(() => expect(reqs(requests, 'GET', '/v1/projects/casa').length).toBe(before + 1));
     expect(screen.queryByRole('form', { name: 'Nuovo lavoro esterno' })).toBeNull();
+  });
+
+  it('senza repository collegato propone il repository dei progetti del runner', async () => {
+    setup({ projectsRepo: 'progetti/sito' });
+    await waitLoaded();
+    fireEvent.click(await screen.findByRole('button', { name: 'Nuovo lavoro esterno' }));
+    await taskForm().findByRole('option', { name: 'progetti/sito' });
+    expect((taskForm().getByLabelText('Repository', { selector: 'select' }) as HTMLSelectElement).value).toBe('progetti/sito');
   });
 
   it('senza repository collegato il modulo non ne sceglie uno a caso', async () => {
