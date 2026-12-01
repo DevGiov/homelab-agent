@@ -5,6 +5,8 @@ import { useModalFocus } from '../hooks/useModalFocus';
 import { STATUS_BUTTON } from '../theme/statusFill';
 
 export interface ConfirmRequest {
+  /** Una riga in evidenza sopra il messaggio, se serve. */
+  title?: string;
   message: string;
   /** Testo del pulsante di conferma (default "Elimina"). */
   confirmLabel?: string;
@@ -45,7 +47,10 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ request, onAnswer 
       >
         <div className="flex items-start gap-2.5">
           <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
-          <p className="text-xs text-fg leading-relaxed">{request.message}</p>
+          <div className="stack-y-1">
+            {request.title && <p className="text-xs font-semibold text-fg [overflow-wrap:anywhere]">{request.title}</p>}
+            <p className="text-xs text-fg leading-relaxed [overflow-wrap:anywhere]">{request.message}</p>
+          </div>
         </div>
         <div className="flex justify-end gap-1.5">
           <button ref={cancelRef} type="button" onClick={() => onAnswer(false)} className="px-3 py-1.5 rounded-lg text-xs text-fg-muted hover:text-fg hover:bg-panel-hover cursor-pointer">

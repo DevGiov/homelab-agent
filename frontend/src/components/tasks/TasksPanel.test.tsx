@@ -32,16 +32,29 @@ const info = (extra: Partial<ExecutorsInfo> = {}): ExecutorsInfo => ({
 
 const REPOS = { repos: [{ path: 'progetti/agent-projects', branch: 'main', kind: 'own' }, { path: 'hackathon/demo', branch: 'main', kind: 'own' }] };
 
+const PUBLISHED = { remote: 'https://github.com/acme/widgets.git', compare_url: 'https://github.com/acme/widgets/compare/abc...agent/j1?expand=1', at: '2026-12-01T11:00:00+00:00' };
+const PUBLISHED_EXTERNAL = {
+  job_id: 'j1',
+  branch: 'agent/j1',
+  diff_stat: ' a.py | 2 +-',
+  changed_paths: ['a.py'],
+  commit: 'abc',
+  tests: null,
+  seconds: 12,
+  branch_deleted: false,
+};
+
 const conflict = (code: string, extra: Record<string, unknown> = {}, status = 409) =>
   jsonResponse({ detail: { code, message: 'testo del backend', ...extra } }, status);
 
-function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; create?: (r: RecordedRequest) => Response; threadId?: string | null } = {}) {
+function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null } = {}) {
   const onChanged = vi.fn();
   const backend = mockBackend({
     'GET /v1/executors': () => jsonResponse(opts.info ?? info()),
     'GET /v1/executors/repos': () => jsonResponse(REPOS),
     'POST /v1/tasks/external': opts.create ?? (() => jsonResponse(task('n', 'submitted', { executor: 'claude', repo: 'hackathon/demo' }), 201)),
     'POST /v1/tasks/t1/revert': () => jsonResponse(task('t1', 'completed')),
+    'POST /v1/tasks/t1/publish': opts.publish ?? (() => jsonResponse(task('t1', 'completed', { executor: 'agy', external: { ...PUBLISHED_EXTERNAL, published: PUBLISHED } }))),
   });
   render(<TasksPanel tasks={opts.tasks ?? []} threadId={opts.threadId ?? null} onClose={() => {}} onChanged={onChanged} />);
   return { ...backend, onChanged };
@@ -244,5 +257,105 @@ describe('TasksPanel: la riga di un task esterno', () => {
     expect(requests.some((r) => r.path === '/v1/tasks/t1/revert')).toBe(false);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Elimina il ramo' }));
     await waitFor(() => expect(requests.some((r) => r.method === 'POST' && r.path === '/v1/tasks/t1/revert')).toBe(true));
+  });
+});
+
+describe('TasksPanel: pubblicare il ramo', () => {
+  const external = { ...PUBLISHED_EXTERNAL, published: null as typeof PUBLISHED | null };
+  const done = (extra: Record<string, unknown> = {}, ext: Record<string, unknown> = {}) =>
+    task('t1', 'completed', { executor: 'agy', repo: 'progetti/agent-projects', effects: { total: 1, reversible: 1 }, external: { ...external, ...ext }, ...extra });
+  const publishRequests = (requests: RecordedRequest[]) => requests.filter((r) => r.method === 'POST' && r.path === '/v1/tasks/t1/publish');
+
+  it('il pulsante apre la conferma con titolo, testo e pulsante, e non pubblica prima della risposta', async () => {
+    const { requests } = setup({ tasks: [done()] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Pubblicare il ramo agent/j1?');
+    expect(dialog.textContent).toContain(
+      "Il ramo va sul remoto origin del repository progetti/agent-projects, così com'è, senza toccare il ramo principale. Se il repository è pubblico, il codice sarà visibile a tutti."
+    );
+    expect(publishRequests(requests)).toHaveLength(0);
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(publishRequests(requests)).toHaveLength(0);
+  });
+
+  it('confermando pubblica, rilegge l\'elenco e mostra dove e quando, con il link che si apre in una nuova scheda', async () => {
+    const { requests, onChanged } = setup({ tasks: [done()] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Pubblica' }));
+    await waitFor(() => expect(publishRequests(requests)).toHaveLength(1));
+    expect(await screen.findByText(/^Pubblicato su/)).toBeTruthy();
+    expect(screen.getByText(/^Pubblicato su/).textContent).toContain('https://github.com/acme/widgets.git');
+    expect(onChanged).toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Pubblica il ramo' })).toBeNull();
+    const link = screen.getByRole('link', { name: 'Apri il confronto' }) as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe(PUBLISHED.compare_url);
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+  });
+
+  it('un ramo già pubblicato mostra lo stato, nessun pulsante, e il link solo se c\'è', async () => {
+    setup({ tasks: [done({}, { published: { ...PUBLISHED, compare_url: null } })] });
+    expect(await screen.findByText(/^Pubblicato su/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Pubblica il ramo' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Apri il confronto' })).toBeNull();
+  });
+
+  it('un link che non è https non si mostra', async () => {
+    setup({ tasks: [done({}, { published: { ...PUBLISHED, compare_url: 'javascript:alert(1)' } })] });
+    await screen.findByText(/^Pubblicato su/);
+    expect(screen.queryByRole('link', { name: 'Apri il confronto' })).toBeNull();
+  });
+
+  it.each([
+    ['nessun commit', { commit: null }, {}],
+    ['ramo eliminato', { branch_deleted: true }, {}],
+    ['task attivo', {}, { status: 'working' }],
+  ])('niente pulsante: %s', async (_name, ext, extra) => {
+    setup({ tasks: [task('t1', (extra as { status?: string }).status ?? 'completed', { executor: 'agy', repo: 'r', external: { ...external, ...ext } })] });
+    await screen.findByTestId('external-label');
+    expect(screen.queryByRole('button', { name: 'Pubblica il ramo' })).toBeNull();
+  });
+
+  it('un task del nostro ciclo non ha il pulsante', async () => {
+    setup({ tasks: [task('t4', 'completed')] });
+    await screen.findByText('Richiesta t4');
+    expect(screen.queryByRole('button', { name: 'Pubblica il ramo' })).toBeNull();
+  });
+
+  it.each([
+    ['nothing_to_publish', 409, 'non c\'è niente da pubblicare'],
+    ['branch_deleted', 409, 'Il ramo è stato eliminato'],
+    ['no_remote', 409, 'non ha un remoto origin'],
+    ['publish_rejected', 409, 'Il remoto ha rifiutato il ramo'],
+    ['publish_failed', 502, 'Il push non è riuscito'],
+    ['runner_unreachable', 502, 'Il runner non risponde'],
+    ['not_external', 409, 'non è un lavoro di un agente esterno'],
+  ])('l\'errore %s ha un messaggio italiano accanto alla riga e il pulsante resta', async (code, status, text) => {
+    setup({ tasks: [done()], publish: () => conflict(code, {}, status as number) });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Pubblica' }));
+    expect((await screen.findByRole('alert')).textContent).toContain(text);
+    expect(screen.getByRole('button', { name: 'Pubblica il ramo' })).toBeTruthy();
+  });
+
+  it('"Elimina il ramo" su un ramo pubblicato dice che si elimina anche quello remoto', async () => {
+    setup({ tasks: [done({}, { published: PUBLISHED })] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Elimina il ramo' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('si elimina anche il ramo remoto su https://github.com/acme/widgets.git');
+  });
+
+  it('"Elimina il ramo" su un ramo non pubblicato non parla del remoto', async () => {
+    setup({ tasks: [done()] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Elimina il ramo' }));
+    expect((await screen.findByRole('alertdialog')).textContent).not.toContain('remoto');
+  });
+
+  it('dopo l\'eliminazione del ramo lo stato pubblicato sparisce', async () => {
+    setup({ tasks: [done({ reverted_at: '2026-12-01T12:00:00+00:00', revert_done: true }, { published: PUBLISHED, branch_deleted: true })] });
+    await screen.findByText(/^Ramo eliminato il /);
+    expect(screen.queryByText(/^Pubblicato su/)).toBeNull();
   });
 });
