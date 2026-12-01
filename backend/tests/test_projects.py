@@ -65,6 +65,7 @@ class ProjectsRunner(FakeRunner):
         self.writes = []  # (slug, path, corpo della PUT)
         self.pushed = True
         self.commits = 0
+        self.fail_commit = False  # il runner risponde 500 commit_failed alle scritture
 
     def add(self, slug, title="Un progetto", **files):
         self.projects[slug] = {"title": title, "files": {"README.md": f"# {title}\n\nObiettivo.\n", "brief.md": "# Brief\n",
@@ -92,6 +93,8 @@ class ProjectsRunner(FakeRunner):
             return httpx.Response(200, json={"repo": self.projects_repo, "projects": [
                 {"slug": s, "title": p["title"], "updated_at": "2026-12-01T10:00:00+00:00", "files": len(p["files"])}
                 for s, p in self.projects.items()]})
+        if method in ("POST", "PUT") and self.fail_commit:
+            return self._error(500, "commit_failed")
         if (method, path) == ("POST", "/projects"):
             if body["slug"] in self.projects:
                 return self._error(409, "project_exists")
@@ -626,6 +629,15 @@ def test_a_failed_push_is_reported_and_the_commit_stays(client, on):
     assert res.status_code == 200
     assert res.json()["pushed"] is False and res.json()["push_error"] == "rete assente" and res.json()["commit"]
     assert pstore.events(slug)[-1]["type"] == "file"
+
+
+def test_a_runner_error_of_its_own_keeps_its_code(client, on):
+    slug = new_project(client)["slug"]
+    on.fail_commit = True
+    res = client.put(f"/v1/projects/{slug}/files/a.md", json={"content": "x"})
+    assert (res.status_code, err(res)["code"]) == (502, "commit_failed")
+    res = client.post("/v1/projects", json={"title": "Altro"})
+    assert (res.status_code, err(res)["code"]) == (502, "commit_failed")
 
 
 def test_a_write_to_an_unknown_project_or_with_a_down_runner_fails_cleanly(client, on):

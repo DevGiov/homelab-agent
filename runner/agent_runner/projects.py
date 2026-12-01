@@ -166,8 +166,11 @@ class Projects:
     async def commit(self, message: str, paths: list[str]) -> str:
         try:
             await gitops.git("add", "--", *paths, cwd=self.repo)
+            # La stessa identità fissa dei commit dei job: la macchina può non avere un'identità git configurata
+            name, email = gitops.AUTHOR
             await gitops.git(
-                "-c", "commit.gpgsign=false", "commit", "--quiet", "--no-verify", "-m", message, "--", *paths, cwd=self.repo,
+                "-c", f"user.name={name}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
+                "commit", "--quiet", "--no-verify", "-m", message, "--", *paths, cwd=self.repo,
             )
             return (await gitops.git("rev-parse", "HEAD", cwd=self.repo)).strip()
         except GitError as err:

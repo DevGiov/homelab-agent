@@ -136,6 +136,7 @@ export const putProjectFile = (
 
 /** Messaggi in italiano per i codici d'errore (`detail.code`) dei progetti, del runner e del controllo delle uscite. */
 export const PROJECT_ERROR_MESSAGES: Record<string, string> = {
+  commit_failed: 'Il runner non è riuscito a salvare il commit: riprova, e se si ripete controlla il repository dei progetti.',
   projects_unavailable: 'I progetti non sono disponibili: controlla gli agenti esterni e il repository dei progetti del runner in Impostazioni › Task.',
   projects_disabled: 'Il runner non ha un repository dei progetti: configuralo sulla macchina del runner.',
   runner_unreachable: 'Il runner non risponde: controlla che sia acceso e raggiungibile.',

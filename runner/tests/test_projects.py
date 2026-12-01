@@ -306,14 +306,14 @@ def test_create_accepts_the_longest_title_and_goal(pclient):
 
 
 def test_create_failure_leaves_nothing_behind(make_app, projects_repo):
-    git("config", "--unset", "user.name", cwd=projects_repo.path)
-    git("config", "--unset", "user.email", cwd=projects_repo.path)
-    git("config", "user.useConfigOnly", "true", cwd=projects_repo.path)
+    lock = projects_repo.path / ".git" / "index.lock"  # un altro git al lavoro: add e commit falliscono
+    lock.write_text("")
     with make_app(extra={"projects_repo": "projects"}) as client:
         response = client.post("/projects", json={"slug": "alpha", "title": "t", "goal": ""})
         assert (response.status_code, code(response)) == (500, "commit_failed")
         assert not (projects_repo.path / "alpha").exists()
-        assert git("status", "--porcelain", cwd=projects_repo.path) == ""
+    lock.unlink()
+    assert git("status", "--porcelain", cwd=projects_repo.path) == ""
 
 
 # -- reading and writing ------------------------------------------------------------------------------------------
@@ -498,6 +498,13 @@ def test_push_reaches_the_remote(pclient, projects_repo):
     assert head(projects_repo.remote) == head(projects_repo.path) == result["commit"]
     assert git("show", "main:alpha/a.md", cwd=projects_repo.remote) == "pushed"
     assert git("for-each-ref", "--format=%(refname)", cwd=projects_repo.remote) == "refs/heads/main"
+
+
+def test_commits_use_the_runner_identity_not_the_repository_one(pclient, projects_repo):
+    new_project(pclient)
+    put(pclient, "alpha", "a.md", "x\n")
+    authors = git("log", "--format=%an <%ae>|%cn", "-2", cwd=projects_repo.path).splitlines()
+    assert authors == ["agent-runner <agent-runner@localhost>|agent-runner"] * 2
 
 
 def test_push_only_goes_to_the_configured_branch(make_app, projects_repo):

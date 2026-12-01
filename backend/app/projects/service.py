@@ -38,6 +38,9 @@ def _runner_error(e: client.RunnerError) -> ProjectError:
     """Un errore del runner come lo vede l'utente: gli errori suoi passano con status e `code`, il resto è `runner_unreachable`."""
     if e.code == "projects_disabled":
         return ProjectError(409, "projects_unavailable", NO_REPO)
+    if e.status is not None and e.status >= 500 and e.code:
+        # Il runner ha risposto, con un errore suo (per esempio `commit_failed`): il codice resta quello del runner
+        return ProjectError(502, e.code, f"Il runner non è riuscito a completare l'operazione: {e}")
     if e.status is None or e.status in (401, 403) or e.status >= 500:
         return ProjectError(502, "runner_unreachable", str(e))
     extra = {k: v for k, v in e.detail.items() if k not in ("code", "message")}
