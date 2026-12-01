@@ -27,7 +27,10 @@ const formatWhen = (iso: string) => {
 const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting, effectSummaries }) => {
   const reversible = task.effects?.reversible ?? 0;
   if (task.reverted_at && !task.revert_done) return <p className="text-xs text-fg-muted">Annullamento delle modifiche in corso…</p>;
-  if (task.reverted_at) return <p className="text-xs text-fg-muted">Annullate il {formatWhen(task.reverted_at)}</p>;
+  if (task.reverted_at) {
+    const what = task.executor ? 'Ramo eliminato il' : 'Annullate il';
+    return <p className="text-xs text-fg-muted">{what} {formatWhen(task.reverted_at)}</p>;
+  }
   if (reversible === 0) return null;
   return (
     <div className="stack-y-1">

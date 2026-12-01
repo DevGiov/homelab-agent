@@ -55,6 +55,8 @@ async function openForm() {
 }
 const form = () => within(screen.getByRole('form', { name: 'Nuovo lavoro esterno' }));
 function fillAndSend(text = 'Aggiungi i test') {
+  const select = form().getByLabelText('Repository', { selector: 'select' }) as HTMLSelectElement;
+  if (!select.value) fireEvent.change(select, { target: { value: REPOS.repos[0].path } });
   fireEvent.change(form().getByLabelText('Richiesta'), { target: { value: text } });
   fireEvent.click(form().getByRole('button', { name: /Avvia il lavoro/ }));
 }
@@ -62,6 +64,7 @@ function fillAndSend(text = 'Aggiungi i test') {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  localStorage.clear();
 });
 
 describe('TasksPanel: nuovo lavoro esterno', () => {
@@ -74,7 +77,7 @@ describe('TasksPanel: nuovo lavoro esterno', () => {
   it('il modulo offre solo gli agenti accesi e disponibili e filtra i repository', async () => {
     setup();
     await openForm();
-    expect(form().getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Code', 'progetti/agent-projects', 'hackathon/demo']);
+    expect(form().getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Code', 'Scegli un repository', 'progetti/agent-projects', 'hackathon/demo']);
     fireEvent.change(form().getByLabelText('Cerca un repository'), { target: { value: 'hack' } });
     expect(form().getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Code', 'hackathon/demo']);
   });
@@ -87,6 +90,28 @@ describe('TasksPanel: nuovo lavoro esterno', () => {
     await waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(posts(requests)[0].body).toEqual({ thread_id: null, cli: 'claude', repo: 'hackathon/demo', request: 'Aggiungi i test' });
     expect(screen.queryByRole('form', { name: 'Nuovo lavoro esterno' })).toBeNull();
+  });
+
+  it('la prima volta nessun repository è scelto: il pulsante resta spento finché non se ne sceglie uno', async () => {
+    const { requests } = setup();
+    await openForm();
+    const select = form().getByLabelText('Repository', { selector: 'select' }) as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(form().getByRole('option', { name: 'Scegli un repository' })).toBeTruthy();
+    fireEvent.change(form().getByLabelText('Richiesta'), { target: { value: 'Aggiungi i test' } });
+    expect((form().getByRole('button', { name: /Avvia il lavoro/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(posts(requests)).toHaveLength(0);
+  });
+
+  it('dopo un invio riuscito il modulo riparte dall\'ultimo repository usato', async () => {
+    const { onChanged } = setup();
+    await openForm();
+    fireEvent.change(form().getByLabelText('Repository', { selector: 'select' }), { target: { value: 'hackathon/demo' } });
+    fireEvent.change(form().getByLabelText('Richiesta'), { target: { value: 'Aggiungi i test' } });
+    fireEvent.click(form().getByRole('button', { name: /Avvia il lavoro/ }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    await openForm();
+    expect((form().getByLabelText('Repository', { selector: 'select' }) as HTMLSelectElement).value).toBe('hackathon/demo');
   });
 
   it('con una conversazione aperta usa il suo thread_id', async () => {
@@ -183,6 +208,12 @@ describe('TasksPanel: la riga di un task esterno', () => {
   ])('esito dei test %#', async (tests, label) => {
     setup({ tasks: [done({ external: { ...external, tests } })] });
     expect(await screen.findByText(label)).toBeTruthy();
+  });
+
+  it('dopo il ritorno indietro dice che il ramo è stato eliminato', async () => {
+    setup({ tasks: [done({ reverted_at: '2026-12-01T00:20:31+00:00', revert_done: true, external: { ...external, branch_deleted: true } })] });
+    expect(await screen.findByText(/^Ramo eliminato il /)).toBeTruthy();
+    expect(screen.queryByText(/^Annullate il /)).toBeNull();
   });
 
   it('senza test (tests null) non scrive nulla sui test', async () => {

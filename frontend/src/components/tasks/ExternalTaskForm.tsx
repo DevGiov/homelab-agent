@@ -26,6 +26,23 @@ interface Props {
 }
 
 /** Modulo "Nuovo lavoro esterno": agente, repository (con ricerca) e richiesta. */
+// L'ultimo repository usato (solo una comodità di questo browser): la prima volta si sceglie a mano
+const LAST_REPO_KEY = 'externalTask.lastRepo';
+const readLastRepo = () => {
+  try {
+    return localStorage.getItem(LAST_REPO_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+const saveLastRepo = (path: string) => {
+  try {
+    localStorage.setItem(LAST_REPO_KEY, path);
+  } catch {
+    /* senza storage si sceglie ogni volta */
+  }
+};
+
 export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
@@ -34,7 +51,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
   const [repos, setRepos] = useState<ExecutorRepo[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
-  const [repo, setRepo] = useState('');
+  const [repo, setRepo] = useState(readLastRepo);
   const [request, setRequest] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +70,8 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
     const q = filter.trim().toLowerCase();
     return (repos ?? []).filter((r) => r.path.toLowerCase().includes(q));
   }, [repos, filter]);
-  const chosenRepo = filtered.some((r) => r.path === repo) ? repo : filtered[0]?.path ?? '';
+  // Nessun repository preso a caso: quello scelto (o l'ultimo usato), oppure il primo che corrisponde alla ricerca
+  const chosenRepo = filtered.some((r) => r.path === repo) ? repo : filter.trim() ? filtered[0]?.path ?? '' : '';
   const text = request.trim();
   const canSend = !busy && cli !== '' && chosenRepo !== '' && text.length > 0 && request.length <= EXTERNAL_REQUEST_MAX;
 
@@ -61,7 +79,9 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
     setBusy(true);
     setError(null);
     try {
-      onCreated(await createExternalTask({ thread_id: threadId, cli, repo: chosenRepo, request: text, ...(allowExit ? { allow_exit: true } : {}) }));
+      const created = await createExternalTask({ thread_id: threadId, cli, repo: chosenRepo, request: text, ...(allowExit ? { allow_exit: true } : {}) });
+      saveLastRepo(chosenRepo);
+      onCreated(created);
     } catch (err) {
       const denied = flowDenied(err);
       if (denied?.canOverride && !allowExit) {
@@ -125,6 +145,11 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
           disabled={busy || filtered.length === 0}
           className={`${inputClass} font-mono cursor-pointer`}
         >
+          {chosenRepo === '' && (
+            <option value="" disabled className="bg-panel text-fg">
+              Scegli un repository
+            </option>
+          )}
           {filtered.map((r) => (
             <option key={r.path} value={r.path} className="bg-panel text-fg">
               {r.path}
