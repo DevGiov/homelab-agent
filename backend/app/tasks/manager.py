@@ -138,13 +138,14 @@ class TaskManager:
 
     def create_task(self, thread_id: str, request: str, mode: str, options: Dict[str, Any],
                     tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
-                    repo: Optional[str] = None) -> Dict[str, Any]:
+                    repo: Optional[str] = None, project: Optional[str] = None) -> Dict[str, Any]:
         """Un task `submitted` con gli argomenti del turno (`options`: provider, modello, ricerca web, immagini,
         sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`.
-        `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT)."""
+        `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT); `project`: il suo progetto (T4A_CONTRACT)."""
         options = dict(options)
         channel, chat = options.pop("channel", None), options.pop("channel_chat", None)
-        task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat, executor, repo)
+        task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat, executor, repo,
+                            project)
         how = f"esecutore {executor} su {repo}" if executor else f"{mode}, provider {task['provider']}"
         logger.info(f"Task '{task['task_id']}' creato dal thread '{thread_id}' ({how})")
         return task
@@ -684,8 +685,8 @@ def get_manager() -> TaskManager:
 
 def create_task(thread_id: str, request: str, mode: str, options: Dict[str, Any],
                 tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
-                repo: Optional[str] = None) -> Dict[str, Any]:
-    return get_manager().create_task(thread_id, request, mode, options, tag, executor, repo)
+                repo: Optional[str] = None, project: Optional[str] = None) -> Dict[str, Any]:
+    return get_manager().create_task(thread_id, request, mode, options, tag, executor, repo, project)
 
 
 def schedule() -> List[str]:

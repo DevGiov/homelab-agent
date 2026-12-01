@@ -10,6 +10,7 @@
   Un task esterno (T5A_CONTRACT, punto 3) ha in più `executor`, `repo` e `job_id` nella riga, e negli eventi `job` (il job
   del runner e il suo ramo), `job_result` (diff, commit e test a job finito) ed `exit_confirmed` (l'utente ha confermato
   l'uscita dei dati verso l'esecutore).
+  Un task di un progetto (T4A_CONTRACT, punto 6) ha `project`, lo slug, nella riga.
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
 cominciato e non ancora chiuso, `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
@@ -38,7 +39,7 @@ RECENT_FINISHED = timedelta(hours=1)
 
 _COLUMNS = ("task_id", "thread_id", "origin_channel", "origin_chat", "request", "mode", "options_json", "provider",
             "status", "cancel_requested", "status_reason", "tag_json", "result_message_id", "created_at", "started_at",
-            "finished_at", "reverted_at", "executor", "repo", "job_id")
+            "finished_at", "reverted_at", "executor", "repo", "job_id", "project")
 
 
 def now() -> str:
@@ -85,7 +86,8 @@ def init_db() -> None:
                 reverted_at TEXT,
                 executor TEXT,
                 repo TEXT,
-                job_id TEXT
+                job_id TEXT,
+                project TEXT
             )
         """)
         # Database creati prima di T3
@@ -93,7 +95,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE tasks ADD COLUMN reverted_at TEXT")
         # Database creati prima di T5a: l'esecutore esterno, il repository e il job del runner
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
-        for column in ("executor", "repo", "job_id"):
+        # Database creati prima di T4a: il progetto del task
+        for column in ("executor", "repo", "job_id", "project"):
             if column not in columns:
                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
         conn.execute("""
@@ -124,19 +127,19 @@ def _row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
 def create(thread_id: str, request: str, mode: str, options: Dict[str, Any], provider: Optional[str],
            tag: Optional[Dict[str, Any]], origin_channel: Optional[str] = None,
            origin_chat: Optional[str] = None, executor: Optional[str] = None,
-           repo: Optional[str] = None) -> Dict[str, Any]:
+           repo: Optional[str] = None, project: Optional[str] = None) -> Dict[str, Any]:
     """Un task nuovo, `submitted`, con il suo primo evento di stato. `executor` e `repo`: un task per un esecutore
-    esterno."""
+    esterno; `project`: lo slug del progetto a cui appartiene."""
     task_id = new_task_id()
     created = now()
     with _connect() as conn:
         conn.execute(
             "INSERT INTO tasks (task_id, thread_id, origin_channel, origin_chat, request, mode, options_json, provider, "
-            "status, cancel_requested, tag_json, created_at, executor, repo) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
+            "status, cancel_requested, tag_json, created_at, executor, repo, project) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)",
             (task_id, thread_id, origin_channel, origin_chat, request, mode,
              json.dumps(options, ensure_ascii=False, default=str), provider, SUBMITTED,
-             json.dumps(tag, ensure_ascii=False) if tag else None, created, executor, repo))
+             json.dumps(tag, ensure_ascii=False) if tag else None, created, executor, repo, project))
         _insert_event(conn, task_id, "status", {"status": SUBMITTED})
     return get(task_id)
 
@@ -278,6 +281,27 @@ def list_tasks(status: str = "active", thread_id: Optional[str] = None) -> List[
         return [_row(r) for r in conn.execute(sql, args).fetchall()]
 
 
+def project_tasks(slug: str) -> List[Dict[str, Any]]:
+    """I task di un progetto, i più recenti prima."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT * FROM tasks WHERE project = ? ORDER BY created_at DESC, rowid DESC", (slug,)).fetchall()
+    return [_row(r) for r in rows]
+
+
+def project_counts() -> Dict[str, Dict[str, int]]:
+    """Per ogni progetto, `{total, active}` dei suoi task."""
+    with _connect() as conn:
+        rows = conn.execute("SELECT project, status, COUNT(*) AS n FROM tasks WHERE project IS NOT NULL "
+                            "GROUP BY project, status").fetchall()
+    counts: Dict[str, Dict[str, int]] = {}
+    for r in rows:
+        entry = counts.setdefault(r["project"], {"total": 0, "active": 0})
+        entry["total"] += r["n"]
+        if r["status"] in ACTIVE:
+            entry["active"] += r["n"]
+    return counts
+
+
 def by_status(*statuses: str) -> List[Dict[str, Any]]:
     """I task negli stati indicati, in ordine di creazione (la coda dello scheduler)."""
     with _connect() as conn:
@@ -350,5 +374,6 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
         "executor": task.get("executor"),
         "repo": task.get("repo"),
+        "project": task.get("project"),
         "external": external(task, task_events),
     }
