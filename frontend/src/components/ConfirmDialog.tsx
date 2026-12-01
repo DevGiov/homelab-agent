@@ -49,7 +49,7 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({ request, onAnswer 
           <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
           <div className="stack-y-1">
             {request.title && <p className="text-xs font-semibold text-fg [overflow-wrap:anywhere]">{request.title}</p>}
-            <p className="text-xs text-fg leading-relaxed [overflow-wrap:anywhere]">{request.message}</p>
+            <p className="text-xs text-fg leading-relaxed whitespace-pre-line [overflow-wrap:anywhere]">{request.message}</p>
           </div>
         </div>
         <div className="flex justify-end gap-1.5">

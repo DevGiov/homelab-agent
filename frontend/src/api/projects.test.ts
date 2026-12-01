@@ -25,7 +25,7 @@ describe('fasi', () => {
     expect(previousPhase('plan')).toBe('context');
     expect(nextPhase('plan')).toBe('approved');
     expect(nextPhase('draft')).toBe('research');
-    expect(previousPhase('verify')).toBe('running');
+    expect(previousPhase('verify')).toBe('plan');
   });
 
   it('da "In esecuzione" si torna a "Piano": "Approvato" non si può dare da PATCH né da /approve', () => {
@@ -103,8 +103,15 @@ describe('projectErrorMessage', () => {
     [422, 'bad_content', /non è testo valido/],
     [422, 'use_approve', /Approva il piano/],
     [409, 'already_approved', /già approvato/],
+    [409, 'plan_locked', /Il piano è chiuso/],
+    [409, 'not_running', /non è in esecuzione/],
   ])('%i %s ha un messaggio italiano', (status, code, message) => {
     expect(projectErrorMessage(apiError(status, { code, message: 'inglese' }))).toMatch(message);
+  });
+
+  it('bad_plan porta il suo motivo; senza motivo resta il testo generico', () => {
+    expect(projectErrorMessage(new ApiError(422, { code: 'bad_plan', message: 'Dipendenza sconosciuta: x' }, 'Dipendenza sconosciuta: x'))).toBe('Il piano non è valido. Dipendenza sconosciuta: x');
+    expect(projectErrorMessage(apiError(422, { code: 'bad_plan' }))).toMatch(/^Il piano non è valido\. /);
   });
 
   it('flow_denied porta il testo del backend', () => {

@@ -1,14 +1,21 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
-import { ArrowLeft, Check, FolderGit2, Loader2, Pencil, Plus, X } from 'lucide-react';
+import { ArrowLeft, Check, FolderGit2, Loader2, MessagesSquare, Pencil, Plus, Square, X } from 'lucide-react';
 import { getExecutorRepos, getExecutors, type ExecutorRepo, type ExecutorsInfo } from '../../api/executors';
 import {
   PHASE_LABELS,
   TITLE_MAX,
+  approveMessage,
   approveProject,
+  createProjectThread,
+  getApproveCheck,
   getProject,
   listProjects,
   patchProject,
   projectErrorMessage,
+  retryProjectItem,
+  skipProjectItem,
+  stopProject,
+  type ProjectItem,
   type ProjectDetail,
   type ProjectPhase,
 } from '../../api/projects';
@@ -25,8 +32,11 @@ import { PhaseBadge } from './ProjectList';
 import { PhaseBar } from './PhaseBar';
 import { ProjectEvents } from './ProjectEvents';
 import { ProjectFiles } from './ProjectFiles';
+import { ProjectPlan } from './ProjectPlan';
 
 const LIST_ROUTE: Route = { view: 'projects', slug: null };
+/** Ogni quanto si rilegge il progetto mentre i lavori girano (fasi "In esecuzione" e "Verifica" possono cambiare da sole). */
+const REFRESH_MS = 5000;
 
 /** Titolo del progetto, modificabile in linea: Invio salva, Esc annulla. */
 const TitleEditor: React.FC<{ title: string; onSave: (title: string) => Promise<boolean> }> = ({ title, onSave }) => {
@@ -139,6 +149,13 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
     };
   }, []);
 
+  const phase = project?.phase;
+  useEffect(() => {
+    if (phase !== 'running') return;
+    const timer = setInterval(() => void load(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [phase, load]);
+
   const act = async (run: () => Promise<unknown>, failure: string): Promise<boolean> => {
     setBusy(true);
     setActionError(null);
@@ -154,17 +171,63 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
     }
   };
 
-  const move = async (to: ProjectPhase) => {
-    if (to === 'approved') {
-      // Solo l'utente dà "Approvato", dopo una conferma: `PATCH` risponde `use_approve`
-      const ok = await confirm({
-        message: 'Approvo il piano? Da qui gli agenti possono cominciare a eseguirlo.',
-        confirmLabel: 'Approva il piano',
-      });
-      if (ok) await act(() => approveProject(slug), 'Piano non approvato');
+  /** "Approva il piano": la finestra riassume cosa parte (`approve-check`) e conferma solo l'utente; `PATCH` non dà più "Approvato" né "In esecuzione". */
+  const approve = async () => {
+    let check;
+    try {
+      check = await getApproveCheck(slug);
+    } catch (err) {
+      setActionError(projectErrorMessage(err, 'Controllo del piano non riuscito'));
       return;
     }
+    const ok = await confirm({
+      title: 'Approva il piano',
+      message: approveMessage(check),
+      confirmLabel: check.items > 0 ? 'Approva e avvia' : 'Approva',
+    });
+    if (ok) await act(() => approveProject(slug), 'Piano non approvato');
+  };
+
+  const move = async (to: ProjectPhase) => {
+    if (to === 'approved' || to === 'running') return approve();
     await act(() => patchProject(slug, { phase: to }), `Fase non cambiata (${PHASE_LABELS[to]})`);
+  };
+
+  const stop = async () => {
+    const ok = await confirm({
+      title: "Ferma l'esecuzione",
+      message: 'I lavori in corso vengono annullati e il progetto torna "Approvato". Per ripartire usa "Avvia il piano".',
+      confirmLabel: 'Ferma',
+    });
+    if (ok) await act(() => stopProject(slug), 'Esecuzione non fermata');
+  };
+
+  const skip = async (item: ProjectItem) => {
+    const ok = await confirm({
+      title: 'Salta il lavoro',
+      message: `Salto "${item.title}"? I lavori che ne dipendono potranno partire senza.`,
+      confirmLabel: 'Salta',
+    });
+    if (ok) await act(() => skipProjectItem(slug, item.id), 'Lavoro non saltato');
+  };
+
+  const openThread = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const { thread_id } = await createProjectThread(slug);
+      navigate({ view: 'chat', threadId: thread_id });
+    } catch (err) {
+      setActionError(projectErrorMessage(err, 'Conversazione non aperta'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showTask = (taskId: string) => {
+    const el = document.getElementById(`task-${taskId}`);
+    if (!el) return;
+    el.scrollIntoView?.({ block: 'center' });
   };
 
   const backRoute = formatRoute(LIST_ROUTE);
@@ -243,6 +306,16 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
             ))}
           </select>
         </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" onClick={() => void openThread()} disabled={busy} className={secondaryButtonClass}>
+            <MessagesSquare size={12} aria-hidden="true" /> Conversazione del progetto
+          </button>
+          {project.phase === 'running' && (
+            <button type="button" onClick={() => void stop()} disabled={busy} className={secondaryButtonClass}>
+              <Square size={12} aria-hidden="true" /> Ferma l'esecuzione
+            </button>
+          )}
+        </div>
         {actionError && (
           <p role="alert" className="text-xs text-rose-300 [overflow-wrap:anywhere]">
             {actionError}
@@ -250,7 +323,17 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
         )}
       </header>
 
-      <PhaseBar phase={project.phase} busy={busy} onMove={(to) => void move(to)} />
+      <PhaseBar phase={project.phase} busy={busy} itemCount={project.items.length} onMove={(to) => void move(to)} />
+
+      <ProjectPlan
+        items={project.items}
+        actionable={project.phase === 'running' || project.phase === 'verify'}
+        busy={busy}
+        taskIds={new Set(project.tasks.map((t) => t.task_id))}
+        onRetry={(item) => void act(() => retryProjectItem(slug, item.id), 'Lavoro non ripreso')}
+        onSkip={(item) => void skip(item)}
+        onShowTask={showTask}
+      />
 
       <ProjectFiles slug={slug} files={project.files} filesError={project.files_error} onSaved={() => void load()} />
 

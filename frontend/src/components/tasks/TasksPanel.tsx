@@ -129,7 +129,7 @@ export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChange
   const route: Route = { view: 'chat', threadId: task.thread_id };
   const href = formatRoute(route);
   return (
-    <li className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2">
+    <li id={`task-${task.task_id}`} className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <TaskStatusChip status={task.status} />
         {task.executor && (

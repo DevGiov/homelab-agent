@@ -10,6 +10,8 @@ const project = (slug: string, extra: Partial<ProjectSummary> = {}): ProjectSumm
   phase: 'draft',
   code_repo: null,
   code_branch: null,
+  thread_id: null,
+  items: { planned: 0, running: 0, done: 0, failed: 0, canceled: 0, skipped: 0 },
   created_at: '2026-11-30T10:00:00Z',
   updated_at: '2026-12-01T09:30:00Z',
   tasks: { total: 0, active: 0 },
