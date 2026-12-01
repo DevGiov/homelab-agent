@@ -7,10 +7,11 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent import tool_catalog
 from app.registry.automations_tool import AutomationRegistry
-from app.registry.base import BaseToolRegistry
+from app.registry.base import BaseToolRegistry, current_thread_var
 from app.registry.calendar_tool import CalendarRegistry
 from app.registry.code_exec import CodeExecRegistry
 from app.registry.email_tool import EmailRegistry
+from app.registry.executors_tool import ExecutorsRegistry
 from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
 from app.registry.vision import VisionRegistry
@@ -33,6 +34,7 @@ class ToolRegistryManager:
         self.register_registry(EmailRegistry())
         self.register_registry(AutomationRegistry())
         self.register_registry(CalendarRegistry())
+        self.register_registry(ExecutorsRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry
@@ -139,11 +141,11 @@ class ToolRegistryManager:
                 records = not compensation and self._records_effects(tool_name, args)
                 before = tool_catalog.snapshot(tool_name, args) if records else None
                 try:
-                    result = self._run(reg, tool_name, args, approved_capability, scope_hosts, call_tag)
+                    result = self._run(reg, tool_name, args, approved_capability, scope_hosts, call_tag, thread_id)
                 except approvals.ApprovalRequired as needed:
                     if self._capability_preapproved(tool_name, needed.capability, thread_id, security_mode, approved_request):
                         logger.info(f"Capability '{needed.capability}' per '{tool_name}' già autorizzata: esecuzione")
-                        result = self._run(reg, tool_name, args, needed.capability, scope_hosts, call_tag)
+                        result = self._run(reg, tool_name, args, needed.capability, scope_hosts, call_tag, thread_id)
                     else:
                         guard = approvals.request_runtime_approval(
                             tool_name, args, needed, thread_id=thread_id, mode=mode, task=task
@@ -247,12 +249,16 @@ class ToolRegistryManager:
 
     @staticmethod
     def _run(reg: BaseToolRegistry, tool_name: str, args: Dict[str, Any], capability: Optional[str],
-             scope_hosts: List[str], call_tag: Any = None) -> Any:
-        """Il tool, con la capability autorizzata (se c'è), gli host ammessi in più della policy dell'automazione e il
-        tag di chi l'ha chiamato (per i tool che a loro volta chiamano un modello, come inspect_image)."""
-        return flows.run_with_call_tag(
-            call_tag or flows.PUBLIC_TAG, network.run_with_scope_hosts,
-            scope_hosts, approvals.run_with_approved_capability, capability, reg.execute_tool, tool_name, args)
+             scope_hosts: List[str], call_tag: Any = None, thread_id: Optional[str] = None) -> Any:
+        """Il tool, con la capability autorizzata (se c'è), gli host ammessi in più della policy dell'automazione, il
+        tag di chi l'ha chiamato (per i tool che a loro volta chiamano un modello, come inspect_image) e il thread."""
+        token = current_thread_var.set(thread_id)
+        try:
+            return flows.run_with_call_tag(
+                call_tag or flows.PUBLIC_TAG, network.run_with_scope_hosts,
+                scope_hosts, approvals.run_with_approved_capability, capability, reg.execute_tool, tool_name, args)
+        finally:
+            current_thread_var.reset(token)
 
     @staticmethod
     def _automation_hosts(automation_id: Optional[str]) -> List[str]:

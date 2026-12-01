@@ -111,8 +111,8 @@ def tag_of(label: Any, reason: str, untrusted: bool = False) -> Tag:
 
 @dataclass(frozen=True)
 class Destination:
-    id: str          # "provider:llamacpp", "search:web", "http:example.org", "mcp:proxmox-mcp", "sandbox:code"
-    kind: str        # model | search | http | mcp | sandbox | channel
+    id: str          # "provider:llamacpp", "search:web", "http:example.org", "mcp:proxmox-mcp", "sandbox:code", "executor:claude"
+    kind: str        # model | search | http | mcp | sandbox | channel | executor
     clearance: Label  # l'etichetta più alta che può ricevere
 
 
@@ -160,6 +160,15 @@ def channel_destination(channel_id: str, clearance: Label) -> Destination:
     return Destination(f"channel:{channel_id}", "channel", Label.parse(clearance))
 
 
+# Il livello ammesso verso un esecutore esterno (Claude Code, agy, Grok): decisione 4 di T5_DESIGN
+EXECUTOR_CLEARANCE = Label.INTERNAL
+
+
+def executor_destination(cli: str) -> Destination:
+    """Un esecutore esterno è una destinazione: il brief che gli si manda è un'uscita di dati (T5A_CONTRACT, punto 4)."""
+    return Destination(f"executor:{cli}", "executor", EXECUTOR_CLEARANCE)
+
+
 SEARCH_DESTINATION = Destination("search:web", "search", Label.PUBLIC)
 SANDBOX_DESTINATION = Destination("sandbox:code", "sandbox", Label.PRIVATE)  # microVM Firecracker: rete da verificare
 
@@ -171,7 +180,7 @@ class ToolFlow:
     """Come un tool tratta i dati: etichetta dei risultati, se sono non attendibili, dove vanno gli argomenti.
 
     `exit`: None se gli argomenti restano nel processo (memoria, database locali), altrimenti il tipo di destinazione;
-    "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`."""
+    "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`, "executor" dall'argomento `cli`."""
     result: Label
     untrusted: bool = False
     exit: Optional[str] = None
@@ -215,6 +224,9 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "save_artifact": ToolFlow(Label.PUBLIC),
     # Codice: gira nella sandbox; il risultato dipende solo dal codice, che ha già l'etichetta della chiamata
     "python_interpreter": ToolFlow(Label.PUBLIC, exit="sandbox"),
+    # Esecutori esterni: il brief esce verso la CLI scelta; il ritorno indietro (elimina il ramo) resta in casa
+    "start_external_task": ToolFlow(Label.INTERNAL, exit="executor"),
+    "external_delete_branch": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro dei task"),
 }
 
 # Tool del progetto ProxmoxMcp (nomi senza il prefisso del server): stato dell'infrastruttura `internal`, output di
@@ -339,6 +351,8 @@ def destination_for_tool(tool_name: str, args: Mapping[str, Any],
             return SEARCH_DESTINATION
         if flow.exit == "sandbox":
             return SANDBOX_DESTINATION
+        if flow.exit == "executor":
+            return executor_destination(str(args.get("cli") or "?"))
         if flow.exit == "url":
             url = _url_arg(args)
             return _url_destination(url) if url else None

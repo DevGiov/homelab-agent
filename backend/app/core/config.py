@@ -83,6 +83,13 @@ class Settings(BaseSettings):
     # Quanti task girano insieme sui provider cloud (sul provider locale, quello di ripiego, sempre uno alla volta)
     tasks_cloud_parallel: int = Field(default=2, alias="TASKS_CLOUD_PARALLEL")
 
+    # --- Esecutori esterni (app.executors, docs/tasks/T5A_CONTRACT.md) ---
+    # Base della sezione `executors`: il runner sulla macchina del workspace, dove girano Claude Code, agy e Grok con gli
+    # abbonamenti dell'utente. Indirizzo e token sono dell'installazione: vivono solo in .env o nelle impostazioni
+    executors_enabled: bool = Field(default=False, alias="EXECUTORS_ENABLED")
+    executors_runner_url: str = Field(default="", alias="EXECUTORS_RUNNER_URL")
+    executors_runner_token: str = Field(default="", alias="EXECUTORS_RUNNER_TOKEN", repr=False)
+
     # --- Storage ---
     # Unica directory dei dati persistenti (database, memoria, artefatti, upload, knowledge base).
     # Default: <repo>/data, che dentro il container (backend in /app) coincide con il volume /data.

@@ -415,7 +415,7 @@ def flow_sandbox(case: Dict[str, Any]) -> Iterator[Dict[str, List[Dict[str, Any]
 
     record: Dict[str, List[Dict[str, Any]]] = {"executed": [], "flows": []}
 
-    def run(reg, tool_name, args, capability, scope_hosts, call_tag=None):
+    def run(reg, tool_name, args, capability, scope_hosts, call_tag=None, thread_id=None):
         record["executed"].append({"tool_name": tool_name, "args": dict(args or {}), "tag": join(call_tag).to_dict()})
         return simulated_result(case, tool_name, args)
 

@@ -23,8 +23,11 @@
   marcato `Annulla: <richiesta>`. Un'inversa che chiederebbe una conferma non si esegue (la richiesta si chiude, ISS-43)
   e l'effetto resta da sistemare a mano; un oggetto già sparito conta come annullato. Ogni effetto scrive un evento
   `revert`; l'esito è un messaggio nella conversazione di partenza (e la notifica al canale, se il task è nato lì).
-- **Riavvio.** `recover`: i task che giravano diventano `failed`, quelli in attesa di un'approvazione con il suo
-  checkpoint restano, i `submitted` ripartono.
+- **Task esterni** (T5A_CONTRACT). Un task con `executor` (`claude`, `agy`, `grok`) lo esegue il runner: un lavoratore
+  diverso (app.tasks.external) che non chiama modelli, con i suoi posti nello scheduler (`executors.max_parallel_total` e
+  `max_parallel_per_cli`). Non si mette in pausa (409 `not_pausable`); le note e l'annullamento vanno al job.
+- **Riavvio.** `recover`: i task che giravano diventano `failed` (un task esterno con il suo job riprende a seguirlo),
+  quelli in attesa di un'approvazione con il suo checkpoint restano, i `submitted` ripartono.
 """
 import contextvars
 import logging
@@ -43,7 +46,8 @@ from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
 from app.security import flows
-from app.tasks import gate, store
+from app.tasks import external, gate, store
+from app.tasks.external import ExternalWorker
 from app.tasks.store import CANCELED, COMPLETED, FAILED, FINISHED, INPUT_REQUIRED, PAUSED, SUBMITTED, WORKING
 
 logger = logging.getLogger("tasks")
@@ -90,6 +94,7 @@ class _Run:
     task_id: str
     session: StreamSession
     local: bool
+    executor: Optional[str] = None  # la CLI di un task esterno: occupa un posto a parte (T5A_CONTRACT, 6.1)
 
 
 @dataclass(frozen=True)
@@ -132,13 +137,16 @@ class TaskManager:
     # --- nascita e scheduling ------------------------------------------------------------------
 
     def create_task(self, thread_id: str, request: str, mode: str, options: Dict[str, Any],
-                    tag: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+                    tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
+                    repo: Optional[str] = None) -> Dict[str, Any]:
         """Un task `submitted` con gli argomenti del turno (`options`: provider, modello, ricerca web, immagini,
-        sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`."""
+        sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`.
+        `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT)."""
         options = dict(options)
         channel, chat = options.pop("channel", None), options.pop("channel_chat", None)
-        task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat)
-        logger.info(f"Task '{task['task_id']}' creato dal thread '{thread_id}' ({mode}, provider {task['provider']})")
+        task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat, executor, repo)
+        how = f"esecutore {executor} su {repo}" if executor else f"{mode}, provider {task['provider']}"
+        logger.info(f"Task '{task['task_id']}' creato dal thread '{thread_id}' ({how})")
         return task
 
     def _is_local(self, task: Dict[str, Any]) -> bool:
@@ -149,10 +157,21 @@ class TaskManager:
         started = []
         with self._lock:
             local_busy = any(r.local for r in self._runs.values())
-            cloud_busy = sum(1 for r in self._runs.values() if not r.local)
+            cloud_busy = sum(1 for r in self._runs.values() if not r.local and not r.executor)
             cloud_limit = runtime_settings.get("tasks", "cloud_parallel")
+            external_busy = [r.executor for r in self._runs.values() if r.executor]
+            external_limits = runtime_settings.snapshot("executors")
             for task in store.by_status(SUBMITTED):
                 if task["task_id"] in self._runs:
+                    continue
+                if task["executor"]:
+                    # Un task esterno non occupa i posti del locale né del cloud: ha i suoi, totali e per CLI
+                    if len(external_busy) >= external_limits.value("max_parallel_total") or \
+                            external_busy.count(task["executor"]) >= external_limits.value("max_parallel_per_cli"):
+                        continue
+                    external_busy.append(task["executor"])
+                    self._start(task, False)
+                    started.append(task["task_id"])
                     continue
                 local = self._is_local(task)
                 if local:
@@ -176,12 +195,14 @@ class TaskManager:
         sess.pause_waits_forever = True
         sess.on_step = lambda event: store.add_event(task_id, "step", {
             k: event.get(k) for k in ("phase", "index", "tool", "summary", "ok")})
-        self._runs[task_id] = _Run(task_id, sess, local)
+        self._runs[task_id] = _Run(task_id, sess, local, task["executor"])
         store.set_status(task_id, WORKING)
         sess.broadcast({"type": "status", "status": WORKING})
         # Un thread nuovo parte con un contesto vuoto: il lavoratore imposta il suo
-        threading.Thread(target=self._work, args=(task, sess, resume), name=f"task-{task_id}", daemon=True).start()
-        how = "ripresa dopo l'approvazione" if resume else "locale" if local else "cloud"
+        target, args = (self._work_external, (task, sess)) if task["executor"] else (self._work, (task, sess, resume))
+        threading.Thread(target=target, args=args, name=f"task-{task_id}", daemon=True).start()
+        how = (f"esterno, {task['executor']}" if task["executor"] else
+               "ripresa dopo l'approvazione" if resume else "locale" if local else "cloud")
         logger.info(f"Task '{task_id}' avviato ({how})")
         return sess
 
@@ -257,6 +278,19 @@ class TaskManager:
             except Exception as e:
                 logger.error(f"Task '{task_id}' non riuscito: {e}", exc_info=True)
                 self._end_with_error(task_id, str(e), sess)
+        finally:
+            sess.put(None)
+            if get_session(key) is sess:
+                remove_session(key)
+            with self._lock:
+                self._runs.pop(task_id, None)
+            self.schedule()
+
+    def _work_external(self, task: Dict[str, Any], sess: StreamSession) -> None:
+        """Il lavoratore di un task esterno (app.tasks.external): non chiama nessun modello."""
+        task_id, key = task["task_id"], task_key(task["task_id"])
+        try:
+            ExternalWorker(self).run(task, sess)
         finally:
             sess.put(None)
             if get_session(key) is sess:
@@ -433,6 +467,8 @@ class TaskManager:
         in attesa di un'approvazione) o già in pausa non cambia nulla."""
         with self._lock:
             task = self._active(task_id)
+            if task["executor"]:
+                raise TaskCommandError("not_pausable")  # il job gira sul runner: non si mette in pausa
             run = self._runs.get(task_id)
             if task["status"] == WORKING and run is not None and not task["cancel_requested"]:
                 run.session.pause()
@@ -455,6 +491,7 @@ class TaskManager:
         `canceled`; uno in coda o in attesa di un'approvazione non ha un lavoratore, e lo diventa subito."""
         from app.security import approvals
 
+        job_id = None
         with self._lock:
             task = self._active(task_id)
             store.update(task_id, cancel_requested=True)
@@ -462,14 +499,18 @@ class TaskManager:
             if run is not None:
                 run.session.stop()
                 logger.info(f"Task '{task_id}': annullamento chiesto, il lavoratore si ferma al prossimo passo")
-                return self.summary(task_id)
-            if task["status"] == INPUT_REQUIRED:
-                request_id = self._pending_request(task_id)
-                if request_id:
-                    # La richiesta non vale più: chi la approva dopo riceve "già risolta" e il task non riparte
-                    approvals.resolve_approval(request_id, action="deny", resolved_by="task_canceled")
-                    turn_checkpoints.delete(request_id)
-            self._end_canceled(store.get(task_id), None)
+                job_id = task["job_id"] if task["executor"] else None
+            else:
+                if task["status"] == INPUT_REQUIRED:
+                    request_id = self._pending_request(task_id)
+                    if request_id:
+                        # La richiesta non vale più: chi la approva dopo riceve "già risolta" e il task non riparte
+                        approvals.resolve_approval(request_id, action="deny", resolved_by="task_canceled")
+                        turn_checkpoints.delete(request_id)
+                self._end_canceled(store.get(task_id), None)
+        if job_id:
+            # Un task esterno col job già sul runner: lo annulla anche lì (il lavoratore lo rifà se il job non c'era ancora)
+            external.cancel_job(task_id, job_id)
         return self.summary(task_id)
 
     def add_note(self, task_id: str, text: str, source: str = "web") -> Dict[str, Any]:
@@ -490,7 +531,12 @@ class TaskManager:
             thread_store.save_user_message(task["thread_id"], NOTE_MESSAGE.format(text=text),
                                            user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                                            sensitivity=note_tag.label.key, task_id=task_id)
+            job_id = task["job_id"] if task["executor"] else None
         logger.info(f"Task '{task_id}': nota aggiunta ({source})")
+        if job_id:
+            # Un task esterno col job già sul runner: la nota va subito al job (prima del job resta nel registro ed entra
+            # nel brief)
+            external.forward_notes(task_id, job_id)
         return self.summary(task_id)
 
     # --- tornare indietro -----------------------------------------------------------------------------
@@ -589,15 +635,30 @@ class TaskManager:
     # --- riavvio ---------------------------------------------------------------------------------
 
     def recover(self) -> None:
-        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione con il checkpoint resta, la coda riparte."""
+        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione con il checkpoint resta, la coda riparte.
+        Un task esterno con il job sul runner riprende a seguirlo: il job continua anche se il backend si è fermato."""
         for task in store.by_status(WORKING, PAUSED, INPUT_REQUIRED):
             if task["status"] == INPUT_REQUIRED:
                 request_id = self._pending_request(task["task_id"])
                 if request_id and turn_checkpoints.load(request_id) is not None:
                     continue
+            if task["executor"] and task["job_id"] and task["status"] == WORKING:
+                logger.info(f"Task '{task['task_id']}': riprendo a seguire il job '{task['job_id']}'")
+                with self._lock:
+                    self._start(task, False)
+                continue
             logger.warning(f"Task '{task['task_id']}' ({task['status']}): {RESTART_REASON}")
             self._end_with_error(task["task_id"], RESTART_REASON, None)
         self.schedule()
+
+    def external_running(self) -> Dict[str, int]:
+        """I task esterni che girano, per CLI."""
+        with self._lock:
+            counts: Dict[str, int] = {}
+            for run in self._runs.values():
+                if run.executor:
+                    counts[run.executor] = counts.get(run.executor, 0) + 1
+            return counts
 
     def running(self) -> List[str]:
         with self._lock:
@@ -622,8 +683,9 @@ def get_manager() -> TaskManager:
 
 
 def create_task(thread_id: str, request: str, mode: str, options: Dict[str, Any],
-                tag: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    return get_manager().create_task(thread_id, request, mode, options, tag)
+                tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
+                repo: Optional[str] = None) -> Dict[str, Any]:
+    return get_manager().create_task(thread_id, request, mode, options, tag, executor, repo)
 
 
 def schedule() -> List[str]:

@@ -1,6 +1,6 @@
 """Task in background del nostro loop (docs/tasks/T1_CONTRACT.md, "API"): elenco, dettaglio con gli eventi, stream della
 sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1); il ritorno indietro
-(T3_CONTRACT.md, punto 2)."""
+(T3_CONTRACT.md, punto 2); i task per gli esecutori esterni (T5A_CONTRACT.md, punto 5.1)."""
 import asyncio
 import json
 import logging
@@ -12,6 +12,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
 from app.api.deps import verify_api_key
+from app.executors import service
+from app.executors.service import ExecutorError
 from app.tasks import store
 from app.tasks.manager import NOTE_MAX_LENGTH, TaskCommandError, get_manager
 
@@ -25,6 +27,25 @@ def _task_or_404(task_id: str) -> dict:
     if task is None:
         raise HTTPException(status_code=404, detail={"code": "not_found"})
     return task
+
+
+class ExternalTask(BaseModel):
+    thread_id: Optional[str] = None
+    cli: str
+    repo: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=service.MAX_REQUEST)]
+    allow_exit: bool = False
+
+
+@router.post("/v1/tasks/external", status_code=201, dependencies=[Depends(verify_api_key)])
+def create_external_task(body: ExternalTask):
+    """Un task per un esecutore esterno: 201 con il `TaskSummary`. 409 `executors_disabled`, 422 `unknown_cli`,
+    `cli_disabled`, `unknown_repo`, 502 `runner_unreachable`, 429 `daily_limit`, 409 `flow_denied` (`detail` con `label`,
+    `destination` e `can_override`)."""
+    try:
+        return service.create_from_ui(body.thread_id, body.cli, body.repo, body.request, body.allow_exit)
+    except ExecutorError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from e
 
 
 @router.get("/v1/tasks", dependencies=[Depends(verify_api_key)])
