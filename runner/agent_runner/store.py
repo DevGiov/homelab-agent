@@ -34,7 +34,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     session_id TEXT,
     branch TEXT NOT NULL,
     branch_deleted INTEGER NOT NULL DEFAULT 0,
-    result TEXT
+    result TEXT,
+    published_at TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, seq);
 CREATE INDEX IF NOT EXISTS jobs_day ON jobs (cli, day);
@@ -72,6 +73,8 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        if "published_at" not in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
+            self.db.execute("ALTER TABLE jobs ADD COLUMN published_at TEXT")  # a database from before T5b
         self.listeners: list[Callable[[dict], None]] = []
 
     def close(self) -> None:

@@ -5,7 +5,8 @@
   dati verso la CLI: il controllo delle uscite del registry (`flows`, destinazione `executor:<cli>`) vale come per ogni tool.
 
 Tool interno, non esposto al modello: `external_delete_branch` elimina il ramo del job sul runner (lo usa solo il ritorno
-indietro dei task, T3_CONTRACT); un ramo già sparito conta come annullato.
+indietro dei task, T3_CONTRACT); un ramo già sparito conta come annullato. Pubblicare un ramo NON è un tool: lo fa solo
+l'utente dalla Web UI (T5B_CONTRACT).
 """
 import logging
 from typing import Any, Dict, List
@@ -70,9 +71,11 @@ class ExecutorsRegistry(BaseToolRegistry):
         if not job_id:
             return {"error": "Parametro 'job_id' obbligatorio"}
         try:
-            client.from_settings().delete_branch(job_id)
+            answer = client.from_settings().delete_branch(job_id)
         except client.RunnerError as e:
             if e.status == 404:  # il ramo (o il job) non c'è più: era già stato tolto
                 return {"status": "not_found", "job_id": job_id}
             return {"error": str(e)}
-        return {"status": "deleted", "job_id": job_id}
+        # Un ramo pubblicato si elimina anche sul remoto (T5B_CONTRACT): il runner dice com'è andata (`null` se non c'era)
+        return {"status": "deleted", "job_id": job_id, "remote_deleted": answer.get("remote_deleted"),
+                "remote_error": answer.get("remote_error")}

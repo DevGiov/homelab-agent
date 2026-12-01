@@ -33,10 +33,18 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
     /** Annulla le modifiche del task dopo la conferma; `true` se il backend ha accettato. */
-    revert: async (taskId: string, count: number, summaries: string[] = [], external = false): Promise<boolean> => {
+    revert: async (
+      taskId: string,
+      count: number,
+      summaries: string[] = [],
+      external = false,
+      remote: string | null = null,
+      published = false
+    ): Promise<boolean> => {
       if (external) {
-        // Un lavoro esterno ha una sola modifica: il ramo che la CLI ha creato nel repository
-        const message = 'Elimino il ramo creato dal lavoro esterno? Il repository torna com\'era prima; il lavoro svolto sul ramo si perde.';
+        // Un lavoro esterno ha una sola modifica: il ramo che la CLI ha creato nel repository; se l'utente l'ha pubblicato, va via anche quello remoto
+        const onRemote = published ? ` Il ramo è stato pubblicato: si elimina anche il ramo remoto${remote ? ` su ${remote}` : ''}.` : '';
+        const message = `Elimino il ramo creato dal lavoro esterno?${onRemote} Il repository torna com'era prima; il lavoro svolto sul ramo si perde.`;
         if (!(await confirm({ message, confirmLabel: 'Elimina il ramo' }))) return false;
         return run(() => revertTask(taskId), 'Eliminazione del ramo non riuscita');
       }

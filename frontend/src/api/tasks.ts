@@ -42,6 +42,14 @@ export interface ExternalResult {
   tests: { command: string[]; exit_code: number | null; timed_out: boolean } | null;
   seconds: number | null;
   branch_deleted: boolean | null;
+  /** Il ramo è stato pubblicato sul remoto (T5b): indirizzo senza credenziali, link al confronto (GitHub) e quando. */
+  published?: PublishedBranch | null;
+}
+
+export interface PublishedBranch {
+  remote: string | null;
+  compare_url: string | null;
+  at: string | null;
 }
 
 /** Evento salvato di un task (`step`, `status`, `approval`, `note`); `data` dipende dal tipo. */
@@ -137,3 +145,34 @@ export const addTaskNote = (taskId: string, text: string) => send(`${taskPath(ta
 
 /** Annulla le modifiche reversibili di un task finito; 202, il lavoro prosegue nel backend e si segue con gli eventi `revert`. */
 export const revertTask = (taskId: string) => send(`${taskPath(taskId)}/revert`, undefined, REVERT_CONFLICT_MESSAGES);
+
+/** Messaggi italiani degli errori della pubblicazione (`detail.code`, qualunque sia lo status). */
+const PUBLISH_ERROR_MESSAGES: Record<string, string> = {
+  not_external: 'Questo task non è un lavoro di un agente esterno.',
+  nothing_to_publish: 'Il lavoro non ha fatto nessun commit: non c\'è niente da pubblicare.',
+  branch_deleted: 'Il ramo è stato eliminato: non si può più pubblicare.',
+  branch_not_found: 'Il ramo non esiste più nel repository: non si può pubblicare.',
+  job_running: 'Il lavoro non è ancora finito.',
+  no_remote: 'Il repository non ha un remoto origin: aggiungilo e riprova.',
+  publish_rejected: 'Il remoto ha rifiutato il ramo, per esempio perché ne ha già uno con lo stesso nome e un\'altra storia. Non l\'ho forzato.',
+  publish_failed: 'Il push non è riuscito (rete o tempo scaduto): riprova fra poco.',
+  runner_unreachable: 'Il runner non risponde: controlla che sia acceso e raggiungibile.',
+  executors_disabled: 'Gli agenti esterni non sono attivi: accendili e imposta il runner in Impostazioni, scheda Task.',
+};
+/** Per questi il motivo del remoto (già senza credenziali) aiuta: si aggiunge dopo il messaggio. */
+const PUBLISH_REASON_CODES = new Set(['publish_rejected', 'publish_failed']);
+const REASON_MAX = 200;
+
+/** Pubblica il ramo del lavoro esterno sul remoto del repository (T5b); solo l'utente lo fa, non c'è un tool. */
+export async function publishTask(taskId: string): Promise<TaskSummary> {
+  try {
+    return await http.post<TaskSummary>(`${taskPath(taskId)}/publish`, undefined);
+  } catch (err) {
+    if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== 'object') throw err;
+    const { code, message } = err.detail as { code?: unknown; message?: unknown };
+    const text = typeof code === 'string' ? PUBLISH_ERROR_MESSAGES[code] : undefined;
+    if (!text) throw err;
+    const reason = typeof code === 'string' && PUBLISH_REASON_CODES.has(code) && typeof message === 'string' && message ? ` (${message.slice(0, REASON_MAX)})` : '';
+    throw new ApiError(err.status, err.detail, `${text}${reason}`);
+  }
+}

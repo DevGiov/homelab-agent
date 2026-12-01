@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Upload, X } from 'lucide-react';
 import { cliName, getExecutors, type ExecutorsInfo } from '../../api/executors';
-import { isActiveTask, type TaskSummary } from '../../api/tasks';
-import { useConfirm } from '../../hooks/useConfirm';
+import { isActiveTask, publishTask, type PublishedBranch, type TaskSummary } from '../../api/tasks';
+import { useConfirm, type Confirm } from '../../hooks/useConfirm';
 import { navigate } from '../../hooks/useRoute';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { useTaskActions } from '../../hooks/useTaskActions';
 import { formatRoute, isPlainClick, type Route } from '../../utils/route';
+import { formatWhen } from '../../utils/taskLabels';
+import { formatApiError } from '../../utils/error';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from '../chat/TaskControls';
 import { TaskStatusChip } from '../chat/TaskCard';
@@ -54,6 +56,73 @@ const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   );
 };
 
+/** "Pubblica il ramo" di un lavoro esterno con un commit, oppure dove e quando è stato pubblicato. Pubblica solo l'utente, dopo la conferma. */
+const PublishControl: React.FC<{ task: TaskSummary; confirm: Confirm; onChanged: () => void }> = ({ task, confirm, onChanged }) => {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [justPublished, setJustPublished] = useState<PublishedBranch | null>(null);
+  const ext = task.external;
+  if (!task.executor || !ext || !ext.commit || isActiveTask(task.status)) return null;
+  if (ext.branch_deleted) return null; // il ramo non c'è più, né qui né sul remoto
+  const published = justPublished ?? ext.published ?? null;
+  if (published) return <PublishedLine published={published} />;
+  if (task.reverted_at) return null; // il ritorno indietro è partito: niente da pubblicare
+
+  const publish = async () => {
+    const where = ext.published?.remote ? `sul remoto ${ext.published.remote}` : `sul remoto origin del repository ${task.repo ?? ''}`.trim();
+    const ok = await confirm({
+      title: `Pubblicare il ramo ${ext.branch ?? `agent/${ext.job_id}`}?`,
+      message: `Il ramo va ${where}, così com'è, senza toccare il ramo principale. Se il repository è pubblico, il codice sarà visibile a tutti.`,
+      confirmLabel: 'Pubblica',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await publishTask(task.task_id);
+      setJustPublished(updated.external?.published ?? null);
+      onChanged();
+    } catch (err) {
+      setError(formatApiError(err, 'Pubblicazione non riuscita'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="stack-y-1">
+      <button
+        type="button"
+        onClick={publish}
+        disabled={busy}
+        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border text-xs text-fg-muted hover:text-fg hover:bg-panel-hover transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+      >
+        <Upload size={12} aria-hidden="true" /> Pubblica il ramo
+      </button>
+      {error && (
+        <p role="alert" className="text-xs text-rose-400 [overflow-wrap:anywhere]">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+};
+
+const PublishedLine: React.FC<{ published: PublishedBranch }> = ({ published }) => (
+  <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+    Pubblicato su <span className="text-fg">{published.remote ?? 'origin'}</span>
+    {published.at ? ` il ${formatWhen(published.at)}` : ''}
+    {published.compare_url?.startsWith('https://') && (
+      <>
+        {' · '}
+        <a href={published.compare_url} target="_blank" rel="noopener noreferrer" className="text-accent-text underline-offset-2 hover:underline">
+          Apri il confronto
+        </a>
+      </>
+    )}
+  </p>
+);
+
 export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, onChanged);
@@ -89,6 +158,7 @@ export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChange
       </a>
       {task.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
       <ExternalInfo task={task} />
+      <PublishControl task={task} confirm={confirm} onChanged={onChanged} />
       <TaskControls task={task} actions={actions} />
       <ConfirmDialog request={dialog.request} onAnswer={dialog.onAnswer} />
     </li>

@@ -66,11 +66,22 @@ def error(status: int, code: str, message: str) -> HTTPException:
 def summary(job: dict) -> dict:
     keys = (
         "id", "cli", "repo", "status", "reason", "minutes", "base_ref", "base_sha", "branch", "branch_deleted",
-        "test_command", "session_id", "created_at", "started_at", "finished_at",
+        "test_command", "session_id", "created_at", "started_at", "finished_at", "published_at",
     )
     out = {key: job[key] for key in keys}
     out["job_id"] = out.pop("id")
     return out
+
+
+async def delete_remote(repo: Path, branch: str) -> tuple[bool, str | None]:
+    """Delete `branch` on `origin`: (deleted, error). A branch that is already gone there counts as deleted."""
+    try:
+        await gitops.delete_remote_branch(repo, branch)
+    except gitops.GitError as err:
+        if "remote ref does not exist" in err.stderr:
+            return True, None
+        return False, gitops.strip_credentials(str(err))
+    return True, None
 
 
 def sse(kind: str, data: dict, event_id: int | None = None) -> str:
@@ -230,6 +241,42 @@ def create_app(config: Config) -> FastAPI:
         status = request.app.state.runner.cancel(job)
         return {"job_id": job_id, "status": status, "cancel_requested": True}
 
+    @app.post("/jobs/{job_id}/publish", dependencies=auth)
+    async def publish(request: Request, job_id: str) -> dict:
+        """Push the job's branch, and only that ref, to the same name on `origin`. Never forced."""
+        job = get_job(request, job_id)
+        runner: Runner = request.app.state.runner
+        store: Store = request.app.state.store
+        if job["status"] not in TERMINAL:
+            raise error(409, "job_running", "il lavoro non è finito")
+        if not (job["result"] or {}).get("commit"):
+            raise error(409, "nothing_to_publish", "il lavoro non ha fatto nessun commit: non c'è niente da pubblicare")
+        repo = runner.repo_path(job)
+        async with runner.lock(repo):
+            job = get_job(request, job_id)  # the branch may have been deleted while we waited for the lock
+            branch = job["branch"]
+            if job["branch_deleted"] or not await gitops.branch_exists(repo, branch):
+                raise error(404, "branch_not_found", "il ramo del job non esiste")
+            remote = await gitops.origin_url(repo)
+            if remote is None:
+                raise error(409, "no_remote", "il repository non ha un remoto origin")
+            try:
+                await gitops.push_branch(repo, branch)
+            except gitops.GitTimeout as err:
+                raise error(502, "publish_failed", gitops.strip_credentials(str(err))) from None
+            except gitops.GitError as err:
+                reason = gitops.strip_credentials(str(err))
+                if "rejected" in err.stderr.lower():  # non-fast-forward, a hook, a protected branch
+                    raise error(409, "publish_rejected", reason) from None
+                raise error(502, "publish_failed", reason) from None
+            first = job["published_at"] is None
+            published_at = job["published_at"] or now()
+            link = gitops.compare_url(remote, job["base_sha"], branch)
+            if first:
+                store.update(job_id, published_at=published_at)
+                store.add_event(job_id, "published", {"remote": remote, "compare_url": link})
+        return {"job_id": job_id, "branch": branch, "remote": remote, "compare_url": link, "published_at": published_at}
+
     @app.delete("/jobs/{job_id}/branch", dependencies=auth)
     async def delete_branch(request: Request, job_id: str) -> dict:
         job = get_job(request, job_id)
@@ -237,14 +284,20 @@ def create_app(config: Config) -> FastAPI:
         if job["status"] not in TERMINAL:
             raise error(409, "job_running", "il ramo si cancella solo a job finito")
         repo = runner.repo_path(job)
+        remote_deleted: bool | None = None
+        remote_error: str | None = None
         async with runner.lock(repo):
             await gitops.remove_worktree(repo, runner.worktree(job_id))
             if job["branch_deleted"] or not await gitops.branch_exists(repo, job["branch"]):
                 raise error(404, "branch_not_found", "il ramo del job non esiste")
+            if job["published_at"]:  # the remote branch first; if it stays, the local one goes anyway
+                remote_deleted, remote_error = await delete_remote(repo, job["branch"])
             await gitops.delete_branch(repo, job["branch"])
         request.app.state.store.update(job_id, branch_deleted=1)
-        request.app.state.store.add_event(job_id, "branch_deleted", {"branch": job["branch"]})
-        return {"job_id": job_id, "branch": job["branch"], "deleted": True}
+        request.app.state.store.add_event(job_id, "branch_deleted", {
+            "branch": job["branch"], "remote_deleted": remote_deleted, "remote_error": remote_error})
+        return {"job_id": job_id, "branch": job["branch"], "deleted": True,
+                "remote_deleted": remote_deleted, "remote_error": remote_error}
 
     def projects_of(request: Request) -> Projects:
         if config.projects_repo is None:

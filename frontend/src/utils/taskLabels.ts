@@ -24,3 +24,9 @@ export const TONE_CLASSES: Record<TaskTone, string> = {
 
 /** Uno stato nuovo del backend compare così com'è. */
 export const taskStatusInfo = (status: string) => TASK_STATUS[status as TaskStatus] ?? { label: status, tone: 'neutral' as TaskTone };
+
+/** Data e ora brevi nel formato italiano; un testo che non è una data resta com'è. */
+export const formatWhen = (iso: string) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+};

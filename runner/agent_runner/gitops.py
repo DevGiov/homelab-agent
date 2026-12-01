@@ -15,7 +15,9 @@ REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 
 
 class GitError(RuntimeError):
-    pass
+    def __init__(self, message: str, stderr: str = "") -> None:
+        super().__init__(message)
+        self.stderr = stderr  # the whole of git's stderr: `message` keeps only its tail
 
 
 class GitTimeout(GitError):
@@ -40,7 +42,8 @@ async def git(*args: str, cwd: Path, check: bool = True, timeout: float | None =
         await proc.wait()
         raise GitTimeout(f"git {args[0]}: timeout dopo {timeout:g} s") from None
     if check and proc.returncode != 0:
-        raise GitError(f"git {args[0]}: {err.decode(errors='replace').strip()[-500:]}")
+        text = err.decode(errors="replace").strip()
+        raise GitError(f"git {args[0]}: {text[-500:]}", text)
     return out.decode(errors="replace")
 
 
@@ -123,3 +126,47 @@ async def commit_index(worktree: Path, message: str) -> str:
         "commit", "--quiet", "--no-verify", "-m", message, cwd=worktree,
     )
     return (await git("rev-parse", "HEAD", cwd=worktree)).strip()
+
+
+# ── publishing a job's branch ─────────────────────────────────────────────────
+
+PUBLISH_TIMEOUT = 60.0
+# `scheme://user:password@host` loses the credentials; for http(s) a bare `user@` (a token) goes too
+URL_CREDENTIALS = re.compile(r"\b(https?://)[^/@\s]*@|\b([a-z][a-z0-9+.-]*://)[^/@\s:]*:[^/@\s]*@", re.IGNORECASE)
+GITHUB_FORMS = (
+    re.compile(r"^git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"),
+    re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"),
+)
+
+
+def strip_credentials(text: str) -> str:
+    """Take `user:token@` out of every URL in `text`: a remote address, or a git error that quotes one."""
+    return URL_CREDENTIALS.sub(lambda m: m.group(1) or m.group(2), text)
+
+
+def compare_url(remote: str, base_sha: str | None, branch: str) -> str | None:
+    """The GitHub page that compares the branch with its base, for a GitHub `origin`; None for any other remote."""
+    if not base_sha:
+        return None
+    for form in GITHUB_FORMS:
+        match = form.match(remote)
+        if match:
+            owner, repo = match.groups()
+            return f"https://github.com/{owner}/{repo}/compare/{base_sha}...{branch}?expand=1"
+    return None
+
+
+async def origin_url(repo: Path) -> str | None:
+    """The URL of `origin` without credentials, or None if there is no `origin`."""
+    out = (await git("remote", "get-url", "origin", cwd=repo, check=False)).strip()
+    return strip_credentials(out) or None
+
+
+async def push_branch(repo: Path, branch: str) -> None:
+    """Push `refs/heads/<branch>` to the same name on `origin`: only that ref, never forced."""
+    ref = f"refs/heads/{branch}"
+    await git("push", "origin", f"{ref}:{ref}", cwd=repo, timeout=PUBLISH_TIMEOUT)
+
+
+async def delete_remote_branch(repo: Path, branch: str) -> None:
+    await git("push", "origin", "--delete", f"refs/heads/{branch}", cwd=repo, timeout=PUBLISH_TIMEOUT)

@@ -62,6 +62,9 @@ class FakeRunner:
         self.calls = []
         self.tokens = set()
         self.branch_gone = False
+        self.remote = "git@github.com:acme/widgets.git"
+        self.publish_error = None  # (status, code): il runner rifiuta la pubblicazione
+        self.remote_delete_error = None  # il ramo remoto non si elimina (il locale sì)
 
     # --- il lato del runner ----------------------------------------------------------------------
 
@@ -95,7 +98,7 @@ class FakeRunner:
             self._event(job, "worktree", {"path": f"/runs/{job_id}", "branch": job["branch"], "base_sha": "abc"})
             self._event(job, "invocation", {"number": 1, "kind": "brief", "resume": None, "minutes": 45})
             return httpx.Response(202, json={"job_id": job_id, "status": "submitted"})
-        match = re.fullmatch(r"/jobs/([0-9a-f]+)(/notes|/cancel|/branch)?", path)
+        match = re.fullmatch(r"/jobs/([0-9a-f]+)(/notes|/cancel|/branch|/publish)?", path)
         job = self.jobs.get(match.group(1)) if match else None
         if job is None:
             return self._error(404, "not_found")
@@ -118,7 +121,19 @@ class FakeRunner:
             if self.branch_gone or job["branch_deleted"]:
                 return self._error(404, "branch_not_found")
             job["branch_deleted"] = True
-            return httpx.Response(200, json={"job_id": job["job_id"], "branch": job["branch"], "deleted": True})
+            published = bool(job.get("published_at"))
+            remote_deleted = None if not published else self.remote_delete_error is None
+            return httpx.Response(200, json={"job_id": job["job_id"], "branch": job["branch"], "deleted": True,
+                                             "remote_deleted": remote_deleted,
+                                             "remote_error": self.remote_delete_error if published else None})
+        if (method, tail) == ("POST", "/publish"):
+            if self.publish_error:
+                return self._error(*self.publish_error)
+            job["published_at"] = job.get("published_at") or "2026-12-01T11:00:00+00:00"
+            link = "https://github.com/acme/widgets/compare/abc...agent/" + job["job_id"] + "?expand=1"
+            return httpx.Response(200, json={"job_id": job["job_id"], "branch": job["branch"],
+                                             "remote": "https://github.com/acme/widgets.git", "compare_url": link,
+                                             "published_at": job["published_at"]})
         return self._error(404, "not_found")
 
     @staticmethod
@@ -532,7 +547,7 @@ def test_a_completed_job_becomes_a_message_with_diff_and_tests_and_an_effect(cli
     assert summary["current_step"] == "Claude Code al lavoro"
     assert summary["external"] == {"job_id": job["job_id"], "branch": job["branch"], "diff_stat": None,
                                    "changed_paths": None, "commit": None, "tests": None, "seconds": None,
-                                   "branch_deleted": False}
+                                   "branch_deleted": False, "published": None}
 
     on.complete(job["job_id"])
 
@@ -547,7 +562,7 @@ def test_a_completed_job_becomes_a_message_with_diff_and_tests_and_an_effect(cli
     assert summary["external"] == {
         "job_id": job["job_id"], "branch": job["branch"], "diff_stat": DIFF_STAT, "changed_paths": ["backend/app/x.py"],
         "commit": "c0ffee1", "tests": {"command": ["make", "test"], "exit_code": 0, "timed_out": False},
-        "seconds": 65.4, "branch_deleted": False}
+        "seconds": 65.4, "branch_deleted": False, "published": None}
     assert summary["effects"] == {"total": 1, "reversible": 1}
     [effect] = events(task_id, "effect")
     assert effect == {"tool": "start_external_task", "args": {"job_id": job["job_id"]},
@@ -835,6 +850,202 @@ def test_the_inverse_tool_is_not_visible_to_the_model(real_registry):
     assert names == ["start_external_task"]
     assert "external_delete_branch" not in [t["name"] for t in real_registry.get_tools_for_mode(
         get_mode_policy("act").allowed_registries)]
+
+
+# --- Pubblicare il ramo (T5B_CONTRACT, punto 2) ------------------------------------------------------------
+
+PUBLISHED = {"remote": "https://github.com/acme/widgets.git", "at": "2026-12-01T11:00:00+00:00"}
+
+
+def publish_call(client, task_id):
+    return client.post(f"/v1/tasks/{task_id}/publish")
+
+
+def test_publish_pushes_the_branch_and_records_it_in_the_task(client, on, mgr):
+    task_id, _, job = completed_task(client, on)
+    on.calls.clear()
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 200, res.text
+    link = f"https://github.com/acme/widgets/compare/abc...agent/{job['job_id']}?expand=1"
+    assert res.json()["external"]["published"] == {**PUBLISHED, "compare_url": link}
+    assert on.calls == [("POST", f"/jobs/{job['job_id']}/publish", None)]
+    assert on.tokens == {TOKEN}
+    assert events(task_id, "published") == [{**PUBLISHED, "compare_url": link}]
+    # lo stesso nel dettaglio del task e nell'elenco
+    assert client.get(f"/v1/tasks/{task_id}").json()["external"]["published"]["at"] == PUBLISHED["at"]
+    listed = next(t for t in client.get("/v1/tasks?status=all").json() if t["task_id"] == task_id)
+    assert listed["external"]["published"]["remote"] == PUBLISHED["remote"]
+
+
+def test_publishing_again_is_idempotent_and_adds_no_second_event(client, on, mgr):
+    task_id, _, _ = completed_task(client, on)
+
+    assert publish_call(client, task_id).status_code == 200
+    again = publish_call(client, task_id)
+
+    assert again.status_code == 200 and again.json()["external"]["published"]["at"] == PUBLISHED["at"]
+    assert len(events(task_id, "published")) == 1
+    assert len(on.calls_to("POST", r"/jobs/[0-9a-f]+/publish")) == 2
+
+
+def test_publish_of_an_unknown_task_is_404(client, on, mgr):
+    assert publish_call(client, "tsk_nope").status_code == 404
+
+
+def test_a_task_that_is_not_external_cannot_be_published(client, on, mgr):
+    task = store.create("t", "r", "act", {}, None, None)
+
+    res = publish_call(client, task["task_id"])
+
+    assert res.status_code == 409 and detail(res)["code"] == "not_external"
+    assert on.calls == []
+
+
+def test_a_job_without_a_commit_has_nothing_to_publish_and_the_runner_is_not_asked(client, on, mgr):
+    task_id, _, job = run_task(client, on)
+    on.complete(job["job_id"], changed=())
+    wait_status(task_id, "completed")
+    on.calls.clear()
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 409 and detail(res)["code"] == "nothing_to_publish"
+    assert on.calls == []
+    assert events(task_id, "published") == []
+
+
+def test_a_task_still_running_has_nothing_to_publish(client, on, mgr):
+    task_id, _, job = run_task(client, on)
+    on.calls.clear()
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 409 and detail(res)["code"] == "nothing_to_publish"
+    assert on.calls == []
+
+
+def test_a_branch_the_revert_deleted_cannot_be_published(client, on, mgr, real_registry):
+    task_id, _, job = completed_task(client, on)
+    client.post(f"/v1/tasks/{task_id}/revert")
+    assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task_id)))
+    on.calls.clear()
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 409 and detail(res)["code"] == "branch_deleted"
+    assert on.calls == []
+
+
+def test_a_reverted_task_cannot_be_published_even_while_the_revert_runs(client, on, mgr):
+    task_id, _, _ = completed_task(client, on)
+    assert store.claim_revert(task_id)
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 409 and detail(res)["code"] == "branch_deleted"
+    assert on.calls_to("POST", r"/jobs/[0-9a-f]+/publish") == []
+
+
+@pytest.mark.parametrize("status, code", [
+    (409, "no_remote"), (409, "publish_rejected"), (502, "publish_failed"), (404, "branch_not_found"),
+    (409, "nothing_to_publish"), (409, "job_running"),
+])
+def test_the_codes_of_the_runner_pass_through(client, on, mgr, status, code):
+    task_id, _, _ = completed_task(client, on)
+    on.publish_error = (status, code)
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == status and detail(res)["code"] == code
+    assert detail(res)["message"] == f"errore {code}"
+    assert events(task_id, "published") == []
+    assert store.summary(store.get(task_id))["external"]["published"] is None
+
+
+def test_an_unknown_error_of_the_runner_is_runner_unreachable(client, on, mgr):
+    task_id, _, _ = completed_task(client, on)
+    on.publish_error = (401, "unauthorized")
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 502 and detail(res)["code"] == "runner_unreachable"
+
+
+def test_a_runner_that_does_not_answer_is_runner_unreachable(client, on, mgr):
+    task_id, _, _ = completed_task(client, on)
+    on.down = True
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 502 and detail(res)["code"] == "runner_unreachable"
+    assert events(task_id, "published") == []
+
+
+def test_executors_switched_off_cannot_publish(client, on, mgr):
+    task_id, _, _ = completed_task(client, on)
+    set_fields(enabled=False)
+    on.calls.clear()
+
+    res = publish_call(client, task_id)
+
+    assert res.status_code == 409 and detail(res)["code"] == "executors_disabled"
+    assert on.calls == []
+
+
+def test_publish_is_not_a_tool(on, real_registry):
+    from app.registry import executors_tool
+    from app.registry.executors_tool import ExecutorsRegistry
+
+    registry = ExecutorsRegistry()
+    assert [t["name"] for t in registry.get_tools()] == ["start_external_task"]
+    assert [t["name"] for t in registry.internal_tools()] == ["external_delete_branch"]
+    everything = {t["name"] for t in real_registry.get_tools_for_mode(get_mode_policy("act").allowed_registries)}
+    assert not any("publish" in name for name in everything)
+    assert executors_tool.ExecutorsRegistry().execute_tool("external_publish", {"job_id": "x"}).get("error")
+    assert "publish" not in flows._TOOL_FLOWS and "external_publish" not in flows._TOOL_FLOWS
+
+
+def test_the_revert_of_a_published_branch_says_the_remote_one_went_too(client, on, mgr, real_registry):
+    task_id, thread_id, job = completed_task(client, on)
+    assert publish_call(client, task_id).status_code == 200
+
+    client.post(f"/v1/tasks/{task_id}/revert")
+
+    assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task_id)))
+    assert [(m, p) for m, p, _ in on.calls if m == "DELETE"] == [("DELETE", f"/jobs/{job['job_id']}/branch")]
+    assert events(task_id, "revert_done") == [{"undone": 1, "manual": 0}]
+    message = next(m["content"] for m in thread_store.get_thread_messages(thread_id)
+                   if m["content"].startswith("Ho annullato quello che il task aveva fatto"))
+    assert f"anche il ramo pubblicato su {PUBLISHED['remote']}" in message
+
+
+def test_the_revert_of_an_unpublished_branch_does_not_mention_a_remote(client, on, mgr, real_registry):
+    task_id, thread_id, _ = completed_task(client, on)
+
+    client.post(f"/v1/tasks/{task_id}/revert")
+
+    assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task_id)))
+    message = next(m["content"] for m in thread_store.get_thread_messages(thread_id)
+                   if m["content"].startswith("Ho annullato quello che il task aveva fatto"))
+    assert "pubblicato" not in message
+
+
+def test_a_remote_branch_that_stays_is_left_to_do_by_hand(client, on, mgr, real_registry):
+    task_id, thread_id, _ = completed_task(client, on)
+    publish_call(client, task_id)
+    on.remote_delete_error = "git push: remote hung up"
+
+    client.post(f"/v1/tasks/{task_id}/revert")
+
+    assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task_id)))
+    assert events(task_id, "revert_done") == [{"undone": 1, "manual": 1}]
+    message = next(m["content"] for m in thread_store.get_thread_messages(thread_id)
+                   if m["content"].startswith("Ho annullato quello che il task aveva fatto"))
+    assert "anche il ramo pubblicato" not in message
+    assert f"il ramo pubblicato su {PUBLISHED['remote']} non si è eliminato (git push: remote hung up)" in message
+    assert store.summary(store.get(task_id))["external"]["branch_deleted"] is True
 
 
 # --- Il riavvio (punto 6.10) ------------------------------------------------------------------------------

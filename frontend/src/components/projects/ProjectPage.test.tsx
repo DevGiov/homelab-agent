@@ -493,6 +493,18 @@ describe('ProjectPage: lavori', () => {
     expect(section.getByRole('button', { name: /Annulla/ })).toBeTruthy();
   });
 
+  it('un lavoro finito con un commit si pubblica anche dalla pagina del progetto', async () => {
+    const done = task('t9', 'completed', {
+      executor: 'claude',
+      repo: 'hackathon/demo',
+      external: { job_id: 'j9', branch: 'agent/j9', diff_stat: ' a | 1 +', changed_paths: ['a'], commit: 'abc', tests: null, seconds: 1, branch_deleted: false, published: null },
+    });
+    setup({ project: detail({ tasks: [done] }) });
+    await waitLoaded();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('Pubblicare il ramo agent/j9?');
+  });
+
   it('senza lavori lo dice', async () => {
     setup();
     await waitLoaded();

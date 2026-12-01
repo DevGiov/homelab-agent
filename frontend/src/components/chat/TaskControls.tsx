@@ -3,9 +3,10 @@ import { Pause, Play, Undo2, XCircle } from 'lucide-react';
 import type { TaskSummary } from '../../api/tasks';
 import { isActiveTask } from '../../api/tasks';
 import type { useTaskActions } from '../../hooks/useTaskActions';
+import { formatWhen } from '../../utils/taskLabels';
 
 interface TaskControlsProps {
-  task: Pick<TaskSummary, 'task_id' | 'status' | 'executor' | 'cancel_requested' | 'reverted_at' | 'revert_done' | 'effects'>;
+  task: Pick<TaskSummary, 'task_id' | 'status' | 'executor' | 'cancel_requested' | 'reverted_at' | 'revert_done' | 'effects' | 'external'>;
   /** Le modifiche ancora annullabili, per la conferma. */
   effectSummaries?: string[];
   /** Il task è già in annullamento: il pulsante resta spento. */
@@ -17,11 +18,6 @@ interface TaskControlsProps {
 
 const BUTTON =
   'inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border text-xs text-fg-muted hover:text-fg hover:bg-panel-hover transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-
-const formatWhen = (iso: string) => {
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
-};
 
 /** "Annulla quello che ha fatto" per un task finito, oppure la data dell'annullamento già fatto. */
 const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting, effectSummaries }) => {
@@ -40,7 +36,7 @@ const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, 
           className={BUTTON}
           disabled={actions.busy || reverting}
           onClick={async () => {
-            if (await actions.revert(task.task_id, reversible, effectSummaries, !!task.executor)) onReverting?.();
+            if (await actions.revert(task.task_id, reversible, effectSummaries, !!task.executor, task.external?.published?.remote ?? null, !!task.external?.published)) onReverting?.();
           }}
         >
           <Undo2 size={12} aria-hidden="true" /> {task.executor ? 'Elimina il ramo' : 'Annulla quello che ha fatto'}

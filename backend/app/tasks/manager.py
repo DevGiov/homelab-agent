@@ -583,13 +583,16 @@ class TaskManager:
                     continue
                 data = effect["data"]
                 inverse = data.get("inverse")
+                result: Any = None
                 if data.get("reversible") and inverse:
-                    ok, error = self._run_inverse(task, inverse)
+                    ok, error, result = self._run_inverse(task, inverse)
                 else:
                     ok, error = False, data.get("note") or tool_catalog.MANUAL_NOTE
                 store.add_event(task_id, "revert", {"tool": (inverse or {}).get("tool") or data.get("tool"), "ok": ok,
                                                     "error": error, "effect": effect["id"]})
                 summary = data.get("summary") or data.get("tool") or ""
+                if ok and (inverse or {}).get("tool") == store.DELETE_BRANCH_TOOL:
+                    summary = self._with_remote(task_id, summary, result, manual)
                 if ok:
                     undone.append(summary)
                 else:
@@ -606,8 +609,26 @@ class TaskManager:
         store.add_event(task_id, "revert_done", {"undone": len(undone), "manual": len(manual)})
         logger.info(f"Task '{task_id}': ritorno indietro finito ({len(undone)} annullati, {len(manual)} a mano)")
 
+    @staticmethod
+    def _with_remote(task_id: str, summary: str, result: Any, manual: List[str]) -> str:
+        """Il ramo di un task esterno che l'utente aveva pubblicato (T5B_CONTRACT, punto 2): il messaggio del ritorno
+        indietro dice che si è eliminato anche quello sul remoto; se non si è eliminato, va tolto a mano."""
+        published = (store.external(store.get(task_id) or {}, store.events(task_id)) or {}).get("published")
+        if not published:
+            return summary
+        remote = published.get("remote") or "origin"
+        remote_deleted = result.get("remote_deleted") if isinstance(result, dict) else None
+        if remote_deleted is True:
+            return f"{summary}, anche il ramo pubblicato su {remote}"
+        if remote_deleted is False:
+            manual.append(f"{summary}: il ramo pubblicato su {remote} non si è eliminato "
+                          f"({result.get('remote_error') or 'errore sconosciuto'}), va eliminato a mano")
+        else:  # il ramo locale non c'era più (404): il runner non ha toccato il remoto
+            manual.append(f"{summary}: il ramo pubblicato su {remote}, se c'è ancora, va eliminato a mano")
+        return summary
+
     def _run_inverse(self, task: Dict[str, Any], inverse: Dict[str, Any]) -> tuple:
-        """(annullato, errore) di un'inversa eseguita dal registry come compensazione, con la sicurezza del task."""
+        """(annullato, errore, risultato del tool) di un'inversa eseguita dal registry come compensazione, con la sicurezza del task."""
         from app.agent.mode_policy import get_mode_policy
         from app.registry.manager import get_registry_manager
         from app.security import approvals
@@ -622,16 +643,16 @@ class TaskManager:
                 task=REVERT_TASK.format(request=task["request"]),
                 tag=flows.join(task["tag"] or flows.PUBLIC_TAG.to_dict()), compensation=True)
         except Exception as e:
-            return False, str(e)
+            return False, str(e), None
         if isinstance(result, dict) and result.get("approval_required"):
             if result.get("request_id"):
                 approvals.resolve_approval(result["request_id"], action="deny", resolved_by="system:revert")
-            return False, REVERT_NEEDS_CONFIRMATION
+            return False, REVERT_NEEDS_CONFIRMATION, None
         if _gone(result):
-            return True, None
+            return True, None, result
         if isinstance(result, dict) and result.get("error"):
-            return False, str(result["error"])
-        return True, None
+            return False, str(result["error"]), result
+        return True, None, result
 
     # --- riavvio ---------------------------------------------------------------------------------
 
