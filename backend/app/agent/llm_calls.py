@@ -28,6 +28,10 @@ stream_reasoning_phase_count = contextvars.ContextVar("stream_reasoning_phase_co
 # Riga di stile del canale da cui arriva il turno (Capabilities.style_hint): None per la Web UI. Impostata dal lavoratore
 # del turno (api.agent_runner.start_turn), la riceve ogni chiamata con ruolo `answer`
 channel_style_var = contextvars.ContextVar("channel_style_var", default=None)
+# Riga in più dei turni nella conversazione di un progetto (app.projects.execution.thread_instruction): None altrove.
+# La ricevono le risposte e anche la scelta dei tool e il piano, perché l'agente deve saperlo mentre lavora
+turn_instruction_var = contextvars.ContextVar("turn_instruction_var", default=None)
+INSTRUCTION_ROLES = (roles.ANSWER, roles.SELECT_TOOL, roles.PLAN)
 
 FALLBACK_LABEL = "label"
 FALLBACK_BUDGET = "budget"
@@ -148,6 +152,10 @@ def call_llm(
     style = channel_style_var.get()
     if style and role == roles.ANSWER:
         system_prompt = f"{system_prompt}\n\n{style}" if system_prompt else style
+
+    instruction = turn_instruction_var.get()
+    if instruction and role in INSTRUCTION_ROLES:
+        system_prompt = f"{system_prompt}\n\n{instruction}" if system_prompt else instruction
 
     if system_prompt:
         messages.append({"role": "system", "content": system_prompt})

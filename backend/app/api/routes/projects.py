@@ -7,7 +7,7 @@ from pydantic import BaseModel, StringConstraints
 
 from app.api.deps import verify_api_key
 from app.executors import client
-from app.projects import plan, service
+from app.projects import execution, plan, service
 from app.projects.service import ProjectError
 
 router = APIRouter(tags=["projects"])
@@ -84,9 +84,19 @@ def patch_project(slug: str, body: ProjectPatch):
 
 @router.post("/v1/projects/{slug}/approve", dependencies=[Depends(verify_api_key)])
 def approve_project(slug: str):
-    """La fase `approved`, che solo l'utente dà. 409 `already_approved` se il piano è già approvato (o oltre)."""
+    """Il piano si approva: con dei lavori il progetto va in `running` e i lavori partono; senza resta `approved`. Da
+    `approved` con dei lavori riparte (dopo `stop`). 409 `already_approved` se non c'è niente da avviare."""
     try:
         return service.approve(slug)
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.get("/v1/projects/{slug}/approve-check", dependencies=[Depends(verify_api_key)])
+def approve_check(slug: str):
+    """`{"items", "external", "exits_above_internal", "secrets"}`: ciò che l'utente sta per approvare (T4B_CONTRACT)."""
+    try:
+        return execution.approve_check(slug)
     except ProjectError as e:
         _raise(e)
 
@@ -97,6 +107,42 @@ def put_plan(slug: str, body: PlanBody):
     poi; 422 `bad_plan` con il motivo."""
     try:
         return {"items": plan.set_plan(slug, body.items)}
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.post("/v1/projects/{slug}/thread", dependencies=[Depends(verify_api_key)])
+def project_thread(slug: str):
+    """`{"thread_id"}`: la conversazione del progetto, creata alla prima chiamata."""
+    try:
+        return {"thread_id": execution.ensure_thread(slug)}
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.post("/v1/projects/{slug}/items/{item_id}/retry", dependencies=[Depends(verify_api_key)])
+def retry_item(slug: str, item_id: str):
+    """Un lavoro fallito o annullato torna `planned` e il piano va avanti: la riga del lavoro. 409 `not_running`."""
+    try:
+        return execution.retry(slug, item_id)
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.post("/v1/projects/{slug}/items/{item_id}/skip", dependencies=[Depends(verify_api_key)])
+def skip_item(slug: str, item_id: str):
+    """Un lavoro da fare, fallito o annullato si salta e il piano va avanti: la riga del lavoro. 409 `not_running`."""
+    try:
+        return execution.skip(slug, item_id)
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.post("/v1/projects/{slug}/stop", dependencies=[Depends(verify_api_key)])
+def stop_project(slug: str):
+    """Ferma l'esecuzione: i task dei lavori in corso si annullano e la fase torna `approved` (il `ProjectSummary`)."""
+    try:
+        return execution.stop(slug)
     except ProjectError as e:
         _raise(e)
 

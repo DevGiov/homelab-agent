@@ -1,6 +1,6 @@
 # ruff: noqa: F401, F811
 # Le fixture degli altri file di test si importano per nome: pytest le trova nel modulo
-"""T4b: il piano che si esegue (docs/tasks/T4B_CONTRACT.md, punti 1 e 2).
+"""T4b: il piano che si esegue (docs/tasks/T4B_CONTRACT.md, punti 1-4).
 
 Il runner è finto (`ProjectsRunner` di test_projects) e il grafo dei task locali è quello di `test_tasks` (`World`): i lavori
 `local` sono task veri nel `TaskManager`, senza chiamate a un modello e senza rete. Le attese sono eventi o `_until`."""
@@ -45,7 +45,7 @@ from app.agent.mode_policy import get_mode_policy
 from app.api import agent_runner
 from app.core.config import settings
 from app.memory import thread_store
-from app.projects import names, plan, service
+from app.projects import execution, names, plan, service
 from app.projects import store as pstore
 from app.security import flows, policy
 from app.security.flows import Label
@@ -124,6 +124,7 @@ def test_the_summary_has_the_thread_and_the_items_per_state(client, on):
 
     body = client.get("/v1/projects").json()["projects"][0]
     assert body["items"] == {"planned": 1, "running": 0, "done": 1, "failed": 0, "canceled": 0, "skipped": 0}
+    assert client.get(f"/v1/projects/{slug}/approve-check").status_code == 200
 
 
 def test_the_detail_has_the_full_rows_of_the_plan_and_the_thread(client, on):
@@ -270,6 +271,7 @@ def test_the_plan_is_locked_from_the_approved_phase_on(client, on):
 
 def test_an_unknown_project_is_404(client, on):
     assert put_plan(client, [item("aa")], "non-c-e").status_code == 404
+    assert client.get("/v1/projects/non-c-e/approve-check").status_code == 404
 
 
 def test_the_plan_routes_need_the_api_key(on, monkeypatch):
@@ -279,7 +281,9 @@ def test_the_plan_routes_need_the_api_key(on, monkeypatch):
     monkeypatch.setattr(settings, "api_secret_key", "chiave-api-di-test")
     anonymous = TestClient(api)
 
-    calls = [("PUT", "/v1/projects/x/plan", {"items": []})]
+    calls = [("PUT", "/v1/projects/x/plan", {"items": []}), ("GET", "/v1/projects/x/approve-check", None),
+             ("POST", "/v1/projects/x/thread", None), ("POST", "/v1/projects/x/items/pi_1/retry", None),
+             ("POST", "/v1/projects/x/items/pi_1/skip", None), ("POST", "/v1/projects/x/stop", None)]
     for method, path, body in calls:
         assert anonymous.request(method, path, json=body).status_code in (401, 403), (method, path)
 
@@ -439,3 +443,831 @@ def test_reverting_a_task_puts_the_previous_plan_back(client, on, mgr, real_regi
     assert res.status_code == 202
     assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task["task_id"])))
     assert keys() == ["prima"] and events(task["task_id"], "revert_done") == [{"undone": 1, "manual": 0}]
+
+
+# --- La conversazione del progetto (punto 3) ---------------------------------------------------------
+
+def thread_of(slug=SLUG):
+    return pstore.get(slug)["thread_id"]
+
+
+def thread_texts(slug=SLUG):
+    return [m["content"] for m in thread_store.get_thread_messages(thread_of(slug))]
+
+
+def test_the_thread_is_created_once_with_a_title_and_an_intro(client, proj):
+    first = client.post(f"/v1/projects/{SLUG}/thread")
+
+    assert first.status_code == 200
+    thread_id = first.json()["thread_id"]
+    assert thread_id and pstore.get(SLUG)["thread_id"] == thread_id
+    assert thread_store.get_thread_title(thread_id) == "Progetto: Il NAS"
+    [intro] = thread_store.get_thread_messages(thread_id)
+    assert intro["sender"] == "assistant" and "Il NAS" in intro["content"] and "project_set_plan" in intro["content"]
+    assert client.post(f"/v1/projects/{SLUG}/thread").json() == {"thread_id": thread_id}
+    assert client.post(f"/v1/projects/{SLUG}/thread").json() == {"thread_id": thread_id}
+    assert len(thread_store.get_thread_messages(thread_id)) == 1
+    assert client.get("/v1/projects").json()["projects"][0]["thread_id"] == thread_id
+    assert client.get(f"/v1/projects/{SLUG}").json()["thread_id"] == thread_id
+    assert client.post("/v1/projects/non-c-e/thread").status_code == 404
+
+
+def test_two_calls_at_the_same_time_make_one_thread(proj):
+    results = []
+    barrier = threading.Barrier(4)
+
+    def make():
+        barrier.wait()
+        results.append(execution.ensure_thread(SLUG))
+
+    threads = [threading.Thread(target=make) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert len(set(results)) == 1 and len(thread_store.get_thread_messages(results[0])) == 1
+
+
+def test_a_deleted_conversation_is_reopened_with_the_same_id(client, proj):
+    thread_id = client.post(f"/v1/projects/{SLUG}/thread").json()["thread_id"]
+    thread_store.delete_thread_messages(thread_id)
+    assert thread_store.get_thread_messages(thread_id) == []
+
+    again = client.post(f"/v1/projects/{SLUG}/thread").json()["thread_id"]
+
+    assert again == thread_id and len(thread_store.get_thread_messages(thread_id)) == 1
+
+
+def test_a_task_born_in_the_project_thread_belongs_to_the_project(world, thread, client, proj):
+    thread_id = client.post(f"/v1/projects/{SLUG}/thread").json()["thread_id"]
+    world.routes["fai la ricerca"] = "act"
+    world.routes["pensaci"] = "plan"
+
+    in_project = _turn("fai la ricerca", thread_id)["task"]["task_id"]
+    planned = _turn("pensaci", thread_id)["task"]["task_id"]
+    elsewhere = _turn("fai la ricerca", thread)["task"]["task_id"]
+
+    for task_id in (in_project, planned):
+        assert store.get(task_id)["project"] == SLUG and store.get(task_id)["project_item"] is None
+        _finished(task_id)
+    _finished(elsewhere)
+    assert store.get(elsewhere)["project"] is None
+    assert {t["task_id"] for t in store.project_tasks(SLUG)} == {in_project, planned}
+    assert client.get(f"/v1/projects/{SLUG}").json()["tasks"][0]["project"] == SLUG
+
+
+def test_an_explicit_project_wins_over_the_thread(proj):
+    pstore.create("altro-progetto", "Altro")
+    thread_id = execution.ensure_thread(SLUG)
+
+    task = manager_module.create_task(thread_id, "r", "act", {}, None, project="altro-progetto")
+    plain = manager_module.create_task(thread_id, "r", "act", {}, None)
+
+    assert task["project"] == "altro-progetto" and plain["project"] == SLUG
+
+
+def test_the_external_tool_in_the_project_thread_takes_the_project(on, mgr, real_registry, proj):
+    on.add(SLUG)
+    thread_id = execution.ensure_thread(SLUG)
+    args = {"cli": "claude", "repo": REPO, "request": "Rifattorizza x.py"}
+
+    res = real_registry.execute_tool("start_external_task", args, ["executors"], thread_id=thread_id, mode="act",
+                                     security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    explicit = real_registry.execute_tool("start_external_task", {**args, "project": SLUG}, ["executors"],
+                                          thread_id="t-altra", mode="act", security_mode="dangerous", tag=flows.PUBLIC_TAG)
+
+    assert store.get(res["task_id"])["project"] == SLUG
+    assert store.get(explicit["task_id"])["project"] == SLUG
+    outside = real_registry.execute_tool("start_external_task", args, ["executors"], thread_id="t-altra", mode="act",
+                                         security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    assert store.get(outside["task_id"])["project"] is None
+
+
+def test_a_task_started_from_the_web_ui_in_the_project_thread_belongs_to_it(client, on, mgr, proj):
+    on.add(SLUG)
+    thread_id = execution.ensure_thread(SLUG)
+
+    res = post(client, thread_id=thread_id)
+
+    assert res.status_code == 201 and res.json()["project"] == SLUG
+
+
+INSTRUCTION = ("Questa è la conversazione del progetto il-nas (fase plan). Il contesto è nei file del progetto: usa "
+               "project_read.")
+
+
+def test_the_turns_of_the_project_thread_have_the_extra_instruction_line(proj):
+    pstore.update(SLUG, phase="plan")
+    thread_id = execution.ensure_thread(SLUG)
+    graph = _AnsweringGraph()
+
+    _start(graph, thread_id)
+
+    answer, selection, no_system = _system_prompts(graph)
+    # La riga arriva alle risposte, alla scelta dei tool e al piano; il contenuto dei file non c'è
+    assert answer == f"Sei l'agente.\n\n{INSTRUCTION}"
+    assert selection == f"Scegli il tool.\n\n{INSTRUCTION}"
+    assert no_system == INSTRUCTION
+    assert execution.thread_instruction(thread_id) == INSTRUCTION
+    pstore.update(SLUG, phase="running")
+    assert "(fase running)" in execution.thread_instruction(thread_id)
+
+
+def test_other_conversations_get_no_extra_line(proj):
+    execution.ensure_thread(SLUG)
+    graph = _AnsweringGraph()
+
+    _start(graph, f"t-altra-{time.time_ns()}")
+
+    assert _system_prompts(graph) == ["Sei l'agente.", "Scegli il tool.", None]
+    assert execution.thread_instruction("t-altra") is None and execution.thread_instruction(None) is None
+
+
+def test_the_instruction_line_reaches_the_plan_role_and_not_the_other_roles(proj):
+    from app.llm import roles
+    pstore.update(SLUG, phase="plan")
+    token = llm_calls.turn_instruction_var.set(INSTRUCTION)
+    seen = []
+
+    class Provider:
+        def effective_model(self, model):
+            return "m"
+
+        def chat(self, messages, **kwargs):
+            seen.append((kwargs["role"], [m["content"] for m in messages if m["role"] == "system"]))
+            return {"content": "ok", "reasoning_content": ""}
+
+    try:
+        from unittest.mock import patch
+        with patch.object(llm_calls, "get_provider", return_value=Provider()):
+            for role in (roles.PLAN, roles.ROUTE, roles.TITLE, roles.ANSWER):
+                llm_calls.call_llm("q", system_prompt="Base.", tag=flows.PUBLIC_TAG, role=role)
+    finally:
+        llm_calls.turn_instruction_var.reset(token)
+
+    assert dict(seen) == {roles.PLAN: [f"Base.\n\n{INSTRUCTION}"], roles.ROUTE: ["Base."], roles.TITLE: ["Base."],
+                          roles.ANSWER: [f"Base.\n\n{INSTRUCTION}"]}
+
+
+# --- L'esecuzione (punto 4) --------------------------------------------------------------------------
+
+CLOUD = "cloud-test"
+
+
+@pytest.fixture
+def env(world, on, monkeypatch):
+    """Il grafo finto dei task locali e il runner finto degli esterni, con il provider predefinito "cloud" (i task locali
+    del piano partono insieme) e il giro del follow veloce. Ciò che il test lascia in coda o in corso si annulla."""
+    from app.llm import providers
+    monkeypatch.setitem(providers._SETTINGS, "default_provider", CLOUD)
+    monkeypatch.setattr(settings, "tasks_cloud_parallel", 4)
+    monkeypatch.setattr(external, "POLL_SECONDS", 0.02)
+    monkeypatch.setattr(external, "CANCEL_WAIT_SECONDS", 0.05)
+    set_fields(max_parallel_total=4, max_parallel_per_cli=3)
+    on.add(SLUG, "Il NAS")
+    world.runner = on
+    # Anche i lavori `ask` girano nel grafo finto (il `world` di test_tasks finge solo act e plan)
+    monkeypatch.setattr(graph_module, "ask_graph_node", world.subgraph)
+    world.graph = graph_module.build_graph()
+    monkeypatch.setattr(agent_runner, "get_app_graph", lambda: world.graph)
+    yield world
+    manager = manager_module.get_manager()
+    for task in store.by_status(store.SUBMITTED):
+        manager.cancel(task["task_id"])
+    for task_id in manager.running():
+        try:
+            manager.cancel(task_id)
+        except Exception:
+            pass
+    for event in world.gates.values():
+        event.set()
+    assert _until(lambda: not manager.running()), "un task è rimasto in esecuzione"
+
+
+def footer(key, slug=SLUG):
+    return f"Lavoro {key} del progetto {slug}. Il contesto è nei file del progetto (project_read)."
+
+
+def text_of(key, request=None, slug=SLUG):
+    """La richiesta con cui parte il task locale di un lavoro: quella del lavoro più la riga in fondo."""
+    return f"{request or f'Fai {key}.'}\n\n{footer(key, slug)}"
+
+
+def start_project(client, items, slug=SLUG, approve=True):
+    """Il progetto con il suo piano, e (se `approve`) approvato dalla Web UI."""
+    if not pstore.get(slug):
+        pstore.create(slug, "Il NAS")
+    pstore.update(slug, phase="plan")
+    assert put_plan(client, items, slug).status_code == 200
+    return client.post(f"/v1/projects/{slug}/approve") if approve else None
+
+
+def wait_item(key, status, slug=SLUG):
+    assert _until(lambda: statuses(slug).get(key) == status), (key, status, statuses(slug))
+
+
+def item_row(key, slug=SLUG):
+    return next(i for i in pstore.items(slug) if i["key"] == key)
+
+
+def item_task(key, slug=SLUG):
+    assert _until(lambda: item_row(key, slug)["task_id"]), f"il lavoro {key} non ha un task"
+    return store.get(item_row(key, slug)["task_id"])
+
+
+def phase(slug=SLUG):
+    return pstore.get(slug)["phase"]
+
+
+def wait_phase(expected, slug=SLUG):
+    assert _until(lambda: phase(slug) == expected), (expected, phase(slug))
+
+
+def job_of(env, task):
+    """Il job del task sul runner finto, quando il lavoratore l'ha salvato nel task."""
+    assert _until(lambda: store.get(task["task_id"])["job_id"]), "il task non ha ancora il suo job"
+    return env.runner.job_for(task["task_id"])
+
+
+def finish_all(world):
+    for event in world.gates.values():
+        event.set()
+
+
+def test_approve_with_items_starts_the_running_phase_and_only_the_jobs_without_dependencies(client, env):
+    for key in ("aa", "cc"):
+        env.gate(text_of(key))
+    res = start_project(client, [item("aa"), item("bb", depends_on=["aa"]), item("cc")])
+
+    assert res.status_code == 200 and res.json()["phase"] == "running"
+    assert pstore.events(SLUG)[-1]["type"] == "phase" and pstore.events(SLUG)[-1]["data"] == {
+        "from": "plan", "to": "running", "by": "user"}
+    assert env.entered[text_of("aa")].wait(5) and env.entered[text_of("cc")].wait(5)
+    assert statuses() == {"aa": "running", "bb": "planned", "cc": "running"}
+    tasks = store.project_tasks(SLUG)
+    assert len(tasks) == 2 and {t["project_item"] for t in tasks} == {item_row("aa")["id"], item_row("cc")["id"]}
+    assert all(t["project"] == SLUG and t["status"] == "working" for t in tasks)
+    assert item_row("bb")["task_id"] is None and item_row("aa")["task_id"] == item_task("aa")["task_id"]
+    assert client.get("/v1/projects").json()["projects"][0]["items"]["running"] == 2
+
+
+def test_the_local_task_is_made_like_a_delegated_one_with_the_footer_and_the_default_options(client, env):
+    start_project(client, [item("aa", request="Cerca i modelli di NAS."), item("bb", mode="ask", depends_on=["aa"])])
+    wait_phase("running")
+
+    task = item_task("aa")
+    _finished(task["task_id"])
+    ask = item_task("bb")
+    _finished(ask["task_id"])
+
+    assert task["request"] == "Cerca i modelli di NAS.\n\nLavoro aa del progetto il-nas. Il contesto è nei file del " \
+                              "progetto (project_read)."
+    assert (task["mode"], ask["mode"]) == ("act", "ask")
+    assert task["thread_id"] == thread_of() and task["executor"] is None and task["repo"] is None
+    assert task["options"]["security_mode"] == "normal" and task["options"]["web_search"] == "auto"
+    assert task["options"]["provider"] == CLOUD and task["provider"] == CLOUD and "model" in task["options"]
+    assert task["tag"] == item_row("aa")["tag"]
+    assert env.node_states[0]["task"] == task["request"] and env.node_states[0]["security_mode"] == "normal"
+
+
+def test_a_finished_task_starts_the_jobs_that_depended_on_it(client, env):
+    gate_a = env.gate(text_of("aa"))
+    env.gate(text_of("bb"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"]), item("cc", depends_on=["bb"])])
+    assert env.entered[text_of("aa")].wait(5)
+    assert statuses() == {"aa": "running", "bb": "planned", "cc": "planned"}
+
+    gate_a.set()
+
+    wait_item("aa", "done")
+    assert env.entered[text_of("bb")].wait(5)
+    assert statuses()["bb"] == "running" and statuses()["cc"] == "planned"
+    assert item_row("aa")["task_id"] and item_row("aa")["reason"] is None
+    env.gates[text_of("bb")].set()
+    wait_item("cc", "done")
+    assert [t["status"] for t in store.project_tasks(SLUG)] == ["completed"] * 3
+
+
+def test_a_job_waits_for_all_its_dependencies_and_a_skipped_one_counts_as_done(client, env):
+    gate_a = env.gate(text_of("aa"))
+    env.behaviours[text_of("bb")] = lambda state: (_ for _ in ()).throw(RuntimeError("boom"))
+    start_project(client, [item("aa"), item("bb"), item("cc", depends_on=["aa", "bb"])])
+    wait_item("bb", "failed")
+
+    gate_a.set()
+
+    wait_item("aa", "done")
+    assert statuses()["cc"] == "planned"  # `bb` è fallito: `cc` non parte
+    client.post(f"/v1/projects/{SLUG}/items/{item_row('bb')['id']}/skip")
+    wait_item("cc", "done")
+    assert statuses() == {"aa": "done", "bb": "skipped", "cc": "done"}
+
+
+def test_a_failed_task_stops_its_dependents_and_writes_the_message(client, env):
+    env.behaviours[text_of("aa")] = lambda state: (_ for _ in ()).throw(RuntimeError("il disco è pieno"))
+    env.gate(text_of("cc"))
+    start_project(client, [item("aa", title="La ricerca"), item("bb", depends_on=["aa"]), item("cc")])
+
+    wait_item("aa", "failed")
+
+    row = item_row("aa")
+    assert row["reason"] == "il disco è pieno" and row["task_id"]
+    assert store.get(row["task_id"])["status"] == "failed"
+    message = "Il lavoro La ricerca non è riuscito: il disco è pieno. Riprovalo o saltalo dalla pagina del progetto."
+    assert _until(lambda: message in thread_texts())
+    assert statuses()["bb"] == "planned" and phase() == "running"
+    # L'altro ramo del piano continua
+    assert env.entered[text_of("cc")].wait(5) and statuses()["cc"] == "running"
+    assert len(store.project_tasks(SLUG)) == 2
+
+
+def test_a_canceled_task_cancels_its_job_without_a_message_and_stops_the_dependents(client, env):
+    gate_a = env.gate(text_of("aa"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+    assert env.entered[text_of("aa")].wait(5)
+    task_id = item_task("aa")["task_id"]
+
+    assert client.post(f"/v1/tasks/{task_id}/cancel").status_code == 200
+    gate_a.set()
+
+    wait_item("aa", "canceled")
+    assert statuses()["bb"] == "planned" and phase() == "running"
+    assert not any("non è riuscito" in t for t in thread_texts())
+
+
+def test_retry_runs_a_failed_job_again_and_the_plan_goes_on(client, env):
+    env.behaviours[text_of("aa")] = lambda state: (_ for _ in ()).throw(RuntimeError("boom"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+    wait_item("aa", "failed")
+    first_task = item_row("aa")["task_id"]
+    del env.behaviours[text_of("aa")]
+
+    res = client.post(f"/v1/projects/{SLUG}/items/{item_row('aa')['id']}/retry")
+
+    assert res.status_code == 200 and res.json()["id"] == item_row("aa")["id"]
+    wait_item("bb", "done")
+    assert item_row("aa")["status"] == "done" and item_row("aa")["task_id"] != first_task
+    assert item_row("aa")["reason"] is None
+    wait_phase("verify")
+
+
+def test_retry_and_skip_only_apply_to_the_right_states_and_phases(client, env):
+    gate_a = env.gate(text_of("aa"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+    assert env.entered[text_of("aa")].wait(5)
+    running_id, planned_id = item_row("aa")["id"], item_row("bb")["id"]
+
+    for action in ("retry", "skip"):
+        res = client.post(f"/v1/projects/{SLUG}/items/{running_id}/{action}")
+        assert (res.status_code, err(res)["code"]) == (409, "item_not_retryable" if action == "retry" else "item_not_skippable")
+    assert err(client.post(f"/v1/projects/{SLUG}/items/{planned_id}/retry"))["code"] == "item_not_retryable"
+    assert client.post(f"/v1/projects/{SLUG}/items/pi_nonesiste/retry").status_code == 404
+    assert client.post(f"/v1/projects/{SLUG}/items/{planned_id}/skip").status_code == 200
+    assert statuses() == {"aa": "running", "bb": "skipped"}
+    gate_a.set()
+    wait_phase("verify")
+    # Un lavoro di un altro progetto non si tocca da qui
+    pstore.create("altro-progetto", "Altro")
+    pstore.update("altro-progetto", phase="running")
+    assert client.post(f"/v1/projects/altro-progetto/items/{planned_id}/skip").status_code == 404
+    # Fuori dalle fasi running e verify: not_running
+    for slug_phase in ("draft", "plan", "approved", "done"):
+        pstore.update(SLUG, phase=slug_phase)
+        for action in ("retry", "skip"):
+            res = client.post(f"/v1/projects/{SLUG}/items/{planned_id}/{action}")
+            assert (res.status_code, err(res)["code"]) == (409, "not_running"), (slug_phase, action)
+
+
+def test_skip_a_failed_job_lets_its_dependents_run(client, env):
+    env.behaviours[text_of("aa")] = lambda state: (_ for _ in ()).throw(RuntimeError("boom"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+    wait_item("aa", "failed")
+
+    res = client.post(f"/v1/projects/{SLUG}/items/{item_row('aa')['id']}/skip")
+
+    assert res.status_code == 200 and res.json()["status"] == "skipped"
+    wait_item("bb", "done")
+    wait_phase("verify")
+
+
+def test_skip_the_last_open_job_moves_the_project_to_verify(client, env):
+    env.behaviours[text_of("aa")] = lambda state: (_ for _ in ()).throw(RuntimeError("boom"))
+    start_project(client, [item("aa")])
+    wait_item("aa", "failed")
+
+    client.post(f"/v1/projects/{SLUG}/items/{item_row('aa')['id']}/skip")
+
+    wait_phase("verify")
+
+
+def test_retry_in_the_verify_phase_goes_back_to_running(client, env):
+    gate_a = env.gate(text_of("aa"))
+    start_project(client, [item("aa")])
+    gate_a.set()
+    wait_phase("verify")
+    row = item_row("aa")
+    pstore.update_item(row["id"], status="failed", reason="vecchio")
+    env.gates[text_of("aa")] = threading.Event()
+    env.gates[text_of("aa")].set()
+
+    res = client.post(f"/v1/projects/{SLUG}/items/{row['id']}/retry")
+
+    assert res.status_code == 200
+    wait_item("aa", "done")
+    wait_phase("verify")
+    phases = [e["data"] for e in pstore.events(SLUG) if e["type"] == "phase"]
+    assert {"from": "verify", "to": "running", "by": "user"} in phases
+
+
+def test_every_job_done_moves_the_project_to_verify_with_a_message(client, env):
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+
+    wait_phase("verify")
+
+    assert statuses() == {"aa": "done", "bb": "done"}
+    phases = [e["data"] for e in pstore.events(SLUG) if e["type"] == "phase"]
+    assert phases[-1] == {"from": "running", "to": "verify", "by": "agent"}
+    done_text = "Tutti i lavori del piano sono finiti: controlla il risultato e porta il progetto a Fatto."
+    assert _until(lambda: thread_texts()[-1] == done_text)
+    assert thread_texts().count(done_text) == 1
+
+
+def test_stop_cancels_the_running_tasks_and_goes_back_to_approved_and_approve_restarts(client, env):
+    gate_a = env.gate(text_of("aa"))
+    env.gate(text_of("cc"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"]), item("cc")])
+    assert env.entered[text_of("aa")].wait(5) and env.entered[text_of("cc")].wait(5)
+    tasks = {k: item_task(k)["task_id"] for k in ("aa", "cc")}
+
+    res = client.post(f"/v1/projects/{SLUG}/stop")
+
+    assert res.status_code == 200 and res.json()["phase"] == "approved"
+    assert statuses() == {"aa": "canceled", "bb": "planned", "cc": "canceled"}
+    finish_all(env)
+    for task_id in tasks.values():
+        _status(task_id, "canceled")
+    assert [t["status"] for t in store.project_tasks(SLUG)] == ["canceled", "canceled"]
+    # Fermo: la fine dei task non fa partire niente e non cambia i lavori
+    time.sleep(0.1)
+    assert statuses() == {"aa": "canceled", "bb": "planned", "cc": "canceled"} and phase() == "approved"
+    assert not any("non è riuscito" in t for t in thread_texts())
+    # Si riparte da `approved`: la fase torna running; i lavori annullati si riprovano a mano
+    again = client.post(f"/v1/projects/{SLUG}/approve")
+    assert again.status_code == 200 and again.json()["phase"] == "running"
+    assert statuses() == {"aa": "canceled", "bb": "planned", "cc": "canceled"}
+    client.post(f"/v1/projects/{SLUG}/items/{item_row('aa')['id']}/retry")
+    wait_item("bb", "done")
+    assert gate_a.is_set()
+
+
+def test_stop_is_only_for_a_running_project(client, env):
+    start_project(client, [item("aa")], approve=False)
+
+    for phase_ in ("plan", "approved", "verify", "done"):
+        pstore.update(SLUG, phase=phase_)
+        res = client.post(f"/v1/projects/{SLUG}/stop")
+        assert (res.status_code, err(res)["code"]) == (409, "not_running"), phase_
+    assert client.post("/v1/projects/non-c-e/stop").status_code == 404
+
+
+def test_the_approve_rules(client, env):
+    pstore.create(SLUG, "Il NAS")
+    pstore.update(SLUG, phase="plan")
+
+    # Senza lavori: approved, e una seconda volta già approvato
+    first = client.post(f"/v1/projects/{SLUG}/approve")
+    assert first.status_code == 200 and first.json()["phase"] == "approved"
+    assert pstore.events(SLUG)[-1]["data"] == {"from": "plan", "to": "approved", "by": "user"}
+    second = client.post(f"/v1/projects/{SLUG}/approve")
+    assert (second.status_code, err(second)["code"]) == (409, "already_approved")
+    # Un piano chiuso non si scrive e con la fase `approved` e dei lavori (di prima) /approve porta a running
+    pstore.update(SLUG, phase="plan")
+    put_plan(client, [item("aa"), item("bb")])
+    pstore.update(SLUG, phase="approved")
+    env.gate(text_of("aa")), env.gate(text_of("bb"))
+    third = client.post(f"/v1/projects/{SLUG}/approve")
+    assert third.status_code == 200 and third.json()["phase"] == "running"
+    assert pstore.events(SLUG)[-1]["data"] == {"from": "approved", "to": "running", "by": "user"}
+    # Da running o oltre: sempre già approvato, anche con dei lavori
+    for later in ("running", "verify", "done"):
+        pstore.update(SLUG, phase=later)
+        res = client.post(f"/v1/projects/{SLUG}/approve")
+        assert (res.status_code, err(res)["code"]) == (409, "already_approved"), later
+    assert client.post("/v1/projects/non-c-e/approve").status_code == 404
+
+
+def test_approve_from_any_early_phase_with_items_runs(client, env):
+    for phase_ in ("draft", "research", "context", "plan"):
+        slug = f"da-{phase_}"
+        pstore.create(slug, f"Da {phase_}")
+        pstore.replace_items(slug, [{**item("aa"), "mode": "act", "depends_on": [], "tag": None}])
+        pstore.update(slug, phase=phase_)
+
+        res = client.post(f"/v1/projects/{slug}/approve")
+
+        assert res.status_code == 200 and res.json()["phase"] == "running", phase_
+        assert pstore.events(slug)[-1]["data"] == {"from": phase_, "to": "running", "by": "user"}
+        wait_phase("verify", slug)
+
+
+def test_the_patch_cannot_set_running(client, env):
+    start_project(client, [item("aa")], approve=False)
+
+    for target in ("running", "approved"):
+        res = client.patch(f"/v1/projects/{SLUG}", json={"phase": target})
+        assert (res.status_code, err(res)["code"]) == (422, "use_approve"), target
+    assert phase() == "plan" and store.project_tasks(SLUG) == []
+    # Si torna a `plan` con il PATCH, e il piano si cambia
+    pstore.update(SLUG, phase="approved")
+    assert err(put_plan(client, [item("nuovo")]))["code"] == "plan_locked"
+    assert client.patch(f"/v1/projects/{SLUG}", json={"phase": "plan"}).status_code == 200
+    assert put_plan(client, [item("nuovo")]).status_code == 200
+
+
+def test_advance_does_nothing_unless_the_phase_is_running(client, env):
+    start_project(client, [item("aa")], approve=False)
+
+    for phase_ in ("draft", "research", "context", "plan", "approved", "verify", "done"):
+        pstore.update(SLUG, phase=phase_)
+        execution.advance(SLUG)
+        assert statuses() == {"aa": "planned"} and store.project_tasks(SLUG) == [], phase_
+    execution.advance("non-c-e")  # nessun errore per un progetto che non c'è
+
+
+def test_two_advances_at_the_same_time_make_one_task_per_job(client, env, monkeypatch):
+    env.gate(text_of("aa"))
+    start_project(client, [item("aa")], approve=False)
+    pstore.update(SLUG, phase="running")
+    calls, second_in, release = [], threading.Event(), threading.Event()
+    original = pstore.update_item
+
+    def slow_update(item_id, **fields):
+        calls.append(fields)
+        if len(calls) == 1:
+            assert release.wait(5)  # il primo `advance` è fermo dopo aver letto i lavori, prima di scriverne lo stato
+        else:
+            second_in.set()
+        return original(item_id, **fields)
+
+    monkeypatch.setattr(pstore, "update_item", slow_update)
+    first = threading.Thread(target=execution.advance, args=(SLUG,))
+    first.start()
+    assert _until(lambda: len(calls) == 1)
+    second = threading.Thread(target=execution.advance, args=(SLUG,))
+    second.start()
+
+    assert not second_in.wait(0.3), "il secondo advance è entrato mentre il primo teneva il lock"
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert len(store.project_tasks(SLUG)) == 1 and statuses() == {"aa": "running"}
+
+
+def test_a_secret_job_never_goes_to_an_external_agent(client, env, real_registry):
+    pstore.create(SLUG, "Il NAS")
+    call(real_registry, "project_set_plan", {"slug": SLUG, "items": [item("aa", "claude"), item("bb", depends_on=["aa"])]},
+         tag=flows.tag_of(Label.SECRET, "ha letto una chiave"))
+    pstore.update(SLUG, phase="plan")
+
+    res = client.post(f"/v1/projects/{SLUG}/approve")
+
+    assert res.status_code == 200
+    wait_item("aa", "failed")
+    assert item_row("aa")["reason"] == "Contiene un segreto: non può andare a executor:claude."
+    assert env.runner.calls_to("POST", "/jobs") == [] and store.project_tasks(SLUG) == []
+    assert statuses()["bb"] == "planned" and phase() == "running"
+    assert _until(lambda: any("non è riuscito" in t for t in thread_texts()))
+
+
+def test_a_private_plan_is_confirmed_by_the_approval_and_goes_to_the_external_agent(client, env, real_registry):
+    pstore.create(SLUG, "Il NAS")
+    call(real_registry, "project_set_plan", {"slug": SLUG, "items": [item("aa", "claude", request="Scrivi a mario.rossi@example.com")]},
+         tag=flows.tag_of(Label.PRIVATE, "ha letto la posta"))
+    pstore.update(SLUG, phase="plan")
+
+    client.post(f"/v1/projects/{SLUG}/approve")
+
+    task = item_task("aa")
+    wait_job(env.runner)
+    assert task["executor"] == "claude" and task["repo"] == REPO and task["project"] == SLUG
+    assert task["project_item"] == item_row("aa")["id"] and task["tag"]["label"] == "private"
+    assert events(task["task_id"], "exit_confirmed") == [{"label": "private", "destination": "executor:claude"}]
+    [(_, _, body)] = env.runner.calls_to("POST", "/jobs")
+    assert body["cli"] == "claude" and body["repo"] == REPO and body["brief"].startswith("Scrivi a mario.rossi@example.com")
+
+
+def test_an_external_job_at_the_daily_limit_fails_only_that_job(client, env):
+    set_fields(max_jobs_per_day_per_cli=1)
+    store.create("t-altro", "già fatto oggi", "act", {}, None, None, executor="claude", repo=REPO)
+    env.gate(text_of("cc"))
+    start_project(client, [item("aa", "claude"), item("bb", depends_on=["aa"]), item("cc"),
+                           item("dd", "grok")])
+
+    wait_item("aa", "failed")
+
+    assert "Già 1 lavori affidati a Claude Code oggi" in item_row("aa")["reason"]
+    assert env.entered[text_of("cc")].wait(5)
+    assert statuses()["cc"] == "running" and item_row("dd")["task_id"] and statuses()["bb"] == "planned"
+    assert phase() == "running"
+    assert _until(lambda: any("Il lavoro Lavoro aa non è riuscito: Già 1 lavori" in t for t in thread_texts()))
+    assert [t["executor"] for t in store.project_tasks(SLUG) if t["executor"]] == ["grok"]
+
+
+def test_an_external_job_runs_and_the_plan_goes_on_when_the_runner_finishes_it(client, env):
+    gate_c = env.gate(text_of("cc"))
+    start_project(client, [item("aa", mode="ask"), item("bb", "claude", depends_on=["aa"]), item("cc", depends_on=["bb"])])
+
+    wait_item("aa", "done")
+    task = item_task("bb")
+    wait_job(env.runner)
+    assert task["status"] in ("submitted", "working") and statuses()["cc"] == "planned"
+    assert env.runner.calls_to("POST", "/jobs")[0][2]["brief"].startswith("Fai bb.\n\nRepository:")
+    env.runner.complete(job_of(env, task)["job_id"])
+
+    wait_item("bb", "done")
+    assert env.entered[text_of("cc")].wait(5) and statuses()["cc"] == "running"
+    gate_c.set()
+    wait_phase("verify")
+    assert _until(lambda: f"tasks/{task['task_id']}/report.md" in env.runner.files(SLUG))
+
+
+def test_the_report_of_an_external_job_is_in_the_project_before_the_next_job_starts(client, env, monkeypatch):
+    order = []
+    write, route = service.write_task_file, env.runner._route
+
+    def slow_report(slug, path, content, task_id, message):
+        if path.endswith("/report.md"):
+            order.append("report scritto: inizio")
+            time.sleep(0.3)  # il runner è lento a salvare il rapporto: il lavoro dopo non deve partire prima
+        result = write(slug, path, content, task_id, message)
+        if path.endswith("/report.md"):
+            order.append("report scritto: fine")
+        return result
+
+    def watch_jobs(method, path, body):
+        if (method, path) == ("POST", "/jobs"):
+            order.append("job inviato")
+        return route(method, path, body)
+
+    monkeypatch.setattr(service, "write_task_file", slow_report)
+    monkeypatch.setattr(env.runner, "_route", watch_jobs)
+    start_project(client, [item("aa", "claude"), item("bb", "grok", depends_on=["aa"])])
+    first = item_task("aa")
+    assert _until(lambda: order == ["job inviato"])
+    env.runner.complete(job_of(env, first)["job_id"])
+
+    wait_item("bb", "running")
+    assert _until(lambda: order.count("job inviato") == 2)
+
+    assert order == ["job inviato", "report scritto: inizio", "report scritto: fine", "job inviato"]
+
+
+def test_a_failed_or_canceled_external_job_updates_its_item(client, env):
+    start_project(client, [item("aa", "claude", title="La modifica"), item("bb", "grok")])
+    task_a, task_b = item_task("aa"), item_task("bb")
+    wait_job(env.runner, 2)
+    env.runner.complete(job_of(env, task_a)["job_id"], status="failed", reason="la CLI è andata in errore",
+                        changed=(), tests=None)
+    assert client.post(f"/v1/tasks/{task_b['task_id']}/cancel").status_code == 200
+    env.runner.complete(job_of(env, task_b)["job_id"], status="canceled", reason="annullato", tests=None)
+
+    wait_item("aa", "failed")
+    wait_item("bb", "canceled")
+
+    assert item_row("aa")["reason"] == "la CLI è andata in errore"
+    assert _until(lambda: "Il lavoro La modifica non è riuscito: la CLI è andata in errore. "
+                          "Riprovalo o saltalo dalla pagina del progetto." in thread_texts())
+    assert sum("non è riuscito" in t for t in thread_texts()) == 1
+
+
+def test_reverting_a_finished_task_does_not_change_the_job(client, env, real_registry):
+    start_project(client, [item("aa", "claude")])
+    task = item_task("aa")
+    wait_job(env.runner)
+    env.runner.complete(job_of(env, task)["job_id"])
+    wait_item("aa", "done")
+
+    res = client.post(f"/v1/tasks/{task['task_id']}/revert")
+
+    assert res.status_code == 202
+    assert _until(lambda: any(e["type"] == "revert_done" for e in store.events(task["task_id"])))
+    assert statuses() == {"aa": "done"} and phase() == "verify"
+
+
+def test_the_messages_of_the_run_go_to_the_project_thread_created_if_missing(client, env):
+    pstore.create(SLUG, "Il NAS")
+    assert thread_of() is None
+    env.behaviours[text_of("aa")] = lambda state: (_ for _ in ()).throw(RuntimeError("boom"))
+
+    start_project(client, [item("aa")])
+    wait_item("aa", "failed")
+
+    assert thread_of() is not None
+    assert thread_store.get_thread_title(thread_of()) == "Progetto: Il NAS"
+    assert thread_texts()[0].startswith("Questa è la conversazione del progetto") and "non è riuscito" in thread_texts()[-1]
+    assert client.post(f"/v1/projects/{SLUG}/thread").json()["thread_id"] == thread_of()
+
+
+# --- Il riavvio (punto 4) ----------------------------------------------------------------------------
+
+def test_recover_closes_the_jobs_whose_task_ended_and_goes_on(client, env):
+    pstore.create(SLUG, "Il NAS")
+    pstore.update(SLUG, phase="plan")
+    put_plan(client, [item("aa"), item("bb", depends_on=["aa"])])
+    pstore.update(SLUG, phase="running")
+    first = item_row("aa")
+    # Il lavoro girava, il task è finito mentre il servizio era spento: l'avviso non è arrivato
+    task = store.create(thread_of() or execution.ensure_thread(SLUG), "r", "act", {}, None, None, project=SLUG,
+                        project_item=first["id"])
+    store.set_status(task["task_id"], "completed")
+    pstore.update_item(first["id"], status="running", task_id=task["task_id"])
+
+    manager_module.get_manager().recover()
+
+    wait_item("aa", "done")
+    wait_item("bb", "done")
+    wait_phase("verify")
+
+
+def test_recover_fails_a_job_whose_task_was_interrupted_and_writes_the_message(client, env):
+    pstore.create(SLUG, "Il NAS")
+    pstore.update(SLUG, phase="plan")
+    put_plan(client, [item("aa", title="A metà"), item("bb", depends_on=["aa"]), item("cc")])
+    pstore.update(SLUG, phase="running")
+    row = item_row("aa")
+    task = store.create(execution.ensure_thread(SLUG), "r", "act", {}, None, None, project=SLUG, project_item=row["id"])
+    store.set_status(task["task_id"], "working")
+    pstore.update_item(row["id"], status="running", task_id=task["task_id"])
+
+    manager_module.get_manager().recover()
+
+    assert store.get(task["task_id"])["status"] == "failed"
+    wait_item("aa", "failed")
+    assert item_row("aa")["reason"] == manager_module.RESTART_REASON
+    assert _until(lambda: f"Il lavoro A metà non è riuscito: {manager_module.RESTART_REASON}. Riprovalo o saltalo dalla "
+                          "pagina del progetto." in thread_texts())
+    # Gli altri lavori pronti ripartono, i dipendenti del fallito no
+    wait_item("cc", "done")
+    assert statuses()["bb"] == "planned" and phase() == "running"
+
+
+def test_recover_restarts_a_running_project_and_resets_a_job_that_never_got_its_task(client, env):
+    pstore.create(SLUG, "Il NAS")
+    pstore.update(SLUG, phase="plan")
+    put_plan(client, [item("aa"), item("bb")])
+    pstore.update(SLUG, phase="running")
+    pstore.update_item(item_row("aa")["id"], status="running")  # il servizio si è fermato prima di creare il task
+
+    manager_module.get_manager().recover()
+
+    wait_item("aa", "done")
+    wait_item("bb", "done")
+    wait_phase("verify")
+    assert len(store.project_tasks(SLUG)) == 2
+
+
+def test_recover_leaves_a_project_that_is_not_running_alone(client, env):
+    start_project(client, [item("aa")], approve=False)
+    for phase_ in ("plan", "approved", "verify"):
+        pstore.update(SLUG, phase=phase_)
+
+        manager_module.get_manager().recover()
+
+        assert statuses() == {"aa": "planned"} and store.project_tasks(SLUG) == []
+
+
+def test_recover_fails_a_job_whose_task_no_longer_exists(client, env):
+    start_project(client, [item("aa")], approve=False)
+    pstore.update(SLUG, phase="running")
+    pstore.update_item(item_row("aa")["id"], status="running", task_id="tsk_sparito")
+
+    execution.recover()
+
+    assert statuses() == {"aa": "failed"} and "non esiste più" in item_row("aa")["reason"]
+
+
+# --- approve-check (punto 4) -------------------------------------------------------------------------
+
+def test_approve_check_counts_the_exits_and_the_secrets(client, on, proj):
+    pstore.replace_items(SLUG, [
+        {**item("uno"), "mode": "act", "depends_on": [], "tag": flows.tag_of(Label.PRIVATE, "t").to_dict()},
+        {**item("due", "claude"), "mode": None, "depends_on": [], "tag": flows.PUBLIC_TAG.to_dict()},
+        {**item("tre", "agy"), "mode": None, "depends_on": [], "tag": flows.tag_of(Label.INTERNAL, "t").to_dict()},
+        {**item("quattro", "grok"), "mode": None, "depends_on": [], "tag": flows.tag_of(Label.PRIVATE, "t").to_dict()},
+        {**item("cinque", "claude"), "mode": None, "depends_on": [], "tag": flows.tag_of(Label.PRIVATE, "t").to_dict()},
+        {**item("sei", "claude"), "mode": None, "depends_on": [], "tag": flows.tag_of(Label.SECRET, "t").to_dict()}])
+
+    res = client.get(f"/v1/projects/{SLUG}/approve-check")
+
+    assert res.status_code == 200
+    assert res.json() == {"items": 6, "external": 5, "exits_above_internal": 2, "secrets": 1}
+
+
+def test_approve_check_of_an_empty_plan_and_of_a_local_one(client, on, proj):
+    assert client.get(f"/v1/projects/{SLUG}/approve-check").json() == {
+        "items": 0, "external": 0, "exits_above_internal": 0, "secrets": 0}
+    put_plan(client, [item("aa"), item("bb")])
+    assert client.get(f"/v1/projects/{SLUG}/approve-check").json() == {
+        "items": 2, "external": 0, "exits_above_internal": 0, "secrets": 0}

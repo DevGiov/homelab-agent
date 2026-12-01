@@ -285,11 +285,10 @@ def patch(slug: str, changes: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def approve(slug: str) -> Dict[str, Any]:
-    """`POST /v1/projects/{slug}/approve`: la fase `approved`, da una fase precedente. 409 `already_approved` se c'è già."""
-    row = _lookup(slug)
-    if names.PHASES.index(row["phase"]) >= names.PHASES.index("approved"):
-        raise ProjectError(409, "already_approved", "Il piano è già approvato.")
-    return summary(_move_phase(row, "approved", "user"))
+    """`POST /v1/projects/{slug}/approve` (T4B_CONTRACT, punto 4): con dei lavori nel piano il progetto va in `running` e i
+    lavori partono; senza resta `approved`. 409 `already_approved` se c'è già (e non c'è niente da avviare)."""
+    from app.projects import execution
+    return execution.approve(slug)
 
 
 def agent_set_phase(slug: str, phase: str) -> Dict[str, Any]:

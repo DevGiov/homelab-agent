@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 
 from app.agent import turn_checkpoints
 from app.agent.graph import build_graph
-from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count
+from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
 from app.agent.nodes.respond import respond_node
 from app.agent.stream_session import (
     StreamSession,
@@ -34,6 +34,7 @@ from app.api.schemas import (
 from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
+from app.projects import execution as project_execution
 from app.security import detectors, flows
 from app.security.flows import Tag
 
@@ -309,6 +310,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
         stream_queue.set(sess)
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
+        turn_instruction_var.set(project_execution.thread_instruction(thread_id))
         providers.turn_provider_var.set(provider)
         try:
             with observe_turn(thread_id, "chat", stopped=sess.is_stopped) as turn:
@@ -397,6 +399,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     current_session_var.set(sess)
     provider_token = providers.turn_provider_var.set(provider)
+    instruction_token = turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
     try:
         with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
             final_state = get_app_graph().invoke(initial_state, config=cfg)
@@ -424,6 +427,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
         raise HTTPException(status_code=500, detail=f"Graph execution failed: {str(e)}") from e
     finally:
         providers.turn_provider_var.reset(provider_token)
+        turn_instruction_var.reset(instruction_token)
 
 
 
@@ -546,6 +550,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(style_hint or None)
+        turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)
         try:
             with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:

@@ -26,8 +26,12 @@
 - **Task esterni** (T5A_CONTRACT). Un task con `executor` (`claude`, `agy`, `grok`) lo esegue il runner: un lavoratore
   diverso (app.tasks.external) che non chiama modelli, con i suoi posti nello scheduler (`executors.max_parallel_total` e
   `max_parallel_per_cli`). Non si mette in pausa (409 `not_pausable`); le note e l'annullamento vanno al job.
+- **Progetti** (T4B_CONTRACT). Un task nato nella conversazione di un progetto ne prende lo slug (`project`); un task che è
+  un lavoro del piano (`project_item`) avvisa `app.projects.execution` quando chiude (`_finished`): il lavoro diventa
+  `done`, `failed` o `canceled` e il piano va avanti.
 - **Riavvio.** `recover`: i task che giravano diventano `failed` (un task esterno con il suo job riprende a seguirlo),
-  quelli in attesa di un'approvazione con il suo checkpoint restano, i `submitted` ripartono.
+  quelli in attesa di un'approvazione con il suo checkpoint restano, i `submitted` ripartono; poi i progetti `running`
+  riprendono il loro piano.
 """
 import contextvars
 import logging
@@ -39,12 +43,14 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from app.agent import tool_catalog, turn_checkpoints
-from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count
+from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
 from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
 from app.core import runtime_settings
 from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
+from app.projects import execution as project_execution
+from app.projects import store as projects_store
 from app.security import flows
 from app.tasks import external, gate, store
 from app.tasks.external import ExternalWorker
@@ -142,10 +148,12 @@ class TaskManager:
                     project_item: Optional[str] = None) -> Dict[str, Any]:
         """Un task `submitted` con gli argomenti del turno (`options`: provider, modello, ricerca web, immagini,
         sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`.
-        `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT); `project`: il suo progetto (T4A_CONTRACT);
-        `project_item`: il lavoro del piano di cui è il task (T4B_CONTRACT)."""
+        `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT); `project`: il suo progetto (T4A_CONTRACT),
+        che se manca è quello di cui `thread_id` è la conversazione (T4B_CONTRACT, punto 3); `project_item`: il lavoro del
+        piano di cui è il task."""
         options = dict(options)
         channel, chat = options.pop("channel", None), options.pop("channel_chat", None)
+        project = project or projects_store.slug_for_thread(thread_id)
         task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat, executor, repo,
                             project, project_item)
         how = f"esecutore {executor} su {repo}" if executor else f"{mode}, provider {task['provider']}"
@@ -266,6 +274,7 @@ class TaskManager:
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(task["options"].get("style_hint") or None)
+        turn_instruction_var.set(project_execution.thread_instruction(task["thread_id"]))
         providers.turn_provider_var.set(task["provider"])
         gate.task_id_var.set(task_id)
         try:
@@ -334,6 +343,7 @@ class TaskManager:
         self._share_plan(task, state)
         self._announce(task_id, sess, COMPLETED, resp)
         self._notify(task, resp.get("response") or "", resp.get("sensitivity"))
+        self._finished(task_id)
 
     def _append_unread_notes(self, task_id: str, resp: Dict[str, Any]) -> None:
         """Le note arrivate quando il task non aveva più passi da fare: in fondo al risultato, che ne prende l'etichetta."""
@@ -357,6 +367,7 @@ class TaskManager:
         store.set_status(task_id, FAILED, reason=reason, result_message_id=message_id)
         self._announce(task_id, sess, FAILED, resp)
         self._notify(task, text, task["tag"])
+        self._finished(task_id)
 
     def _end_canceled(self, task: Dict[str, Any], sess: Optional[StreamSession]) -> None:
         text = _cancel_text(store.events(task["task_id"]))
@@ -366,6 +377,21 @@ class TaskManager:
         store.set_status(task["task_id"], CANCELED, reason="annullato dall'utente", result_message_id=message_id)
         self._announce(task["task_id"], sess, CANCELED, resp)
         self._notify(task, text, task["tag"])
+        self._finished(task["task_id"])
+
+    def _finished(self, task_id: str, after_report: bool = False) -> None:
+        """Il task è finito: se è un lavoro del piano di un progetto, il progetto lo sa (T4B_CONTRACT, punto 4). Un errore
+        lì finisce nel log: non cambia l'esito del task. Un task esterno con il lavoratore ancora in corso avvisa dopo aver
+        scritto il suo `report.md` nel progetto (`after_report`): i lavori che partono dopo lo trovano."""
+        task = store.get(task_id)
+        if task is None or not task.get("project_item") or task["status"] not in FINISHED:
+            return
+        if task["executor"] and not after_report and task_id in self._runs:
+            return
+        try:
+            project_execution.task_finished(task)
+        except Exception as e:
+            logger.error(f"Task '{task_id}': il progetto '{task.get('project')}' non è stato avvisato: {e}", exc_info=True)
 
     def _save_message(self, task: Dict[str, Any], resp: Dict[str, Any]) -> str:
         """Il messaggio dell'agente nella conversazione di partenza. L'id porta il task: due messaggi salvati nello stesso
@@ -673,6 +699,7 @@ class TaskManager:
                 continue
             logger.warning(f"Task '{task['task_id']}' ({task['status']}): {RESTART_REASON}")
             self._end_with_error(task["task_id"], RESTART_REASON, None)
+        project_execution.recover()
         self.schedule()
 
     def external_running(self) -> Dict[str, int]:
