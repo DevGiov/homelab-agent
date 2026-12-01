@@ -95,7 +95,7 @@ async def staged_diff(worktree: Path, base_sha: str) -> Diff:
     truncated = len(patch.encode()) > PATCH_CAP
     if truncated:
         patch = patch.encode()[:PATCH_CAP].decode(errors="ignore")
-    return Diff(stat=stat.strip(), patch=patch, patch_truncated=truncated, paths=[p for p in names.split("\0") if p])
+    return Diff(stat=stat.rstrip(), patch=patch, patch_truncated=truncated, paths=[p for p in names.split("\0") if p])
 
 
 def touches_agents_md(paths: list[str]) -> list[str]:

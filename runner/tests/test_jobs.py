@@ -28,6 +28,7 @@ def test_worktree_branch_and_diff(client, workspace, tmp_path):
     assert result["report"] == "report of claude-delegate"
     assert job["session_id"] == argv[argv.index("--session-id") + 1]  # scelto dal runner prima della prima esecuzione
     assert "new.txt" in result["diff_stat"] and "README.md" in result["diff_stat"]
+    assert result["diff_stat"].startswith(" "), "the first stat line keeps its indentation"
     assert "+hello" in result["patch"] and "-hello" in result["patch"] and "+changed" in result["patch"]
     assert sorted(result["changed_paths"]) == ["README.md", "new.txt"]
     assert result["tests"] is None

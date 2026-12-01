@@ -132,6 +132,7 @@ TOOL_CATEGORIES = {
     "calendar_delete_event": "calendar.destructive",
     "calendar_create_calendar": "calendar.write", "calendar_update_calendar": "calendar.write",
     "calendar_delete_calendar": "calendar.destructive", "calendar_import_feed": "calendar.write",
+    "start_external_task": "executors.exec",
 }
 
 
@@ -442,6 +443,9 @@ def enforce_guardrails(
         reason = f"Modifica record DNS Pi-hole ({clean_name})"
     elif clean_name in ("create_npm_proxy_host", "delete_npm_proxy_host"):
         reason = f"Modifica rotte reverse proxy NPM ({clean_name})"
+    elif clean_name == "start_external_task":
+        reason = (f"Affida un lavoro a un agente esterno ({args.get('cli')} su {args.get('repo')}): "
+                  "lavora su un ramo suo e usa il tuo abbonamento")
     else:
         reason = f"Modifica dello stato dell'infrastruttura tramite {clean_name}"
     reason += _carried_note(carried, permitted)
