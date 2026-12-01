@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
-import { X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react';
+import { cliName, getExecutors, type ExecutorsInfo } from '../../api/executors';
 import { isActiveTask, type TaskSummary } from '../../api/tasks';
 import { useConfirm } from '../../hooks/useConfirm';
 import { navigate } from '../../hooks/useRoute';
@@ -9,13 +10,49 @@ import { formatRoute, isPlainClick, type Route } from '../../utils/route';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from '../chat/TaskControls';
 import { TaskStatusChip } from '../chat/TaskCard';
+import { ExternalTaskForm } from './ExternalTaskForm';
 
 interface TasksPanelProps {
+  /** La conversazione aperta: un lavoro esterno nuovo si aggiunge a quella. */
+  threadId?: string | null;
   tasks: TaskSummary[];
   onClose: () => void;
   /** Un comando è andato a buon fine: si rilegge l'elenco. */
   onChanged: () => void;
 }
+
+/** L'esito del lavoro esterno: ramo, modifiche (richiudibili) e test. */
+const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
+  const [open, setOpen] = useState(false);
+  const ext = task.external;
+  if (!ext) return null;
+  const tests = ext.tests;
+  const testLine = !tests ? null : tests.timed_out ? 'Test oltre il tempo' : tests.exit_code === 0 ? 'Test passati' : `Test falliti (codice ${tests.exit_code})`;
+  return (
+    <div className="stack-y-1 text-xs">
+      {ext.branch && (
+        <p className="text-fg-muted [overflow-wrap:anywhere]">
+          Ramo: <code className="font-mono text-fg">{ext.branch}</code>
+          {ext.branch_deleted ? ' (eliminato)' : ''}
+        </p>
+      )}
+      {ext.diff_stat && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            className="inline-flex items-center gap-1 text-fg-muted hover:text-fg cursor-pointer"
+          >
+            {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />} Modifiche
+          </button>
+          {open && <pre className="mt-1 p-2 rounded-lg bg-bg/60 border border-border font-mono text-[11px] text-fg whitespace-pre-wrap [overflow-wrap:anywhere]">{ext.diff_stat}</pre>}
+        </div>
+      )}
+      {testLine && <p className={tests && !tests.timed_out && tests.exit_code === 0 ? 'text-emerald-300' : 'text-amber-300'}>{testLine}</p>}
+    </div>
+  );
+};
 
 const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
   const { confirm, dialog } = useConfirm();
@@ -26,6 +63,12 @@ const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () =
     <li className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <TaskStatusChip status={task.status} />
+        {task.executor && (
+          <span data-testid="external-label" className="px-1.5 py-0.5 rounded-sm text-xs font-medium border border-border text-fg-muted [overflow-wrap:anywhere]">
+            {cliName(task.executor)}
+            {task.repo ? ` · ${task.repo}` : ''}
+          </span>
+        )}
         {isActiveTask(task.status) && task.steps_done > 0 && (
           <span className="text-xs text-fg-muted">
             {task.steps_done} {task.steps_done === 1 ? 'passo fatto' : 'passi fatti'}
@@ -45,6 +88,7 @@ const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () =
         {task.request}
       </a>
       {task.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
+      <ExternalInfo task={task} />
       <TaskControls task={task} actions={actions} />
       <ConfirmDialog request={dialog.request} onAnswer={dialog.onAnswer} />
     </li>
@@ -52,8 +96,18 @@ const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () =
 };
 
 /** Pannello "Attività": i task attivi e quelli finiti di recente, ognuno con il link alla sua conversazione. Cassetto a destra, a tutta larghezza sotto `sm`. */
-export const TasksPanel: React.FC<TasksPanelProps> = ({ tasks, onClose, onChanged }) => {
+export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, tasks, onClose, onChanged }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const [executors, setExecutors] = useState<ExecutorsInfo | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    // Senza gli agenti esterni pronti (o col backend che non risponde) il pulsante non compare
+    getExecutors().then((info) => alive && setExecutors(info)).catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
   useModalFocus(ref, { active: true, onClose });
   const active = tasks.filter((t) => isActiveTask(t.status));
   const recent = tasks.filter((t) => !isActiveTask(t.status));
@@ -92,6 +146,26 @@ export const TasksPanel: React.FC<TasksPanelProps> = ({ tasks, onClose, onChange
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 stack-y-4">
+          {executors?.ready && !formOpen && (
+            <button
+              type="button"
+              onClick={() => setFormOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs text-fg hover:bg-panel-hover cursor-pointer"
+            >
+              <Plus size={12} aria-hidden="true" /> Nuovo lavoro esterno
+            </button>
+          )}
+          {executors?.ready && formOpen && (
+            <ExternalTaskForm
+              info={executors}
+              threadId={threadId}
+              onCancel={() => setFormOpen(false)}
+              onCreated={() => {
+                setFormOpen(false);
+                onChanged();
+              }}
+            />
+          )}
           {tasks.length === 0 && <p className="text-xs text-fg-muted">Nessuna attività in corso né recente.</p>}
           {section('In corso', active)}
           {section('Finite di recente', recent)}

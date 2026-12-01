@@ -1,15 +1,16 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Boxes, Cpu, Palette, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
+import { Boxes, Cpu, ListChecks, Palette, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
 import { AppearanceTab } from './AppearanceTab';
 import { ChannelsTab } from './channels/ChannelsTab';
 import { GeneralTab } from './GeneralTab';
 import { McpTab } from './mcp/McpTab';
 import { ProvidersTab } from './providers/ProvidersTab';
 import { SecurityTab } from './SecurityTab';
+import { TaskTab } from './tasks/TaskTab';
 import { useModalFocus } from '../../hooks/useModalFocus';
 
-type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels';
+type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
 export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
@@ -27,6 +28,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
     { id: 'security', label: 'Sicurezza', icon: Shield, iconColor: 'text-amber-400' },
     { id: 'mcp', label: 'Server MCP', icon: Server, iconColor: 'text-sky-400' },
     { id: 'channels', label: 'Canali', icon: Send, iconColor: 'text-indigo-400' },
+    { id: 'tasks', label: 'Task', icon: ListChecks, iconColor: 'text-purple-400' },
   ];
 
   const tabId = (id: SettingsTab) => `${baseId}-tab-${id}`;
@@ -97,6 +99,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           {activeTab === 'security' && <SecurityTab />}
           {activeTab === 'mcp' && <McpTab />}
           {activeTab === 'channels' && <ChannelsTab />}
+          {activeTab === 'tasks' && <TaskTab />}
         </div>
       </div>
     </div>,

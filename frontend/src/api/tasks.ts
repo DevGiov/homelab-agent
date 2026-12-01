@@ -24,6 +24,22 @@ export interface TaskSummary {
   reverted_at?: string | null;
   /** Modifiche registrate dal task e quante hanno un'inversa. */
   effects?: { total: number; reversible: number };
+  /** Task eseguito da una CLI esterna (T5a); `null` per i task del nostro ciclo. */
+  executor?: 'claude' | 'agy' | 'grok' | null;
+  repo?: string | null;
+  external?: ExternalResult | null;
+}
+
+/** Il job sul runner: i campi del risultato sono `null` finché il job non è finito. */
+export interface ExternalResult {
+  job_id: string;
+  branch: string | null;
+  diff_stat: string | null;
+  changed_paths: string[] | null;
+  commit: string | null;
+  tests: { command: string[]; exit_code: number | null; timed_out: boolean } | null;
+  seconds: number | null;
+  branch_deleted: boolean | null;
 }
 
 /** Evento salvato di un task (`step`, `status`, `approval`, `note`); `data` dipende dal tipo. */

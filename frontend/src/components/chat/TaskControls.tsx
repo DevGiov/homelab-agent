@@ -5,7 +5,7 @@ import { isActiveTask } from '../../api/tasks';
 import type { useTaskActions } from '../../hooks/useTaskActions';
 
 interface TaskControlsProps {
-  task: Pick<TaskSummary, 'task_id' | 'status' | 'cancel_requested' | 'reverted_at' | 'revert_done' | 'effects'>;
+  task: Pick<TaskSummary, 'task_id' | 'status' | 'executor' | 'cancel_requested' | 'reverted_at' | 'revert_done' | 'effects'>;
   /** Le modifiche ancora annullabili, per la conferma. */
   effectSummaries?: string[];
   /** Il task è già in annullamento: il pulsante resta spento. */
@@ -37,10 +37,10 @@ const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, 
           className={BUTTON}
           disabled={actions.busy || reverting}
           onClick={async () => {
-            if (await actions.revert(task.task_id, reversible, effectSummaries)) onReverting?.();
+            if (await actions.revert(task.task_id, reversible, effectSummaries, !!task.executor)) onReverting?.();
           }}
         >
-          <Undo2 size={12} aria-hidden="true" /> Annulla quello che ha fatto
+          <Undo2 size={12} aria-hidden="true" /> {task.executor ? 'Elimina il ramo' : 'Annulla quello che ha fatto'}
         </button>
       </div>
       {actions.error && (
@@ -57,7 +57,8 @@ export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, rever
   if (!isActiveTask(task.status)) return <RevertControl task={task} actions={actions} reverting={reverting} onReverting={onReverting} effectSummaries={effectSummaries} />;
   const { busy, error } = actions;
   // `input_required` aspetta la scheda di approvazione: pausa e ripresa non c'entrano, annullare sì
-  const canPause = task.status === 'working' || task.status === 'submitted';
+  // Un lavoro esterno non si mette in pausa: la CLI gira sul runner e si può solo annullare
+  const canPause = !task.executor && (task.status === 'working' || task.status === 'submitted');
   return (
     <div className="stack-y-1">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -66,7 +67,7 @@ export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, rever
             <Pause size={12} aria-hidden="true" /> Pausa
           </button>
         )}
-        {task.status === 'paused' && (
+        {task.status === 'paused' && !task.executor && (
           <button type="button" className={BUTTON} disabled={busy || task.cancel_requested} onClick={() => actions.resume(task.task_id)}>
             <Play size={12} aria-hidden="true" /> Riprendi
           </button>

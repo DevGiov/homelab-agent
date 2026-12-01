@@ -5,7 +5,7 @@ import { TasksPanel } from './TasksPanel';
 import { createPortal } from 'react-dom';
 
 /** Pulsante "Attività" dell'intestazione, con il numero dei task attivi; apre il pannello. */
-export const TasksButton: React.FC<{ refreshKey?: unknown }> = ({ refreshKey }) => {
+export const TasksButton: React.FC<{ refreshKey?: unknown; threadId?: string | null }> = ({ refreshKey, threadId = null }) => {
   const [open, setOpen] = useState(false);
   const { active, all, refresh } = useActiveTasks(open, refreshKey);
   const count = active.length;
@@ -30,7 +30,7 @@ export const TasksButton: React.FC<{ refreshKey?: unknown }> = ({ refreshKey }) 
         )}
       </button>
       {/* Nel body: l'intestazione ha backdrop-filter, che confinerebbe il pannello sotto la fascia della sensibilità */}
-      {open && createPortal(<TasksPanel tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />, document.body)}
+      {open && createPortal(<TasksPanel threadId={threadId} tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />, document.body)}
     </>
   );
 };
