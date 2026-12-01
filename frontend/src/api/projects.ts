@@ -172,11 +172,11 @@ export const createProject = (body: NewProject): Promise<ProjectSummary> => http
 export const getProject = (slug: string): Promise<ProjectDetail> => http.get(projectPath(slug));
 export const patchProject = (slug: string, body: ProjectPatch): Promise<ProjectSummary> => http.patch(projectPath(slug), body);
 export const approveProject = (slug: string): Promise<ProjectSummary> => http.post(`${projectPath(slug)}/approve`);
-export const putProjectPlan = (slug: string, items: PlanItemInput[]): Promise<ProjectDetail> => http.put(`${projectPath(slug)}/plan`, { items });
+export const putProjectPlan = (slug: string, items: PlanItemInput[]): Promise<{ items: ProjectItem[] }> => http.put(`${projectPath(slug)}/plan`, { items });
 export const createProjectThread = (slug: string): Promise<{ thread_id: string }> => http.post(`${projectPath(slug)}/thread`);
 const itemPath = (slug: string, itemId: string) => `${projectPath(slug)}/items/${encodeURIComponent(itemId)}`;
-export const retryProjectItem = (slug: string, itemId: string): Promise<ProjectDetail> => http.post(`${itemPath(slug, itemId)}/retry`);
-export const skipProjectItem = (slug: string, itemId: string): Promise<ProjectDetail> => http.post(`${itemPath(slug, itemId)}/skip`);
+export const retryProjectItem = (slug: string, itemId: string): Promise<ProjectItem> => http.post(`${itemPath(slug, itemId)}/retry`);
+export const skipProjectItem = (slug: string, itemId: string): Promise<ProjectItem> => http.post(`${itemPath(slug, itemId)}/skip`);
 export const stopProject = (slug: string): Promise<ProjectSummary> => http.post(`${projectPath(slug)}/stop`);
 
 /** Cosa succede se il piano si approva: i lavori, quelli esterni, quelli con testo sopra `internal` e quelli con un segreto. */
