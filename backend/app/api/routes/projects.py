@@ -7,7 +7,7 @@ from pydantic import BaseModel, StringConstraints
 
 from app.api.deps import verify_api_key
 from app.executors import client
-from app.projects import service
+from app.projects import plan, service
 from app.projects.service import ProjectError
 
 router = APIRouter(tags=["projects"])
@@ -33,6 +33,11 @@ class ProjectPatch(BaseModel):
     phase: Optional[str] = None
     code_repo: Optional[str] = None
     code_branch: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]] = None
+
+
+class PlanBody(BaseModel):
+    # Le voci si validano a mano (422 `bad_plan` con il motivo), non da pydantic
+    items: Any
 
 
 class FileWrite(BaseModel):
@@ -82,6 +87,16 @@ def approve_project(slug: str):
     """La fase `approved`, che solo l'utente dà. 409 `already_approved` se il piano è già approvato (o oltre)."""
     try:
         return service.approve(slug)
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.put("/v1/projects/{slug}/plan", dependencies=[Depends(verify_api_key)])
+def put_plan(slug: str, body: PlanBody):
+    """Sostituisce l'intero piano (`{"items": [...]}`): `{"items": [righe complete]}`. 409 `plan_locked` dall'approvazione in
+    poi; 422 `bad_plan` con il motivo."""
+    try:
+        return {"items": plan.set_plan(slug, body.items)}
     except ProjectError as e:
         _raise(e)
 

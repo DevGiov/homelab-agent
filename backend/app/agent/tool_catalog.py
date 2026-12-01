@@ -29,6 +29,7 @@ MANUAL_NOTE = "da annullare a mano"
 # Tool interni, non esposti al modello: li usa solo chi annulla (rollback dei piani, ritorno indietro dei task)
 CALENDAR_RESTORE = "calendar_restore_event"
 PROJECT_RESTORE = "project_restore_file"
+PROJECT_RESTORE_PLAN = "project_restore_plan"
 
 
 @dataclass(frozen=True)
@@ -186,6 +187,19 @@ def _written_file(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
                                                "content": before.get("content") or ""}}]
 
 
+def _plan_before(args: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+    """Il piano di prima, letto dal database: le voci come argomenti di `project_restore_plan` (anche vuoto)."""
+    from app.projects import plan as project_plan
+    return project_plan.plan_of(str((args or {}).get("slug") or ""))
+
+
+def _set_plan(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`project_restore_plan` con il piano di prima."""
+    if not isinstance(before, list):
+        raise ValueError("stato di prima del piano non disponibile")
+    return [{"tool": PROJECT_RESTORE_PLAN, "args": {"slug": args.get("slug"), "items": before}}]
+
+
 REVERSALS: Dict[str, Reversal] = {
     # Proxmox (MetaMCP): il nome senza il prefisso del server vale anche con il prefisso
     "allocate_ip": Reversal(True, _template("proxmox-mcp__release_ip", {"ip": "{{ip}}"})),
@@ -203,6 +217,8 @@ REVERSALS: Dict[str, Reversal] = {
     "start_external_task": Reversal(True, lambda args, result, before: []),
     # Progetti: un file scritto torna com'era (il contenuto di prima, riscritto con un altro commit)
     "project_write_file": Reversal(True, _written_file, _project_file_before),
+    # Il piano di un progetto torna com'era (anche vuoto)
+    "project_set_plan": Reversal(True, _set_plan, _plan_before),
 }
 
 

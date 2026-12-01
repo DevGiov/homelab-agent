@@ -86,12 +86,16 @@ def projects_repo() -> str:
 
 # --- Le righe ----------------------------------------------------------------------------------------
 
-def summary(row: Dict[str, Any], counts: Optional[Dict[str, Dict[str, int]]] = None) -> Dict[str, Any]:
-    """Il `ProjectSummary`."""
+def summary(row: Dict[str, Any], counts: Optional[Dict[str, Dict[str, int]]] = None,
+            item_counts: Optional[Dict[str, Dict[str, int]]] = None) -> Dict[str, Any]:
+    """Il `ProjectSummary`: `thread_id` è la conversazione del progetto (o None), `items` il numero di lavori del piano per
+    stato (T4B_CONTRACT, punto 1)."""
     counts = task_store.project_counts() if counts is None else counts
+    item_counts = store.item_counts() if item_counts is None else item_counts
     return {"slug": row["slug"], "title": row["title"], "phase": row["phase"], "code_repo": row["code_repo"],
             "code_branch": row["code_branch"], "created_at": row["created_at"], "updated_at": row["updated_at"],
-            "tasks": counts.get(row["slug"], {"total": 0, "active": 0})}
+            "thread_id": row.get("thread_id"), "tasks": counts.get(row["slug"], {"total": 0, "active": 0}),
+            "items": item_counts.get(row["slug"]) or store.empty_counts()}
 
 
 def _import(remote: List[Dict[str, Any]]) -> None:
@@ -137,12 +141,14 @@ def list_projects() -> Dict[str, Any]:
         available, reason, repo = False, e.message, None
     except client.RunnerError as e:
         available, reason, repo = False, _runner_error(e).message, None
-    counts = task_store.project_counts()
-    return {"available": available, "reason": reason, "repo": repo, "projects": [summary(r, counts) for r in store.list_all()]}
+    counts, item_counts = task_store.project_counts(), store.item_counts()
+    return {"available": available, "reason": reason, "repo": repo,
+            "projects": [summary(r, counts, item_counts) for r in store.list_all()]}
 
 
 def detail(slug: str) -> Dict[str, Any]:
-    """`GET /v1/projects/{slug}`: il `ProjectSummary` con i file, i task (`TaskSummary`) e gli ultimi 50 eventi."""
+    """`GET /v1/projects/{slug}`: il `ProjectSummary` con i file, i lavori del piano (`items`, le righe complete), i task
+    (`TaskSummary`) e gli ultimi 50 eventi."""
     row = _lookup(slug)
     files: Optional[List[Dict[str, Any]]] = None
     files_error: Optional[str] = None
@@ -150,7 +156,9 @@ def detail(slug: str) -> Dict[str, Any]:
         files = _run(lambda rc: rc.project_files(slug)).get("files") or []
     except ProjectError as e:
         files_error = e.message
-    return {**summary(row), "files": files, "files_error": files_error,
+    base = summary(row)
+    # Nel dettaglio `items` sono le righe complete del piano; i conteggi per stato restano in `item_counts`
+    return {**base, "item_counts": base["items"], "items": store.items(slug), "files": files, "files_error": files_error,
             "tasks": [task_store.summary(t) for t in task_store.project_tasks(slug)], "events": store.events(slug)}
 
 
@@ -246,12 +254,12 @@ def _move_phase(row: Dict[str, Any], phase: str, by: str) -> Dict[str, Any]:
 
 def patch(slug: str, changes: Dict[str, Any]) -> Dict[str, Any]:
     """`PATCH /v1/projects/{slug}` (la Web UI, `by: user`): titolo, fase, repository e ramo di codice. `changes` ha solo i
-    campi indicati: `code_repo` e `code_branch` a `None` scollegano. 422 `use_approve` per `approved`."""
+    campi indicati: `code_repo` e `code_branch` a `None` scollegano. 422 `use_approve` per `approved` e `running`."""
     row = _lookup(slug)
     phase = changes.get("phase")
     if phase is not None:
-        if phase == "approved":
-            raise ProjectError(422, "use_approve", "La fase Approvato si dà solo con \"Approva il piano\".")
+        if phase in ("approved", "running"):
+            raise ProjectError(422, "use_approve", f"La fase {names.PHASE_LABELS[phase]} si dà solo con \"Approva il piano\".")
         if phase not in names.PHASES:
             raise ProjectError(422, "bad_phase", f"Fase sconosciuta: '{phase}'.")
     fields: Dict[str, Any] = {}

@@ -3,26 +3,32 @@ dei progetti del runner (ogni modifica è un commit con push) e uno stato nel da
 
 - `project_list`, `project_read` (sola lettura): lo stato, i file e i task; con `path`, il contenuto di un file. I file li possono
   aver scritti gli agenti esterni: i risultati sono `internal` e non attendibili (`flows`).
-- `project_create`, `project_write_file`, `project_set_phase`: chiedono l'approvazione. Scrivere è un'uscita di dati verso
+- `project_create`, `project_write_file`, `project_set_phase`, `project_set_plan`: chiedono l'approvazione. Scrivere è un'uscita di dati verso
   `projects:files`, che il controllo delle uscite del registry (`flows`) vale come per ogni tool. `project_write_file` è
   reversibile (`tool_catalog.REVERSALS`): l'inversa riscrive il contenuto di prima. L'agente non può dare le fasi `approved`,
   `running` e `done`: `project_set_phase` risponde `phase_needs_user`.
+- `project_set_plan` (T4B_CONTRACT, punto 2) scrive il piano eseguibile: l'elenco dei lavori con le dipendenze e l'esecutore di
+  ciascuno. Sostituisce il piano per intero, resta nel database (nessuna uscita di dati) e dall'approvazione in poi risponde
+  `plan_locked`. È reversibile: l'inversa è `project_restore_plan` con il piano di prima.
 
-Tool interno, non esposto al modello: `project_restore_file` riscrive un file com'era (lo usa solo il ritorno indietro dei task).
+Tool interni, non esposti al modello (li usa solo il ritorno indietro dei task): `project_restore_file` riscrive un file
+com'era, `project_restore_plan` rimette il piano di prima.
 
 `ProjectsReadRegistry` ("projects_read") è lo stesso registry con i soli due tool di lettura: sta nella modalità `ask`.
 """
 import logging
 from typing import Any, Dict, List
 
-from app.projects import names, service
+from app.projects import names, plan, service
 from app.projects.service import ProjectError
 from app.registry.base import BaseToolRegistry
+from app.security import flows
 
 logger = logging.getLogger("registry.projects")
 
-LIST, READ, CREATE, WRITE, SET_PHASE, RESTORE = ("project_list", "project_read", "project_create", "project_write_file",
-                                                 "project_set_phase", "project_restore_file")
+LIST, READ, CREATE, WRITE, SET_PHASE, SET_PLAN, RESTORE, RESTORE_PLAN = (
+    "project_list", "project_read", "project_create", "project_write_file", "project_set_phase", "project_set_plan",
+    "project_restore_file", "project_restore_plan")
 READ_TOOLS = (LIST, READ)
 # Di un file letto al modello arriva al massimo questo (un file può arrivare a 512 KiB)
 READ_MAX_CHARS = 60000
@@ -50,7 +56,7 @@ class ProjectsRegistry(BaseToolRegistry):
             "parameters": {"type": "object", "properties": {}},
         }, {
             "name": READ,
-            "description": "Legge un progetto. Senza `path` dà lo stato, i file, i task e gli ultimi eventi; con `path` "
+            "description": "Legge un progetto. Senza `path` dà lo stato, i file, i lavori del piano, i task e gli ultimi eventi; con `path` "
                            "il contenuto di un file della cartella del progetto (README.md, brief.md, plan.md, ...).",
             "parameters": {"type": "object", "properties": {
                 "slug": slug,
@@ -86,6 +92,33 @@ class ProjectsRegistry(BaseToolRegistry):
             "parameters": {"type": "object", "properties": {
                 "slug": slug, "phase": {"type": "string", "enum": list(names.AGENT_PHASES)}},
                 "required": ["slug", "phase"]},
+        }, {
+            "name": SET_PLAN,
+            "description": "Scrive il piano eseguibile di un progetto: l'elenco dei lavori, ciascuno con le dipendenze "
+                           "e l'esecutore (local, claude, agy o grok). Sostituisce l'intero piano, da 1 a 30 lavori. "
+                           "Quando l'utente approva il piano dalla Web UI i lavori partono da soli, ciascuno quando "
+                           "quelli da cui dipende sono finiti. Dopo l'approvazione il piano non si cambia. Ogni richiesta "
+                           "va scritta per esteso: chi la esegue non vede la conversazione.",
+            "parameters": {"type": "object", "properties": {
+                "slug": slug,
+                "items": {"type": "array", "minItems": 1, "maxItems": plan.MAX_ITEMS, "items": {
+                    "type": "object", "properties": {
+                        "key": {"type": "string", "description": "Il nome breve del lavoro, unico nel piano: minuscole, "
+                                                                 "cifre e '-' (per esempio 'ricerca-modelli')."},
+                        "title": {"type": "string", "description": f"Il titolo (al massimo {plan.MAX_TITLE} caratteri)."},
+                        "request": {"type": "string", "description": f"Cosa fare e quando è fatto (al massimo "
+                                                                     f"{plan.MAX_REQUEST} caratteri)."},
+                        "executor": {"type": "string", "enum": list(plan.EXECUTORS),
+                                     "description": "local = l'agente locale; claude, agy, grok = un agente esterno che "
+                                                    "lavora su un repository."},
+                        "repo": {"type": "string", "description": "Il repository (percorso relativo alla radice del "
+                                                                  "workspace): obbligatorio per gli esecutori esterni."},
+                        "mode": {"type": "string", "enum": list(plan.MODES),
+                                 "description": "Solo per local: act (agisce, il default) o ask (solo risponde)."},
+                        "depends_on": {"type": "array", "items": {"type": "string"},
+                                       "description": "Le chiavi dei lavori che devono finire prima."}},
+                    "required": ["key", "title", "request", "executor"]}}},
+                "required": ["slug", "items"]},
         }]
 
     def internal_tools(self) -> List[Dict[str, Any]]:
@@ -95,6 +128,11 @@ class ProjectsRegistry(BaseToolRegistry):
             "parameters": {"type": "object", "properties": {"slug": {"type": "string"}, "path": {"type": "string"},
                                                             "content": {"type": "string"}},
                            "required": ["slug", "path", "content"]},
+        }, {
+            "name": RESTORE_PLAN,
+            "description": "Rimette il piano di un progetto com'era.",
+            "parameters": {"type": "object", "properties": {"slug": {"type": "string"}, "items": {"type": "array"}},
+                           "required": ["slug", "items"]},
         }]
 
     def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
@@ -109,8 +147,12 @@ class ProjectsRegistry(BaseToolRegistry):
                 return self._write(args)
             if tool_name == SET_PHASE:
                 return self._set_phase(args)
+            if tool_name == SET_PLAN:
+                return self._set_plan(args)
             if tool_name == RESTORE:
                 return self._restore(args)
+            if tool_name == RESTORE_PLAN:
+                return self._restore_plan(args)
         except ProjectError as e:
             return _error(e)
         return {"error": f"Tool '{tool_name}' non gestito dal registry projects"}
@@ -134,7 +176,7 @@ class ProjectsRegistry(BaseToolRegistry):
                     "truncated": len(content) > READ_MAX_CHARS, "size": data.get("size"), "etag": data.get("etag")}
         state = service.detail(slug)
         return {**{k: state[k] for k in ("slug", "title", "phase", "code_repo", "code_branch", "created_at", "updated_at")},
-                "files": state["files"], "files_error": state["files_error"],
+                "files": state["files"], "files_error": state["files_error"], "items": [plan.view(i) for i in state["items"]],
                 "tasks": [{k: t.get(k) for k in ("task_id", "request", "status", "executor", "repo", "created_at")}
                           for t in state["tasks"]],
                 "events": state["events"][-service.EVENTS_FOR_TOOL:]}
@@ -158,6 +200,23 @@ class ProjectsRegistry(BaseToolRegistry):
     @staticmethod
     def _set_phase(args: Dict[str, Any]) -> Dict[str, Any]:
         return service.agent_set_phase(_arg(args, "slug"), _arg(args, "phase"))
+
+    @staticmethod
+    def _set_plan(args: Dict[str, Any]) -> Dict[str, Any]:
+        slug = _arg(args, "slug")
+        if not slug:
+            return {"error": "Parametro 'slug' obbligatorio", "code": "bad_request"}
+        # L'etichetta di ogni lavoro è quella di chi chiama (cosa aveva letto il turno che ha scritto il piano)
+        items = plan.set_plan(slug, args.get("items"), flows.current_call_tag(), by="agent")
+        return {"slug": slug, "count": len(items), "items": [plan.view(i) for i in items]}
+
+    @staticmethod
+    def _restore_plan(args: Dict[str, Any]) -> Dict[str, Any]:
+        slug = _arg(args, "slug")
+        if not slug:
+            return {"error": "Parametro 'slug' obbligatorio", "code": "bad_request"}
+        items = plan.restore(slug, args.get("items"))
+        return {"slug": slug, "count": len(items)}
 
     @staticmethod
     def _restore(args: Dict[str, Any]) -> Dict[str, Any]:
