@@ -923,7 +923,8 @@ def test_a_task_still_running_has_nothing_to_publish(client, on, mgr):
     res = publish_call(client, task_id)
 
     assert res.status_code == 409 and detail(res)["code"] == "nothing_to_publish"
-    assert on.calls == []
+    # Il lavoratore continua a leggere il job mentre gira: conta solo che nessuno abbia chiesto la pubblicazione
+    assert not [c for c in on.calls if c[1].endswith("/publish")]
 
 
 def test_a_branch_the_revert_deleted_cannot_be_published(client, on, mgr, real_registry):
