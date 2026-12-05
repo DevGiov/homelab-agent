@@ -89,6 +89,17 @@ def test_call_llm_adds_the_reasoning_budget_to_the_answer_length():
     assert without["max_tokens"] == 1000 and not without["reasoning"].enabled
 
 
+def test_a_large_cap_leaves_the_answer_a_quarter_of_max_tokens():
+    # Strata chiude il ragionamento se la risposta non ha un quarto di max_tokens: il tetto deve valere per intero
+    provider = MagicMock()
+    provider.effective_model.return_value = "Strata-Qwen4-35B-A3B-Compact"
+    provider.chat.return_value = {"content": "ok"}
+    with patch.object(llm_calls, "get_provider", return_value=provider):
+        llm_calls.call_llm("ciao", max_tokens=1024, thinking="high", stream_mode="none", tag=PUBLIC_TAG, role="answer")
+    total = provider.chat.call_args.kwargs["max_tokens"]
+    assert total - EFFORT_CAPS["high"] >= total // 4
+
+
 def test_agent_loop_selects_with_the_select_level_and_answers_with_the_answer_level():
     from app.agent.agent_loop import AgentLoop, ToolSelection
 

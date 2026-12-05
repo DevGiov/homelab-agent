@@ -363,8 +363,10 @@ Ne segue il profilo:
 | `presence_penalty` | 1,5 con e senza ragionamento per Qwen3.8 e Qwen4 |
 | Temperatura di Qwen4 col ragionamento | 0,6, quella delle misure (`generation_config` indica 1,0) |
 
-Il tetto si aggiunge a `max_tokens` come ogni budget; Strata accorcia `max_tokens` allo spazio rimasto nel contesto,
-quindi un tetto più grande del contesto del preset non dà errori. Il budget scelto dall'utente per il turno vale
+Il tetto si aggiunge a `max_tokens` come ogni budget. Strata 0.2.28 chiude il ragionamento prima del budget se per la
+risposta non resta un quarto di `max_tokens` (almeno 512 token): la parte della risposta è quindi almeno un terzo del
+budget, altrimenti il tetto di 32.768 scenderebbe a circa 25.000 (visto nella prova live). Strata accorcia `max_tokens`
+allo spazio rimasto nel contesto, quindi un tetto più grande del contesto del preset non dà errori. Il budget scelto dall'utente per il turno vale
 ancora al posto del tetto. Il template di Qwen4 rifiuta `enable_thinking: false` insieme a un livello diverso da
 `off`: senza ragionamento il profilo non manda il livello.
 

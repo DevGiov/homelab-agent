@@ -230,7 +230,9 @@ def call_llm(
         sess.put({"type": "provider_fallback", "from": choice.origin, "to": provider.name, "reason": choice.fallback})
 
     # Fase 1.1: delega al provider abstraction
-    # `max_tokens` è la lunghezza della risposta: il server conta anche i token di ragionamento, che si aggiungono
+    # `max_tokens` è la lunghezza della risposta: il server conta anche i token di ragionamento, che si aggiungono.
+    # Strata chiude il ragionamento prima del budget se non resta per la risposta un quarto del totale: la parte della
+    # risposta è almeno un terzo del budget, così il tetto vale per intero
     # `fallback` solo quando c'è: chi chiama senza ripiego passa gli stessi argomenti di sempre
     extra = {"fallback": choice.fallback} if choice.fallback else {}
     return provider.chat(
@@ -238,7 +240,7 @@ def call_llm(
         tag=tag,
         role=role,
         model=effective_model or None,
-        max_tokens=max_tokens + (reasoning.budget if reasoning.enabled else 0),
+        max_tokens=(max(max_tokens, -(-reasoning.budget // 3)) + reasoning.budget) if reasoning.enabled else max_tokens,
         reasoning=reasoning,
         stream_callback=stream_callback,
         json_schema=json_schema,

@@ -650,7 +650,8 @@ def test_a_local_call_still_reasons_when_the_phase_wants_it(two_providers, monke
     two_providers.local.default_model = "Qwen3.6-35B"
     llm_calls.call_llm("ciao", tag=PUBLIC_TAG, role="plan", thinking="high", max_tokens=500)
     [call] = two_providers.local_calls.calls
-    assert call["reasoning"].enabled is True and call["max_tokens"] == 500 + call["reasoning"].budget
+    budget = call["reasoning"].budget
+    assert call["reasoning"].enabled is True and call["max_tokens"] == max(500, -(-budget // 3)) + budget
 
 
 def test_old_metrics_databases_get_the_fallback_column():
