@@ -367,7 +367,12 @@ Il tetto si aggiunge a `max_tokens` come ogni budget. Strata 0.2.28 chiude il ra
 risposta non resta un quarto di `max_tokens` (almeno 512 token): la parte della risposta è quindi almeno un terzo del
 budget, altrimenti il tetto di 32.768 scenderebbe a circa 25.000 (visto nella prova live). Strata accorcia `max_tokens`
 allo spazio rimasto nel contesto, quindi un tetto più grande del contesto del preset non dà errori. Il budget scelto dall'utente per il turno vale
-ancora al posto del tetto. Il template di Qwen4 rifiuta `enable_thinking: false` insieme a un livello diverso da
+ancora al posto del tetto.
+
+**La chat risponde con `low`** (prima `off`): nella prova live Qwen4 Compact senza ragionamento ha sbagliato un conto
+semplice (65 minuti invece di 242), che con `low` ha risolto in 2 s. Per i modelli senza livelli `low` vale 512 token.
+
+Il template di Qwen4 rifiuta `enable_thinking: false` insieme a un livello diverso da
 `off`: senza ragionamento il profilo non manda il livello.
 
 ---

@@ -38,7 +38,8 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         allowed_registries=[],
         allow_react_loop=False,
         timeout_seconds=15,
-        thinking=ThinkingPolicy(),
+        # `low` anche in chat: senza ragionamento Qwen4 Compact sbaglia anche conti semplici (REASONING_RESEARCH.md, 8)
+        thinking=ThinkingPolicy(answer="low"),
         memory=MemoryPolicy(context_tokens=1500, facts_k=0)
     ),
     "ask": ModePolicy(

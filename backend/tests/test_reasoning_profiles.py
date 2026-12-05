@@ -30,7 +30,7 @@ def test_every_preset_alias_gets_its_family_profile(alias, family, kind):
 
 
 def test_modes_think_only_in_the_phases_that_need_it():
-    assert get_mode_policy("chat").thinking.model_dump() == {"answer": "off", "select": "off", "plan": "off"}
+    assert get_mode_policy("chat").thinking.model_dump() == {"answer": "low", "select": "off", "plan": "off"}
     assert get_mode_policy("ask").thinking.model_dump() == {"answer": "low", "select": "low", "plan": "off"}
     assert get_mode_policy("act").thinking.model_dump() == {"answer": "low", "select": "medium", "plan": "off"}
     assert get_mode_policy("plan").thinking.model_dump() == {"answer": "low", "select": "medium", "plan": "high"}
