@@ -6,7 +6,7 @@ import httpx
 from app.agent.stream_session import StreamSession
 from app.core.config import settings
 from app.llm.providers import OllamaProvider, OpenAICompatProvider, model_status_changes
-from app.llm.reasoning import LEVEL_BUDGETS, resolve
+from app.llm.reasoning import EFFORT_CAPS, resolve
 from app.memory import thread_store
 from app.security.flows import PUBLIC_TAG
 
@@ -331,7 +331,7 @@ def test_reasoning_payload_follows_the_model_profile():
 
     plan = build(msgs, "Qwen3.8-27B-Fast", 120, resolve("Qwen3.8-27B-Fast", "high"))
     assert plan["chat_template_kwargs"] == {"enable_thinking": True, "reasoning_effort": "xhigh"}
-    assert plan["reasoning_budget_tokens"] == LEVEL_BUDGETS["high"] and plan["reasoning_budget_message"]
+    assert plan["reasoning_budget_tokens"] == EFFORT_CAPS["high"] and plan["reasoning_budget_message"]
     assert plan["temperature"] == 1.0  # mai greedy in modalità ragionamento
 
     # Sempre ragionante: "off" non porta il budget a 0

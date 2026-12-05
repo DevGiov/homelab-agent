@@ -239,7 +239,8 @@ Dettagli che contano:
   compiti in più passi ([Zentor][qwen38-overthinking]).
 - **Cronologia:** `preserve_thinking` **attivo di default**.
 - **Campionamento consigliato:** ragionamento temperature 1,0, top_p 0,95, top_k 20, presence_penalty 0; senza
-  ragionamento 0,7 / 0,80 / 20 / presence_penalty 1,5.
+  ragionamento 0,7 / 0,80 / 20 / presence_penalty 1,5. Il profilo usa presence_penalty 1,5 anche con il ragionamento:
+  sulle quantizzazioni previene i loop (sezione 8).
 - **Lunghezza:** fino a 262.144 token di ragionamento e 131.072 di risposta, dove il motore permette limiti separati.
 - **Varianti nei preset:** `Fast`, `HugeCtx` e `Unsloth-IQ4` usano quantizzazioni standard; `Atomic` e `GSQ` sono
   quantizzazioni di terze parti più compresse (GSQ con testa MTP); `Obliterated` è una versione modificata per
@@ -287,6 +288,7 @@ Dettagli che contano:
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Qwen3.6-35B-A3B | ibrido, acceso | `enable_thinking: false` | no | solo ultimo turno | 1,0 (0,6 codice) |
 | Qwen3.8-27B | ibrido, acceso | `enable_thinking: false` | `low`/`medium`/`xhigh` | tutti i pensieri | 1,0 |
+| Qwen4-35B-A3B (sezione 8) | ibrido, acceso | `enable_thinking: false` | `off`/`low`/`high`/`xhigh` | tutti i pensieri | 1,0 (profilo 0,6) |
 | Gemma 4 | ibrido, spento | default | no | togliere (tranne tra tool dello stesso turno) | 1,0 |
 | LFM2.5-24B-A2B | sempre | no (solo budget) | no | — | 0,1 |
 | Phi-4, Phi-4-mini | nessuno | — | — | — | — |
@@ -335,6 +337,36 @@ Proposte da validare con le suite (`tools`, `planning`, `rollback`, `recall`), m
    `preserve_thinking`, e i messaggi riusano la cache meglio del prompt a messaggio unico.
 7. **Matrice di misura**: per ogni modello candidato (Qwen3.6-35B, Qwen3.8-27B in una variante, Gemma-4-26B,
    LFM2.5) le suite con 2–3 configurazioni di budget o livello, per scegliere i valori del profilo con i dati.
+
+## 8. Livello e tetto: misure del 2026-12-05
+
+Misure con Strata sui preset Qwen3.8 Flash Next (Gyro-S) e Qwen4-35B-A3B, su 5 prompt di generazione di codice e
+testo e su 8 problemi verificabili (codice con test, problemi numerici, estrazione), una ripetizione ciascuno.
+
+- **Il livello regola la lunghezza del ragionamento.** Qwen3.8 senza loop: `low` 0,2–7,8K token, `medium` 0,3–7K,
+  `xhigh` 0,2–28K. Un budget basso tronca il pensiero e peggiora la risposta: un valutatore di espressioni che `low` e
+  `medium` risolvono senza tetto fallisce con un budget di 2.048 token.
+- **Più livello non vuol dire risposte migliori:** su questi casi Qwen3.8 supera 11/12 con `low` e `medium`, 9/12 con
+  `xhigh`; Qwen4 Compact 8/12 con `low` e 10/12 con `high`.
+- **I loop sono reali sulle quantizzazioni.** Qwen3.8 con `medium` su un prompt di vincoli ha ripetuto la stessa riga fino
+  al tetto in 4 esecuzioni su 5; Qwen4 Compact, senza penalità, su un problema di calendario fino a 58K token. `presence_penalty` 1,5
+  ha tolto i loop di Qwen3.8 (4 su 4 corrette) senza danni misurati sul codice; su Qwen4 non basta e lo ferma il tetto,
+  con la risposta giusta.
+
+Ne segue il profilo:
+
+| Voce | Valore |
+| :--- | :--- |
+| Modelli con livelli (Qwen3.8, Qwen4) | il livello della fase va nel template; il budget è un tetto contro i loop: `low` 16.384, `medium` e `high` 32.768 (`EFFORT_CAPS`) |
+| Modelli senza livelli | budget per fase come prima: 512, 2.048, 8.192 (`LEVEL_BUDGETS`) |
+| Livelli di Qwen4 | `low` → `low`, `medium` → `high` (il default del template), `high` → `xhigh` |
+| `presence_penalty` | 1,5 con e senza ragionamento per Qwen3.8 e Qwen4 |
+| Temperatura di Qwen4 col ragionamento | 0,6, quella delle misure (`generation_config` indica 1,0) |
+
+Il tetto si aggiunge a `max_tokens` come ogni budget; Strata accorcia `max_tokens` allo spazio rimasto nel contesto,
+quindi un tetto più grande del contesto del preset non dà errori. Il budget scelto dall'utente per il turno vale
+ancora al posto del tetto. Il template di Qwen4 rifiuta `enable_thinking: false` insieme a un livello diverso da
+`off`: senza ragionamento il profilo non manda il livello.
 
 ---
 

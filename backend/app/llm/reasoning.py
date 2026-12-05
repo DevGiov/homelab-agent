@@ -2,13 +2,15 @@
 
 Le fasi chiedono un livello astratto (`off`, `low`, `medium`, `high`); il profilo del modello lo traduce:
 - se il ragionamento si accende e si spegne (`hybrid`), è sempre attivo (`always`) o non esiste (`none`);
-- quale livello del template usare, dove il modello ne ha (`reasoning_effort` di Qwen3.8);
-- quanti token concedere: il budget viene sempre inviato in modo esplicito, mai lasciato al default del preset;
+- quale livello del template usare, dove il modello ne ha (`reasoning_effort` di Qwen3.8 e Qwen4);
+- quanti token concedere: il budget viene sempre inviato in modo esplicito, mai lasciato al default del preset. Dove il
+  modello ha i livelli, la lunghezza la decide il livello e il budget è solo un tetto alto contro i loop
+  (`EFFORT_CAPS`); gli altri modelli si dosano con il budget (`LEVEL_BUDGETS`);
 - il campionamento raccomandato dal produttore, con e senza ragionamento.
 
-I valori vengono dalle schede dei modelli (docs/reasoning/REASONING_RESEARCH.md, sezione 5). Un modello senza profilo
-riceve l'interruttore e il budget, che i template senza ragionamento ignorano, e nessun campionamento oltre alla
-temperatura chiesta dal chiamante.
+I valori vengono dalle schede dei modelli e dalle misure (docs/reasoning/REASONING_RESEARCH.md, sezioni 5 e 8). Un
+modello senza profilo riceve l'interruttore e il budget, che i template senza ragionamento ignorano, e nessun
+campionamento oltre alla temperatura chiesta dal chiamante.
 """
 import re
 from dataclasses import dataclass, field
@@ -18,6 +20,9 @@ Level = Literal["off", "low", "medium", "high"]
 Kind = Literal["hybrid", "always", "none", "unknown"]
 
 LEVEL_BUDGETS: Dict[str, int] = {"off": 0, "low": 512, "medium": 2048, "high": 8192}
+# Modelli con i livelli: tetti contro i loop, non dosi. Misurati su Qwen3.8 Gyro-S e Qwen4-35B (2026-12-05): ragionamenti
+# senza loop fino a 7,8K token con `low` e 28K con `xhigh`; un tetto basso tronca il ragionamento e peggiora la risposta
+EFFORT_CAPS: Dict[str, int] = {"off": 0, "low": 16384, "medium": 32768, "high": 32768}
 # Frase forzata prima del tag di chiusura quando il budget finisce: il modello risponde sapendo di dover chiudere
 BUDGET_MESSAGE = "\n\nI have to stop thinking here and answer with what I have.\n"
 
@@ -41,7 +46,8 @@ class Profile:
     kind: Kind
     thinking: Sampling = field(default_factory=Sampling)  # con il ragionamento attivo
     plain: Sampling = field(default_factory=Sampling)  # senza ragionamento
-    efforts: Dict[str, str] = field(default_factory=dict)  # livello → valore di `reasoning_effort` del template
+    # livello → valore di `reasoning_effort` del template; se c'è, il livello dosa il ragionamento e il budget è un tetto
+    efforts: Dict[str, str] = field(default_factory=dict)
     min_budget: int = 0  # per i modelli sempre ragionanti: il budget non scende mai a 0
     # Il template conserva il pensiero dei messaggi dell'assistente dopo l'ultima domanda dell'utente anche senza
     # `tool_calls`: l'agent loop può rimandarlo passo dopo passo (docs/reasoning/INTERLEAVED_THINKING.md)
@@ -59,9 +65,19 @@ PROFILES = [
         plain=Sampling(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=1.5, repeat_penalty=1.0),
         interleaved=True,
     )),
+    # presence_penalty 1.5 anche con il ragionamento (la scheda dice 0): sui modelli quantizzati previene i loop di
+    # ripetizione, senza danni misurati sul codice (REASONING_RESEARCH.md, sezione 8)
+    (r"qwen4", Profile(
+        "Qwen4", "hybrid",
+        # Temperatura 0,6 invece dell'1,0 di generation_config: è quella delle misure
+        thinking=Sampling(temperature=0.6, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.5, repeat_penalty=1.0),
+        plain=Sampling(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=1.5, repeat_penalty=1.0),
+        efforts={"low": "low", "medium": "high", "high": "xhigh"},
+        interleaved=True,  # `preserve_thinking` attivo di default nel template
+    )),
     (r"qwen3\.8", Profile(
         "Qwen3.8", "hybrid",
-        thinking=Sampling(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repeat_penalty=1.0),
+        thinking=Sampling(temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=1.5, repeat_penalty=1.0),
         plain=Sampling(temperature=0.7, top_p=0.8, top_k=20, min_p=0.0, presence_penalty=1.5, repeat_penalty=1.0),
         efforts={"low": "low", "medium": "medium", "high": "xhigh"},
         interleaved=True,
@@ -132,12 +148,13 @@ def resolve(model: Optional[str], level: Level = "off", *, budget_override: Opti
             temperature: Optional[float] = None) -> Reasoning:
     """Ragionamento e campionamento di una richiesta.
 
+    Il budget viene dal livello: `EFFORT_CAPS` per i modelli con i livelli, `LEVEL_BUDGETS` per gli altri.
     `budget_override` è il budget in token scelto dall'utente per il turno: vale per le fasi che ragionano (0 lo
     spegne); le fasi `off` restano spente. `temperature` è quella chiesta dal chiamante: vale senza ragionamento (o per i
     modelli senza profilo), perché i modelli in modalità ragionamento degradano a temperature basse (ripetizioni).
     """
     profile = profile_for(model)
-    budget = LEVEL_BUDGETS[level]
+    budget = (EFFORT_CAPS if profile.efforts else LEVEL_BUDGETS)[level]
     if level != "off" and budget_override is not None and budget_override >= 0:
         budget = budget_override
     if profile.kind == "none":

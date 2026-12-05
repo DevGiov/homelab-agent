@@ -7,7 +7,7 @@ import pytest
 from app.agent import llm_calls
 from app.agent.mode_policy import get_mode_policy
 from app.core.config import settings
-from app.llm.reasoning import LEVEL_BUDGETS, interleaved_for, profile_for, resolve
+from app.llm.reasoning import EFFORT_CAPS, LEVEL_BUDGETS, interleaved_for, profile_for, resolve
 from app.security.flows import PUBLIC_TAG
 
 
@@ -15,6 +15,9 @@ from app.security.flows import PUBLIC_TAG
     ("Qwen3.6-35B-HugeCtx", "Qwen3.6", "hybrid"),
     ("Qwen3.8-27B-GSQ-IQ3_S-64K", "Qwen3.8", "hybrid"),
     ("Qwen3.8-27B-Obliterated-IQ4", "Qwen3.8", "hybrid"),
+    ("Strata-Qwen3.8-Flash-Next-Gyro-S-256K", "Qwen3.8", "hybrid"),
+    ("Strata-Qwen4-35B-A3B-Compact", "Qwen4", "hybrid"),
+    ("Strata-Qwen4-35B-A3B-Balanced-256K", "Qwen4", "hybrid"),
     ("Gemma-4-26B-Vision-Q4", "Gemma 4", "hybrid"),
     ("Gemma-4-E4B", "Gemma 4", "hybrid"),
     ("LFM2.5-24B-A2B-Balanced", "LFM2.5", "always"),
@@ -38,6 +41,40 @@ def test_unknown_models_keep_the_caller_temperature_and_get_explicit_controls():
     assert reasoning.enabled and reasoning.budget == LEVEL_BUDGETS["low"]
     assert reasoning.sampling.params() == {"temperature": 0.3}
     assert reasoning.payload()["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+@pytest.mark.parametrize("alias, efforts", [
+    ("Strata-Qwen4-35B-A3B-Compact", {"low": "low", "medium": "high", "high": "xhigh"}),
+    ("Strata-Qwen3.8-Flash-Next-Gyro-S", {"low": "low", "medium": "medium", "high": "xhigh"}),
+])
+def test_models_with_levels_get_the_level_and_only_a_high_cap_against_loops(alias, efforts):
+    for level, effort in efforts.items():
+        reasoning = resolve(alias, level)
+        assert reasoning.effort == effort and reasoning.budget == EFFORT_CAPS[level]
+        assert reasoning.payload()["chat_template_kwargs"] == {"enable_thinking": True, "reasoning_effort": effort}
+    assert min(EFFORT_CAPS[level] for level in efforts) >= 16384
+
+
+def test_models_without_levels_are_still_dosed_by_the_budget():
+    assert resolve("Qwen3.6-35B", "medium").budget == LEVEL_BUDGETS["medium"]
+    assert resolve("Qwen3.6-35B", "medium").effort is None
+
+
+def test_the_user_budget_still_wins_over_the_level_cap():
+    assert resolve("Strata-Qwen4-35B-A3B-Compact", "high", budget_override=4096).budget == 4096
+    assert not resolve("Strata-Qwen4-35B-A3B-Compact", "high", budget_override=0).enabled
+
+
+def test_quantized_qwen_models_keep_the_presence_penalty_while_thinking():
+    for alias in ("Strata-Qwen4-35B-A3B-Compact", "Qwen3.8-27B-GSQ-IQ3_S-64K"):
+        assert resolve(alias, "low").sampling.presence_penalty == 1.5
+
+
+def test_qwen4_without_thinking_sends_no_effort():
+    # Il template di Qwen4 rifiuta enable_thinking false insieme a un livello diverso da `off`
+    reasoning = resolve("Strata-Qwen4-35B-A3B-Compact", "off", temperature=0.1)
+    assert reasoning.payload()["chat_template_kwargs"] == {"enable_thinking": False}
+    assert reasoning.sampling.params() == {"temperature": 0.1}
 
 
 def test_call_llm_adds_the_reasoning_budget_to_the_answer_length():
@@ -73,7 +110,7 @@ def test_agent_loop_selects_with_the_select_level_and_answers_with_the_answer_le
 
 
 @pytest.mark.parametrize("alias, interleaved", [
-    ("Qwen3.6-35B", True), ("Qwen3.8-27B-Fast", True), ("LFM2.5-24B-A2B-Balanced", False),
+    ("Qwen3.6-35B", True), ("Qwen3.8-27B-Fast", True), ("Strata-Qwen4-35B-A3B-Compact", True), ("LFM2.5-24B-A2B-Balanced", False),
     ("Gemma-4-26B-Q4", False), ("Phi-4-mini-Q8", False), ("Emma-5", False),
 ])
 def test_interleaved_follows_the_template_of_the_family(alias, interleaved):
