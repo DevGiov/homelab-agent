@@ -93,9 +93,9 @@ def web_prefetch_node(state: AgentState) -> AgentState:
         logger.info(f"Web prefetch [OFF]: skipped for '{task}'")
         return state
 
-    # Mode evaluation: 'on' | True -> always prefetch (unless purely visual)
+    # Mode evaluation: 'on' | True -> always prefetch (unless the model decided the image alone answers the request)
     elif web_search_val is True or web_search_val == "on":
-        if images and len(images) > 0 and router.is_purely_visual_request(task):
+        if images and len(images) > 0 and route_decision.get("image_only") is True:
             logger.info(f"Purely visual request: skipping web prefetch [ON] for '{task}'")
             return state
         effective_query = route_decision.get("web_search_query") or task

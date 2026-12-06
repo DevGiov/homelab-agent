@@ -3,32 +3,11 @@
 import unittest
 from unittest.mock import patch
 
-from app.agent.mode_router import is_purely_visual_request
 from app.agent.nodes.web_prefetch import formulate_visual_search_query, web_prefetch_node
 from app.security.flows import PUBLIC_TAG
 
 
 class TestVisualWebPrefetch(unittest.TestCase):
-    def test_is_purely_visual_request_true(self):
-        """Purely visual/perceptive tasks should not trigger external web prefetch."""
-        self.assertTrue(is_purely_visual_request(""))
-        self.assertTrue(is_purely_visual_request("   "))
-        self.assertTrue(is_purely_visual_request("Cosa vedi in questa immagine?"))
-        self.assertTrue(is_purely_visual_request("Descrivi l'immagine in dettaglio"))
-        self.assertTrue(is_purely_visual_request("Cosa c'è nell'immagine?"))
-        self.assertTrue(is_purely_visual_request("Analizza e descrivi cosa rappresenta"))
-        self.assertTrue(is_purely_visual_request("Trascrivi il testo presente nella foto"))
-
-    def test_is_purely_visual_request_false(self):
-        """Tasks with search, pricing, technical or market intents must NOT be treated as purely visual."""
-        self.assertFalse(is_purely_visual_request("Cerca informazioni e prezzo attuale di questo visore"))
-        self.assertFalse(is_purely_visual_request("Quanto costa questo prodotto?"))
-        self.assertFalse(is_purely_visual_request("Dammi informazioni su questo visore, specifiche, prezzo ecc"))
-        self.assertFalse(is_purely_visual_request("Trova recensioni e specifiche tecniche"))
-        self.assertFalse(is_purely_visual_request("È compatibile con le batterie 2S?"))
-        self.assertFalse(is_purely_visual_request("Dove posso comprare questo componente?"))
-        self.assertFalse(is_purely_visual_request("Cerca online il manuale d'uso"))
-
     @patch("app.agent.llm_calls.call_llm")
     def test_formulate_visual_search_query_success(self, mock_llm):
         """Micro-pass should extract subject from image and return a clean query."""
@@ -74,11 +53,28 @@ class TestVisualWebPrefetch(unittest.TestCase):
         state = {
             "task": "Descrivi questa immagine",
             "web_search": True,
-            "images": ["data:image/jpeg;base64,mock123"]
+            "images": ["data:image/jpeg;base64,mock123"],
+            "route_decision": {"mode": "chat", "image_only": True},
         }
         res_state = web_prefetch_node(state)
         mock_search.assert_not_called()
         self.assertNotIn("web_prefetch_data", res_state)
+
+    @patch("app.agent.nodes.web_prefetch.formulate_visual_search_query", return_value="visore prezzo")
+    @patch("app.registry.web_search.execute_search")
+    def test_web_prefetch_without_model_decision_keeps_the_user_choice(self, mock_search, _formulate):
+        """Ricerca forzata e nessuna decisione del modello (image_only assente o false): la ricerca parte, anche per
+        una frase che il vecchio elenco di parole avrebbe preso per visiva."""
+        mock_search.return_value = {"query": "visore prezzo", "success": True, "sources": [], "summary_text": "x"}
+        for decision in ({}, {"mode": "ask", "image_only": False}, {"mode": "ask", "image_only": None}):
+            mock_search.reset_mock()
+            web_prefetch_node({
+                "task": "Descrivi questa immagine",
+                "web_search": True,
+                "images": ["data:image/jpeg;base64,mock123"],
+                "route_decision": decision,
+            })
+            mock_search.assert_called_once()
 
     @patch("app.agent.nodes.web_prefetch.formulate_visual_search_query")
     @patch("app.registry.web_search.execute_search")
