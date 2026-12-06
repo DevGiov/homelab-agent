@@ -74,7 +74,7 @@ def _resume(ctx: StepContext) -> Outcome:
     model = meta.get("model")
     with use_provider(meta.get("provider")):
         fns = llm_calls.agent_loop_llm_fns(None, model, None)
-        loop = AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"])
+        loop = AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"], fns.get("call_llm_native_fn"))
         result = loop.resume(request_id, ctx.resume["approved"])
     return _outcome(ctx, state["constructor"]["task"], model, result)
 

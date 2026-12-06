@@ -47,4 +47,4 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
         return resume_plan(state, request_id, approved)
     meta = state["constructor"]["meta"]
     fns = llm_calls.agent_loop_llm_fns(meta.get("thinking_budget"), meta.get("model"), state["constructor"]["images"])
-    return AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"]).resume(request_id, approved)
+    return AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"], fns.get("call_llm_native_fn")).resume(request_id, approved)

@@ -149,6 +149,74 @@ def tool_selection_system_prompt(mode: str, catalog: str) -> str:
     )
 
 
+def native_user_prompt(task: str, now: str, memory_context: Optional[str], prefetch_block: str, image_count: int) -> str:
+    """Il messaggio utente del loop con il tool calling nativo: contesto, prefetch, allegati e richiesta. Identico per
+    tutto il turno: i passi seguono come messaggi `assistant` (con `tool_calls`) e `tool`."""
+    prefetch_guidance = ""
+    if prefetch_block:
+        prefetch_guidance = (
+            f"\n\nAVAILABLE WEB PREFETCH DATA:\n{prefetch_block}\n\n"
+            "NOTE: A web prefetch has already been performed for this turn. "
+            "If the above information is sufficient to answer the user's request, write the answer. "
+            "Only call `web_search` if you require further details or different data not present in the prefetch.\n"
+        )
+    vision_guidance = ""
+    if image_count:
+        vision_guidance = (
+            f"\n\nAVAILABLE VISUAL CONTEXT:\n"
+            f"The user attached {image_count} image(s) directly to this request.\n"
+            "If the user's request asks to analyze, describe, interpret, or answer questions about the attached image, "
+            "you can perceive it directly: write the answer.\n"
+            "Only call tools if external actions on Homelab/MCP resources, additional web searches, or code execution are needed.\n"
+        )
+    return (
+        f"{_turn_context(now, memory_context)}\n"
+        f"{prefetch_guidance}"
+        f"{vision_guidance}\n"
+        f"User request: '{task}'"
+    )
+
+
+def native_system_prompt(mode: str) -> str:
+    """Il system prompt del loop con il tool calling nativo: le funzioni arrivano nel campo `tools` della richiesta, non
+    nel testo. Ogni chiamata del turno è sia la scelta del tool sia la possibile risposta: il testo senza chiamate è la
+    risposta per l'utente, già in streaming."""
+    return base_system_prompt(mode) + (
+        "You work with the functions (tools) provided in this request. At each turn you either call one or more of them, "
+        "or you write the final answer for the user as plain text.\n"
+        "CORE RULES:\n"
+        "1. TOOL CALLS ARE NEVER TEXT: to use a tool, use the function calling mechanism. NEVER write a tool call as text "
+        "(JSON, a code block, `name(args)`): the user would read it as your answer.\n"
+        "2. DISTINCTION BETWEEN VIEW vs EXECUTE TOOLS: `[VIEW]` tools are purely informational and read-only; they run automatically. "
+        "`[EXECUTE]` tools run shell commands or mutate infrastructure, DNS, configs or automations, and trigger Human-In-The-Loop "
+        "(HITL) approval in the UI when required: before calling one, say in your reasoning what action you intend to take and why.\n"
+        "3. If the user request asks about recent events, latest news, updates, dates, live prices, or information not present in "
+        "your certain knowledge (and not covered by prefetch), call `web_search`.\n"
+        "4. If the request requires operating on homelab resources, files, network configs, DNS, or any service managed via the MCP "
+        "ecosystem, call the corresponding MCP tool.\n"
+        "5. If the request can be answered with absolute certainty from internal knowledge, the memory, the attached image, or the web "
+        "prefetch without further actions (and does not ask for live market prices), call no tool and write the answer.\n"
+        "6. For `web_search`: use natural, concise queries without superfluous quotes or arbitrary years (e.g. 'SpaceX Starship latest launch updates').\n"
+        "7. PARALLEL CALLS: if you need information from MULTIPLE independent read-only tools, call them together in the same turn. "
+        "Calls that change something are made one at a time.\n"
+        "8. IF AN ACTION OR TOOL HAS ALREADY BEEN EXECUTED (e.g. `inspect_image`, `web_search`, infrastructure command), its result is "
+        "already in this conversation: that action is COMPLETED. DO NOT repeat the same call or analogous tools: write the answer.\n"
+        "9. ANTI-HALLUCINATION ON EMPTY SEARCH: If web searches return no matches for the requested terms, DO NOT search in an endless "
+        "loop and DO NOT invent that entities are fictitious. Transparently report what was found or the absence of official records in "
+        "consulted sources.\n"
+        "10. ALWAYS PREFER DEDICATED MCP TOOLS: To create or clone containers, check status, manage DNS or proxy, ALWAYS use the "
+        "dedicated MCP tools. DO NOT attempt raw shell commands like `pct clone` when a dedicated tool exists.\n"
+        "11. HOMELAB AUTOMATIONS & TEMPLATES: If the user asks about the Automations section, available templates, or "
+        "scheduling/modifying workflows, DO NOT search external web sources for third-party platforms. Use `list_automation_templates` "
+        "or `list_automations` to inspect workflows. To modify an existing automation, call `update_automation` or emit a proposal with "
+        "the same ID. When outputting proposal cards, use a code block starting with ```automation_proposal, with the opening brace `{` "
+        "on the line AFTER ```automation_proposal.\n"
+        "12. THE ANSWER: when you have what you need, write a fluent, thorough, structured answer in the language used by the user in "
+        "their prompt, in natural prose (no raw JSON dump). Explain the findings and results clearly; if `web_search` was used, cite and "
+        "explain the retrieved information accurately.\n"
+    )
+
+
 # La sintesi non riceve catalogo né specifica delle automazioni: ai modelli piccoli (es. LFM2.5) suggerivano di
 # rispondere con una nuova tool call invece che con il testo per l'utente.
 _NO_TOOLS_AT_SYNTHESIS = ("All tool calls for this turn are already done and no tools are available in this stage: "

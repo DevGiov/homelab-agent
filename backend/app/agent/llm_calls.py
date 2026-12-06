@@ -126,12 +126,18 @@ def call_llm(
     images: Optional[List[str]] = None,
     json_schema: Optional[dict] = None,
     history: Optional[List[dict]] = None,
+    tools: Optional[List[dict]] = None,
+    images_with_history: bool = False,
     *,
     tag: Tag,
     role: str,
 ) -> dict:
-    """`history`: messaggi dei passi precedenti del turno (assistente con `reasoning_content`, risultati dei tool), dopo
-    il messaggio utente: il template li rende nel formato del modello e ne conserva il pensiero.
+    """`history`: messaggi dei passi precedenti del turno (assistente con `reasoning_content` e `tool_calls`, risultati
+    dei tool), dopo il messaggio utente: il template li rende nel formato del modello e ne conserva il pensiero.
+
+    `tools`: le funzioni del catalogo (tool calling nativo, `tool_choice` auto). Il risultato porta `tool_calls` se il
+    modello ne chiama, e `tools_unsupported` se il modello o il provider non li accettano (chi chiama ripiega).
+    `images_with_history`: la chiamata che scrive anche la risposta guarda l'immagine a ogni passo, non solo senza storico.
 
     `tag`: sensibilità di tutto ciò che va nel prompt (app.security.flows), obbligatoria come in LLMProvider.chat.
 
@@ -172,7 +178,7 @@ def call_llm(
 
     # Multimodal image handling. Il messaggio con l'immagine è l'ultimo: una chiamata con `history` (i passi del turno
     # dopo il messaggio utente) non porta i pixel, vedono l'immagine solo le chiamate che la guardano
-    if images and history and is_vision_model(effective_model):
+    if images and history and not images_with_history and is_vision_model(effective_model):
         logger.warning(f"Chiamata '{role}' con immagini e cronologia: le immagini non vengono inviate")
         images = None
     if images and len(images) > 0:
@@ -245,6 +251,8 @@ def call_llm(
     # risposta è almeno un terzo del budget, così il tetto vale per intero
     # `fallback` solo quando c'è: chi chiama senza ripiego passa gli stessi argomenti di sempre
     extra = {"fallback": choice.fallback} if choice.fallback else {}
+    if tools:
+        extra["tools"] = tools
     return provider.chat(
         messages,
         tag=tag,
@@ -366,13 +374,20 @@ def call_llm_structured(
 
 
 def agent_loop_llm_fns(thinking_budget: Optional[int], model: Optional[str], state_images: Optional[List[str]]) -> dict:
-    """Argomenti LLM per run_agent_loop: risposta in streaming, selezione tool strutturata e se rimandare il pensiero dei
-    passi precedenti (profilo del modello). Il livello di ragionamento lo sceglie il loop per fase; `thinking_budget` è
+    """Argomenti LLM per run_agent_loop: risposta in streaming, passo con il tool calling nativo, selezione tool
+    strutturata (il ripiego del passo nativo e la riscrittura delle uscite) e se rimandare il pensiero dei passi
+    precedenti (profilo del modello). Il livello di ragionamento lo sceglie il loop per fase; `thinking_budget` è
     l'eventuale budget dell'utente per il turno."""
     # `tag`: il loop passa il proprio, che sale a ogni risultato letto; `role`: lo sceglie il loop a ogni chiamata
     def call_llm_fn(p, system_prompt=None, thinking="off", reasoning_phase=None, *, tag: Tag, role: str):
         return call_llm(p, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, thinking_budget=thinking_budget,
                         model=model, stream_mode="all", reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
+
+    def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None, *, tag: Tag, role: str):
+        # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono
+        return call_llm(prompt, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, thinking_budget=thinking_budget,
+                        model=model, stream_mode="all", reasoning_phase=reasoning_phase, images=state_images, history=history,
+                        tools=tools, images_with_history=True, tag=tag, role=role)
 
     def call_llm_structured_fn(prompt, system_prompt, schema_cls, max_tokens=4096, temperature=0.0, max_retries=2, thinking="off",
                                reasoning_phase="Analisi e Selezione Tool", images=None, history=None, *, tag: Tag, role: str):
@@ -382,4 +397,4 @@ def agent_loop_llm_fns(thinking_budget: Optional[int], model: Optional[str], sta
 
     effective_model = get_provider().effective_model(model)
     return {"call_llm_fn": call_llm_fn, "call_llm_structured_fn": call_llm_structured_fn,
-            "interleaved": interleaved_for(effective_model)}
+            "call_llm_native_fn": call_llm_native_fn, "interleaved": interleaved_for(effective_model)}
