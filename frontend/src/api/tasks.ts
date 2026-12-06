@@ -110,6 +110,8 @@ export async function streamTask(taskId: string, onEvent: (event: TaskStreamEven
 const CONFLICT_MESSAGES: Record<string, string> = {
   task_finished: 'Il task è già finito.',
   not_paused: 'Il task non è in pausa.',
+  not_working: 'Il task non sta lavorando: la pausa vale solo mentre lavora.',
+  not_pausable: 'Questo task gira su un agente esterno: non si mette in pausa, si può solo annullare.',
 };
 
 /** Una nota a un task finito non si applica più: il messaggio dice cosa fare. */

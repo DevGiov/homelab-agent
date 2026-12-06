@@ -11,7 +11,7 @@
 - **Fine.** Il risultato è un messaggio dell'agente nella conversazione di partenza, con `task_id`; un'approvazione
   porta il task a `input_required` con la scheda nella conversazione, e la risoluzione lo riprende qui
   (`resume_from_approval`). Un task nato da un canale manda lì la notifica (`ChannelHub.notify`).
-- **Comandi.** Pausa e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
+- **Comandi.** Pausa (solo per un task che lavora: 409 `not_working` negli altri stati) e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
   sessione, e lo stato `canceled` lo scrive il lavoratore quando si ferma davvero (subito, se il task non gira).
 - **Note** (T2_CONTRACT, punto 1). `add_note` salva l'evento `note` e il messaggio "Nota per il task: ..." nella
   conversazione, e alza il tag del task come un messaggio dell'utente. Chi esegue la legge dal registro
@@ -544,16 +544,18 @@ class TaskManager:
         return task
 
     def pause(self, task_id: str) -> Dict[str, Any]:
-        """Pausa del task che gira: si ferma al prossimo passo e aspetta la ripresa. Su un task che non gira (in coda,
-        in attesa di un'approvazione) o già in pausa non cambia nulla."""
+        """Pausa del task che lavora: si ferma al prossimo passo e aspetta la ripresa. 409 `not_pausable` per un task
+        esterno, `not_working` se non sta lavorando (in coda, in attesa di un'approvazione, già in pausa, in
+        annullamento): niente cambia e la risposta non finge un successo."""
         with self._lock:
             task = self._active(task_id)
             if task["executor"]:
                 raise TaskCommandError("not_pausable")  # il job gira sul runner: non si mette in pausa
             run = self._runs.get(task_id)
-            if task["status"] == WORKING and run is not None and not task["cancel_requested"]:
-                run.session.pause()
-                store.set_status(task_id, PAUSED)
+            if task["status"] != WORKING or run is None or task["cancel_requested"]:
+                raise TaskCommandError("not_working")
+            run.session.pause()
+            store.set_status(task_id, PAUSED)
         return self.summary(task_id)
 
     def resume(self, task_id: str) -> Dict[str, Any]:

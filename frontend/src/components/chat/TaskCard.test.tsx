@@ -66,6 +66,24 @@ describe('TaskCard', () => {
     expect(requests.filter((r) => r.method === 'POST').map((r) => r.path)).toEqual(['/v1/tasks/tsk_a/pause', '/v1/tasks/tsk_a/resume']);
   });
 
+  it.each(['submitted', 'input_required', 'paused'])('un task %s non offre "Pausa": il backend risponde 409 not_working (T-3)', async (status) => {
+    mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail({ status })), 'GET /v1/tasks/tsk_a/stream': noStream });
+    render(<TaskCard taskRef={{ ...ref, status: status as 'working' }} />);
+    expect(await screen.findByRole('button', { name: /Annulla/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pausa/ })).toBeNull();
+  });
+
+  it('il 409 not_working ha il suo testo', async () => {
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),
+      'GET /v1/tasks/tsk_a/stream': noStream,
+      'POST /v1/tasks/tsk_a/pause': () => jsonResponse({ detail: { code: 'not_working' } }, 409),
+    });
+    render(<TaskCard taskRef={ref} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Pausa/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Il task non sta lavorando: la pausa vale solo mentre lavora.');
+  });
+
   it('Annulla chiede conferma nel dialogo dell\'app e non invia se si rinuncia', async () => {
     const { requests } = mockBackend({
       'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),

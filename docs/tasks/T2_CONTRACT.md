@@ -17,7 +17,8 @@
 
 ## 2. Telegram e i task
 
-- **Pulsanti sulla risposta immediata.** Quando un turno di Telegram crea un task, la risposta immediata ha i pulsanti **Pausa** e **Annulla**. Con il task in pausa: **Riprendi** e **Annulla**.
+- **Pulsanti sulla risposta immediata.** Quando un turno di Telegram crea un task, la risposta immediata ha i pulsanti **Pausa** e **Annulla**. Con il task in pausa: **Riprendi** e **Annulla**. Un task per un esecutore esterno ha solo **Annulla**: non si mette in pausa.
+  - Ogni rifiuto di un comando ha il suo testo: "Il task è già finito.", "Il task non sta lavorando: la pausa vale solo mentre lavora.", "Il task non è in pausa.", e per un task esterno che non si mette in pausa il testo dice che si può solo annullare.
   - `callback_data`: `task:<azione>:<task_id>`.
   - "Annulla" chiede conferma con un secondo messaggio ("Annullo il task? Ciò che ha già fatto resta."), con **Sì, annulla** e **No**.
   - Il pulsante di un task finito risponde "Il task è già finito."

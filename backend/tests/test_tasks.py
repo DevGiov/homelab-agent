@@ -613,6 +613,33 @@ def test_pause_and_resume_use_the_session_of_the_task(world, thread, client):
     assert client.post("/v1/tasks/tsk_000000000000/pause").status_code == 404
 
 
+def test_pause_only_applies_to_a_working_task(world, thread, client):
+    world.routes["uno"] = world.routes["due"] = "act"
+    gate_event = world.gate("uno")
+    first = _turn("uno", thread)["task"]["task_id"]
+    queued = _turn("due", thread)["task"]["task_id"]
+    assert world.entered["uno"].wait(5)
+    waiting = store.create(thread, "in attesa", "act", {}, None, PRIVATE)["task_id"]
+    store.set_status(waiting, "input_required")
+
+    for task_id, status in ((queued, "submitted"), (waiting, "input_required")):
+        res = client.post(f"/v1/tasks/{task_id}/pause")
+        assert res.status_code == 409 and res.json() == {"detail": {"code": "not_working"}}
+        assert store.get(task_id)["status"] == status
+    assert client.post(f"/v1/tasks/{first}/pause").status_code == 200
+    # Già in pausa: non sta lavorando
+    res = client.post(f"/v1/tasks/{first}/pause")
+    assert res.status_code == 409 and res.json() == {"detail": {"code": "not_working"}}
+    client.post(f"/v1/tasks/{first}/resume")
+    # In annullamento: nemmeno
+    assert client.post(f"/v1/tasks/{first}/cancel").status_code == 200
+    assert client.post(f"/v1/tasks/{first}/pause").json() == {"detail": {"code": "not_working"}}
+    gate_event.set()
+    _finished(first, store.CANCELED)
+    store.set_status(waiting, "failed")
+    _finished(queued)
+
+
 # --- Riavvio ---------------------------------------------------------------------------------------------
 
 def test_restart_recovery(world, thread):

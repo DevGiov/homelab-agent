@@ -45,6 +45,9 @@ from app.channels.hub import (
     KEEP_GOING,
     NO_TASKS,
     NOTE_ADDED,
+    NOT_PAUSABLE,
+    NOT_PAUSED,
+    NOT_WORKING,
     NOTE_LATE,
     REQUEST_HIDDEN,
     TASK_FINISHED,
@@ -192,6 +195,32 @@ def test_the_task_reply_has_the_buttons_and_they_command_the_task(world, bot):  
 
     bot.take(callback(7, bot.alice, f"task:pause:{task_id}"))
     assert bot.answers()[-1] == TASK_FINISHED == "Il task è già finito."
+
+
+def test_an_external_task_has_only_cancel_and_each_refusal_has_its_own_text(world, bot):  # noqa: F811
+    # Un task per un esecutore esterno non si mette in pausa: solo "Annulla" (T-5)
+    external = store.create(bot.thread(), "rifattorizza il modulo", "act", {}, None, PRIVATE, "telegram", str(bot.alice),
+                            "claude", "progetti/sito")
+    store.set_status(external["task_id"], "working")
+    bot.take(message(1, bot.alice, "/task"))
+    assert [buttons(p) for p in bot.to(bot.alice)] == [[("Annulla", f"task:cancel:{external['task_id']}")]]
+
+    # Un vecchio pulsante "Pausa" su di lui: il testo dice perché, non "Il task non è in pausa."
+    bot.take(callback(2, bot.alice, f"task:pause:{external['task_id']}"))
+    assert bot.answers()[-1] == NOT_PAUSABLE and "esterno" in NOT_PAUSABLE
+    assert store.get(external["task_id"])["status"] == "working"
+
+    # Un task locale che non lavora (in coda, in attesa di un'approvazione): la pausa non cambia nulla e lo dice
+    queued = store.create(bot.thread(), "metti in ordine", "act", {}, None, PRIVATE, "telegram", str(bot.alice))
+    bot.take(callback(3, bot.alice, f"task:pause:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_WORKING and store.get(queued["task_id"])["status"] == "submitted"
+    store.set_status(queued["task_id"], "input_required")
+    bot.take(callback(4, bot.alice, f"task:pause:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_WORKING and store.get(queued["task_id"])["status"] == "input_required"
+    # "Riprendi" su un task che non è in pausa ha il suo testo
+    bot.take(callback(5, bot.alice, f"task:resume:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_PAUSED
+    assert len({NOT_PAUSABLE, NOT_WORKING, NOT_PAUSED, TASK_FINISHED}) == 4
 
 
 def test_a_task_of_another_chat_cannot_be_commanded(world, bot):  # noqa: F811

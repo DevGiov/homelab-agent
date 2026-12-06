@@ -34,7 +34,7 @@
    - Un errore porta a `failed`, con il messaggio "Il task non è andato a buon fine: …".
    - Se il task è nato da un canale, il canale riceve una notifica con il risultato: `ChannelHub.notify(channel, chat, text, tag)`, con lo stesso controllo della risposta di un turno. Se il livello non lo permette, la notifica dice solo che il task è finito, con il link.
 8. **Comandi** (in T1 solo dall'API e dalla Web UI; precisare e Telegram arrivano con T2).
-   - **Pausa e ripresa:** usano la pausa della sessione del task.
+   - **Pausa e ripresa:** usano la pausa della sessione del task. La pausa vale solo per un task `working`: in ogni altro stato (in coda, in attesa di un'approvazione, già in pausa, in annullamento) risponde `409 not_working` e non cambia nulla; un task esterno risponde `409 not_pausable`.
    - **Annulla:** imposta `cancel_requested`, ferma la sessione e, se il task è ancora `submitted`, lo toglie dalla coda. Lo stato finale `canceled` lo scrive il lavoratore quando si ferma davvero. Nella conversazione arriva "Task annullato. Ciò che aveva già fatto resta: …" con l'elenco dei passi eseguiti, presi dagli eventi `step` `end` con `ok`.
 9. **Riavvio del backend.** All'avvio:
    - i task `working`, `paused` o `input_required` senza checkpoint diventano `failed` con "interrotto dal riavvio del servizio";
