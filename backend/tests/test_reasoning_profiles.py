@@ -108,7 +108,7 @@ def test_agent_loop_selects_with_the_select_level_and_answers_with_the_answer_le
     def structured(**kwargs):
         seen["select"] = kwargs["thinking"]
         return ToolSelection(tool_needed=False, tool_name=None, arguments={}, parallel_calls=None, confidence=1.0,
-                             reasoning="niente da fare", final_answer=None)
+                             reasoning="niente da fare")
 
     def text(prompt, system_prompt=None, thinking="off", reasoning_phase=None, tag=None, role=None):
         seen["answer"] = thinking
@@ -154,11 +154,11 @@ def _two_step_loop(interleaved):
         calls.append(kwargs)
         if len(calls) == 1:
             selection = ToolSelection(tool_needed=True, tool_name="proxmox-mcp__list_containers", arguments={}, parallel_calls=None,
-                                      confidence=1.0, reasoning="servono i container", final_answer=None)
+                                      confidence=1.0, reasoning="servono i container")
             selection.raw_thinking = "cerco prima i container"
             return selection
         return ToolSelection(tool_needed=False, tool_name=None, arguments={}, parallel_calls=None, confidence=1.0,
-                             reasoning="fatto", final_answer="Ci sono due container attivi.")
+                             reasoning="fatto")
 
     with patch("app.agent.agent_loop.get_registry_manager") as manager:
         manager.return_value.get_tools_for_mode.return_value = [{"name": "proxmox-mcp__list_containers", "description": "", "parameters": {}}]

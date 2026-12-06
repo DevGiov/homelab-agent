@@ -36,8 +36,9 @@ def _selections(*items):
     return MagicMock(side_effect=list(items))
 
 
-def _done(answer="Risposta finale abbastanza lunga per essere accettata."):
-    return ToolSelection(tool_needed=False, final_answer=answer)
+def _done():
+    """La selezione che non chiede altri tool: la risposta la scrive la chiamata in streaming (`call_llm_fn`)."""
+    return ToolSelection(tool_needed=False)
 
 
 def test_approval_required_stops_the_turn(manager):
@@ -79,7 +80,7 @@ def test_invalid_arguments_are_reported_to_the_model(manager):
     manager.execute_tool.assert_not_called()
     assert res["execution_trace"][0]["error"].startswith("Validazione fallita")
     assert "fallita la validazione" in select.call_args.kwargs["prompt"]
-    assert res["final_response"].startswith("Risposta finale")
+    assert res["final_response"] == "sintesi finale"
 
 
 def test_read_only_results_are_cached_within_the_turn(manager):
@@ -169,14 +170,14 @@ def test_selection_system_prompt_is_stable_and_history_comes_last(manager):
 def test_long_results_are_shortened_for_selection_but_complete_for_synthesis(manager, monkeypatch):
     monkeypatch.setattr(settings, "agent_observation_limit", 50)
     manager.execute_tool.return_value = {"containers": list(range(500))}
-    select = _selections(ToolSelection(tool_needed=True, tool_name="list_containers"), _done("Risposta su dati parziali, da scartare."))
+    select = _selections(ToolSelection(tool_needed=True, tool_name="list_containers"), _done())
     llm = _llm("Sintesi sui dati completi.")
 
     res = run_agent_loop("elenca i container", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
     assert "result truncated to 50" in select.call_args.kwargs["prompt"]
     assert "499" not in select.call_args.kwargs["prompt"]
-    # La final_answer della selezione vedeva dati troncati: si sintetizza sui risultati interi
+    # La selezione vede dati troncati e non scrive la risposta: la sintesi parte dai risultati interi
     assert res["final_response"] == "Sintesi sui dati completi."
     assert "499" in llm.call_args.args[0]
     # Niente catalogo né specifica automazioni nella sintesi: LFM2.5 rispondeva con una tool call
@@ -190,8 +191,8 @@ def test_unavailable_model_ends_the_turn_without_more_requests(manager):
 
     res = run_agent_loop("elenca i container", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
-    assert res["final_response"] == ("Il modello non ha completato la richiesta (timeout). "
-                                      "Riprova tra poco o scegli un modello più leggero.")
+    assert res["final_response"] == "Il modello non ha completato la richiesta (timeout). Riprova tra poco."
+    assert res["error"] == "timeout"
     assert select.call_count == 1
     llm.assert_not_called()
 
@@ -213,7 +214,7 @@ def test_tool_selection_omits_the_image_and_the_answer_keeps_it(manager, monkeyp
     def fake_call_llm(prompt, system_prompt=None, **kwargs):
         seen.append((kwargs.get("role"), kwargs.get("images")))
         if kwargs.get("role") == "select_tool":
-            return {"content": '{"tool_needed": false, "final_answer": "ok"}', "reasoning_content": ""}
+            return {"content": '{"tool_needed": false}', "reasoning_content": ""}
         return {"content": "un quadrato rosso", "reasoning_content": ""}
 
     provider = MagicMock()
@@ -238,7 +239,7 @@ def test_structured_call_does_not_retry_a_failed_request():
 
 def test_structured_call_constrains_output_to_the_full_schema():
     provider = MagicMock()
-    provider.chat.return_value = {"content": '{"tool_needed": false, "final_answer": "ok"}', "reasoning_content": ""}
+    provider.chat.return_value = {"content": '{"tool_needed": false}', "reasoning_content": ""}
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
         call_llm_structured("prompt", "sys", ToolSelection, tag=PUBLIC_TAG, role="answer")
     schema = provider.chat.call_args.kwargs["json_schema"]
@@ -285,28 +286,94 @@ def test_pseudo_tool_calls_are_told_apart_from_answers(text, pseudo):
     assert is_pseudo_tool_call(text) is pseudo
 
 
-def test_tool_calls_written_as_final_answer_get_one_more_step(manager):
+def test_tool_calls_written_as_the_answer_are_reset_and_get_one_more_step(manager):
     manager.execute_tool.return_value = [{"vmid": 101}]
-    select = _selections(ToolSelection(tool_needed=False, final_answer="```docker_ps ```"),
-                         ToolSelection(tool_needed=True, tool_name="list_containers", arguments={}),
-                         _done("C'è un solo container, il 101."))
-
-    res = run_agent_loop("quali container ci sono?", "act", call_llm_fn=_llm(), call_llm_structured_fn=select)
+    select = _selections(_done(), ToolSelection(tool_needed=True, tool_name="list_containers", arguments={}), _done())
+    llm = MagicMock(side_effect=[{"content": "```docker_ps ```", "reasoning_content": ""},
+                                 {"content": "C'è un solo container, il 101.", "reasoning_content": ""}])
+    events = []
+    with patch("app.agent.step_events.current_session_var") as var:
+        var.get.return_value.put = events.append
+        res = run_agent_loop("quali container ci sono?", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
     assert res["final_response"] == "C'è un solo container, il 101."
-    assert "final_answer rejected" in select.call_args_list[1].kwargs["prompt"]
+    assert {"type": "content_reset"} in events
+    assert "the answer was rejected" in select.call_args_list[1].kwargs["prompt"]
     manager.execute_tool.assert_called_once()
 
 
 def test_repeated_pseudo_tool_calls_are_never_shown_to_the_user(manager):
-    select = _selections(ToolSelection(tool_needed=False, final_answer="```docker_ps ```"),
-                         ToolSelection(tool_needed=False, final_answer='{"tool": "docker_ps", "arguments": {}}'))
-    llm = _llm("Non ho trovato dati sui container.")
+    select = _selections(_done(), _done())
+    llm = MagicMock(side_effect=[{"content": "```docker_ps ```", "reasoning_content": ""},
+                                 {"content": '{"tool": "docker_ps", "arguments": {}}', "reasoning_content": ""}])
 
     res = run_agent_loop("quali container ci sono?", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
-    assert res["final_response"] == "Non ho trovato dati sui container."
+    assert "docker_ps" not in res["final_response"]
+    assert res["final_response"].startswith("The model processed the information but did not produce")
     assert select.call_count == 2
+
+
+def test_selection_schema_has_no_final_answer():
+    # La risposta non è un campo della selezione: con uno schema JSON il motore locale non trasmette nulla
+    assert "final_answer" not in ToolSelection.model_json_schema()["properties"]
+
+
+def test_answer_without_tool_streams_from_a_separate_call_with_the_catalog(manager):
+    select = _selections(_done())
+    llm = _llm("Hai tre tool: list_containers, get_container_status e stop_container.")
+
+    res = run_agent_loop("quali tool hai?", "ask", call_llm_fn=llm, call_llm_structured_fn=select)
+
+    assert res["final_response"].startswith("Hai tre tool")
+    assert llm.call_count == 1 and select.call_count == 1
+    # Una domanda sul catalogo la risolve il modello: il catalogo è nel prompt della risposta, nessuna scorciatoia
+    assert "list_containers" in llm.call_args.kwargs["system_prompt"]
+    assert llm.call_args.kwargs["role"] == "answer"
+
+
+def test_a_two_tool_request_with_a_list_in_the_text_goes_through_the_loop(manager):
+    # ISS-59: "tool" + "elenco" non devono più rispondere col catalogo
+    manager.execute_tool.return_value = {"events": []}
+    select = _selections(ToolSelection(tool_needed=True, tool_name="list_containers"),
+                         ToolSelection(tool_needed=True, tool_name="get_container_status", arguments={"vmid": 101}), _done())
+
+    res = run_agent_loop("Fai esattamente due chiamate di tool separate: list_containers e get_container_status. "
+                         "Poi rispondi con un elenco.", "ask", call_llm_fn=_llm("Fatto, due chiamate."), call_llm_structured_fn=select)
+
+    assert manager.execute_tool.call_count == 2
+    assert res["final_response"] == "Fatto, due chiamate."
+    assert "Ho accesso a" not in res["final_response"]
+
+
+@pytest.mark.parametrize("kind, expected, forbidden", [
+    ("model_unavailable", "non è abilitato sull'account", "più leggero"),
+    ("parameter_rejected", "ha rifiutato un parametro", "più leggero"),
+    ("overloaded", "Riprova tra poco", "più leggero"),
+    (None, "Riprova tra poco", "più leggero"),
+])
+def test_llm_failure_message_depends_on_the_error_kind(manager, kind, expected, forbidden):
+    failed = {"content": "", "reasoning_content": "", "metrics": {}, "error": "HTTP 403", "error_kind": kind}
+    select = _selections(_done())
+
+    res = run_agent_loop("ciao", "ask", call_llm_fn=MagicMock(return_value=failed), call_llm_structured_fn=select)
+
+    assert expected in res["final_response"] and forbidden not in res["final_response"]
+    assert res["error"] == "HTTP 403" and res["llm_unavailable"] is True
+
+
+def test_selection_failure_keeps_the_error_kind(manager):
+    provider = MagicMock()
+    provider.effective_model.return_value = "Test-Model"
+    provider.reasoning_controls = False
+    provider.chat.return_value = {"content": "", "reasoning_content": "", "metrics": {}, "error": "HTTP 403",
+                                  "error_kind": "model_unavailable"}
+    with patch("app.agent.llm_calls.get_provider", return_value=provider):
+        from app.agent.llm_calls import agent_loop_llm_fns
+        fns = agent_loop_llm_fns(None, None, None)
+        res = run_agent_loop("ciao", "ask", **fns)
+
+    assert "non è abilitato sull'account" in res["final_response"]
 
 
 HTTP_GET = {"name": "http_get", "description": "",

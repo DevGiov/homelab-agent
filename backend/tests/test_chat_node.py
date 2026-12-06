@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 from app.agent.nodes import chat as chat_node
 
 _GPU = "L'immagine non è entrata nella memoria della GPU e il modello è stato chiuso."
-_GENERIC = "Il modello non ha completato la richiesta (HTTP 503). Riprova tra poco o scegli un modello più leggero."
+_GENERIC = "Il modello non ha completato la richiesta (HTTP 503). Riprova tra poco."
 
 
 def _state():

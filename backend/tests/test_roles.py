@@ -100,7 +100,7 @@ def test_agent_loop_declares_select_tool_then_answer():
     def structured(**kwargs):
         seen.append(("structured", kwargs["role"]))
         return ToolSelection(tool_needed=False, tool_name=None, arguments={}, parallel_calls=None, confidence=1.0,
-                             reasoning="niente", final_answer=None)
+                             reasoning="niente")
 
     def text(prompt, system_prompt=None, thinking="off", reasoning_phase=None, *, tag, role):
         seen.append(("text", role))

@@ -34,11 +34,11 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from app.agent import agent_prompts as prompts
 from app.agent import turn_checkpoints
-from app.agent.llm_calls import stream_queue
+from app.agent.llm_calls import LLMCallFailed, stream_queue
 from app.agent.mode_policy import get_mode_policy
-from app.agent.step_events import emit_step, step_summary
+from app.agent.step_events import emit_content_reset, emit_step, step_summary
 from app.agent.stream_session import current_session_var
-from app.agent.tool_catalog import format_catalog_for_prompt, format_dynamic_catalog_response
+from app.agent.tool_catalog import format_catalog_for_prompt
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.core.config import settings
 from app.core.text_utils import clean_synthesis_content
@@ -56,32 +56,6 @@ logger = logging.getLogger("agent_loop")
 SEARCH_SIMILARITY_THRESHOLD = 0.80
 SESSION_PAUSE_TIMEOUT_SECONDS = 300
 SELECTION_MAX_TOKENS = 4096
-
-
-def is_tools_discovery_query(query: str) -> bool:
-    """Verifica se l'utente sta chiedendo informazioni sui tool o server MCP disponibili.
-
-    ATTENZIONE: deve essere una DOMANDA SUL CATALOGO (es. "quali tool hai?"),
-    NON un task che menziona i tool come mezzo (es. "cerca X usando il web search").
-    """
-    q = query.lower().strip()
-
-    # Marker di TASK: se presenti, la query è un'azione da eseguire, non una
-    # domanda sul catalogo — anche se menziona "tool"/"web search".
-    task_markers = [
-        "dammi", "cerca", "trova", "usando", "utilizzando", "utilizza", "usa ",
-        "informazioni su", "notizie", "analizza", "esegui", "crea ", "lancia",
-        "aggiornate", "aggiornati", "latest",
-    ]
-    if any(m in q for m in task_markers):
-        return False
-
-    has_target = any(k in q for k in ["mcp", "tool", "tools", "strumenti", "capacità", "funzioni", "comandi"])
-    has_intent = any(k in q for k in [
-        "quali", "quale", "elenco", "elenca", "lista dei", "lista dei tool",
-        "mostra i", "mostrami i", "cosa puoi fare", "hai a disposizione", "di che tool",
-    ])
-    return has_target and has_intent
 
 
 def _normalize_call_signature(tool_name: str, arguments: Dict[str, Any]) -> str:
@@ -142,7 +116,7 @@ def _step_ok(res: Any) -> bool:
 
 
 def is_pseudo_tool_call(text: Optional[str]) -> bool:
-    """`final_answer` che non è una risposta ma le chiamate che il modello voleva fare (ISS-28): solo codice, che è un
+    """Una risposta che non è una risposta ma le chiamate che il modello voleva fare (ISS-28): solo codice, che è un
     JSON con chiavi da chiamata (`tool`, `arguments`…) o un nome in stile funzione (`docker_ps`, `list_x(...)`).
     Una risposta in prosa con comandi o un blocco di comandi shell resta una risposta."""
     text = (text or "").strip()
@@ -168,16 +142,28 @@ def _content(res: Any) -> Tuple[str, str]:
     return (res or ""), ""
 
 
-def user_message_for_llm_error(reason: str) -> str:
+# Il tipo di errore di un risultato fallito (`error_kind`, scritto dal provider): None è il caso generico
+KIND_MODEL_UNAVAILABLE = "model_unavailable"
+KIND_PARAMETER_REJECTED = "parameter_rejected"
+KIND_OVERLOADED = "overloaded"
+
+
+def user_message_for_llm_error(reason: str, kind: Optional[str] = None) -> str:
     """Frase in chat quando il modello non completa la richiesta.
 
     La memoria della GPU è un caso a parte: il modello non è troppo pesante per il testo,
-    è il grafo dell'immagine che non entra, e llama-swap chiude il processo.
+    è il grafo dell'immagine che non entra, e llama-swap chiude il processo. Poi il tipo di errore: un modello non
+    abilitato sull'account o un parametro rifiutato non si risolvono riprovando né con un modello più leggero.
     """
     if reason == GPU_MEMORY_REASON:
         return "L'immagine non è entrata nella memoria della GPU e il modello è stato chiuso."
-    return (f"Il modello non ha completato la richiesta ({reason}). "
-            "Riprova tra poco o scegli un modello più leggero.")
+    if kind == KIND_MODEL_UNAVAILABLE:
+        return (f"Il modello scelto non è abilitato sull'account ({reason}). "
+                "Scegli un altro modello dal selettore e riprova.")
+    if kind == KIND_PARAMETER_REJECTED:
+        return (f"Il modello ha rifiutato un parametro della richiesta ({reason}). "
+                "Riprova, oppure scegli un altro modello.")
+    return f"Il modello non ha completato la richiesta ({reason}). Riprova tra poco."
 
 
 def _llm_error(res: Any) -> Optional[str]:
@@ -186,8 +172,12 @@ def _llm_error(res: Any) -> Optional[str]:
     return None
 
 
+def _llm_error_kind(res: Any) -> Optional[str]:
+    return res.get("error_kind") if isinstance(res, dict) else None
+
+
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
-_PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages", "history_truncated",
+_PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
                     "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
                     "untrusted_texts")
 
@@ -287,7 +277,6 @@ class AgentLoop:
         self.history: List[str] = []
         # Nel loop interleaved lo stesso storico come messaggi, con il pensiero di ogni passo
         self.turn_messages: List[Dict[str, Any]] = []
-        self.history_truncated = False
         self.reasonings: List[Tuple[str, str]] = []
         # Risultati dei tool read-only già eseguiti nel turno, conteggio delle chiamate per l'anti-loop
         self.call_cache: Dict[str, Any] = {}
@@ -451,10 +440,9 @@ class AgentLoop:
         limit = settings.agent_observation_limit
         short = full
         if len(full) > limit:
-            self.history_truncated = True
             short = (f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters. The final answer is written "
                      "separately from the full result: do not call the tool again to read the rest, and if no other tool is "
-                     "needed set tool_needed=false with final_answer=null]")
+                     "needed set tool_needed=false]")
         self._remember(f"{header} -> {_guarded(tool_name, short)}")
         return full
 
@@ -463,7 +451,7 @@ class AgentLoop:
         res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self.policy.thinking.answer, reasoning_phase=phase,
                                tag=self.tag, role=roles.ANSWER)
         if isinstance(res, dict) and res.get("error"):
-            raise LLMUnavailableError(res["error"])
+            raise LLMCallFailed(res["error"], _llm_error_kind(res))
         content, reasoning = _content(res)
         if reasoning:
             self.reasonings.append((phase, reasoning))
@@ -473,14 +461,6 @@ class AgentLoop:
 
     def run(self) -> Dict[str, Any]:
         logger.info(f"Avvio agent loop per mode='{self.mode}' (max_tool_calls={self.policy.max_tool_calls}, registries={self.policy.allowed_registries})")
-
-        if is_tools_discovery_query(self.task):
-            logger.info("Query di discovery tool rilevata: formattazione dinamica del catalogo attivo")
-            return {
-                "final_response": format_dynamic_catalog_response(self.available_tools),
-                "execution_trace": [],
-                "reasoning_content": f"Elenco dinamico generato con successo per i {len(self.available_tools)} tool attivi.",
-            }
 
         if self.max_tool_calls <= 0 or not self.available_tools:
             return self._answer_without_tools()
@@ -496,7 +476,12 @@ class AgentLoop:
         except LLMUnavailableError as e:
             # Nessun altro tentativo: il server è occupato o fermo e una nuova richiesta si accoderebbe
             logger.error(f"Agent loop interrotto: il modello non ha completato la richiesta ({e})")
-            return {**self._result(user_message_for_llm_error(str(e))), "llm_unavailable": True}
+            return self._llm_failure(str(e), getattr(e, "kind", None))
+
+    def _llm_failure(self, reason: str, kind: Optional[str] = None) -> Dict[str, Any]:
+        """Il turno si chiude per un errore del modello: la frase per l'utente è la risposta, `error` dice al client che è
+        un errore e non una risposta (nel `final` diventa `isError`)."""
+        return {**self._result(user_message_for_llm_error(reason, kind)), "llm_unavailable": True, "error": reason}
 
     def _selection_system_prompt(self) -> str:
         return prompts.tool_selection_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools))
@@ -514,11 +499,12 @@ class AgentLoop:
 
             selection = self._select_tool(step_id, system_prompt)
             if not selection or (not selection.tool_needed and not selection.parallel_calls) or not selection.tool_name:
-                if selection and is_pseudo_tool_call(selection.final_answer):
-                    if self._retry_pseudo_call(step_id, selection.final_answer):
-                        continue
-                    selection.final_answer = None
-                return self._final_answer(selection)
+                # La selezione ha deciso che non serve altro: la risposta la scrive una chiamata in streaming. Se il
+                # testo era una chiamata a tool, il passo si ripete
+                answer = self._final_answer(step_id)
+                if answer is None:
+                    continue
+                return answer
 
             if self._run_parallel(step_id, selection):
                 continue
@@ -563,7 +549,7 @@ class AgentLoop:
             )
             if res:
                 if err := _llm_error(res):
-                    return self._result(user_message_for_llm_error(err))
+                    return self._llm_failure(err, _llm_error_kind(res))
                 raw, reasoning = _content(res)
                 return {"final_response": clean_synthesis_content(raw) or raw, "execution_trace": [], "reasoning_content": reasoning,
                         "tag": self.tag.to_dict()}
@@ -583,7 +569,7 @@ class AgentLoop:
             role=roles.ANSWER,
         )
         if err := _llm_error(res):
-            return self._result(user_message_for_llm_error(err))
+            return self._llm_failure(err, _llm_error_kind(res))
         content, reasoning = _content(res)
         return {"final_response": content or "Richiesta completata.", "execution_trace": self.execution_trace,
                 "reasoning_content": reasoning, "tag": self.tag.to_dict()}
@@ -659,32 +645,23 @@ class AgentLoop:
         return selection
 
     def _retry_pseudo_call(self, step_id: int, text: str) -> bool:
-        """Una volta per turno, una risposta finale fatta di chiamate a tool torna al modello come errore del passo."""
-        logger.warning(f"Step {step_id}: final_answer con chiamate a tool invece della risposta: {text[:120]!r}")
+        """Una volta per turno, una risposta fatta di chiamate a tool torna al modello come errore del passo."""
+        logger.warning(f"Step {step_id}: risposta con chiamate a tool invece del testo: {text[:120]!r}")
         if self.pseudo_call_retried:
             return False
         self.pseudo_call_retried = True
-        self._note(f"Step {step_id}: final_answer rejected: it contains tool calls instead of the answer for the user. "
+        self._note(f"Step {step_id}: the answer was rejected: it contains tool calls instead of the answer for the user. "
                    "To use a tool set tool_needed=true and tool_name to an exact name from the catalog; "
-                   "otherwise write the answer for the user in prose.")
+                   "otherwise the answer for the user is written in prose.")
         return True
 
-    def _final_answer(self, selection: Optional[ToolSelection]) -> Dict[str, Any]:
-        """Il modello non chiede altri tool: risposta esplicita, sintesi delle osservazioni o risposta diretta.
+    def _final_answer(self, step_id: int) -> Optional[Dict[str, Any]]:
+        """Il modello non chiede altri tool: la risposta è una chiamata in streaming sullo stesso contesto, con i risultati
+        dei tool interi (sintesi) oppure senza (risposta diretta). La selezione non scrive la risposta: il motore locale
+        non trasmette nulla con uno schema JSON, e il testo deve arrivare mentre il modello lo genera.
 
-        Se lo storico di selezione era accorciato, la risposta del modello si basa su dati parziali: si passa
-        sempre dalla sintesi sui risultati interi.
-        """
-        if (selection and selection.final_answer and len(selection.final_answer.strip()) > 10
-                and not self.history_truncated):
-            final = selection.final_answer.strip()
-            # La risposta arriva già completa: la si rimanda alla UI a parole come se fosse in streaming
-            q = stream_queue.get()
-            if q:
-                for word in re.findall(r"\S+|\s+", final):
-                    q.put({"type": "content", "delta": word})
-            return self._result(final)
-
+        None se il testo trasmesso era una chiamata a tool e il loop deve riprovare: `content_reset` toglie il testo già
+        mostrato."""
         if not self.call_llm_fn:
             return self._result("Richiesta completata.")
 
@@ -694,14 +671,21 @@ class AgentLoop:
                 prompts.tool_synthesis_system_prompt(),
                 "Sintesi Risultati Tool",
             )
-            return self._result(answer or "The model processed the information but did not produce a text response. Please retry or adjust mode.")
+            empty = "The model processed the information but did not produce a text response. Please retry or adjust mode."
+        else:
+            answer = self._ask_llm(
+                prompts.direct_answer_prompt(self.task, self.now, self.memory_context, self.prefetch_block),
+                prompts.direct_answer_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools)),
+                "Elaborazione Risposta Finale",
+            )
+            empty = "Il modello ha elaborato le informazioni ma non ha prodotto una risposta testuale. Riprova o cambia modalità."
 
-        answer = self._ask_llm(
-            prompts.direct_answer_prompt(self.task, self.now, self.memory_context, self.prefetch_block),
-            prompts.direct_answer_system_prompt(self.mode),
-            "Elaborazione Risposta Finale",
-        )
-        return self._result(answer or "Il modello ha elaborato le informazioni ma non ha prodotto una risposta testuale. Riprova o cambia modalità.")
+        if is_pseudo_tool_call(answer):
+            emit_content_reset()
+            if self._retry_pseudo_call(step_id, answer):
+                return None
+            answer = ""
+        return self._result(answer or empty)
 
     def _run_parallel(self, step_id: int, selection: ToolSelection) -> bool:
         """Esegue in parallelo le chiamate read-only proposte; False se non ce ne sono almeno due."""

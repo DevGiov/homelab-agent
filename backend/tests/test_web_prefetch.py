@@ -294,14 +294,14 @@ class TestAgentLoopWebSearchGuard(unittest.TestCase):
         mock_get_mgr.return_value = mock_mgr
 
         call1 = ToolSelection(tool_needed=True, tool_name="web_search", arguments={"query": "test query"}, reasoning="Need info")
-        call2 = ToolSelection(tool_needed=False, final_answer="Risposta finale basata sui dati.", reasoning="Done")
+        call2 = ToolSelection(tool_needed=False, reasoning="Done")
         mock_structured = MagicMock(side_effect=[call1, call2])
 
         res = run_agent_loop(
             task="Cerca info",
             mode="ask",
             call_llm_structured_fn=mock_structured,
-            call_llm_fn=MagicMock()
+            call_llm_fn=MagicMock(return_value={"content": "Risposta finale basata sui dati."})
         )
 
         self.assertEqual(res["final_response"], "Risposta finale basata sui dati.")

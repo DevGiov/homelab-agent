@@ -56,8 +56,9 @@ def _call(tool, reasoning="serve"):
     return ToolSelection(tool_needed=True, tool_name=tool, arguments={}, reasoning=reasoning)
 
 
-def _done(answer="Fatto: elencati e fermati i container."):
-    return ToolSelection(tool_needed=False, final_answer=answer)
+def _done():
+    """La selezione senza altri tool: la risposta la scrive la chiamata in streaming."""
+    return ToolSelection(tool_needed=False)
 
 
 def _suspended_loop(manager, select):
@@ -86,7 +87,8 @@ def test_approved_tool_becomes_the_step_result_and_the_loop_continues(sandbox, m
     manager.execute_tool.reset_mock()
     manager.execute_tool.return_value = {"status": "stopped"}
     select = MagicMock(side_effect=[_call("start_container"), _done()])
-    res = _resume(checkpoint, select).resume(request_id, approved=True)
+    llm = MagicMock(return_value={"content": "Fatto: elencati e fermati i container."})
+    res = _resume(checkpoint, select, llm).resume(request_id, approved=True)
 
     assert res["final_response"].startswith("Fatto")
     first_call = manager.execute_tool.call_args_list[0]
@@ -100,12 +102,15 @@ def test_approved_tool_becomes_the_step_result_and_the_loop_continues(sandbox, m
 def test_a_denial_is_the_step_result_and_the_tool_does_not_run(sandbox, manager):
     request_id, checkpoint = _suspended_loop(manager, MagicMock(side_effect=[_call("list_containers"), _call("stop_container")]))
     manager.execute_tool.reset_mock()
-    select = MagicMock(side_effect=[_done("Il 101 resta acceso: hai rifiutato lo stop.")])
+    select = MagicMock(side_effect=[_done()])
+    llm = MagicMock(return_value={"content": "Il 101 resta acceso: hai rifiutato lo stop."})
 
-    res = _resume(checkpoint, select).resume(request_id, approved=False)
+    res = _resume(checkpoint, select, llm).resume(request_id, approved=False)
 
     manager.execute_tool.assert_not_called()
     assert "DENIED" in select.call_args.kwargs["prompt"] and res["final_response"].startswith("Il 101")
+    # Il rifiuto arriva anche alla risposta: la sintesi lo legge tra le osservazioni
+    assert "DENIED" in llm.call_args.args[0]
     assert res["execution_trace"][-1]["error"] == "Rifiutato dall'utente"
 
 
@@ -138,7 +143,7 @@ def test_the_remaining_step_budget_is_kept(sandbox, manager):
 def test_tools_outside_the_allowlist_are_hidden_and_rejected(sandbox, manager):
     manager.execute_tool.return_value = []
     select = MagicMock(side_effect=[_call("stop_container"), _call("list_containers"), _done()])
-    loop = AgentLoop("elenca", "act", None, MagicMock(), select, None, None, None, "normal", allowed_tools={"list_containers"})
+    loop = AgentLoop("elenca", "act", None, MagicMock(return_value={"content": "Elenco."}), select, None, None, None, "normal", allowed_tools={"list_containers"})
 
     assert [t["name"] for t in loop.available_tools] == ["list_containers"]
     res = loop.run()
@@ -285,12 +290,12 @@ def structured():
 
 def test_agentic_step_calls_tools_within_the_policy_and_the_budget(automations_db, manager, structured):
     manager.execute_tool.return_value = [{"vmid": 101}]
-    structured.side_effect = [_call("list_containers"), _done("Il 101 è attivo.")]
+    structured.side_effect = [_call("list_containers"), _done()]
     automation = _agentic_automation()
 
     outcome = agentic.run(_agentic_ctx(automation, manager))
 
-    assert outcome["status"] == RunStatus.COMPLETED and outcome["output"]["text"] == "Il 101 è attivo."
+    assert outcome["status"] == RunStatus.COMPLETED and outcome["output"]["text"] == "Sintesi."
     assert outcome["tool_calls"][0]["tool_name"] == "list_containers"
     call = manager.execute_tool.call_args
     assert call.args[2] == ["mcp"] and call.kwargs["run_id"] == "r" and call.kwargs["automation_id"] == "auto_agente"
@@ -346,12 +351,12 @@ def test_run_suspends_inside_an_agentic_step_and_resumes_the_loop(automations_db
     assert stored["run_id"] == run.run_id and approvals.get_approval_request(guard["request_id"]).ttl_seconds == approvals.RUN_APPROVAL_TTL_SECONDS
 
     manager.execute_tool.side_effect = [{"status": "stopped"}]
-    structured.side_effect = [_done("Il 101 è fermo.")]
+    structured.side_effect = [_done()]
     resumed = runner.resume_run(run.run_id, guard["request_id"], action="approve")
 
     assert resumed.status == RunStatus.COMPLETED
     assert manager.execute_tool.call_args.kwargs["approved_request"].request_id == guard["request_id"]
-    assert resumed.step_runs[-1].output_payload["text"] == "Il 101 è fermo."
+    assert resumed.step_runs[-1].output_payload["text"] == "Sintesi."
     assert turn_checkpoints.load(guard["request_id"]) is None
 
 
@@ -362,7 +367,7 @@ def test_a_denial_inside_an_agentic_step_reaches_the_model_and_the_run_completes
     runner = _runner_with(_agentic_automation(), manager)
     run = runner.execute_run(runner.start_run("auto_agente").run_id)
 
-    structured.side_effect = [_done("Non ho fermato il 101: azione rifiutata.")]
+    structured.side_effect = [_done()]
     resumed = runner.resume_run(run.run_id, guard["request_id"], action="deny")
 
     assert resumed.status == RunStatus.COMPLETED and "DENIED" in structured.call_args.kwargs["prompt"]

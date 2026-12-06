@@ -99,7 +99,7 @@ def tool_selection_prompt(
             f"\n\nAVAILABLE WEB PREFETCH DATA:\n{prefetch_block}\n\n"
             "NOTE: A web prefetch has already been performed for this turn. "
             "If the above information is sufficient to answer the user's request, "
-            "set `tool_needed=false` and provide the final answer immediately in `final_answer`. "
+            "set `tool_needed=false`: the answer is written right after, you do not write it here. "
             "Only use `web_search` if you require further details or different data not present in the prefetch.\n"
         )
     vision_guidance = ""
@@ -108,7 +108,7 @@ def tool_selection_prompt(
             f"\n\nAVAILABLE VISUAL CONTEXT:\n"
             f"The user attached {image_count} image(s) directly to this request.\n"
             "If the user's request asks to analyze, describe, interpret, or answer questions about the attached image, "
-            "you can perceive it directly: set `tool_needed=false` and provide your thorough, detailed, and accurate answer in `final_answer`.\n"
+            "you can perceive it directly: set `tool_needed=false`: the answer is written right after, you do not write it here.\n"
             "Only invoke tools if external actions on Homelab/MCP resources, additional web searches, or code execution are needed.\n"
         )
     prompt = (
@@ -131,12 +131,12 @@ def tool_selection_system_prompt(mode: str, catalog: str) -> str:
         "   - `[EXECUTE]`: Shell commands on host/containers and operations that mutate infrastructure, DNS, configs, or automations (e.g. `exec_lxc_command`, `create_service`, `stop_container`, `allocate_ip`, `create_automation_from_template`, `create_custom_automation`, `update_automation`). These trigger Human-In-The-Loop (HITL) approval in the UI when required. In the `reasoning` field, always clearly explain what action you intend to take before calling them.\n"
         "2. If the user request asks about recent events, latest news, updates, dates, live prices, or information not present in your certain knowledge (and not covered by prefetch), set `tool_needed=true` and select `tool_name='web_search'`.\n"
         "3. If the request requires operating on homelab resources, files, network configs, DNS, or any service managed via the MCP ecosystem, set `tool_needed=true` and specify the corresponding MCP tool.\n"
-        "4. If the request can be answered with absolute certainty from internal knowledge, the attached image, or the web prefetch without further actions (and does not ask for live market prices), set `tool_needed=false` and provide the complete response in `final_answer`.\n"
+        "4. If the request can be answered with absolute certainty from internal knowledge, the attached image, or the web prefetch without further actions (and does not ask for live market prices), set `tool_needed=false`: the answer for the user is written right after in a separate step, so do NOT write it in this JSON.\n"
         "5. For `web_search`: use natural, concise queries without superfluous quotes or arbitrary years (e.g. 'SpaceX Starship latest launch updates').\n"
         "6. PARALLEL CALLS: if you need information from MULTIPLE independent read-only tools, use `parallel_calls`.\n"
-        "7. IF AN ACTION OR TOOL HAS ALREADY BEEN EXECUTED (e.g. `inspect_image`, `web_search`, infrastructure command) and its result is already in this turn (in 'History of actions executed in this turn' or in the tool results that follow the request), that action is ALREADY COMPLETED: DO NOT repeat the same call or analogous tools. Set `tool_needed=false` and summarize the results in `final_answer` for the user.\n"
+        "7. IF AN ACTION OR TOOL HAS ALREADY BEEN EXECUTED (e.g. `inspect_image`, `web_search`, infrastructure command) and its result is already in this turn (in 'History of actions executed in this turn' or in the tool results that follow the request), that action is ALREADY COMPLETED: DO NOT repeat the same call or analogous tools. Set `tool_needed=false`: the results are summarized for the user right after, in a separate step.\n"
         "8. ANTI-HALLUCINATION ON EMPTY SEARCH: If web searches return no matches for the requested terms, DO NOT search in an endless loop and DO NOT invent that entities are fictitious. Transparently report what was found or the absence of official records in consulted sources.\n"
-        "9. REASONING: Reason freely in the `reasoning` field. When `tool_needed=false`, ALWAYS provide the final response for the user in `final_answer` in the user's language.\n"
+        "9. REASONING: Reason freely in the `reasoning` field. This JSON only decides which tool to call: it never contains the answer for the user, which is written in a separate step when `tool_needed=false`.\n"
         "10. ALWAYS PREFER DEDICATED MCP TOOLS: To create or clone containers, check status, manage DNS or proxy, ALWAYS use the dedicated MCP tools (e.g. `create_lxc_from_template`, `create_service`, `get_container_status`, `list_containers`, `stop_container`, `start_container`, `allocate_ip`, `add_pihole_dns_record`, etc.). DO NOT attempt raw shell commands like `pct clone` when a dedicated tool exists.\n"
         "11. HOMELAB AUTOMATIONS & TEMPLATES: If the user asks about the Automations section, available templates, or scheduling/modifying workflows, DO NOT search external web sources for third-party platforms. Use `list_automation_templates` or `list_automations` to inspect workflows. To modify an existing automation, call `update_automation` or emit a proposal with the same ID. When outputting proposal cards, use:\n"
         "```automation_proposal\n"
@@ -184,8 +184,18 @@ def tool_synthesis_prompt(task: str, now: str, obs_text: str) -> str:
     )
 
 
-def direct_answer_system_prompt(mode: str) -> str:
-    return base_system_prompt(mode) + (
+def direct_answer_system_prompt(mode: str, catalog: Optional[str] = None) -> str:
+    """Risposta del turno senza tool. `catalog`: il catalogo della modalità, lo stesso della selezione e nello stesso
+    punto (dopo il prefisso comune, così il server riusa la parte già elaborata): serve a rispondere a una domanda su
+    ciò che l'agente può fare, che decide il modello."""
+    known_tools = ""
+    if catalog:
+        known_tools = (
+            f"Catalog of available tools for this mode:\n{catalog}\n\n"
+            "You are writing the answer now, not calling tools: do NOT emit tool calls. "
+            "Use the catalog only if the user asks what you can do or which tools you have.\n"
+        )
+    return base_system_prompt(mode) + known_tools + (
         "You are in direct dialogue mode with the user.\n"
         "Respond in a natural, comprehensive, clear, and helpful manner in the language used by the user in their prompt.\n"
         "If web context is present, use it to provide an accurate, up-to-date response.\n"

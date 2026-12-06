@@ -28,8 +28,8 @@ class TestStreamingIsolation(unittest.TestCase):
             cb = kwargs.get("stream_callback")
             self.assertIsNotNone(cb)
             cb({"type": "reasoning", "delta": "Sto analizzando se servono tool..."})
-            cb({"type": "content", "delta": '{"tool_needed": false, "final_answer": "test"}'})
-            return {"content": '{"tool_needed": false, "final_answer": "test"}', "reasoning_content": "Sto analizzando"}
+            cb({"type": "content", "delta": '{"tool_needed": false}'})
+            return {"content": '{"tool_needed": false}', "reasoning_content": "Sto analizzando"}
 
         mock_provider.chat.side_effect = fake_chat
 
@@ -76,8 +76,7 @@ class TestStreamingIsolation(unittest.TestCase):
             "tool_needed": False,
             "tool_name": None,
             "arguments": {},
-            "reasoning": "Prefetch sufficiente",
-            "final_answer": "Ecco la risposta all'utente."
+            "reasoning": "Prefetch sufficiente"
         })
 
         def fake_chat(messages, **kwargs):

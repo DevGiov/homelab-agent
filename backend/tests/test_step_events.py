@@ -32,9 +32,10 @@ def test_the_agent_loop_emits_start_and_end_of_each_step(session):
     registry.execute_tool.side_effect = [[{"vmid": 101}], {"error": "non trovato"}]
     select = MagicMock(side_effect=[ToolSelection(tool_needed=True, tool_name="list_containers", arguments={}),
                                     ToolSelection(tool_needed=True, tool_name="stop_container", arguments={"vmid": 7}),
-                                    ToolSelection(tool_needed=False, final_answer="Il 7 non esiste, il 101 sì.")])
+                                    ToolSelection(tool_needed=False)])
     with patch("app.agent.agent_loop.get_registry_manager", return_value=registry):
-        run_agent_loop("ferma il 7", "act", call_llm_fn=MagicMock(), call_llm_structured_fn=select, thread_id="t-steps")
+        run_agent_loop("ferma il 7", "act", call_llm_fn=MagicMock(return_value={"content": "Il 7 non esiste, il 101 sì."}),
+                       call_llm_structured_fn=select, thread_id="t-steps")
     assert [(e["phase"], e["index"], e["tool"], e["ok"]) for e in events] == [
         ("start", 1, "list_containers", None), ("end", 1, "list_containers", True),
         ("start", 2, "stop_container", None), ("end", 2, "stop_container", False)]

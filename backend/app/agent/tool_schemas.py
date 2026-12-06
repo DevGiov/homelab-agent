@@ -28,7 +28,9 @@ class CleanArguments(BaseModel):
 
 
 class ToolSelection(BaseModel):
-    """Output strutturato che l'LLM deve produrre per selezionare un tool o rispondere."""
+    """Output strutturato della selezione del tool: decide soltanto se serve un tool e quale. La risposta all'utente non
+    è un campo: la scrive una chiamata a parte, in streaming, perché il motore locale non trasmette nulla quando la
+    richiesta ha uno schema JSON (ISS-47)."""
     tool_needed: bool = Field(description="True se serve chiamare un tool, False se si può rispondere direttamente o se l'azione è completata")
     tool_name: Optional[str] = Field(default=None, description="Nome esatto del tool dal catalogo, o null se tool_needed=False")
     # Nello schema anche null: è come i modelli esprimono "nessun argomento", e con la grammatica che vieta null
@@ -43,7 +45,6 @@ class ToolSelection(BaseModel):
     )
     confidence: float = Field(default=0.5, ge=0.0, le=1.0, description="Confidenza nella scelta, da 0 a 1")
     reasoning: str = Field(default="", description="Motivazione o spiegazione interna della decisione (Chain of Thought)")
-    final_answer: Optional[str] = Field(default=None, description="Risposta finale formattata ed esplicita per l'utente, da compilare specialmente quando tool_needed=False")
     # Compilato dal backend con il thinking nativo della chiamata: fuori dallo schema mostrato e imposto al modello
     raw_thinking: SkipJsonSchema[Optional[str]] = None
 

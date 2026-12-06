@@ -33,6 +33,16 @@ channel_style_var = contextvars.ContextVar("channel_style_var", default=None)
 turn_instruction_var = contextvars.ContextVar("turn_instruction_var", default=None)
 INSTRUCTION_ROLES = (roles.ANSWER, roles.SELECT_TOOL, roles.PLAN)
 
+
+class LLMCallFailed(LLMUnavailableError):
+    """Una chiamata al modello è fallita: `kind` è il `error_kind` del risultato (model_unavailable, parameter_rejected,
+    overloaded; None = generico), che decide la frase per l'utente."""
+
+    def __init__(self, reason: str, kind: Optional[str] = None):
+        super().__init__(reason)
+        self.kind = kind
+
+
 FALLBACK_LABEL = "label"
 FALLBACK_BUDGET = "budget"
 
@@ -322,7 +332,7 @@ def call_llm_structured(
             continue
         if raw_res.get("error"):
             # Timeout o errore del server: un nuovo tentativo ripartirebbe da zero sullo stesso server occupato
-            raise LLMUnavailableError(raw_res["error"])
+            raise LLMCallFailed(raw_res["error"], raw_res.get("error_kind"))
 
         raw = raw_res.get("content", "") if isinstance(raw_res, dict) else ""
         if not raw:
