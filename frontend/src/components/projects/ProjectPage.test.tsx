@@ -239,6 +239,24 @@ describe('ProjectPage: fasi', () => {
     expect(reqs(requests, 'PATCH', '/v1/projects/casa')[0].body).toEqual({ phase: 'plan' });
   });
 
+  it('con dei lavori in corso le due fasi accanto sono spente, con il motivo: prima "Ferma" (T-1)', async () => {
+    setup({ project: detail({ phase: 'running', items: [item('a', 'running'), item('b', 'planned')] }) });
+    await waitLoaded();
+    const prev = bar().getByRole('button', { name: 'Fase precedente' }) as HTMLButtonElement;
+    const next = bar().getByRole('button', { name: 'Fase successiva' }) as HTMLButtonElement;
+    expect([prev.disabled, next.disabled]).toEqual([true, true]);
+    expect(prev.title).toBe("Ci sono lavori in corso: ferma prima l'esecuzione");
+  });
+
+  it('da "In esecuzione" senza lavori in corso "Fase successiva" è spenta: Verifica arriva da sola (T-2)', async () => {
+    setup({ project: detail({ phase: 'running', items: [item('a', 'failed')] }) });
+    await waitLoaded();
+    const next = bar().getByRole('button', { name: 'Fase successiva' }) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    expect(next.title).toBe('Verifica arriva da sola quando i lavori sono finiti');
+    expect((bar().getByRole('button', { name: 'Fase precedente' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it.each([
     ['already_approved', 'Il piano è già approvato'],
     ['use_approve', 'Approva il piano'],
@@ -680,6 +698,25 @@ describe('ProjectPage: piano', () => {
     setup({ project: detail({ phase: 'plan', items: [item('a', 'planned'), item('b', 'failed')] }) });
     await waitLoaded();
     expect(within(screen.getByRole('region', { name: 'Piano dei lavori' })).queryAllByRole('button')).toHaveLength(0);
+  });
+
+  it('un lavoro il cui task aspetta un\'approvazione è "In attesa di conferma" e rimanda alla conversazione del progetto (T-6)', async () => {
+    const { requests } = setup({
+      project: detail({
+        phase: 'running',
+        items: [item('sito', 'running', { task_id: 't1' }), item('testo', 'running', { task_id: 't2' }), item('dopo', 'planned', { depends_on: ['sito'] })],
+        tasks: [task('t1', 'input_required'), task('t2', 'working')],
+      }),
+      extra: { 'POST /v1/projects/casa/thread': () => jsonResponse({ thread_id: 'th_casa' }) },
+    });
+    await waitLoaded();
+    expect(planItem('sito').getByTestId('item-status').textContent).toBe('In attesa di conferma');
+    expect(planItem('sito').getByRole('note').textContent).toContain('nella conversazione del progetto');
+    expect(planItem('testo').getByTestId('item-status').textContent).toBe('In corso');
+    expect(planItem('testo').queryByRole('button', { name: 'Apri la conversazione del progetto' })).toBeNull();
+    fireEvent.click(planItem('sito').getByRole('button', { name: 'Apri la conversazione del progetto' }));
+    await waitFor(() => expect(window.location.pathname).toBe('/c/th_casa'));
+    expect(reqs(requests, 'POST', '/v1/projects/casa/thread')).toHaveLength(1);
   });
 
   it('"Salta" chiede conferma; annullando non chiama il backend', async () => {
