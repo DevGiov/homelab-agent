@@ -1,10 +1,13 @@
 import React from 'react';
+import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useTheme } from '../theme/useTheme';
 
 export const AmbientBackground: React.FC = () => {
   const { hasGlow, isFrosted } = useTheme();
+  // Le grandi sfocature animate pesano sulla GPU di un telefono: con il movimento ridotto lo sfondo non si disegna
+  const reduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
 
-  if (!hasGlow) return null;
+  if (!hasGlow || reduceMotion) return null;
 
   return (
     <div

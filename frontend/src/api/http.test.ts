@@ -34,6 +34,24 @@ describe('API key', () => {
   });
 });
 
+describe('config.json non blocca il resto', () => {
+  it('initApiConfig non lancia e, con /config.json appeso, scade dopo 3 s: le chiamate API aspettano fin lì, non oltre', async () => {
+    vi.useFakeTimers();
+    const hangs = (_: unknown, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError'))));
+    const { requests } = mockBackend({ 'GET /config.json': hangs as never, 'GET /v1/health': () => jsonResponse({ status: 'ok' }) });
+
+    const config = initApiConfig();
+    const call = http.get('/health');
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(requests.filter((r) => r.path === '/v1/health')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(200);
+    await config;
+    await expect(call).resolves.toEqual({ status: 'ok' });
+    expect(requests.filter((r) => r.path === '/v1/health')).toHaveLength(1);
+  });
+});
+
 describe('http', () => {
   it('serializza il body JSON e restituisce i dati decodificati', async () => {
     const { requests } = mockBackend({ 'POST /v1/memory': (req) => jsonResponse({ id: 1, ...req.body }, 201) });
