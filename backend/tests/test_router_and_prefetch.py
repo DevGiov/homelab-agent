@@ -9,52 +9,6 @@ from app.security.flows import PUBLIC_TAG
 
 
 class TestRouterAndPrefetch(unittest.TestCase):
-    def test_router_deterministic_shortcuts_act(self):
-        act_queries = [
-            "dimmi i file in /opt",
-            "what files are in /opt",
-            "cosa c'è nella cartella /opt del 125",
-            "spegni ct 125",
-            "riavvia il container 125",
-            "reboot lxc 125",
-            "exec hostname",
-            "mostrami i container",
-            "list containers",
-            "controlla lo stato del container 125",
-            "check status of ct 125",
-            "fai un backup del ct 125",
-        ]
-        for q in act_queries:
-            decision = route_turn(q, tag=PUBLIC_TAG)
-            self.assertEqual(decision.mode, "act", f"Expected 'act' for query: '{q}', got: '{decision.mode}'")
-            self.assertFalse(decision.web_search_needed, f"Expected web_search_needed=False for query: '{q}'")
-
-    def test_router_deterministic_shortcuts_chat(self):
-        chat_queries = [
-            "ciao",
-            "hello",
-            "buongiorno",
-            "who are you?",
-            "chi sei?",
-            "grazie mille",
-            "thanks!",
-        ]
-        for q in chat_queries:
-            decision = route_turn(q, tag=PUBLIC_TAG)
-            self.assertEqual(decision.mode, "chat", f"Expected 'chat' for query: '{q}', got: '{decision.mode}'")
-            self.assertFalse(decision.web_search_needed, f"Expected web_search_needed=False for query: '{q}'")
-
-    def test_router_deterministic_shortcuts_plan(self):
-        plan_queries = [
-            "crea un piano per migrare il database",
-            "pianifica l'aggiornamento di Proxmox",
-            "plan the migration to debian 13",
-            "sviluppa una strategia per il backup",
-        ]
-        for q in plan_queries:
-            decision = route_turn(q, tag=PUBLIC_TAG)
-            self.assertEqual(decision.mode, "plan", f"Expected 'plan' for query: '{q}', got: '{decision.mode}'")
-
     def test_mode_continuity_in_act_thread(self):
         """Verifica che un messaggio di follow-up in un thread 'act' mantenga la modalità 'act'."""
         follow_ups = [
@@ -129,14 +83,20 @@ class TestRouterAndPrefetch(unittest.TestCase):
         self.assertEqual(summary1, summary2)
 
     def test_should_prefetch_web_auto_mode(self):
-        # 1. Deterministic local container ops -> False
-        self.assertFalse(should_prefetch_web("elenca i file in /opt del container 125", tag=PUBLIC_TAG))
-        self.assertFalse(should_prefetch_web("stato container 125", tag=PUBLIC_TAG))
-        self.assertFalse(should_prefetch_web("stop ct 125", tag=PUBLIC_TAG))
-        self.assertFalse(should_prefetch_web("riavvia il container 125", tag=PUBLIC_TAG))
+        # 1. Il modello (finto) decide: operazioni locali e saluti senza ricerca web
+        local = MagicMock()
+        local.chat.return_value = {"content": json.dumps({"mode": "act", "web_search_needed": False, "web_search_query": None})}
+        with patch("app.agent.mode_router.get_provider", return_value=local):
+            self.assertFalse(should_prefetch_web("elenca i file in /opt del container 125", tag=PUBLIC_TAG))
+            self.assertFalse(should_prefetch_web("stato container 125", tag=PUBLIC_TAG))
+            self.assertFalse(should_prefetch_web("ciao come stai?", tag=PUBLIC_TAG))
 
-        # 2. Greetings -> False
-        self.assertFalse(should_prefetch_web("ciao come stai?", tag=PUBLIC_TAG))
+        # 2. Senza modello: ripiego a parole intere, nessuna ricerca per infrastruttura locale e chiacchiere
+        offline = MagicMock()
+        offline.chat.return_value = {"content": ""}
+        with patch("app.agent.mode_router.get_provider", return_value=offline):
+            self.assertFalse(should_prefetch_web("stop ct 125", tag=PUBLIC_TAG))
+            self.assertFalse(should_prefetch_web("ciao come stai?", tag=PUBLIC_TAG))
 
         # 3. External questions with mocked model -> True
         mock_response = MagicMock()

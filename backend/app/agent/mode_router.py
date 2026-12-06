@@ -24,6 +24,9 @@ class RouteDecision:
     # Deciso dal modello: "automation" (l'utente vuole creare o programmare un'automazione ricorrente) o "plan".
     # None = il modello non l'ha deciso (scorciatoia, chiamata fallita): il nodo del piano lo chiede a parte
     intent: Optional[str] = None
+    # Deciso dal modello per un turno con immagini: True = la richiesta si risolve guardando l'immagine (descrivere,
+    # leggere il testo), senza strumenti né informazioni esterne. None = non deciso
+    image_only: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -32,6 +35,7 @@ class RouteDecision:
             "web_search_query": self.web_search_query,
             "reasoning": self.reasoning,
             "intent": self.intent,
+            "image_only": self.image_only,
         }
 
 
@@ -81,27 +85,11 @@ def get_dynamic_capabilities_summary(force_refresh: bool = False) -> str:
     return summary
 
 
-def is_purely_visual_request(task: str) -> bool:
-    """Verifica se una richiesta con immagini è puramente percettiva/descrittiva."""
-    if not task or not task.strip():
-        return True
-    task_lower = task.lower().strip()
-    external_keywords = [
-        "cerca", "search", "trova", "prezzo", "prezzi", "costo", "costi", "quanto costa",
-        "dove comprare", "comprare", "acquistare", "vendita", "negozi", "store",
-        "notizie", "news", "recensioni", "review", "scheda tecnica", "specifiche",
-        "manuale", "firmware", "driver", "pinout", "compatibile", "compatibilità",
-        "disponibilità", "mercato", "aggiornamenti", "online", "internet", "web", "google"
-    ]
-    if any(kw in task_lower for kw in external_keywords):
-        return False
-
-    visual_keywords = [
-        "cosa vedi", "descrivi", "cosa c'è", "spiega l'immagine", "guarda questa",
-        "analizza l'immagine", "analizza e descrivi", "cosa rappresenta", "leggi il testo",
-        "trascrivi", "chi c'è", "che colore", "dov'è", "what do you see", "describe", "describe this image"
-    ]
-    return any(kw in task_lower for kw in visual_keywords)
+# Solo per il ripiego senza modello (chiamata del router fallita): con il modello, un piano esplicito lo riconosce lui
+_FALLBACK_PLAN_KEYWORDS = (
+    "pianifica", "piano per", "crea piano", "prepara sequenza", "workflow", "progetta architettura", "strategia",
+    "plan a", "plan for", "plan the", "create a plan", "architecture plan", "migration plan", "multi-step plan",
+)
 
 
 def route_turn(
@@ -125,7 +113,6 @@ def route_turn(
         return RouteDecision(mode="chat", web_search_needed=False, reasoning="Empty user input")
 
     input_lower = user_input.strip().lower()
-    clean_input = input_lower.rstrip("?!.,:; \t").strip()
 
     # 0. Fast shortcut: se la modalità è forzata manualmente e la ricerca web è disattivata ('off'),
     # non serve chiamare l'LLM: modalità e stato web sono già determinati al 100% dall'utente (0ms latenza).
@@ -138,57 +125,10 @@ def route_turn(
             reasoning=f"User manually forced mode='{force_mode}' with web search disabled"
         )
 
-    # 1. Fast shortcut per saluti e convenevoli banali (0ms latenza, salvo web search forzata 'on')
-    chat_greetings = [
-        "ciao", "salve", "buongiorno", "buonasera", "grazie", "grazie mille", "chi sei",
-        "come ti chiami", "come stai", "cosa sai fare", "hello", "hi", "hey",
-        "good morning", "good evening", "thanks", "thank you", "who are you", "what is your name", "how are you"
-    ]
-    if web_search_override is not True and web_search_override != "on":
-        if any(clean_input == g or clean_input.startswith(f"{g} ") or clean_input.endswith(f" {g}") for g in chat_greetings):
-            mode = "chat"
-            if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"]:
-                mode = force_mode.lower()
-            logger.info(f"Fast shortcut: greeting classified as mode={mode}, web_search=False for '{user_input}'")
-            return RouteDecision(mode=mode, web_search_needed=False, reasoning="Conversational greeting/pleasantry")
+    # Nessun'altra scorciatoia a parole chiave: saluti, richieste visive, piani espliciti, comandi sui container e domande
+    # concettuali li decide il modello (sotto, il ripiego a parole serve solo se la sua chiamata fallisce)
 
-    # 2. Fast shortcut per analisi visiva pura senza ricerca esterna
-    if web_search_override is not True and web_search_override != "on":
-        if has_images and is_purely_visual_request(user_input):
-            mode = "chat"
-            if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"]:
-                mode = force_mode.lower()
-            logger.info(f"Fast shortcut: visual direct request classified as mode={mode}, web_search=False for '{user_input}'")
-            return RouteDecision(mode=mode, web_search_needed=False, reasoning="Direct visual perception")
-
-    # 3. Fast shortcut per pianificazioni esplicite
-    plan_keywords = [
-        "pianifica", "piano per", "crea piano", "prepara sequenza", "workflow", "progetta architettura", "strategia",
-        "plan a", "plan for", "plan the", "create a plan", "architecture plan", "migration plan", "multi-step plan"
-    ]
-    explicit_plan = any(kw in input_lower for kw in plan_keywords)
-
-    # 4. Fast shortcuts deterministici per comandi container/infrastruttura standard (0ms latenza)
-    if any(cmd in input_lower for cmd in [
-        "spegni ct", "riavvia ct", "stop ct", "start ct", "reboot lxc", "reboot ct",
-        "mostrami i container", "list containers", "lista container", "stato container",
-        "exec_lxc_command", "exec hostname", "fai un backup del ct"
-    ]) or (re.search(r'\b(ct|container|vmid)\s*\d+\b', input_lower) and any(w in input_lower for w in ["stato", "status", "riavvia", "restart", "reboot", "stop", "spegni", "start", "avvia", "backup"])):
-        mode = "act" if not force_mode else force_mode.lower()
-        return RouteDecision(mode=mode, web_search_needed=False, reasoning="Deterministic container operation")
-
-    if any(q in input_lower for q in ["dimmi i file in /opt", "what files are in /opt", "nella cartella /opt"]):
-        mode = "act" if not force_mode else force_mode.lower()
-        return RouteDecision(mode=mode, web_search_needed=False, reasoning="Deterministic filesystem inspection")
-
-    if any(input_lower.startswith(p) for p in [
-        "cosa è un container", "what is a container", "differenza tra container e vm", "spiegami come funziona zfs",
-        "what is proxmox", "come funziona il protocollo http", "chi ha inventato linux"
-    ]):
-        mode = "ask" if not force_mode else force_mode.lower()
-        return RouteDecision(mode=mode, web_search_needed=False, reasoning="Deterministic conceptual query")
-
-    # 5. Classificazione via LLM con le capabilities dinamiche
+    # 1. Classificazione via LLM con le capabilities dinamiche
     capabilities_str = get_dynamic_capabilities_summary()
 
     extra_instructions = []
@@ -207,12 +147,12 @@ Your task is to classify the user request into an operational mode and determine
 System Capabilities Available:
 {capabilities_str}
 
-Operational Modes:
-- 'act': The user wants to perform actions, execute commands, or manage resources using local tools (Proxmox LXC/VMs, local shell commands, DNS, proxy, calendar events, automations, email drafts).
+Operational Modes (decide from the meaning of the request, whatever language it is written in):
+- 'act': The user wants to perform actions, execute commands, or manage resources using local tools: container/VM operations (list, status, start, stop, restart, reboot, backup, snapshot, commands inside a container), inspecting local files or folders, DNS, proxy, calendar events, automations, email drafts.
   CRITICAL CONTINUITY POLICY: In an ongoing chat thread where the previous turn was 'act' (or tools were used), follow-up user requests that modify, continue, refine, delete, or refer to that action (e.g. "la descrizione deve contenere...", "ora eliminalo", "cambia la data a domani", "esegui anche su ct 100", "e per la cartella /root?") MUST remain in 'act'.
-- 'ask': External research, conceptual/theoretical explanations, technology news, modern AI models, software comparisons, documentation lookup, or questions about the agent itself.
-- 'chat': Casual conversation, chit-chat, greetings, or direct image descriptions without tools.
-- 'plan': Complex multi-step migrations, high-level architectural redesigns, or designing multi-phase workflows.
+- 'ask': External research, conceptual/theoretical explanations of how something works (a technology, a protocol, a concept), history and general knowledge, technology news, modern AI models, software comparisons, documentation lookup, or questions about the agent itself that need information.
+- 'chat': Casual conversation, chit-chat, greetings, thanks, "who are you" / "what can you do" style questions, or direct image descriptions without tools.
+- 'plan': The user explicitly asks for a plan, strategy, roadmap or step sequence, or the request is a complex multi-step migration, architectural redesign, or multi-phase workflow to be designed before execution.
 
 Web Search Policy:
 - web_search_needed = true PROACTIVELY for questions about technologies, software libraries, AI models, hardware, tools, tutorials, news, benchmarks, comparisons, releases, or external world facts. When in doubt for informational questions, prefer true to ensure the assistant has fresh and accurate web context.
@@ -224,6 +164,10 @@ Web Search Policy:
 Intent (in whatever language the user writes):
 - 'automation': the user wants to create, schedule or propose a recurring automation, loop or scheduled task (for example "every morning send me the weather").
 - 'plan': anything else, including one-off requests.
+
+Image Policy (only when the user message says that images are attached; otherwise image_only is false):
+- image_only = true when the request can be answered by looking at the image alone (describe it, read or transcribe its text, say what it shows, colours, positions). Then use mode 'chat' and web_search_needed = false, unless the user asks for something else.
+- image_only = false when the user also wants external information about what the image shows (prices, reviews, specifications, manuals, compatibility, where to buy, news) or wants an action performed.
 {user_directives}
 Reply EXCLUSIVELY with a JSON object matching this schema:
 {{
@@ -231,6 +175,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
   "web_search_needed": true | false,
   "web_search_query": "concise query" | null,
   "intent": "automation" | "plan",
+  "image_only": true | false,
   "reasoning": "one short sentence, at most 15 words"
 }}"""
 
@@ -241,6 +186,8 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
         context_parts.append(f"Active Thread Mode: {previous_mode.upper()}")
     if last_tool_used:
         context_parts.append(f"Last Tool Used: {last_tool_used}")
+    if has_images:
+        context_parts.append("Attached images: yes")
     context_parts.append(f"User Request: '{user_input}'")
     user_prompt = "\n\n".join(context_parts)
 
@@ -260,8 +207,6 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
         # Overrides
         if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"]:
             mode = force_mode.lower()
-        if explicit_plan and not force_mode:
-            mode = "plan"
 
         if web_search_override is False or web_search_override == "off":
             web_search_needed = False
@@ -276,14 +221,16 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             web_search_query=web_search_query,
             reasoning=parsed.get("reasoning"),
             intent=_valid_intent(parsed.get("intent")),
+            image_only=parsed.get("image_only") if isinstance(parsed.get("image_only"), bool) and has_images else None,
         )
         logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
         return decision
 
-    # 6. Fallback semantico resiliente (LLM offline, timeout o risposta vuota)
+    # 2. Fallback semantico resiliente (LLM offline, timeout o risposta vuota)
     # Parole intere: "ct"/"vm" come sottostringhe catturerebbero "project", "select", ...
     local_infra = re.search(r"\b(container|ct|lxc|vm|proxmox|evento|calendario|automazione)\b", input_lower) is not None
     fallback_mode = "chat"
+    explicit_plan = any(kw in input_lower for kw in _FALLBACK_PLAN_KEYWORDS)
     if explicit_plan:
         fallback_mode = "plan"
     elif previous_mode == "act":
@@ -380,6 +327,9 @@ def _salvage_router_fields(text: str) -> Dict[str, Any]:
         query_key = re.search(r'"web_search_query"\s*:\s*"([^"]+)"', text)
         if query_key:
             salvaged["web_search_query"] = query_key.group(1)
+        image_key = re.search(r'"image_only"\s*:\s*(true|false)', lower)
+        if image_key:
+            salvaged["image_only"] = image_key.group(1) == "true"
         intent_key = re.search(r'"intent"\s*:\s*"(automation|plan)"', lower)
         if intent_key:
             salvaged["intent"] = intent_key.group(1)
