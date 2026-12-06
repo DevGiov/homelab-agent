@@ -27,6 +27,16 @@ logger = logging.getLogger("api")
 
 router = APIRouter(tags=["threads"])
 
+# Anteprima dell'ultimo messaggio nell'elenco: la lista non deve portare i messaggi interi (ISS-52)
+LAST_MESSAGE_PREVIEW_CHARS = 200
+
+
+def last_message_preview(text: Optional[str]) -> Optional[str]:
+    """Al massimo `LAST_MESSAGE_PREVIEW_CHARS` caratteri, con gli spazi (a capo compresi) compressi in uno."""
+    if text is None:
+        return None
+    return " ".join(text.split())[:LAST_MESSAGE_PREVIEW_CHARS]
+
 
 @router.get("/v1/threads", response_model=List[ThreadSummary], dependencies=[Depends(verify_api_key)])
 async def list_threads():
@@ -62,7 +72,7 @@ async def list_threads():
             summaries.append(ThreadSummary(
                 thread_id=tid,
                 title=titles_map.get(tid),
-                last_message=last_msg,
+                last_message=last_message_preview(last_msg),
                 checkpoint_count=count,
                 is_active=is_active,
                 queued=agent_runner.queued_count(tid),
@@ -78,7 +88,7 @@ async def list_threads():
                 summaries.insert(0, ThreadSummary(
                     thread_id=atid,
                     title=titles_map.get(atid),
-                    last_message=asess.task,
+                    last_message=last_message_preview(asess.task),
                     checkpoint_count=0,
                     is_active=True,
                     queued=agent_runner.queued_count(atid),
@@ -123,7 +133,8 @@ async def get_thread(thread_id: str):
                     "sender": "assistant",
                     "content": sess.partial_content or "",
                     "reasoning_content": sess.reasoning_content or "",
-                    "mode": sess.mode or "plan",
+                    # None finché il router non ha deciso: il client non deve inventare una modalità
+                    "mode": sess.mode,
                     "tool_used": sess.active_tool,
                     "plan_steps": sess.plan_steps,
                     "plan_structure": sess.plan_structure,

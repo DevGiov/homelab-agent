@@ -12,6 +12,8 @@ def intake_node(state: AgentState) -> AgentState:
         task = "Analizza e descrivi l'immagine allegata."
         state["task"] = task
     state["delegated_task"] = None
+    # Lo stato resta salvato tra un turno e l'altro: l'errore del turno precedente non è di questo
+    state["error"] = None
     # Il piano strutturato resta nello stato salvato del thread: vale solo nel turno subito dopo averlo mostrato
     # (il pulsante "Esegui il piano" o una frase di esecuzione). Prima ogni turno act con `execute` (il default della
     # Web UI) rieseguiva un piano vecchio della conversazione.

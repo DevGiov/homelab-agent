@@ -1,15 +1,14 @@
 """Esecuzione dell'agente: chat sincrona, streaming SSE e controlli dello stream."""
-import asyncio
-import json
 import logging
-import queue
 from typing import Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.agent.stream_session import (
+    SSE_HEADERS,
     get_session,
+    iter_sse,
 )
 from app.api.agent_runner import run_agent_flow, run_agent_flow_stream, stop_turn, turn_selection
 from app.api.deps import rate_limited, verify_api_key
@@ -96,32 +95,11 @@ async def thread_stream_endpoint(thread_id: str, request: Request):
     if not sess or not sess.is_active():
         async def empty_gen():
             yield "data: [DONE]\n\n"
-        return StreamingResponse(empty_gen(), media_type="text/event-stream")
+        return StreamingResponse(empty_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
-    async def event_generator():
-        sub_q = sess.subscribe()
-        try:
-            # Invia subito snapshot sync con tutto lo stato accumulato
-            yield f"data: {json.dumps(sess.get_snapshot(), ensure_ascii=False)}\n\n"
-
-            while True:
-                if await request.is_disconnected():
-                    logger.info(f"Client SSE riconnesso si è disconnesso per thread '{thread_id}'. L'elaborazione continua.")
-                    break
-                if not sess.is_active() and sub_q.empty():
-                    break
-                try:
-                    item = await asyncio.to_thread(sub_q.get, timeout=0.25)
-                except queue.Empty:
-                    continue
-                if item is None:
-                    break
-                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
-        finally:
-            sess.unsubscribe(sub_q)
-            yield "data: [DONE]\n\n"
-
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    # Lo snapshot `sync` porta tutto lo stato accumulato (anche la modalità, `null` finché il router non decide)
+    return StreamingResponse(iter_sse(sess, request.is_disconnected, snapshot_always=True, label=thread_id),
+                             media_type="text/event-stream", headers=SSE_HEADERS)
 
 @router.post("/v1/chat/stop", dependencies=[Depends(verify_api_key)])
 async def chat_stop_endpoint(req: ThreadControlRequest):

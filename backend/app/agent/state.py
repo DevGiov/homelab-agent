@@ -37,6 +37,8 @@ class AgentState(TypedDict, total=False):
     rollback_trace: Optional[List[Dict[str, Any]]]
     final_response: str
     reasoning_content: Optional[str]
+    # Il motivo per cui il modello non ha completato il turno: la risposta è una frase di errore, non una risposta
+    error: Optional[str]
     incognito: Optional[bool]
     approval_required: Optional[bool]
     request_id: Optional[str]
