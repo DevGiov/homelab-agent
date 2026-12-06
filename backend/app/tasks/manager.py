@@ -11,13 +11,14 @@
 - **Fine.** Il risultato è un messaggio dell'agente nella conversazione di partenza, con `task_id`; un'approvazione
   porta il task a `input_required` con la scheda nella conversazione, e la risoluzione lo riprende qui
   (`resume_from_approval`). Un task nato da un canale manda lì la notifica (`ChannelHub.notify`).
-- **Comandi.** Pausa e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
+- **Comandi.** Pausa (solo per un task che lavora: 409 `not_working` negli altri stati) e ripresa con la sessione del task; l'annullamento è cooperativo: `cancel_requested`, stop della
   sessione, e lo stato `canceled` lo scrive il lavoratore quando si ferma davvero (subito, se il task non gira).
 - **Note** (T2_CONTRACT, punto 1). `add_note` salva l'evento `note` e il messaggio "Nota per il task: ..." nella
   conversazione, e alza il tag del task come un messaggio dell'utente. Chi esegue la legge dal registro
   (`store.take_notes`): l'agent loop prima del passo successivo (anche dopo una pausa o un'approvazione), un piano la
   registra come non applicata, un task ancora in coda la trova in fondo alla richiesta quando parte. Una nota arrivata
-  dopo l'ultimo passo finisce in fondo al risultato.
+  dopo l'ultimo passo finisce in fondo al risultato. Una nota che non può arrivare a un esecutore esterno (livello dei
+  dati sopra quello della CLI, runner che non risponde) lo dice a chi l'ha scritta (`note_notice`).
 - **Tornare indietro** (T3_CONTRACT, punto 2). `revert` su un task finito con effetti reversibili: un lavoratore esegue
   le inverse dall'ultima alla prima, attraverso il registry (guardrail, controllo delle uscite, audit) con il task
   marcato `Annulla: <richiesta>`. Un'inversa che chiederebbe una conferma non si esegue (la richiesta si chiude, ISS-43)
@@ -30,8 +31,13 @@
   un lavoro del piano (`project_item`) avvisa `app.projects.execution` quando chiude (`_finished`): il lavoro diventa
   `done`, `failed` o `canceled` e il piano va avanti.
 - **Riavvio.** `recover`: i task che giravano diventano `failed` (un task esterno con il suo job riprende a seguirlo),
-  quelli in attesa di un'approvazione con il suo checkpoint restano, i `submitted` ripartono; poi i progetti `running`
+  quelli in attesa di un'approvazione ancora valida e con il suo checkpoint restano (se la approvi, ripartono dal
+  checkpoint come un turno di chat: `resume_from_approval`), i `submitted` ripartono; poi i progetti `running`
   riprendono il loro piano.
+- **Scadenza dell'approvazione.** Un'approvazione dura un'ora (`approvals.APPROVAL_TTL_SECONDS`). Un task che la
+  aspetta non ha nessuno che clicchi: `watch_expiry` (un thread, ogni `EXPIRY_CHECK_SECONDS`) e `recover` guardano la
+  scadenza, e alla scadenza il task passa a `failed` con "approvazione scaduta", come uno finito (messaggio nella
+  conversazione, notifica al canale, progetto avvisato).
 """
 import contextvars
 import logging
@@ -63,6 +69,9 @@ FAILED_TEXT = "Il task non è andato a buon fine: {reason}"
 CANCELED_TEXT = "Task annullato. Ciò che aveva già fatto resta: {steps}"
 NO_STEPS = "nessun passo eseguito."
 RESTART_REASON = "interrotto dal riavvio del servizio"
+EXPIRED_REASON = "approvazione scaduta"
+# Ogni quanto si controlla la scadenza delle approvazioni dei task in attesa
+EXPIRY_CHECK_SECONDS = 30.0
 NOTE_MESSAGE = "Nota per il task: {text}"
 NOTE_IN_REQUEST = "Nota dell'utente: {text}"
 NOTES_UNREAD = "Note arrivate dopo l'ultimo passo, non lette dal task:"
@@ -139,6 +148,8 @@ class TaskManager:
         # Le decisioni dello scheduler e i comandi passano da qui: chi parte, chi si ferma, chi occupa un posto
         self._lock = threading.RLock()
         self._runs: Dict[str, _Run] = {}
+        self._watch_stop = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
 
     # --- nascita e scheduling ------------------------------------------------------------------
 
@@ -464,11 +475,53 @@ class TaskManager:
             self._start(task, self._is_local(task), _Resume(checkpoint, request_id, approved))
         return self.summary(task_id)
 
-    def fail_waiting(self, task_id: str, reason: str) -> None:
-        """Il task aspettava un'approvazione che non arriverà più (scaduta): `failed`, con il motivo."""
+    def fail_waiting(self, task_id: str, reason: str = EXPIRED_REASON) -> None:
+        """Il task aspettava un'approvazione che non arriverà più (scaduta): `failed`, con il motivo. La richiesta si
+        chiude e il suo checkpoint si toglie."""
         with self._lock:
-            if self.waiting_on(task_id):
-                self._end_with_error(task_id, reason, None)
+            if not self.waiting_on(task_id):
+                return
+            request_id = self._pending_request(task_id)
+            if request_id:
+                turn_checkpoints.delete(request_id)
+                store.add_event(task_id, "approval", {"request_id": request_id, "decision": "expired"})
+            self._end_with_error(task_id, reason, None)
+
+    def expire_waiting(self) -> List[str]:
+        """I task `input_required` la cui approvazione è scaduta, e che non hanno un lavoratore, passano a `failed`
+        (decisione del 6/12/2026: nessun task resta in attesa oltre la scadenza). Restituisce quelli chiusi."""
+        from app.security import approvals
+
+        expired = []
+        for task in store.by_status(INPUT_REQUIRED):
+            task_id = task["task_id"]
+            request_id = self._pending_request(task_id)
+            if request_id and task_id not in self._runs and approvals.expire_if_past_deadline(request_id):
+                self.fail_waiting(task_id)
+                expired.append(task_id)
+        return expired
+
+    def watch_expiry(self, interval: float = EXPIRY_CHECK_SECONDS) -> None:
+        """Avvia il controllo periodico della scadenza (un thread, una volta sola)."""
+        with self._lock:
+            if self._watcher is not None and self._watcher.is_alive():
+                return
+            self._watch_stop.clear()
+            self._watcher = threading.Thread(target=self._watch, args=(interval,), name="task-expiry", daemon=True)
+            self._watcher.start()
+
+    def stop_watching(self) -> None:
+        self._watch_stop.set()
+        watcher = self._watcher
+        if watcher is not None:
+            watcher.join(timeout=5)
+
+    def _watch(self, interval: float) -> None:
+        while not self._watch_stop.wait(interval):
+            try:
+                self.expire_waiting()
+            except Exception as e:
+                logger.error(f"Controllo della scadenza delle approvazioni dei task non riuscito: {e}", exc_info=True)
 
     def _pending_request(self, task_id: str) -> Optional[str]:
         """La richiesta di approvazione che il task aspetta (l'ultima chiesta)."""
@@ -492,16 +545,18 @@ class TaskManager:
         return task
 
     def pause(self, task_id: str) -> Dict[str, Any]:
-        """Pausa del task che gira: si ferma al prossimo passo e aspetta la ripresa. Su un task che non gira (in coda,
-        in attesa di un'approvazione) o già in pausa non cambia nulla."""
+        """Pausa del task che lavora: si ferma al prossimo passo e aspetta la ripresa. 409 `not_pausable` per un task
+        esterno, `not_working` se non sta lavorando (in coda, in attesa di un'approvazione, già in pausa, in
+        annullamento): niente cambia e la risposta non finge un successo."""
         with self._lock:
             task = self._active(task_id)
             if task["executor"]:
                 raise TaskCommandError("not_pausable")  # il job gira sul runner: non si mette in pausa
             run = self._runs.get(task_id)
-            if task["status"] == WORKING and run is not None and not task["cancel_requested"]:
-                run.session.pause()
-                store.set_status(task_id, PAUSED)
+            if task["status"] != WORKING or run is None or task["cancel_requested"]:
+                raise TaskCommandError("not_working")
+            run.session.pause()
+            store.set_status(task_id, PAUSED)
         return self.summary(task_id)
 
     def resume(self, task_id: str) -> Dict[str, Any]:
@@ -554,19 +609,21 @@ class TaskManager:
             task = self._active(task_id)
             # L'etichetta di un messaggio dell'utente: il livello della conversazione e i rilevatori
             note_tag = agent_runner._input_tag(task["thread_id"], text, None, None, False)
-            store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
-                                              "tag": note_tag.to_dict()})
+            note_id = store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
+                                                        "tag": note_tag.to_dict()})
             store.update(task_id, tag=flows.join(task["tag"], note_tag).to_dict())
             thread_store.save_user_message(task["thread_id"], NOTE_MESSAGE.format(text=text),
                                            user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                                            sensitivity=note_tag.label.key, task_id=task_id)
             job_id = task["job_id"] if task["executor"] else None
         logger.info(f"Task '{task_id}': nota aggiunta ({source})")
+        not_sent: Dict[int, str] = {}
         if job_id:
             # Un task esterno col job già sul runner: la nota va subito al job (prima del job resta nel registro ed entra
             # nel brief)
-            external.forward_notes(task_id, job_id)
-        return self.summary(task_id)
+            not_sent = external.forward_notes(task_id, job_id)
+        # `note_notice`: la nota è salvata ma non è arrivata all'esecutore, e il motivo (T-4); None se è andata
+        return {**self.summary(task_id), "note_notice": not_sent.get(note_id)}
 
     # --- tornare indietro -----------------------------------------------------------------------------
 
@@ -685,11 +742,19 @@ class TaskManager:
     # --- riavvio ---------------------------------------------------------------------------------
 
     def recover(self) -> None:
-        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione con il checkpoint resta, la coda riparte.
-        Un task esterno con il job sul runner riprende a seguirlo: il job continua anche se il backend si è fermato."""
+        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione ancora valida e con il checkpoint resta
+        (se la approvi riparte dal checkpoint), chi la aspettava oltre la scadenza è `failed` ("approvazione scaduta"),
+        la coda riparte. Un task esterno con il job sul runner riprende a seguirlo: il job continua anche se il backend
+        si è fermato."""
+        from app.security import approvals
+
         for task in store.by_status(WORKING, PAUSED, INPUT_REQUIRED):
             if task["status"] == INPUT_REQUIRED:
                 request_id = self._pending_request(task["task_id"])
+                if request_id and approvals.expire_if_past_deadline(request_id):
+                    logger.warning(f"Task '{task['task_id']}': {EXPIRED_REASON}")
+                    self.fail_waiting(task["task_id"])
+                    continue
                 if request_id and turn_checkpoints.load(request_id) is not None:
                     continue
             if task["executor"] and task["job_id"] and task["status"] == WORKING:

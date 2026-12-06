@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
-import { addTaskNote, cancelTask, pauseTask, resumeTask, revertTask, type TaskSummary } from '../api/tasks';
+import { addTaskNote, cancelTask, getTask, pauseTask, resumeTask, revertTask, type TaskSummary } from '../api/tasks';
 import { formatApiError } from '../utils/error';
+import { pendingEffects } from '../utils/taskLabels';
 import type { Confirm } from './useConfirm';
 
 /** Pausa, ripresa e annullamento di un task, condivisi dalla scheda e dal pannello. L'annullamento passa da `confirm`. */
@@ -28,8 +29,16 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
   return {
     busy,
     error,
-    /** Aggiunge una nota; `true` se il backend l'ha accettata. */
-    addNote: (taskId: string, text: string) => run(() => addTaskNote(taskId, text), 'Nota non inviata'),
+    /** Aggiunge una nota: `accepted` se il backend l'ha accettata, `notice` se non arriva all'esecutore e perché. */
+    addNote: async (taskId: string, text: string): Promise<{ accepted: boolean; notice: string | null }> => {
+      let notice = null as string | null;
+      const accepted = await run(async () => {
+        const result = await addTaskNote(taskId, text);
+        notice = result.note_notice ?? null;
+        return result;
+      }, 'Nota non inviata');
+      return { accepted, notice };
+    },
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
     /** Annulla le modifiche del task dopo la conferma; `true` se il backend ha accettato. */
@@ -48,8 +57,17 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
         if (!(await confirm({ message, confirmLabel: 'Elimina il ramo' }))) return false;
         return run(() => revertTask(taskId), 'Eliminazione del ramo non riuscita');
       }
-      // La conferma vale come approvazione delle inverse (T3): dice quali modifiche si annullano
-      const list = summaries.length ? `\n${summaries.slice(0, 8).map((s) => `- ${s}`).join('\n')}${summaries.length > 8 ? `\n… e altre ${summaries.length - 8}` : ''}\n` : ' ';
+      // La conferma vale come approvazione delle inverse (T3): dice quali modifiche si annullano. Chi non le ha già in mano (il
+      // pannello Attività) le carica prima: il riepilogo non porta gli eventi del task (T-8)
+      let known = summaries;
+      if (known.length === 0) {
+        try {
+          known = pendingEffects((await getTask(taskId)).events);
+        } catch {
+          // Senza l'elenco la conferma dice solo quante sono
+        }
+      }
+      const list = known.length ? `\n${known.slice(0, 8).map((s) => `- ${s}`).join('\n')}${known.length > 8 ? `\n… e altre ${known.length - 8}` : ''}\n` : ' ';
       const message = `Annullo le ${count} modifiche del task?${list}Quelle senza un'inversa restano: te le elenco.`;
       if (!(await confirm({ message, confirmLabel: 'Annulla le modifiche' }))) return false;
       return run(() => revertTask(taskId), 'Annullamento delle modifiche non riuscito');

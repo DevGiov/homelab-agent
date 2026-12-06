@@ -252,9 +252,35 @@ def _move_phase(row: Dict[str, Any], phase: str, by: str) -> Dict[str, Any]:
     return new
 
 
+def _guard_phase_change(row: Dict[str, Any], phase: str) -> None:
+    """Il cambio di fase fatto a mano (la Web UI o il tool dell'agente) non scavalca l'esecuzione del piano.
+
+    - Con dei lavori `running` la fase non cambia: i task continuerebbero senza che il piano li segua, e a fine task nessun
+      lavoro verrebbe aggiornato. Prima "Ferma" (`execution.stop`), che li annulla.
+    - Da `running`, Verifica e Fatto li dà solo `execution.advance` (quando tutti i lavori sono finiti) o, dopo uno stop,
+      chi riporta il progetto da `approved`."""
+    if phase == row["phase"]:
+        return
+    if any(i["status"] == "running" for i in store.items(row["slug"])):
+        raise ProjectError(409, "items_running", "Ci sono lavori in corso: ferma prima il progetto, poi cambia la fase.")
+    if row["phase"] == "running" and phase in ("verify", "done"):
+        raise ProjectError(409, "use_advance", f"Da In esecuzione la fase {names.PHASE_LABELS[phase]} arriva da sola quando i "
+                                               f"lavori sono finiti. Per chiudere prima, ferma il progetto.")
+
+
+def _change_phase(slug: str, phase: str, by: str) -> Dict[str, Any]:
+    """Il cambio di fase di chi la sceglie (utente o agente), con le sue regole e sotto il lock del progetto."""
+    from app.projects import execution
+    with execution.project_lock(slug):
+        row = _lookup(slug)
+        _guard_phase_change(row, phase)
+        return _move_phase(row, phase, by) if row["phase"] != phase else row
+
+
 def patch(slug: str, changes: Dict[str, Any]) -> Dict[str, Any]:
     """`PATCH /v1/projects/{slug}` (la Web UI, `by: user`): titolo, fase, repository e ramo di codice. `changes` ha solo i
     campi indicati: `code_repo` e `code_branch` a `None` scollegano. 422 `use_approve` per `approved` e `running`."""
+    from app.projects import execution
     row = _lookup(slug)
     phase = changes.get("phase")
     if phase is not None:
@@ -274,11 +300,15 @@ def patch(slug: str, changes: Dict[str, Any]) -> Dict[str, Any]:
             fields["code_branch"] = None
     if "code_branch" in changes and changes["code_branch"] is not None:
         fields["code_branch"] = changes["code_branch"] or None
+    if phase is not None:
+        # Prima di toccare qualsiasi campo: un cambio di fase rifiutato non lascia modifiche a metà
+        with execution.project_lock(slug):
+            _guard_phase_change(row, phase)
     linked = any(fields.get(k, row[k]) != row[k] for k in ("code_repo", "code_branch"))
     if fields:
         row = store.update(slug, **fields)
     if phase is not None and phase != row["phase"]:
-        row = _move_phase(row, phase, "user")
+        row = _change_phase(slug, phase, "user")
     if linked:
         store.add_event(slug, "linked", {"code_repo": row["code_repo"], "code_branch": row["code_branch"]})
     return summary(row)
@@ -300,10 +330,7 @@ def agent_set_phase(slug: str, phase: str) -> Dict[str, Any]:
         raise ProjectError(422, "phase_needs_user",
                            f"La fase {names.PHASE_LABELS[phase]} la dà l'utente dalla Web UI: io posso portare il progetto "
                            f"in {', '.join(names.PHASE_LABELS[p] for p in names.AGENT_PHASES)}.")
-    row = _lookup(slug)
-    if row["phase"] != phase:
-        row = _move_phase(row, phase, "agent")
-    return summary(row)
+    return summary(_change_phase(slug, phase, "agent"))
 
 
 # --- I file ------------------------------------------------------------------------------------------

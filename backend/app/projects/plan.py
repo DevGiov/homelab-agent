@@ -1,6 +1,7 @@
 """Il piano eseguibile di un progetto (docs/tasks/T4B_CONTRACT.md, punto 2): un elenco di lavori con le dipendenze e
 l'esecutore di ciascuno (`local`, `claude`, `agy`, `grok`). Si scrive per intero (`set_plan` sostituisce tutto) e solo prima
-dell'approvazione; dopo (`approved` e fasi successive) il piano è chiuso: 409 `plan_locked`.
+dell'approvazione; dopo (`approved` e fasi successive) il piano è chiuso: 409 `plan_locked`, e con dei lavori `running`
+non si sostituisce: 409 `items_running`. Il `title` di un lavoro è facoltativo: se manca è l'inizio della richiesta.
 
 La validazione dà 422 `bad_plan` con il motivo in italiano, così lo legge chi ha scritto il piano (l'agente o l'utente).
 Ogni lavoro porta il `tag` della chiamata che l'ha scritto: all'esecuzione un lavoro esterno esce verso la CLI con quella
@@ -23,6 +24,9 @@ EXECUTORS = (LOCAL, *CLIS)
 MODES = ("act", "ask")
 DEFAULT_MODE = "act"
 LOCKED = "Il piano è approvato: per cambiarlo riporta il progetto alla fase Piano."
+RUNNING = "Ci sono lavori in corso: per cambiare il piano ferma prima il progetto."
+# Il titolo di un lavoro senza titolo: l'inizio della richiesta
+DERIVED_TITLE = 60
 
 
 def _bad(reason: str) -> ProjectError:
@@ -42,6 +46,15 @@ def _text(item: Dict[str, Any], field: str, maximum: int, label: str) -> str:
     if len(value) > maximum:
         raise _bad(f"{label}: '{field}' arriva al massimo a {maximum} caratteri.")
     return value
+
+
+def derived_title(request: str) -> str:
+    """Il titolo di un lavoro senza titolo: i primi caratteri della richiesta, a spazi compressi, tagliati a una parola."""
+    text = " ".join(request.split())
+    if len(text) <= DERIVED_TITLE:
+        return text
+    cut = text[:DERIVED_TITLE]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut).rstrip(" ,;:.-") + "…"
 
 
 def _find_cycle(deps: Dict[str, List[str]]) -> Optional[List[str]]:
@@ -109,8 +122,10 @@ def validate(raw: Any) -> List[Dict[str, Any]]:
             depends = []
         if not isinstance(depends, list) or not all(isinstance(d, str) for d in depends):
             raise _bad(f"{label}: 'depends_on' è un elenco di chiavi.")
-        normalized.append({"key": key, "title": _text(item, "title", MAX_TITLE, label),
-                           "request": _text(item, "request", MAX_REQUEST, label), "executor": executor, "repo": repo,
+        request = _text(item, "request", MAX_REQUEST, label)
+        # Il titolo è facoltativo (i modelli locali lo dimenticano): se manca si ricava dalla richiesta
+        title = derived_title(request) if item.get("title") is None else _text(item, "title", MAX_TITLE, label)
+        normalized.append({"key": key, "title": title, "request": request, "executor": executor, "repo": repo,
                            "mode": mode, "depends_on": list(dict.fromkeys(depends))})
     for item in normalized:
         for dep in item["depends_on"]:
@@ -165,6 +180,9 @@ def set_plan(slug: str, raw: Any, tag: Optional[flows.Tag] = None, by: str = "us
     row = service._lookup(slug)
     if is_locked(row):
         raise ProjectError(409, "plan_locked", LOCKED)
+    if any(i["status"] == "running" for i in store.items(slug)):
+        # Un piano nuovo cancellerebbe le righe dei lavori in corso: a fine task nessuno li aggiornerebbe
+        raise ProjectError(409, "items_running", RUNNING)
     clean = validate(raw)
     tags = [tag] * len(clean) if tag is not None else items_tag(slug, clean)
     for item, item_tag in zip(clean, tags, strict=True):

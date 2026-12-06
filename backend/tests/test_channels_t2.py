@@ -44,6 +44,9 @@ from app.channels.hub import (
     GONE,
     KEEP_GOING,
     NO_TASKS,
+    NOT_PAUSABLE,
+    NOT_PAUSED,
+    NOT_WORKING,
     NOTE_ADDED,
     NOTE_LATE,
     REQUEST_HIDDEN,
@@ -194,6 +197,32 @@ def test_the_task_reply_has_the_buttons_and_they_command_the_task(world, bot):  
     assert bot.answers()[-1] == TASK_FINISHED == "Il task è già finito."
 
 
+def test_an_external_task_has_only_cancel_and_each_refusal_has_its_own_text(world, bot):  # noqa: F811
+    # Un task per un esecutore esterno non si mette in pausa: solo "Annulla" (T-5)
+    external = store.create(bot.thread(), "rifattorizza il modulo", "act", {}, None, PRIVATE, "telegram", str(bot.alice),
+                            "claude", "progetti/sito")
+    store.set_status(external["task_id"], "working")
+    bot.take(message(1, bot.alice, "/task"))
+    assert [buttons(p) for p in bot.to(bot.alice)] == [[("Annulla", f"task:cancel:{external['task_id']}")]]
+
+    # Un vecchio pulsante "Pausa" su di lui: il testo dice perché, non "Il task non è in pausa."
+    bot.take(callback(2, bot.alice, f"task:pause:{external['task_id']}"))
+    assert bot.answers()[-1] == NOT_PAUSABLE and "esterno" in NOT_PAUSABLE
+    assert store.get(external["task_id"])["status"] == "working"
+
+    # Un task locale che non lavora (in coda, in attesa di un'approvazione): la pausa non cambia nulla e lo dice
+    queued = store.create(bot.thread(), "metti in ordine", "act", {}, None, PRIVATE, "telegram", str(bot.alice))
+    bot.take(callback(3, bot.alice, f"task:pause:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_WORKING and store.get(queued["task_id"])["status"] == "submitted"
+    store.set_status(queued["task_id"], "input_required")
+    bot.take(callback(4, bot.alice, f"task:pause:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_WORKING and store.get(queued["task_id"])["status"] == "input_required"
+    # "Riprendi" su un task che non è in pausa ha il suo testo
+    bot.take(callback(5, bot.alice, f"task:resume:{queued['task_id']}"))
+    assert bot.answers()[-1] == NOT_PAUSED
+    assert len({NOT_PAUSABLE, NOT_WORKING, NOT_PAUSED, TASK_FINISHED}) == 4
+
+
 def test_a_task_of_another_chat_cannot_be_commanded(world, bot):  # noqa: F811
     world.routes["sposta la cena"] = "act"
     gate = world.gate("sposta la cena")
@@ -213,6 +242,23 @@ def test_a_task_of_another_chat_cannot_be_commanded(world, bot):  # noqa: F811
     assert [p["text"] for p in bot.to(bot.bob)] == [NO_TASKS]
     gate.set()
     _finished(task_id)
+
+
+def test_a_note_the_executor_does_not_get_says_so_in_the_channel(world, bot, monkeypatch):  # noqa: F811
+    from app.tasks import external
+    monkeypatch.setattr(external.client, "from_settings", lambda: MagicMock())
+    task = store.create(bot.thread(), "rifattorizza il modulo", "act", {}, None, PRIVATE, "telegram", str(bot.alice),
+                        "claude", "progetti/sito")
+    store.update(task["task_id"], job_id="j1")
+    store.set_status(task["task_id"], "working")
+    messages.remember("telegram", str(bot.alice), ["77"], task["task_id"])
+
+    bot.take(message(1, bot.alice, "usa la chiave AKIAABCDEFGHIJKLMNOP", reply_to_message={"message_id": 77}))
+    bot.take(message(2, bot.alice, "anche il dolce", reply_to_message={"message_id": 77}))
+
+    first, second = [p["text"] for p in bot.to(bot.alice)][-2:]
+    assert first.startswith("Nota salvata, ma l'esecutore non la riceve: ") and first.endswith("La troverai in fondo al risultato.")
+    assert second == NOTE_ADDED
 
 
 def test_a_reply_to_a_task_message_is_a_note_for_the_task(world, bot):  # noqa: F811
@@ -299,8 +345,8 @@ def test_an_approval_of_a_channel_turn_resolves_by_button_and_the_resumed_turn_a
     assert buttons(card) == [("Approva", f"approval:once:{request_id}"), ("Per questa chat", f"approval:chat:{request_id}"),
                              ("Rifiuta", f"approval:deny:{request_id}")]
     assert all(len(data.encode()) <= 64 for _, data in buttons(card))
-    # La richiesta nata dal canale scade dopo 30 minuti
-    assert approvals.get_approval_request(request_id).ttl_seconds == 30 * 60
+    # La richiesta nata dal canale scade dopo un'ora
+    assert approvals.get_approval_request(request_id).ttl_seconds == 60 * 60
 
     bot.take(callback(2, bot.alice, f"approval:{scope}:{request_id}"))
     assert bot.answers() == [resolution]
@@ -341,7 +387,7 @@ def test_an_approval_button_from_another_chat_or_expired_decides_nothing(world, 
     bot.take(callback(2, bot.bob, f"approval:once:{request_id}"))
     assert bot.answers() == [GONE] and approvals.get_approval_request(request_id).status == "pending"
 
-    approvals.get_approval_request(request_id).created_at -= 30 * 60 + 1
+    approvals.get_approval_request(request_id).created_at -= 60 * 60 + 1
     bot.take(callback(3, bot.alice, f"approval:once:{request_id}"))
     assert bot.answers()[-1] == APPROVAL_EXPIRED == "Richiesta scaduta."
     assert approvals.get_approval_request(request_id).status == "expired" and loop.approved_calls() == []

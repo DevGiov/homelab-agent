@@ -32,9 +32,13 @@ export function previousPhase(phase: ProjectPhase): ProjectPhase | null {
   return phase === 'running' || phase === 'verify' ? 'plan' : PROJECT_PHASES[i - 1];
 }
 
+/**
+ * La fase a cui porta "Fase successiva". Da "In esecuzione" non ce n'è una: Verifica arriva da sola quando i lavori sono
+ * finiti (`advance`), e il backend rifiuta `PATCH` a Verifica o Fatto da quella fase (`use_advance`).
+ */
 export function nextPhase(phase: ProjectPhase): ProjectPhase | null {
   const i = PROJECT_PHASES.indexOf(phase);
-  return i < 0 || i === PROJECT_PHASES.length - 1 ? null : PROJECT_PHASES[i + 1];
+  return i < 0 || i === PROJECT_PHASES.length - 1 || phase === 'running' ? null : PROJECT_PHASES[i + 1];
 }
 
 export const phaseLabel = (phase: string): string => (PHASE_LABELS as Record<string, string>)[phase] ?? phase;
@@ -216,6 +220,8 @@ export const PROJECT_ERROR_MESSAGES: Record<string, string> = {
   use_approve: 'La fase "Approvato" si dà solo con "Approva il piano".',
   already_approved: 'Il piano è già approvato.',
   plan_locked: 'Il piano è chiuso: riporta il progetto alla fase "Piano" per cambiarlo.',
+  items_running: 'Ci sono lavori in corso: ferma prima l\'esecuzione, poi cambia la fase o il piano.',
+  use_advance: 'Da "In esecuzione" la fase successiva arriva da sola quando i lavori sono finiti; per chiudere prima, ferma l\'esecuzione.',
   not_running: 'Il progetto non è in esecuzione: puoi riprovare o saltare un lavoro solo in "In esecuzione" o "Verifica".',
   projects_wrong_branch: 'Il repository dei progetti non è sul ramo atteso: va sistemato sulla macchina del runner.',
   projects_diverged: 'Il ramo dei progetti non è allineato al remoto: va sistemato a mano sulla macchina del runner.',

@@ -20,7 +20,7 @@ from app.security import permissions
 
 logger = logging.getLogger("approvals")
 
-APPROVAL_TTL_SECONDS = 1800  # 30 minuti: una scheda di chat resta decidibile oltre i pochi secondi del turno
+APPROVAL_TTL_SECONDS = 3600  # un'ora: una scheda di chat o di task resta decidibile oltre i pochi secondi del turno
 RUN_APPROVAL_TTL_SECONDS = 24 * 3600  # una run può partire di notte: la decisione arriva quando l'utente c'è
 
 
@@ -324,6 +324,31 @@ def expire_if_overdue(row: Dict[str, Any]) -> bool:
             req.status = "expired"
     _mark_expired([request_id])
     return True
+
+
+def expire_if_past_deadline(request_id: str) -> bool:
+    """True se la richiesta è scaduta: oltre la sua scadenza (la segna `expired`, in memoria e nel database) o già
+    segnata così. False se è ancora decidibile, già decisa o sconosciuta. Lo usano i task, che aspettano una decisione
+    senza che nessuno clicchi: la scadenza la devono vedere da soli."""
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+        newly_expired = req is not None and req.status == "pending" and _is_past_deadline(req, time.time())
+        if newly_expired:
+            req.status = "expired"
+        if req is not None:
+            expired = req.status == "expired"
+    if req is not None:
+        if newly_expired:
+            _mark_expired([request_id])
+        return expired
+    try:
+        row = approvals_db.get_automation_approval(request_id)
+    except Exception as e:
+        logger.debug(f"Lettura approval '{request_id}' non riuscita: {e}")
+        return False
+    if not row:
+        return False
+    return row.get("status") == "expired" or expire_if_overdue(row)
 
 
 def resolve_approval(

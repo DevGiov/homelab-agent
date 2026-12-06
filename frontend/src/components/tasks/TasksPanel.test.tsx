@@ -47,12 +47,13 @@ const PUBLISHED_EXTERNAL = {
 const conflict = (code: string, extra: Record<string, unknown> = {}, status = 409) =>
   jsonResponse({ detail: { code, message: 'testo del backend', ...extra } }, status);
 
-function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null } = {}) {
+function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; detail?: Record<string, unknown>; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null } = {}) {
   const onChanged = vi.fn();
   const backend = mockBackend({
     'GET /v1/executors': () => jsonResponse(opts.info ?? info()),
     'GET /v1/executors/repos': () => jsonResponse(REPOS),
     'POST /v1/tasks/external': opts.create ?? (() => jsonResponse(task('n', 'submitted', { executor: 'claude', repo: 'hackathon/demo' }), 201)),
+    'GET /v1/tasks/t1': () => jsonResponse({ ...task('t1', 'completed'), events: [], ...opts.detail }),
     'POST /v1/tasks/t1/revert': () => jsonResponse(task('t1', 'completed')),
     'POST /v1/tasks/t1/publish': opts.publish ?? (() => jsonResponse(task('t1', 'completed', { executor: 'agy', external: { ...PUBLISHED_EXTERNAL, published: PUBLISHED } }))),
   });
@@ -257,6 +258,37 @@ describe('TasksPanel: la riga di un task esterno', () => {
     expect(requests.some((r) => r.path === '/v1/tasks/t1/revert')).toBe(false);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Elimina il ramo' }));
     await waitFor(() => expect(requests.some((r) => r.method === 'POST' && r.path === '/v1/tasks/t1/revert')).toBe(true));
+  });
+});
+
+describe('TasksPanel: annullare le modifiche di un task del nostro ciclo', () => {
+  const finished = () => task('t1', 'completed', { effects: { total: 2, reversible: 2 } });
+
+  it('la conferma elenca le modifiche, caricando gli eventi del task prima (T-8)', async () => {
+    const { requests } = setup({
+      tasks: [finished()],
+      detail: {
+        events: [
+          { id: 11, ts: 't', type: 'effect', data: { reversible: true, summary: 'creato l\'evento «cena»' } },
+          { id: 12, ts: 't', type: 'effect', data: { reversible: true, summary: 'spostato il file a.txt' } },
+          { id: 13, ts: 't', type: 'revert', data: { ok: true, effect: 12 } },
+        ],
+      },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('Annullo le 2 modifiche del task?');
+    expect(dialog.textContent).toContain('- creato l\'evento «cena»');
+    // Quella già annullata non si elenca
+    expect(dialog.textContent).not.toContain('spostato il file a.txt');
+    expect(requests.some((r) => r.method === 'GET' && r.path === '/v1/tasks/t1')).toBe(true);
+    expect(requests.some((r) => r.path === '/v1/tasks/t1/revert')).toBe(false);
+  });
+
+  it('senza modifiche negli eventi la conferma c\'è lo stesso e dice solo quante sono', async () => {
+    setup({ tasks: [finished()] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Annulla quello che ha fatto' }));
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('Annullo le 2 modifiche del task? Quelle senza');
   });
 });
 

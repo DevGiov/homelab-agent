@@ -66,6 +66,7 @@ TASK_PAUSED = "Task in pausa."
 TASK_RESUMED = "Task ripreso."
 NOT_WORKING = "Il task non sta lavorando: la pausa vale solo mentre lavora."
 NOT_PAUSED = "Il task non è in pausa."
+NOT_PAUSABLE = "Questo task gira su un agente esterno: non si mette in pausa, si può solo annullare."
 NO_TASKS = "Nessun task attivo in questa chat."
 # Il ritorno indietro (T3_CONTRACT, punto 3): sulla notifica di fine task con effetti reversibili, conferma in due tocchi
 REVERT_BUTTON = "Annulla le modifiche"
@@ -77,6 +78,9 @@ _REVERT_REFUSED = {"task_active": "Il task è ancora attivo: le modifiche si ann
                    "nothing_to_revert": "Il task non ha modifiche da annullare."}
 REQUEST_HIDDEN = "(richiesta non mostrata qui)"
 REQUEST_PREVIEW = 80
+# Il tocco su un comando che il task nel suo stato non accetta: un testo per ogni codice del 409
+_TASK_COMMAND_ANSWER = {"task_finished": TASK_FINISHED, "not_working": NOT_WORKING, "not_paused": NOT_PAUSED,
+                        "not_pausable": NOT_PAUSABLE}
 _TASK_STATUS = {"submitted": "in coda", "working": "al lavoro", "paused": "in pausa",
                 "input_required": "aspetta un'approvazione"}
 
@@ -258,8 +262,9 @@ class ChannelHub:
         if task is not None and task["origin_channel"] == channel.id and task["origin_chat"] == str(chat_id) \
                 and task["status"] in task_store.ACTIVE:
             try:
-                get_manager().add_note(task_id, text, source=channel.id)
-                self._reply(channel, chat_id, NOTE_ADDED)
+                result = get_manager().add_note(task_id, text, source=channel.id)
+                # Una nota che l'esecutore non riceve lo dice, con il motivo (T-4)
+                self._reply(channel, chat_id, result.get("note_notice") or NOTE_ADDED)
                 return True
             except ValueError:
                 self._reply(channel, chat_id, NOTE_TOO_LONG)
@@ -435,8 +440,7 @@ class ChannelHub:
         manager = get_manager()
         try:
             if action == "pause":
-                if manager.pause(task_id)["status"] != task_store.PAUSED:
-                    return NOT_WORKING
+                manager.pause(task_id)
                 self._task_message(channel, chat_id, task_id, TASK_PAUSED)
                 return None
             if action == "resume":
@@ -456,7 +460,7 @@ class ChannelHub:
             if action == "cancel_no":
                 return KEEP_GOING
         except TaskCommandError as e:
-            return TASK_FINISHED if e.code == "task_finished" else NOT_PAUSED
+            return _TASK_COMMAND_ANSWER.get(e.code, GONE)
         return GONE
 
     def _revert_callback(self, channel: Channel, chat_id: str, task_id: str, action: str) -> Optional[str]:
@@ -650,8 +654,11 @@ def _shorten(text: str, limit: int) -> str:
 
 
 def _task_actions(task: Dict[str, Any]) -> List[Action]:
-    """Pausa e Annulla; con il task in pausa, Riprendi e Annulla."""
+    """Pausa e Annulla; con il task in pausa, Riprendi e Annulla. Un task per un esecutore esterno non si mette in pausa:
+    solo Annulla."""
     task_id = task["task_id"]
+    if task["executor"]:
+        return [Action("callback", "Annulla", f"{TASK_PREFIX}cancel:{task_id}")]
     first = (Action("callback", "Riprendi", f"{TASK_PREFIX}resume:{task_id}") if task["status"] == task_store.PAUSED
              else Action("callback", "Pausa", f"{TASK_PREFIX}pause:{task_id}"))
     return [first, Action("callback", "Annulla", f"{TASK_PREFIX}cancel:{task_id}")]

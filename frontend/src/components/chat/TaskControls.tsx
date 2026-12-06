@@ -55,9 +55,9 @@ const RevertControl: React.FC<TaskControlsProps> = ({ task, actions, reverting, 
 export const TaskControls: React.FC<TaskControlsProps> = ({ task, actions, reverting, onReverting, effectSummaries }) => {
   if (!isActiveTask(task.status)) return <RevertControl task={task} actions={actions} reverting={reverting} onReverting={onReverting} effectSummaries={effectSummaries} />;
   const { busy, error } = actions;
-  // `input_required` aspetta la scheda di approvazione: pausa e ripresa non c'entrano, annullare sì
+  // La pausa vale solo per un task che lavora (409 `not_working` altrimenti): in coda o fermo su un'approvazione si annulla soltanto
   // Un lavoro esterno non si mette in pausa: la CLI gira sul runner e si può solo annullare
-  const canPause = !task.executor && (task.status === 'working' || task.status === 'submitted');
+  const canPause = !task.executor && task.status === 'working';
   return (
     <div className="stack-y-1">
       <div className="flex flex-wrap items-center gap-1.5">

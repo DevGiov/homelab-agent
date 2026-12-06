@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDownToLine, RotateCcw, SkipForward } from 'lucide-react';
+import { ArrowDownToLine, MessagesSquare, RotateCcw, SkipForward } from 'lucide-react';
 import { cliName } from '../../api/executors';
 import { itemStatusLabel, type ItemStatus, type ProjectItem } from '../../api/projects';
 import { secondaryButtonClass } from '../settings/channels/channelStyles';
@@ -15,9 +15,15 @@ const STATUS_STYLE: Record<ItemStatus, string> = {
   skipped: 'border-border text-fg-muted',
 };
 
-const ItemStatusBadge: React.FC<{ status: ItemStatus }> = ({ status }) => (
-  <span data-testid="item-status" className={`px-2 py-0.5 rounded-full text-xs font-medium border w-fit ${STATUS_STYLE[status] ?? STATUS_STYLE.planned}`}>
-    {itemStatusLabel(status)}
+const WAITING_LABEL = 'In attesa di conferma';
+
+/** `waiting`: il lavoro è `running`, ma il suo task aspetta un'approvazione nella conversazione del progetto (T-6). */
+const ItemStatusBadge: React.FC<{ status: ItemStatus; waiting: boolean }> = ({ status, waiting }) => (
+  <span
+    data-testid="item-status"
+    className={`px-2 py-0.5 rounded-full text-xs font-medium border w-fit ${waiting ? STATUS_STYLE.canceled : (STATUS_STYLE[status] ?? STATUS_STYLE.planned)}`}
+  >
+    {waiting ? WAITING_LABEL : itemStatusLabel(status)}
   </span>
 );
 
@@ -34,13 +40,17 @@ interface Props {
   busy: boolean;
   /** I task del progetto: il link "Vai al task" compare solo per quelli presenti nell'elenco. */
   taskIds: ReadonlySet<string>;
+  /** I task del progetto fermi su un'approvazione: il loro lavoro appare "in attesa di conferma". */
+  waitingTaskIds?: ReadonlySet<string>;
   onRetry: (item: ProjectItem) => void;
   onSkip: (item: ProjectItem) => void;
   onShowTask: (taskId: string) => void;
+  /** Apre la conversazione del progetto, dove sta la scheda di approvazione. */
+  onOpenThread?: () => void;
 }
 
 /** Il piano del progetto: i lavori nell'ordine, ognuno con esecutore, dipendenze, stato e le azioni dello stato. */
-export const ProjectPlan: React.FC<Props> = ({ items, actionable, busy, taskIds, onRetry, onSkip, onShowTask }) => (
+export const ProjectPlan: React.FC<Props> = ({ items, actionable, busy, taskIds, waitingTaskIds, onRetry, onSkip, onShowTask, onOpenThread }) => (
   <section aria-label="Piano dei lavori" className="stack-y-2">
     <h3 className="text-xs font-semibold text-fg-muted uppercase tracking-wide">Piano dei lavori</h3>
     {items.length === 0 ? (
@@ -49,12 +59,13 @@ export const ProjectPlan: React.FC<Props> = ({ items, actionable, busy, taskIds,
       <ol className="stack-y-2">
         {items.map((item, i) => {
           const canRetry = actionable && (item.status === 'failed' || item.status === 'canceled');
+          const waiting = item.status === 'running' && !!item.task_id && !!waitingTaskIds?.has(item.task_id);
           const canSkip = actionable && (item.status === 'planned' || item.status === 'failed' || item.status === 'canceled');
           return (
             <li key={item.id} data-testid={`plan-item-${item.key}`} className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2 min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-fg-muted">{i + 1}.</span>
-                <ItemStatusBadge status={item.status} />
+                <ItemStatusBadge status={item.status} waiting={waiting} />
                 <span data-testid="item-executor" className="px-1.5 py-0.5 rounded-sm text-xs font-medium border border-border text-fg-muted [overflow-wrap:anywhere]">
                   {executorLabel(item)}
                 </span>
@@ -70,11 +81,21 @@ export const ProjectPlan: React.FC<Props> = ({ items, actionable, busy, taskIds,
                   Motivo: {item.reason}
                 </p>
               )}
-              {(canRetry || canSkip || (item.task_id && taskIds.has(item.task_id))) && (
+              {waiting && (
+                <p role="note" className="text-xs text-amber-300 [overflow-wrap:anywhere]">
+                  Aspetta la tua conferma: la scheda è nella conversazione del progetto. I lavori che ne dipendono restano fermi.
+                </p>
+              )}
+              {(canRetry || canSkip || waiting || (item.task_id && taskIds.has(item.task_id))) && (
                 <div className="flex flex-wrap items-center gap-2">
                   {item.task_id && taskIds.has(item.task_id) && (
                     <button type="button" onClick={() => onShowTask(item.task_id!)} className={secondaryButtonClass}>
                       <ArrowDownToLine size={12} aria-hidden="true" /> Vai al task
+                    </button>
+                  )}
+                  {waiting && onOpenThread && (
+                    <button type="button" onClick={onOpenThread} disabled={busy} className={secondaryButtonClass}>
+                      <MessagesSquare size={12} aria-hidden="true" /> Apri la conversazione del progetto
                     </button>
                   )}
                   {canRetry && (

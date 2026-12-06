@@ -323,13 +323,21 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
         )}
       </header>
 
-      <PhaseBar phase={project.phase} busy={busy} itemCount={project.items.length} onMove={(to) => void move(to)} />
+      <PhaseBar
+        phase={project.phase}
+        busy={busy}
+        itemCount={project.items.length}
+        runningItems={project.items.filter((i) => i.status === 'running').length}
+        onMove={(to) => void move(to)}
+      />
 
       <ProjectPlan
         items={project.items}
         actionable={project.phase === 'running' || project.phase === 'verify'}
         busy={busy}
         taskIds={new Set(project.tasks.map((t) => t.task_id))}
+        waitingTaskIds={new Set(project.tasks.filter((t) => t.status === 'input_required').map((t) => t.task_id))}
+        onOpenThread={() => void openThread()}
         onRetry={(item) => void act(() => retryProjectItem(slug, item.id), 'Lavoro non ripreso')}
         onSkip={(item) => void skip(item)}
         onShowTask={showTask}

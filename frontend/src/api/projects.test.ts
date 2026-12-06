@@ -31,6 +31,17 @@ describe('fasi', () => {
   it('da "In esecuzione" si torna a "Piano": "Approvato" non si può dare da PATCH né da /approve', () => {
     expect(previousPhase('running')).toBe('plan');
   });
+
+  it('da "In esecuzione" non c\'è una fase successiva: Verifica arriva da sola quando i lavori sono finiti', () => {
+    expect(nextPhase('running')).toBeNull();
+    expect(nextPhase('approved')).toBe('running');
+    expect(nextPhase('verify')).toBe('done');
+  });
+
+  it('i due rifiuti del cambio di fase hanno un messaggio italiano', () => {
+    expect(projectErrorMessage(apiError(409, { code: 'items_running' }))).toMatch(/lavori in corso/);
+    expect(projectErrorMessage(apiError(409, { code: 'use_advance' }))).toMatch(/arriva da sola/);
+  });
 });
 
 describe('slugFromTitle', () => {

@@ -7,6 +7,7 @@
 - `POST /v1/tasks/{id}/notes` con `{"text": "..."}` (da 1 a 2000 caratteri):
   - salva un evento `note` (`{"text", "source": "web"|"telegram"}`) e risponde 200 con il `TaskSummary`;
   - risponde **409** `task_finished` se il task è finito, **422** se il testo è vuoto.
+  - per un task esterno con il job già sul runner, `note_notice` nella risposta (e il bot su Telegram al posto di "Nota aggiunta al task.") dice quando la nota è salvata ma non arriva all'esecutore: il livello dei dati è sopra quello della CLI (la nota resta nel registro e chiude il risultato), oppure il runner non ha risposto (si riprova). `null` quando la nota è partita o entrerà nel brief.
 - **Quando l'esecutore legge la nota:**
   - **task in corso:** prima del passo successivo, come messaggio dell'utente nel loop: "Nota dell'utente arrivata durante il lavoro: <testo>". In un piano la nota non cambia i passi già decisi: si registra, e il riepilogo finale la elenca come "Note non applicate al piano".
   - **task `submitted`:** la nota si aggiunge alla richiesta quando parte.
@@ -17,7 +18,8 @@
 
 ## 2. Telegram e i task
 
-- **Pulsanti sulla risposta immediata.** Quando un turno di Telegram crea un task, la risposta immediata ha i pulsanti **Pausa** e **Annulla**. Con il task in pausa: **Riprendi** e **Annulla**.
+- **Pulsanti sulla risposta immediata.** Quando un turno di Telegram crea un task, la risposta immediata ha i pulsanti **Pausa** e **Annulla**. Con il task in pausa: **Riprendi** e **Annulla**. Un task per un esecutore esterno ha solo **Annulla**: non si mette in pausa.
+  - Ogni rifiuto di un comando ha il suo testo: "Il task è già finito.", "Il task non sta lavorando: la pausa vale solo mentre lavora.", "Il task non è in pausa.", e per un task esterno che non si mette in pausa il testo dice che si può solo annullare.
   - `callback_data`: `task:<azione>:<task_id>`.
   - "Annulla" chiede conferma con un secondo messaggio ("Annullo il task? Ciò che ha già fatto resta."), con **Sì, annulla** e **No**.
   - Il pulsante di un task finito risponde "Il task è già finito."
@@ -33,8 +35,8 @@
 - Il pulsante chiama la stessa risoluzione della Web UI, con `resolved_by = "telegram:<id utente>"`:
   - per un turno di conversazione, il canale si iscrive al turno che riprende e consegna la risposta come un turno normale;
   - per un task, il risultato arriva con la notifica di fine task (T1).
-- **Scadenza** delle richieste nate da un canale: 30 minuti. Un pulsante scaduto risponde "Richiesta scaduta.".
-- Le approvazioni delle **run delle automazioni** con `NotificationPolicy.on_approval_needed` arrivano allo stesso modo. Hanno la scadenza delle run (24 ore) e la risoluzione delle run (`resume_run`).
+- **Scadenza** delle richieste nate da un canale: un'ora (come quelle della chat). Un pulsante scaduto risponde "Richiesta scaduta.".
+- Le approvazioni delle **run delle automazioni** con `NotificationPolicy.on_approval_needed` arrivano allo stesso modo. Hanno la scadenza delle run (24 ore) e la risoluzione delle run (`resume_run`). Una run non ha una chat: i pulsanti sono solo **Approva** e **Rifiuta**, senza "Per questa chat".
 
 ## 4. Notifiche delle automazioni (C3)
 

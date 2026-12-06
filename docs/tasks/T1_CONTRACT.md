@@ -34,12 +34,14 @@
    - Un errore porta a `failed`, con il messaggio "Il task non è andato a buon fine: …".
    - Se il task è nato da un canale, il canale riceve una notifica con il risultato: `ChannelHub.notify(channel, chat, text, tag)`, con lo stesso controllo della risposta di un turno. Se il livello non lo permette, la notifica dice solo che il task è finito, con il link.
 8. **Comandi** (in T1 solo dall'API e dalla Web UI; precisare e Telegram arrivano con T2).
-   - **Pausa e ripresa:** usano la pausa della sessione del task.
+   - **Pausa e ripresa:** usano la pausa della sessione del task. La pausa vale solo per un task `working`: in ogni altro stato (in coda, in attesa di un'approvazione, già in pausa, in annullamento) risponde `409 not_working` e non cambia nulla; un task esterno risponde `409 not_pausable`.
    - **Annulla:** imposta `cancel_requested`, ferma la sessione e, se il task è ancora `submitted`, lo toglie dalla coda. Lo stato finale `canceled` lo scrive il lavoratore quando si ferma davvero. Nella conversazione arriva "Task annullato. Ciò che aveva già fatto resta: …" con l'elenco dei passi eseguiti, presi dagli eventi `step` `end` con `ok`.
 9. **Riavvio del backend.** All'avvio:
    - i task `working`, `paused` o `input_required` senza checkpoint diventano `failed` con "interrotto dal riavvio del servizio";
-   - quelli `input_required` con un checkpoint valido restano in attesa;
+   - quelli `input_required` con un checkpoint e un'approvazione ancora valida restano in attesa; se l'utente la approva dopo il riavvio, il task riparte dal checkpoint (stessa ripresa di un turno di chat);
+   - quelli `input_required` con l'approvazione scaduta diventano `failed` con "approvazione scaduta";
    - quelli `submitted` ripartono in ordine.
+   - **Scadenza.** Un'approvazione di chat o di task dura un'ora (le run, 24 ore). Un task che la aspetta passa a `failed` con "approvazione scaduta" appena scade (un controllo ogni 30 secondi, oltre al clic su una scheda scaduta): messaggio nella conversazione, notifica al canale e progetto avvisato, come per un task finito.
 10. **Metriche.** Ogni esecuzione di un task è un turno con `source="task"` e chiave `task:<task_id>` (`observe_turn`).
 
 ## Dati
@@ -62,7 +64,7 @@ Stati: `submitted`, `working`, `paused`, `input_required`, `completed`, `failed`
 | `GET /v1/threads/{id}` | Campo in più `tasks`: i task della conversazione non finiti, più quelli finiti nell'ultima ora, come `TaskSummary` |
 | `GET /v1/tasks?status=active\|all&thread_id=` | Lista di `TaskSummary`, i più recenti prima. `active` vuol dire `submitted`, `working`, `paused` e `input_required` |
 | `GET /v1/tasks/{id}` | `TaskSummary` più `events`, la lista degli eventi in ordine |
-| `GET /v1/tasks/{id}/stream` | SSE della sessione del task: `sync`, `step`, `content`, `reasoning`, `status`, `final`. Se il task non è in esecuzione, un solo evento `task` con il `TaskSummary`, poi la chiusura |
+| `GET /v1/tasks/{id}/stream` | SSE della sessione del task (lo stesso generatore del turno di chat: heartbeat `: ping`, header `no-cache` e `X-Accel-Buffering: no`, chiusura solo dopo il `final`): `sync`, `step`, `content`, `reasoning`, `status`, `final`. Se il task non è in esecuzione, un solo evento `task` con il `TaskSummary`, poi la chiusura |
 | `POST /v1/tasks/{id}/pause`, `/resume`, `/cancel` | 200 con il `TaskSummary`. **409** `{"detail": {"code": "task_finished"}}` su un task finito; **409** `not_paused` per `resume` su un task che non è in pausa |
 | `TaskSummary` | `{"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested", "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step"}`. `current_step` è il `summary` dell'ultimo `step` `start` non chiuso, oppure null |
 

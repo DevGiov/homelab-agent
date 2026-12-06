@@ -84,9 +84,12 @@ def start() -> None:
     hub.start()
     # Dopo i canali: un task in coda che finisce subito manda la notifica a un canale già avviato
     task_manager.get_manager().recover()
+    # Un task fermo su un'approvazione che scade: nessuno clicca, lo vede il controllo periodico
+    task_manager.get_manager().watch_expiry()
 
 
 def stop() -> None:
+    task_manager.get_manager().stop_watching()
     channel_hub.get_hub().stop()
     health.stop_sampler()
     memory_consolidation.stop_scheduler()

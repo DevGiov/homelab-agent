@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, MessageSquarePlus, Pencil, Undo2, XCircle } from 'lucide-react';
-import type { TaskEvent, TaskRef, TaskSummary } from '../../api/tasks';
+import type { TaskRef, TaskSummary } from '../../api/tasks';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useTaskActions } from '../../hooks/useTaskActions';
 import { useTaskLive } from '../../hooks/useTaskLive';
-import { TONE_CLASSES, taskStatusInfo } from '../../utils/taskLabels';
+import { TONE_CLASSES, pendingEffects, taskStatusInfo } from '../../utils/taskLabels';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from './TaskControls';
 import { TaskNoteForm } from './TaskNoteForm';
@@ -23,14 +23,6 @@ export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
 };
 
 /** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
-/** Le modifiche annullabili non ancora annullate, per la conferma del ritorno indietro. */
-function pendingEffects(events: TaskEvent[]): string[] {
-  const undone = new Set(events.filter((e) => e.type === 'revert' && e.data?.ok).map((e) => e.data?.effect));
-  return events
-    .filter((e) => e.type === 'effect' && e.data?.reversible && !undone.has(e.id))
-    .map((e) => String(e.data?.summary ?? e.data?.tool ?? ''));
-}
-
 export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished }) => {
   const [expanded, setExpanded] = useState(false);
   const [reverting, setReverting] = useState(false);
@@ -86,9 +78,9 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
           status={status}
           busy={actions.busy}
           onSend={async (text) => {
-            const ok = await actions.addNote(taskRef.task_id, text);
-            if (ok) await refresh();
-            return ok;
+            const result = await actions.addNote(taskRef.task_id, text);
+            if (result.accepted) await refresh();
+            return result;
           }}
         />
         {steps.length > 0 && (

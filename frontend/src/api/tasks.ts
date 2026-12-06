@@ -110,6 +110,8 @@ export async function streamTask(taskId: string, onEvent: (event: TaskStreamEven
 const CONFLICT_MESSAGES: Record<string, string> = {
   task_finished: 'Il task è già finito.',
   not_paused: 'Il task non è in pausa.',
+  not_working: 'Il task non sta lavorando: la pausa vale solo mentre lavora.',
+  not_pausable: 'Questo task gira su un agente esterno: non si mette in pausa, si può solo annullare.',
 };
 
 /** Una nota a un task finito non si applica più: il messaggio dice cosa fare. */
@@ -143,7 +145,11 @@ export const cancelTask = (taskId: string) => command(taskId, 'cancel');
 export const NOTE_MAX_LENGTH = 2000;
 
 /** Aggiunge una nota a un task attivo; il backend la legge prima del passo successivo. */
-export const addTaskNote = (taskId: string, text: string) => send(`${taskPath(taskId)}/notes`, { text }, NOTE_CONFLICT_MESSAGES);
+export const addTaskNote = (taskId: string, text: string): Promise<NoteResult> =>
+  send(`${taskPath(taskId)}/notes`, { text }, NOTE_CONFLICT_MESSAGES) as Promise<NoteResult>;
+
+/** La risposta di una nota: il `TaskSummary`, più `note_notice` quando la nota è salvata ma non arriva all'esecutore (livello dei dati, runner che non risponde). */
+export type NoteResult = TaskSummary & { note_notice?: string | null };
 
 /** Annulla le modifiche reversibili di un task finito; 202, il lavoro prosegue nel backend e si segue con gli eventi `revert`. */
 export const revertTask = (taskId: string) => send(`${taskPath(taskId)}/revert`, undefined, REVERT_CONFLICT_MESSAGES);

@@ -1271,3 +1271,82 @@ def test_approve_check_of_an_empty_plan_and_of_a_local_one(client, on, proj):
     put_plan(client, [item("aa"), item("bb")])
     assert client.get(f"/v1/projects/{SLUG}/approve-check").json() == {
         "items": 2, "external": 0, "exits_above_internal": 0, "secrets": 0}
+
+
+# --- Il cambio di fase non scavalca l'esecuzione (T-1, T-2) --------------------------------------------
+
+def test_the_phase_does_not_change_while_jobs_are_running_and_nothing_else_is_written(client, env):
+    env.gate(text_of("aa"))
+    start_project(client, [item("aa"), item("bb", depends_on=["aa"])])
+    assert env.entered[text_of("aa")].wait(5)
+
+    res = client.patch(f"/v1/projects/{SLUG}", json={"phase": "plan", "title": "Altro nome"})
+
+    assert (res.status_code, err(res)["code"]) == (409, "items_running")
+    assert phase() == "running" and pstore.get(SLUG)["title"] == "Il NAS" and statuses() == {"aa": "running", "bb": "planned"}
+    # Il tool dell'agente ha la stessa regola
+    with pytest.raises(service.ProjectError) as raised:
+        service.agent_set_phase(SLUG, "verify")
+    assert raised.value.code == "items_running"
+    # Prima "Ferma": poi la fase si cambia
+    assert client.post(f"/v1/projects/{SLUG}/stop").status_code == 200
+    assert client.patch(f"/v1/projects/{SLUG}", json={"phase": "plan"}).json()["phase"] == "plan"
+    finish_all(env)
+
+
+def test_from_running_verify_and_done_come_from_advance_or_after_a_stop(client, env):
+    start_project(client, [item("aa", "claude")])
+    # Il lavoro è fallito: il progetto resta `running`, senza lavori in corso
+    pstore.update_item(item_row("aa")["id"], status="failed", reason="x")
+    assert phase() == "running"
+
+    for target in ("verify", "done"):
+        res = client.patch(f"/v1/projects/{SLUG}", json={"phase": target})
+        assert (res.status_code, err(res)["code"]) == (409, "use_advance"), target
+        assert phase() == "running"
+    # Tornare indietro, senza lavori in corso, si può; e dopo uno stop (fase `approved`) si può andare a Verifica
+    pstore.update(SLUG, phase="running")
+    assert client.patch(f"/v1/projects/{SLUG}", json={"phase": "plan"}).status_code == 200
+    pstore.update(SLUG, phase="approved")
+    assert client.patch(f"/v1/projects/{SLUG}", json={"phase": "verify"}).json()["phase"] == "verify"
+
+
+def test_advance_still_moves_to_verify_when_all_jobs_are_done(client, env):
+    start_project(client, [item("aa")])
+    wait_item("aa", "done")
+    wait_phase("verify")
+
+
+def test_set_plan_refuses_while_jobs_are_running(client, env):
+    pstore.create(SLUG, "Il NAS")
+    pstore.update(SLUG, phase="plan")
+    assert put_plan(client, [item("aa")]).status_code == 200
+    pstore.update_item(item_row("aa")["id"], status="running")
+
+    res = put_plan(client, [item("nuovo")])
+
+    assert (res.status_code, err(res)["code"]) == (409, "items_running")
+    assert keys() == ["aa"] and statuses() == {"aa": "running"}
+
+
+# --- Il titolo del lavoro è facoltativo (ISS-61) -------------------------------------------------------------
+
+def test_a_job_without_a_title_gets_the_start_of_its_request(client, on, proj):
+    long_request = "Controlla lo stato dei dischi del NAS e scrivi un riepilogo con gli errori SMART trovati negli ultimi giorni."
+    res = put_plan(client, [{"key": "aa", "request": long_request, "executor": "local"},
+                            {"key": "bb", "title": None, "request": "  Fai\n  il backup  ", "executor": "local"},
+                            item("cc", title="Titolo mio")])
+
+    assert res.status_code == 200
+    titles = {i["key"]: i["title"] for i in res.json()["items"]}
+    assert titles["bb"] == "Fai il backup" and titles["cc"] == "Titolo mio"
+    assert titles["aa"] == "Controlla lo stato dei dischi del NAS e scrivi un riepilogo…" and len(titles["aa"]) <= plan.DERIVED_TITLE + 1
+    # Un titolo dato ma vuoto resta un errore: la richiesta ha ancora bisogno di un testo
+    assert put_plan(client, [item("dd", title="  ")]).status_code == 422
+    assert put_plan(client, [{"key": "ee", "executor": "local"}]).status_code == 422
+
+
+def test_the_set_plan_tool_does_not_require_a_title():
+    from app.registry.projects_tool import ProjectsRegistry
+    schema = next(t for t in ProjectsRegistry().get_tools() if t["name"] == "project_set_plan")
+    assert "title" not in schema["parameters"]["properties"]["items"]["items"]["required"]

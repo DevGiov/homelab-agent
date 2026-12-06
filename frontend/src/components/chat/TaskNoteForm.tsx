@@ -7,8 +7,8 @@ interface TaskNoteFormProps {
   status: TaskStatus;
   /** Un altro comando del task è in corso. */
   busy?: boolean;
-  /** Invia la nota; `true` se è stata accettata. L'errore lo mostra chi la invia (come per gli altri comandi). */
-  onSend: (text: string) => Promise<boolean>;
+  /** Invia la nota. `accepted`: il backend l'ha accettata (l'errore lo mostra chi la invia, come per gli altri comandi); `notice`: è salvata ma non arriva all'esecutore, e perché. */
+  onSend: (text: string) => Promise<{ accepted: boolean; notice?: string | null }>;
 }
 
 /** Campo "Aggiungi una nota" della scheda: attivo solo finché il task lo è. */
@@ -16,6 +16,7 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [notice, setNotice] = useState('');
+  const [warning, setWarning] = useState(false);
   const inputId = `task-note-${taskId}`;
   const trimmed = text.trim();
   const active = isActiveTask(status);
@@ -25,10 +26,14 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
     if (!active || sending || busy || trimmed.length === 0 || trimmed.length > NOTE_MAX_LENGTH) return;
     setSending(true);
     setNotice('');
+    setWarning(false);
     try {
-      if (await onSend(trimmed)) {
+      const result = await onSend(trimmed);
+      if (result.accepted) {
         setText('');
-        setNotice('Nota aggiunta.');
+        // Salvata ma non arrivata all'esecutore: lo dice, con il motivo, invece di "Nota aggiunta."
+        setNotice(result.notice ?? 'Nota aggiunta.');
+        setWarning(!!result.notice);
       }
     } finally {
       setSending(false);
@@ -50,6 +55,7 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
           onChange={(e) => {
             setText(e.target.value);
             setNotice('');
+            setWarning(false);
           }}
           className="flex-1 min-w-0 basis-40 px-2 py-1 rounded-lg border border-border bg-panel text-fg text-base sm:text-xs focus-visible:outline-2 focus-visible:outline-accent disabled:opacity-50"
         />
@@ -61,7 +67,7 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
           <Send size={12} aria-hidden="true" /> Invia nota
         </button>
       </div>
-      <p aria-live="polite" className="text-xs text-fg-muted empty:hidden">
+      <p aria-live="polite" className={`text-xs empty:hidden [overflow-wrap:anywhere] ${warning ? 'text-amber-300' : 'text-fg-muted'}`}>
         {notice}
       </p>
     </form>

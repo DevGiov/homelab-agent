@@ -105,7 +105,8 @@ class ProjectsRegistry(BaseToolRegistry):
                     "type": "object", "properties": {
                         "key": {"type": "string", "description": "Il nome breve del lavoro, unico nel piano: minuscole, "
                                                                  "cifre e '-' (per esempio 'ricerca-modelli')."},
-                        "title": {"type": "string", "description": f"Il titolo (al massimo {plan.MAX_TITLE} caratteri)."},
+                        "title": {"type": "string", "description": f"Il titolo (al massimo {plan.MAX_TITLE} caratteri); se manca "
+                                                                   f"è l'inizio della richiesta."},
                         "request": {"type": "string", "description": f"Cosa fare e quando è fatto (al massimo "
                                                                      f"{plan.MAX_REQUEST} caratteri)."},
                         "executor": {"type": "string", "enum": list(plan.EXECUTORS),
@@ -117,7 +118,7 @@ class ProjectsRegistry(BaseToolRegistry):
                                  "description": "Solo per local: act (agisce, il default) o ask (solo risponde)."},
                         "depends_on": {"type": "array", "items": {"type": "string"},
                                        "description": "Le chiavi dei lavori che devono finire prima."}},
-                    "required": ["key", "title", "request", "executor"]}}},
+                    "required": ["key", "request", "executor"]}}},
                 "required": ["slug", "items"]},
         }]
 

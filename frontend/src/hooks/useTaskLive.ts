@@ -7,7 +7,15 @@ const POLL_MS = 3000;
 function applyStep(task: TaskDetails, event: TaskStreamEvent): TaskDetails | null {
   if (event.type !== 'step') return null;
   if (event.phase === 'start') return { ...task, current_step: event.summary ?? null };
-  if (event.phase === 'end') return { ...task, current_step: null, steps_done: task.steps_done + (event.ok ? 1 : 0) };
+  if (event.phase === 'end') {
+    // L'elenco "Mostra i passi" segue lo stream: il passo chiuso entra in `events`. Lo stesso indice non conta due volte (il
+    // dettaglio riletto lo ha già, o lo stream lo ripete)
+    const events = task.events ?? [];
+    const seen = event.index != null && events.some((e) => e.type === 'step' && e.data?.phase === 'end' && e.data?.index === event.index);
+    if (seen) return { ...task, current_step: null };
+    const entry = { ts: new Date().toISOString(), type: 'step', data: { phase: 'end', index: event.index, tool: event.tool, summary: event.summary, ok: event.ok } };
+    return { ...task, current_step: null, steps_done: task.steps_done + (event.ok ? 1 : 0), events: [...events, entry] };
+  }
   return null;
 }
 

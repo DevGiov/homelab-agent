@@ -45,10 +45,12 @@ _locks: Dict[str, threading.RLock] = {}
 _locks_guard = threading.Lock()
 
 
-def _lock(slug: str) -> threading.RLock:
-    """Il lock del progetto: `advance`, `approve`, `stop`, `retry`, `skip` e la fine di un task non si accavallano."""
+def project_lock(slug: str) -> threading.RLock:
+    """Il lock del progetto: `advance`, `approve`, `stop`, `retry`, `skip`, il cambio di fase e la fine di un task non si
+    accavallano."""
     with _locks_guard:
         return _locks.setdefault(slug, threading.RLock())
+
 
 
 # --- La conversazione del progetto ---------------------------------------------------------------------
@@ -104,7 +106,7 @@ def approve(slug: str) -> Dict[str, Any]:
     """`POST /v1/projects/{slug}/approve`. Da una fase prima di `approved`: con dei lavori il progetto va in `running` e parte
     `advance`, senza resta `approved`. Da `approved`: con dei lavori va in `running` (per esempio dopo `stop`), senza è
     409 `already_approved`. Da `running` in poi è sempre 409 `already_approved`."""
-    with _lock(slug):
+    with project_lock(slug):
         row = service._lookup(slug)
         has_items = bool(store.items(slug))
         position, approved = names.PHASES.index(row["phase"]), names.PHASES.index("approved")
@@ -180,7 +182,7 @@ def advance(slug: str) -> None:
     chiama lo scheduler; se tutti i lavori sono finiti porta il progetto a `verify`."""
     from app.tasks import manager
 
-    with _lock(slug):
+    with project_lock(slug):
         row = store.get(slug)
         if row is None or row["phase"] != "running":
             return
@@ -207,7 +209,7 @@ def task_finished(task: Dict[str, Any]) -> None:
     if item is None:
         return
     slug = item["slug"]
-    with _lock(slug):
+    with project_lock(slug):
         item = store.get_item(item_id)
         if item is None or item["status"] != "running" or item["task_id"] not in (None, task["task_id"]):
             return
@@ -241,7 +243,7 @@ def _require_running(row: Dict[str, Any]) -> None:
 
 def retry(slug: str, item_id: str) -> Dict[str, Any]:
     """Un lavoro `failed` o `canceled` torna `planned`; con la fase `verify` il progetto torna `running`. Poi `advance`."""
-    with _lock(slug):
+    with project_lock(slug):
         row = service._lookup(slug)
         _require_running(row)
         item = _item_of(slug, item_id)
@@ -256,7 +258,7 @@ def retry(slug: str, item_id: str) -> Dict[str, Any]:
 
 def skip(slug: str, item_id: str) -> Dict[str, Any]:
     """Un lavoro `planned`, `failed` o `canceled` diventa `skipped` (i suoi dipendenti possono partire). Poi `advance`."""
-    with _lock(slug):
+    with project_lock(slug):
         row = service._lookup(slug)
         _require_running(row)
         item = _item_of(slug, item_id)
@@ -272,7 +274,7 @@ def stop(slug: str) -> Dict[str, Any]:
     `approved`; per ripartire si chiama `approve`. 409 `not_running` se il progetto non è `running`."""
     from app.tasks import manager
 
-    with _lock(slug):
+    with project_lock(slug):
         row = service._lookup(slug)
         if row["phase"] != "running":
             raise ProjectError(409, "not_running", "Il progetto non è in esecuzione.")

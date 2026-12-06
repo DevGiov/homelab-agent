@@ -93,6 +93,11 @@ Il piano si **sostituisce** per intero: niente modifiche voce per voce.
 
 Per cambiare il piano di un progetto approvato si riporta la fase a `plan` con `PATCH`, e il piano torna modificabile.
 
+**Il cambio di fase a mano non scavalca l'esecuzione** (6/12/2026, `PATCH` e tool `project_set_phase`):
+- con dei lavori `running` la fase non cambia: `409 items_running`. Prima si ferma il progetto (`stop`), che annulla i lavori;
+- da `running`, `verify` e `done` non si danno a mano: `409 use_advance`. Arrivano da `advance` quando tutti i lavori sono finiti, oppure, dopo uno `stop` (fase `approved`), con `PATCH`;
+- `set_plan` con dei lavori `running` risponde `409 items_running`.
+
 **`advance(slug)`**
 - **Quando non fa niente:** con una fase diversa da `running`.
 - **Quando gira:** all'approvazione, alla fine di ogni task di un lavoro, alla ripresa di un lavoro, al salto di un lavoro e al riavvio (`recover`).
@@ -210,8 +215,8 @@ Il ritorno indietro di un task non cambia lo stato del lavoro.
   - i tipi delle risposte di piano, riprova e salta nella Web UI;
   - un test di T5b che dipendeva dai tempi (`test_a_task_still_running_has_nothing_to_publish`).
 - **Resta aperto:**
-  - Se il progetto torna a `plan` con dei lavori `running`, i loro task continuano e restano senza lavoro.
-  - Un lavoro locale che si ferma a un'approvazione resta `running`: la scheda dell'approvazione è nella conversazione del progetto.
-  - `title` si potrebbe rendere facoltativo, ricavandolo dalla richiesta, per i modelli locali.
+  - ~~Se il progetto torna a `plan` con dei lavori `running`~~: risolto, la fase non cambia (`items_running`).
+  - ~~Un lavoro locale che si ferma a un'approvazione resta `running`~~: resta `running`, ma il piano lo mostra "In attesa di conferma", con il pulsante per aprire la conversazione del progetto dove sta la scheda.
+  - ~~`title` facoltativo~~: fatto, se manca è l'inizio della richiesta (primi 60 caratteri, tagliati a una parola).
   - La ricerca automatica e Telegram restano per T4c.
 

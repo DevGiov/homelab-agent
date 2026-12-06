@@ -66,6 +66,24 @@ describe('TaskCard', () => {
     expect(requests.filter((r) => r.method === 'POST').map((r) => r.path)).toEqual(['/v1/tasks/tsk_a/pause', '/v1/tasks/tsk_a/resume']);
   });
 
+  it.each(['submitted', 'input_required', 'paused'])('un task %s non offre "Pausa": il backend risponde 409 not_working (T-3)', async (status) => {
+    mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail({ status })), 'GET /v1/tasks/tsk_a/stream': noStream });
+    render(<TaskCard taskRef={{ ...ref, status: status as 'working' }} />);
+    expect(await screen.findByRole('button', { name: /Annulla/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Pausa/ })).toBeNull();
+  });
+
+  it('il 409 not_working ha il suo testo', async () => {
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),
+      'GET /v1/tasks/tsk_a/stream': noStream,
+      'POST /v1/tasks/tsk_a/pause': () => jsonResponse({ detail: { code: 'not_working' } }, 409),
+    });
+    render(<TaskCard taskRef={ref} />);
+    fireEvent.click(await screen.findByRole('button', { name: /Pausa/ }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Il task non sta lavorando: la pausa vale solo mentre lavora.');
+  });
+
   it('Annulla chiede conferma nel dialogo dell\'app e non invia se si rinuncia', async () => {
     const { requests } = mockBackend({
       'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),
@@ -111,6 +129,23 @@ describe('TaskCard', () => {
     expect(onFinished).toHaveBeenCalledTimes(1);
     expect(onFinished.mock.calls[0][0]).toMatchObject({ task_id: 'tsk_a', status: 'completed' });
     expect(screen.getByText('3 passi fatti')).toBeTruthy();
+  });
+
+  it('l\'elenco dei passi segue lo stream, e lo stesso indice non conta due volte (T-7)', async () => {
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),
+      'GET /v1/tasks/tsk_a/stream': () =>
+        sseResponse([
+          { type: 'step', phase: 'start', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo' },
+          { type: 'step', phase: 'end', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo', ok: true },
+          { type: 'step', phase: 'end', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo', ok: true },
+          '[DONE]',
+        ]),
+    });
+    render(<TaskCard taskRef={ref} />);
+    await screen.findByText('3 passi fatti');
+    fireEvent.click(await screen.findByRole('button', { name: 'Mostra i passi' }));
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Elenco i file', 'Sposto un file', 'Scrivo il riepilogo']);
   });
 
   it('un task già finito alla comparsa non avvisa (la cronologia riletta non deve ripartire)', async () => {
@@ -194,6 +229,16 @@ describe('TaskCard', () => {
       expect(button.disabled).toBe(true);
       fireEvent.change(screen.getByLabelText('Aggiungi una nota'), { target: { value: '   ' } });
       expect(button.disabled).toBe(true);
+    });
+
+    it('una nota che l\'esecutore non riceve lo dice con il motivo, al posto di "Nota aggiunta." (T-4)', async () => {
+      const notice = "Nota salvata, ma l'esecutore non la riceve: Dati private (messaggio) verso executor:claude, che ammette al massimo internal. La troverai in fondo al risultato.";
+      noteBackend({ 'POST /v1/tasks/tsk_a/notes': () => jsonResponse({ ...detail(), note_notice: notice }) });
+      render(<TaskCard taskRef={ref} />);
+      fireEvent.change(await screen.findByLabelText('Aggiungi una nota'), { target: { value: 'Una nota privata' } });
+      fireEvent.click(screen.getByRole('button', { name: /Invia nota/ }));
+      await screen.findByText(notice);
+      expect(screen.queryByText('Nota aggiunta.')).toBeNull();
     });
 
     it('invio: manda il testo senza spazi, svuota il campo, dice "Nota aggiunta." e rilegge il dettaglio', async () => {
