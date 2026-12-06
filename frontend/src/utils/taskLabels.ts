@@ -1,4 +1,4 @@
-import type { TaskStatus } from '../api/tasks';
+import type { TaskEvent, TaskStatus } from '../api/tasks';
 
 export type TaskTone = 'neutral' | 'active' | 'warning' | 'success' | 'danger';
 
@@ -30,3 +30,11 @@ export const formatWhen = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
 };
+
+/** Le modifiche annullabili non ancora annullate, per la conferma del ritorno indietro. */
+export function pendingEffects(events: TaskEvent[]): string[] {
+  const undone = new Set(events.filter((e) => e.type === 'revert' && e.data?.ok).map((e) => e.data?.effect));
+  return events
+    .filter((e) => e.type === 'effect' && e.data?.reversible && !undone.has(e.id))
+    .map((e) => String(e.data?.summary ?? e.data?.tool ?? ''));
+}

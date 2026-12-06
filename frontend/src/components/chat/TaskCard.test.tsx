@@ -131,6 +131,23 @@ describe('TaskCard', () => {
     expect(screen.getByText('3 passi fatti')).toBeTruthy();
   });
 
+  it('l\'elenco dei passi segue lo stream, e lo stesso indice non conta due volte (T-7)', async () => {
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () => jsonResponse(detail()),
+      'GET /v1/tasks/tsk_a/stream': () =>
+        sseResponse([
+          { type: 'step', phase: 'start', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo' },
+          { type: 'step', phase: 'end', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo', ok: true },
+          { type: 'step', phase: 'end', index: 3, tool: 'write_file', summary: 'Scrivo il riepilogo', ok: true },
+          '[DONE]',
+        ]),
+    });
+    render(<TaskCard taskRef={ref} />);
+    await screen.findByText('3 passi fatti');
+    fireEvent.click(await screen.findByRole('button', { name: 'Mostra i passi' }));
+    expect(screen.getAllByRole('listitem').map((li) => li.textContent)).toEqual(['Elenco i file', 'Sposto un file', 'Scrivo il riepilogo']);
+  });
+
   it('un task già finito alla comparsa non avvisa (la cronologia riletta non deve ripartire)', async () => {
     const fetchSpy = mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail({ status: 'completed' })) });
     const onFinished = vi.fn();
