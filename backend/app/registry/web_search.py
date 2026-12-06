@@ -29,7 +29,11 @@ class WebSearchRegistry(BaseToolRegistry):
                     "Esegue una ricerca web completa (Google, Bing, Brave, DDG tramite SearXNG e motori aggregati): "
                     "scarica il contenuto delle pagine trovate, estrae tabelle, liste e testo "
                     "restituendo un report strutturato e classificato per rilevanza. "
-                    "Usa query naturali e concise senza aggiungere anni arbitrari a meno che l'utente non lo richieda esplicitamente."
+                    "Usa query naturali e concise senza aggiungere anni arbitrari a meno che l'utente non lo richieda esplicitamente. "
+                    "Il risultato elenca solo pagine pertinenti e dice quali motori erano fuori uso. "
+                    "Con 0 risultati (o «nessun risultato pertinente») riprova una sola volta con termini più generali "
+                    "(meno dettagli, nome del prodotto o dell'argomento) prima di rispondere; "
+                    "un elenco vuoto con motori fuori uso non prova che la cosa non esista."
                 ),
                 "parameters": {
                     "type": "object",
