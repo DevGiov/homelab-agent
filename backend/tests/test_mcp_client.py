@@ -58,7 +58,25 @@ def test_list_tools_retries_once_after_reset(stop_patches):
     tools = client.list_tools()
 
     assert run.call_count == 2
-    assert tools == [{"name": "list_containers", "description": "", "inputSchema": {"type": "object", "properties": {}}}]
+    # Un tool senza annotazioni ha un dizionario vuoto: nessun suggerimento, nessuna lettura presunta
+    assert tools == [{"name": "list_containers", "description": "", "inputSchema": {"type": "object", "properties": {}},
+                      "annotations": {}}]
+
+
+def test_list_tools_keeps_the_annotations_the_server_declares(stop_patches):
+    """ISS-50: MetaMCP inoltra `readOnlyHint` e gli altri suggerimenti; il client li tiene con i nomi del protocollo."""
+    from mcp.types import Tool, ToolAnnotations
+
+    sdk_tool = Tool(name="scout__papers_search", description="Search papers", input_schema={"type": "object"},
+                    annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=True))
+    bare = SimpleNamespace(name="other", description="", input_schema={}, annotations=SimpleNamespace(read_only_hint=None))
+    client, _, patches = _client([SimpleNamespace(tools=[sdk_tool, bare])], session_alive=[False])
+    stop_patches.extend(patches)
+
+    tools = client.list_tools()
+
+    assert tools[0]["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}
+    assert tools[1]["annotations"] == {}
 
 
 def test_call_tool_retries_on_stale_session(stop_patches):

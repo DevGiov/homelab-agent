@@ -25,7 +25,8 @@ class FakeMCPClient:
         server = FAKE_SERVERS[self.url]
         if server.get("down"):
             raise RuntimeError("server irraggiungibile")
-        return [{"name": n, "description": f"desc {n}", "inputSchema": {"type": "object", "properties": {}}} for n in server["tools"]]
+        return [{"name": n, "description": f"desc {n}", "inputSchema": {"type": "object", "properties": {}},
+                 "annotations": dict(server.get("annotations", {}).get(n, {}))} for n in server["tools"]]
 
     def call_tool(self, name, arguments):
         FAKE_SERVERS[self.url]["calls"].append((name, arguments, self.api_key))
@@ -126,6 +127,45 @@ class TestPolicy:
         assert is_view_tool("proxmox-mcp__list_containers")
         store.save_tool_setting("proxmox-mcp__list_containers", ToolSetting(risk="confirm"))
         assert enforce_guardrails("proxmox-mcp__list_containers", {}, security_mode="normal")["approval_required"]
+
+    def test_read_only_hint_makes_an_auto_tool_read_only(self):
+        """ISS-50: un tool che il server dichiara di sola lettura non chiede conferma con il rischio `auto`."""
+        FAKE_SERVERS[EXTRA_URL]["annotations"] = {
+            "session_status": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": True}}
+        add_extra_server()
+        entry = next(t for t in hub_module.get_mcp_hub().tools() if t["name"] == "creative__session_status")
+        assert entry["annotations"]["readOnlyHint"] is True
+
+        assert is_view_tool("creative__session_status")
+        assert not is_view_tool("creative__app_command")  # nessun suggerimento: resta una modifica
+        assert enforce_guardrails("creative__session_status", {"q": "x"}, security_mode="normal") is None
+        from app.security.policy import get_tool_metadata
+        assert get_tool_metadata("creative__session_status")["read_only"] is True
+
+    def test_read_only_and_destructive_together_stay_a_modification(self):
+        FAKE_SERVERS[EXTRA_URL]["annotations"] = {"app_command": {"readOnlyHint": True, "destructiveHint": True}}
+        add_extra_server()
+        hub_module.get_mcp_hub().tools()
+        assert not is_view_tool("creative__app_command")
+
+    def test_the_risk_chosen_by_the_user_wins_over_the_hint(self):
+        FAKE_SERVERS[EXTRA_URL]["annotations"] = {"session_status": {"readOnlyHint": True}}
+        add_extra_server()
+        hub_module.get_mcp_hub().tools()
+        store.save_tool_setting("creative__session_status", ToolSetting(risk="confirm"))
+        assert not is_view_tool("creative__session_status")
+        assert enforce_guardrails("creative__session_status", {}, security_mode="normal")["approval_required"]
+
+    def test_a_read_only_tool_is_not_stopped_by_words_read_on_the_web(self):
+        """ISS-50: la provenienza vale per le azioni che modificano; una ricerca dichiarata di sola lettura non la usa."""
+        from app.security.provenance import Provenance
+
+        FAKE_SERVERS[EXTRA_URL]["annotations"] = {"session_status": {"readOnlyHint": True}}
+        add_extra_server()
+        hub_module.get_mcp_hub().tools()
+        provenance = Provenance((("ricerca web iniziale", "global burden of alcohol and smoking"),), ("ciao",))
+        assert enforce_guardrails("creative__session_status", {"query": "alcohol smoking burden"}, security_mode="normal",
+                                  provenance=provenance) is None
 
     def test_blocked_risk_wins_even_in_dangerous_mode(self):
         store.save_tool_setting("proxmox-mcp__list_containers", ToolSetting(risk="blocked"))

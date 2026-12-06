@@ -17,7 +17,7 @@ from app.registry.memory import MemoryRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
-from app.security import approvals, audit_log, flows, network, permissions, policy
+from app.security import approvals, audit_log, flows, memory_disclosure, network, permissions, policy
 from app.tasks import gate
 from app.tasks import store as task_store
 
@@ -99,9 +99,9 @@ class ToolRegistryManager:
             tool_names = [t.get("name") for t in reg_tools if isinstance(t, dict)]
             if tool_name in tool_names:
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
-                guard_mode = "dangerous" if approved_request else security_mode
-                guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=guard_mode, task=task,
-                                                  provenance=provenance)
+                guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
+                                                  task=task, provenance=provenance,
+                                                  approved_request_id=approved_request.request_id if approved_request else None)
                 if guard is not None:
                     if guard.get("blocked"):
                         audit_log.log_tool_call(
@@ -214,7 +214,9 @@ class ToolRegistryManager:
 
         Un flusso negato chiede conferma mostrando il testo che uscirebbe. Vale l'approvazione di questa richiesta,
         oppure un permesso per la chat, che però non vale in un turno che ha letto contenuto non attendibile
-        (decisione 6). "Sempre" non esiste per un'uscita di dati: alzare un livello ammesso si fa dalle impostazioni."""
+        (decisione 6). "Sempre" non esiste per un'uscita di dati: alzare un livello ammesso si fa dalle impostazioni.
+        Un flusso negato solo per i ricordi richiamati nel turno (profilo, fatti, episodi, riassunto) passa se il modello
+        locale dice che gli argomenti non li rivelano: audit `memory_not_disclosed` (app.security.memory_disclosure)."""
         if tag is None:
             return None, None, None
         tag = flows.join(tag)
@@ -237,6 +239,12 @@ class ToolRegistryManager:
         if not tag.untrusted and permissions.is_command_preapproved(tool_name, capability, thread_id=thread_id):
             record["flow"] = "approved"
             return record, None, net_capability
+        # Fermata solo dai ricordi richiamati nel turno: se il modello locale dice che gli argomenti non li rivelano,
+        # l'uscita parte con il livello che avrebbe senza (design 9.8). Nessuna conferma di rete: l'utente non ha visto
+        # l'indirizzo
+        if memory_disclosure.can_relax(tag, dest) and memory_disclosure.memory_not_disclosed(tag, dest, args, task):
+            record["flow"] = "memory_not_disclosed"
+            return record, None, None
 
         record["flow"] = "ask"
         reason = decision.reason
