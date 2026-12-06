@@ -86,9 +86,9 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
           status={status}
           busy={actions.busy}
           onSend={async (text) => {
-            const ok = await actions.addNote(taskRef.task_id, text);
-            if (ok) await refresh();
-            return ok;
+            const result = await actions.addNote(taskRef.task_id, text);
+            if (result.accepted) await refresh();
+            return result;
           }}
         />
         {steps.length > 0 && (

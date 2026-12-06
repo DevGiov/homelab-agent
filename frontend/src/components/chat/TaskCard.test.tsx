@@ -214,6 +214,16 @@ describe('TaskCard', () => {
       expect(button.disabled).toBe(true);
     });
 
+    it('una nota che l\'esecutore non riceve lo dice con il motivo, al posto di "Nota aggiunta." (T-4)', async () => {
+      const notice = "Nota salvata, ma l'esecutore non la riceve: Dati private (messaggio) verso executor:claude, che ammette al massimo internal. La troverai in fondo al risultato.";
+      noteBackend({ 'POST /v1/tasks/tsk_a/notes': () => jsonResponse({ ...detail(), note_notice: notice }) });
+      render(<TaskCard taskRef={ref} />);
+      fireEvent.change(await screen.findByLabelText('Aggiungi una nota'), { target: { value: 'Una nota privata' } });
+      fireEvent.click(screen.getByRole('button', { name: /Invia nota/ }));
+      await screen.findByText(notice);
+      expect(screen.queryByText('Nota aggiunta.')).toBeNull();
+    });
+
     it('invio: manda il testo senza spazi, svuota il campo, dice "Nota aggiunta." e rilegge il dettaglio', async () => {
       const { requests } = noteBackend();
       render(<TaskCard taskRef={ref} />);

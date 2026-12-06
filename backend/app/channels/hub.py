@@ -262,8 +262,9 @@ class ChannelHub:
         if task is not None and task["origin_channel"] == channel.id and task["origin_chat"] == str(chat_id) \
                 and task["status"] in task_store.ACTIVE:
             try:
-                get_manager().add_note(task_id, text, source=channel.id)
-                self._reply(channel, chat_id, NOTE_ADDED)
+                result = get_manager().add_note(task_id, text, source=channel.id)
+                # Una nota che l'esecutore non riceve lo dice, con il motivo (T-4)
+                self._reply(channel, chat_id, result.get("note_notice") or NOTE_ADDED)
                 return True
             except ValueError:
                 self._reply(channel, chat_id, NOTE_TOO_LONG)

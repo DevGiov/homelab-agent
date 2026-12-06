@@ -244,6 +244,23 @@ def test_a_task_of_another_chat_cannot_be_commanded(world, bot):  # noqa: F811
     _finished(task_id)
 
 
+def test_a_note_the_executor_does_not_get_says_so_in_the_channel(world, bot, monkeypatch):  # noqa: F811
+    from app.tasks import external
+    monkeypatch.setattr(external.client, "from_settings", lambda: MagicMock())
+    task = store.create(bot.thread(), "rifattorizza il modulo", "act", {}, None, PRIVATE, "telegram", str(bot.alice),
+                        "claude", "progetti/sito")
+    store.update(task["task_id"], job_id="j1")
+    store.set_status(task["task_id"], "working")
+    messages.remember("telegram", str(bot.alice), ["77"], task["task_id"])
+
+    bot.take(message(1, bot.alice, "usa la chiave AKIAABCDEFGHIJKLMNOP", reply_to_message={"message_id": 77}))
+    bot.take(message(2, bot.alice, "anche il dolce", reply_to_message={"message_id": 77}))
+
+    first, second = [p["text"] for p in bot.to(bot.alice)][-2:]
+    assert first.startswith("Nota salvata, ma l'esecutore non la riceve: ") and first.endswith("La troverai in fondo al risultato.")
+    assert second == NOTE_ADDED
+
+
 def test_a_reply_to_a_task_message_is_a_note_for_the_task(world, bot):  # noqa: F811
     world.routes["sposta la cena"] = "act"
     gate = world.gate("sposta la cena")

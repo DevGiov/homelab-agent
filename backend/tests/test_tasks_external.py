@@ -785,6 +785,47 @@ def test_a_note_above_the_executor_level_is_held_back_and_closes_the_result(clie
     assert "non lette dal task" in final_message(thread_id, task_id)["content"]
 
 
+def test_the_note_response_says_whether_the_executor_gets_it(client, on, mgr):
+    task_id, thread_id, job = run_task(client, on)
+
+    ok = client.post(f"/v1/tasks/{task_id}/notes", json={"text": "Usa pytest -x"})
+    held = client.post(f"/v1/tasks/{task_id}/notes", json={"text": f"Chiave segreta {SECRET_TEXT}"})
+
+    assert ok.status_code == 200 and ok.json()["note_notice"] is None
+    assert held.status_code == 200 and held.json()["task_id"] == task_id
+    # La nota è salvata ma non parte: la risposta dice perché, e dove la si troverà
+    notice = held.json()["note_notice"]
+    assert notice.startswith("Nota salvata, ma l'esecutore non la riceve: ") and "executor:" in notice
+    assert notice.endswith("La troverai in fondo al risultato.")
+    assert [b for _, _, b in on.calls_to("POST", f"/jobs/{job['job_id']}/notes")] == [{"text": "Usa pytest -x"}]
+    on.complete(job["job_id"])
+    wait_status(task_id, "completed")
+
+
+def test_the_note_response_says_the_runner_did_not_answer(client, on, mgr):
+    task_id, thread_id, job = run_task(client, on)
+    on.down = True
+
+    res = client.post(f"/v1/tasks/{task_id}/notes", json={"text": "Una nota"})
+    on.down = False
+
+    assert res.json()["note_notice"] == "Nota salvata: il runner non ha risposto, riprovo a inviarla all'esecutore."
+    assert _until(lambda: "read_at" in events(task_id, "note")[0])
+
+
+def test_a_note_before_the_job_starts_has_no_notice(client, on, mgr):
+    set_fields(max_parallel_per_cli=1)
+    first = post(client).json()["task_id"]
+    second = post(client, request="Secondo lavoro").json()["task_id"]
+    assert _until(lambda: store.get(first)["job_id"])
+
+    res = client.post(f"/v1/tasks/{second}/notes", json={"text": "Attento ai test"})
+
+    assert res.json()["note_notice"] is None  # entra nel brief: partirà con lui
+    on.complete(on.job_for(first)["job_id"])
+    wait_job(on, 2)
+
+
 # --- Ritorno indietro (punto 6.9) -------------------------------------------------------------------------
 
 @pytest.fixture

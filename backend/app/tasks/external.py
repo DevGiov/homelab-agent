@@ -86,27 +86,46 @@ def result_text(task: Dict[str, Any], job: Dict[str, Any]) -> str:
             f"{_seconds(result.get('seconds'))}.\n\n{report}\n\n{changes}\n**Test:** {_tests_line(result.get('tests'))}")
 
 
-def forward_notes(task_id: str, job_id: str) -> None:
+NOTE_WITHHELD = "Nota salvata, ma l'esecutore non la riceve: {reason} La troverai in fondo al risultato."
+NOTE_RETRY = "Nota salvata: il runner non ha risposto, riprovo a inviarla all'esecutore."
+
+
+def forward_notes(task_id: str, job_id: str) -> Dict[int, str]:
     """Le note non lette del task al job del runner, segnate lette. Se il runner non le prende restano non lette: le
-    riprova il lavoratore al giro dopo (o finiscono in fondo al risultato, se il job è già chiuso)."""
+    riprova il lavoratore al giro dopo (o finiscono in fondo al risultato, se il job è già chiuso).
+
+    Restituisce, per ogni nota che non è partita, il testo che lo dice all'utente (`NOTE_WITHHELD`: il livello dei dati non
+    può andare all'esecutore; `NOTE_RETRY`: il runner non ha risposto)."""
+    not_sent: Dict[int, str] = {}
     with _forward_lock:  # chi aggiunge la nota e il lavoratore non la mandano due volte
         notes = store.unread_notes(task_id)
         task = store.get(task_id)
         if not notes or task is None:
-            return
+            return not_sent
         # Una nota è un'altra uscita di dati verso la CLI: una che non può andarci (e l'utente non ha confermato l'uscita)
         # resta non letta, e finisce in fondo al risultato
         if not any(e["type"] == "exit_confirmed" for e in store.events(task_id)):
             destination = flows.executor_destination(task["executor"])
-            notes = [n for n in notes if flows.can_flow(flows.Tag.from_dict(n.get("tag")), destination).allowed]
+            allowed = []
+            for note in notes:
+                decision = flows.can_flow(flows.Tag.from_dict(note.get("tag")), destination)
+                if decision.allowed:
+                    allowed.append(note)
+                else:
+                    not_sent[note["id"]] = NOTE_WITHHELD.format(reason=decision.reason)
+            notes = allowed
+        sent: Set[int] = set()
         try:
             rc = client.from_settings()
             for note in notes:
                 rc.note(job_id, note["text"])
                 store.mark_notes_read([note["id"]])
+                sent.add(note["id"])
                 logger.info(f"Task '{task_id}': nota inoltrata al job '{job_id}'")
         except client.RunnerError as e:
             logger.warning(f"Task '{task_id}': nota non inoltrata al job '{job_id}', riprovo: {e}")
+            not_sent.update({n["id"]: NOTE_RETRY for n in notes if n["id"] not in sent})
+    return not_sent
 
 
 def cancel_job(task_id: str, job_id: str) -> None:

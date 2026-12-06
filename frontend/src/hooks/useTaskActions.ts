@@ -28,8 +28,16 @@ export function useTaskActions(confirm: Confirm, onUpdated: (task: TaskSummary) 
   return {
     busy,
     error,
-    /** Aggiunge una nota; `true` se il backend l'ha accettata. */
-    addNote: (taskId: string, text: string) => run(() => addTaskNote(taskId, text), 'Nota non inviata'),
+    /** Aggiunge una nota: `accepted` se il backend l'ha accettata, `notice` se non arriva all'esecutore e perché. */
+    addNote: async (taskId: string, text: string): Promise<{ accepted: boolean; notice: string | null }> => {
+      let notice = null as string | null;
+      const accepted = await run(async () => {
+        const result = await addTaskNote(taskId, text);
+        notice = result.note_notice ?? null;
+        return result;
+      }, 'Nota non inviata');
+      return { accepted, notice };
+    },
     pause: (taskId: string) => run(() => pauseTask(taskId), 'Pausa non riuscita'),
     resume: (taskId: string) => run(() => resumeTask(taskId), 'Ripresa non riuscita'),
     /** Annulla le modifiche del task dopo la conferma; `true` se il backend ha accettato. */

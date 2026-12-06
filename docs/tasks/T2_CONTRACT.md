@@ -7,6 +7,7 @@
 - `POST /v1/tasks/{id}/notes` con `{"text": "..."}` (da 1 a 2000 caratteri):
   - salva un evento `note` (`{"text", "source": "web"|"telegram"}`) e risponde 200 con il `TaskSummary`;
   - risponde **409** `task_finished` se il task è finito, **422** se il testo è vuoto.
+  - per un task esterno con il job già sul runner, `note_notice` nella risposta (e il bot su Telegram al posto di "Nota aggiunta al task.") dice quando la nota è salvata ma non arriva all'esecutore: il livello dei dati è sopra quello della CLI (la nota resta nel registro e chiude il risultato), oppure il runner non ha risposto (si riprova). `null` quando la nota è partita o entrerà nel brief.
 - **Quando l'esecutore legge la nota:**
   - **task in corso:** prima del passo successivo, come messaggio dell'utente nel loop: "Nota dell'utente arrivata durante il lavoro: <testo>". In un piano la nota non cambia i passi già decisi: si registra, e il riepilogo finale la elenca come "Note non applicate al piano".
   - **task `submitted`:** la nota si aggiunge alla richiesta quando parte.

@@ -17,7 +17,8 @@
   conversazione, e alza il tag del task come un messaggio dell'utente. Chi esegue la legge dal registro
   (`store.take_notes`): l'agent loop prima del passo successivo (anche dopo una pausa o un'approvazione), un piano la
   registra come non applicata, un task ancora in coda la trova in fondo alla richiesta quando parte. Una nota arrivata
-  dopo l'ultimo passo finisce in fondo al risultato.
+  dopo l'ultimo passo finisce in fondo al risultato. Una nota che non può arrivare a un esecutore esterno (livello dei
+  dati sopra quello della CLI, runner che non risponde) lo dice a chi l'ha scritta (`note_notice`).
 - **Tornare indietro** (T3_CONTRACT, punto 2). `revert` su un task finito con effetti reversibili: un lavoratore esegue
   le inverse dall'ultima alla prima, attraverso il registry (guardrail, controllo delle uscite, audit) con il task
   marcato `Annulla: <richiesta>`. Un'inversa che chiederebbe una conferma non si esegue (la richiesta si chiude, ISS-43)
@@ -608,19 +609,21 @@ class TaskManager:
             task = self._active(task_id)
             # L'etichetta di un messaggio dell'utente: il livello della conversazione e i rilevatori
             note_tag = agent_runner._input_tag(task["thread_id"], text, None, None, False)
-            store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
-                                              "tag": note_tag.to_dict()})
+            note_id = store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
+                                                        "tag": note_tag.to_dict()})
             store.update(task_id, tag=flows.join(task["tag"], note_tag).to_dict())
             thread_store.save_user_message(task["thread_id"], NOTE_MESSAGE.format(text=text),
                                            user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
                                            sensitivity=note_tag.label.key, task_id=task_id)
             job_id = task["job_id"] if task["executor"] else None
         logger.info(f"Task '{task_id}': nota aggiunta ({source})")
+        not_sent: Dict[int, str] = {}
         if job_id:
             # Un task esterno col job già sul runner: la nota va subito al job (prima del job resta nel registro ed entra
             # nel brief)
-            external.forward_notes(task_id, job_id)
-        return self.summary(task_id)
+            not_sent = external.forward_notes(task_id, job_id)
+        # `note_notice`: la nota è salvata ma non è arrivata all'esecutore, e il motivo (T-4); None se è andata
+        return {**self.summary(task_id), "note_notice": not_sent.get(note_id)}
 
     # --- tornare indietro -----------------------------------------------------------------------------
 
