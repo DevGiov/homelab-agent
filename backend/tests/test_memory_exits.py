@@ -532,3 +532,14 @@ def test_a_memory_check_passed_with_the_card_is_not_repeated_after_the_yes(proje
     get_registry_manager().execute_tool("project_write_file", {**WRITE_ARGS, "content": "altro"}, ["projects"],
                                         thread_id="t-w8-verified", tag=tag, task="scrivi gli appunti", approved_request=req)
     assert len(model.calls) == 2
+
+
+def test_both_layers_refuse_a_saved_tag_of_another_label():
+    from app.memory import thread_store
+    saved = {"label": "private", "without_memory": "public", "memory": ["m:x"]}
+    # message_tag: il tag salvato descrive un'altra etichetta
+    assert flows.message_tag("internal", "assistant", saved).without_memory is None
+    # get_history: non lo restituisce nemmeno
+    import json
+    assert thread_store._saved_tag("internal", json.dumps(saved), None) is None
+    assert thread_store._saved_tag("private", json.dumps(saved), None) == saved
