@@ -102,7 +102,7 @@
 3. ✅ **Upload & Streaming Body Size**: Incremento `client_max_body_size 50M;` in Nginx e gestione errori HTTP 413 con fallback leggibili nel frontend.
 
 ## 12. Piano — Fase 9: Visual Query Grounding & Real-Time Market Search ✅ IMPLEMENTATA
-1. ✅ **Rilevamento Intento Visivo Puro**: `is_purely_visual_request` salta la ricerca web per prompt puramente descrittivi (*"cosa vedi"*, *"descrivi l'immagine"*).
+1. ✅ **Rilevamento Intento Visivo Puro**: il campo `image_only` del router salta la ricerca web per prompt puramente descrittivi (*"cosa vedi"*, *"descrivi l'immagine"*).
 2. ✅ **Silent Micro-Pass Visivo**: `formulate_visual_search_query` estrae marca, modello ed entità dall'immagine formulando query di ricerca Google/SearXNG concise (4-7 parole).
 3. ✅ **Ottimizzazione Template Jinja**: Disattivazione esplicita del thinking (`enable_thinking: False`) per `reasoning_budget=0` in `providers.py`, riducendo la latenza del grounding a ~3.5s.
 4. ✅ **Istruzioni ReAct per Dati Live**: Regole 1 e 3 aggiornate in `agent_loop.py` per richiedere l'uso di `web_search` su prezzi e disponibilità di mercato in tempo reale.
