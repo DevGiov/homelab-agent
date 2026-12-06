@@ -42,7 +42,7 @@ from app.agent.tool_catalog import format_catalog_for_prompt
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.core.config import settings
 from app.core.text_utils import clean_synthesis_content
-from app.llm import roles
+from app.llm import llm_errors, roles
 from app.llm.providers import GPU_MEMORY_REASON, LLMUnavailableError
 from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
@@ -142,12 +142,6 @@ def _content(res: Any) -> Tuple[str, str]:
     return (res or ""), ""
 
 
-# Il tipo di errore di un risultato fallito (`error_kind`, scritto dal provider): None è il caso generico
-KIND_MODEL_UNAVAILABLE = "model_unavailable"
-KIND_PARAMETER_REJECTED = "parameter_rejected"
-KIND_OVERLOADED = "overloaded"
-
-
 def user_message_for_llm_error(reason: str, kind: Optional[str] = None) -> str:
     """Frase in chat quando il modello non completa la richiesta.
 
@@ -157,13 +151,7 @@ def user_message_for_llm_error(reason: str, kind: Optional[str] = None) -> str:
     """
     if reason == GPU_MEMORY_REASON:
         return "L'immagine non è entrata nella memoria della GPU e il modello è stato chiuso."
-    if kind == KIND_MODEL_UNAVAILABLE:
-        return (f"Il modello scelto non è abilitato sull'account ({reason}). "
-                "Scegli un altro modello dal selettore e riprova.")
-    if kind == KIND_PARAMETER_REJECTED:
-        return (f"Il modello ha rifiutato un parametro della richiesta ({reason}). "
-                "Riprova, oppure scegli un altro modello.")
-    return f"Il modello non ha completato la richiesta ({reason}). Riprova tra poco."
+    return llm_errors.user_message(kind, reason)
 
 
 def _llm_error(res: Any) -> Optional[str]:

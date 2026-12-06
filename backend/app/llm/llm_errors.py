@@ -47,11 +47,10 @@ def kind_of(error: HttpError) -> Optional[str]:
 
 
 def user_message(kind: Optional[str], reason: str) -> str:
-    """La frase in chat per un errore del modello, secondo la sua classe."""
+    """La frase in chat per un errore del modello, secondo la sua classe: un modello non abilitato o un parametro
+    rifiutato non si risolvono riprovando."""
     if kind == MODEL_UNAVAILABLE:
-        return f"Il modello non è abilitato per questo account ({reason}). Scegli un altro modello o abilitalo presso il provider."
+        return f"Il modello scelto non è abilitato sull'account ({reason}). Scegli un altro modello dal selettore e riprova."
     if kind == PARAMETER_REJECTED:
-        return f"Il modello non accetta un parametro della richiesta ({reason}). Scegli un altro modello."
-    if kind == OVERLOADED:
-        return f"Il modello è sovraccarico o non risponde ({reason}). Riprova tra poco o scegli un modello più leggero."
-    return f"Il modello non ha completato la richiesta ({reason})."
+        return f"Il modello ha rifiutato un parametro della richiesta ({reason}). Riprova, oppure scegli un altro modello."
+    return f"Il modello non ha completato la richiesta ({reason}). Riprova tra poco."

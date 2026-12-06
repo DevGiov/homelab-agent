@@ -591,7 +591,7 @@ def test_errors_are_classified_so_the_message_does_not_blame_the_model_weight(mo
     for name in ("403", "400", "401"):
         assert "più leggero" not in user_message(kinds[name]["error_kind"], kinds[name]["error"])
     assert "abilitato" in user_message("model_unavailable", "x") and "parametro" in user_message("parameter_rejected", "x")
-    assert "più leggero" in user_message("overloaded", "x")
+    assert "Riprova tra poco" in user_message("overloaded", "x") and "più leggero" not in user_message("overloaded", "x")
 
 
 def test_a_timeout_and_a_failed_connection_are_overloads(monkeypatch):
