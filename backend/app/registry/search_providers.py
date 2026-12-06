@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
@@ -14,25 +14,26 @@ _USER_AGENT = (
 )
 _SEARCH_TIMEOUT = 12
 
-# Modi di fallimento generici. Il testo per il modello usa solo questi, mai il nome del motore.
+# Modi di fallimento generici (errore, sospeso, captcha); il motore e il motivo, quando SearXNG li dà, stanno a parte
+# in `ProviderResults.engines`.
 FAILURE_ENGINE = "engine_error"
 FAILURE_SUSPENDED = "suspended"
 FAILURE_CAPTCHA = "captcha"
 
 
 class ProviderResults(list):
-    """Risultati di un provider, con i modi di fallimento dei motori."""
+    """Risultati di un provider, con i modi di fallimento dei motori e, per SearXNG, quali motori non hanno risposto
+    e perché (`engines`: coppie (motore, motivo))."""
 
-    def __init__(self, items: Optional[List[Dict[str, str]]] = None, failures: Optional[Iterable[str]] = None):
+    def __init__(self, items: Optional[List[Dict[str, str]]] = None, failures: Optional[Iterable[str]] = None,
+                 engines: Optional[Iterable[Tuple[str, str]]] = None):
         super().__init__(items or [])
         self.failures = frozenset(failures or ())
+        self.engines = tuple(engines or ())
 
 
 def classify_engine_failure(item: Any) -> Optional[str]:
-    """Riduce un motore non responsivo a errore motore, sospeso o captcha.
-
-    Il nome del motore non entra nella classificazione: non deve finire nel testo per il modello.
-    """
+    """Riduce un motore non responsivo a errore motore, sospeso o captcha (il nome del motore non conta)."""
     if item is None:
         return None
     suspended_flag = False
@@ -69,6 +70,41 @@ def _failure_modes(unresponsive: Any) -> frozenset:
         if mode:
             modes.add(mode)
     return frozenset(modes)
+
+_MAX_REASON_CHARS = 80
+
+
+def _clean(text: Any, limit: int) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+def parse_unresponsive_engines(unresponsive: Any) -> Tuple[Tuple[str, str], ...]:
+    """I motori che SearXNG dichiara non responsivi, come coppie (motore, motivo).
+
+    Formato di SearXNG: `[["brave", "too many requests"], ["startpage", "Suspended: CAPTCHA"]]`; accetta anche
+    dizionari. Il testo viene dal server, quindi si accorcia e si toglie ogni a capo.
+    """
+    found: List[Tuple[str, str]] = []
+    if not isinstance(unresponsive, (list, tuple)):
+        return ()
+    for item in unresponsive:
+        if isinstance(item, dict):
+            name = item.get("engine") or item.get("name")
+            reason = item.get("error_type") or item.get("error") or item.get("reason") or item.get("message")
+        elif isinstance(item, (list, tuple)) and item:
+            parts = [part for part in item if not isinstance(part, bool)]
+            name = parts[0] if parts else None
+            reason = parts[1] if len(parts) > 1 else None
+        else:
+            name, reason = (item, None) if isinstance(item, str) else (None, None)
+        name = _clean(name, 40)
+        if not name:
+            continue
+        pair = (name, _clean(reason, _MAX_REASON_CHARS) or "no response")
+        if pair not in found:
+            found.append(pair)
+    return tuple(found)
+
 
 def get_searxng_url() -> Optional[str]:
     """URL di SearXNG dalle settings; vuoto = provider disabilitato."""
@@ -135,9 +171,15 @@ def search_searxng_api(
                 "age": item.get("publishedDate", None),
                 "engine": item.get("engine", ""),
             })
+        engines = parse_unresponsive_engines(data.get("unresponsive_engines"))
         modes = _failure_modes(data.get("unresponsive_engines"))
+        # Un motore che non ha risposto non conta come risposta: i suoi eventuali risultati non si tengono
+        down = {name for name, _ in engines}
+        results = [r for r in results if r.get("engine") not in down]
         logger.info(f"SearXNG returned {len(results)} results for: {query}")
-        return ProviderResults(results, modes)
+        if engines:
+            logger.warning("SearXNG: motori che non hanno risposto: " + ", ".join(f"{n} ({r})" for n, r in engines))
+        return ProviderResults(results, modes, engines)
     except Exception as e:
         logger.warning(f"SearXNG search failed: {e}")
         return ProviderResults([], {FAILURE_ENGINE})

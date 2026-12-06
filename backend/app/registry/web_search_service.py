@@ -38,10 +38,10 @@ from app.registry.search_providers import (
     search_searxng_api,
 )
 from app.registry.search_ranking import (
-    filter_irrelevant_results,
     normalize_search_query,
     rank_search_results,
 )
+from app.registry.search_relevance import RelevanceJudge
 from app.registry.search_security import is_safe_url, sanitize_source_url
 
 logger = logging.getLogger("web_search_service")
@@ -79,18 +79,40 @@ def deduplicate_by_url(results: List[Dict[str, str]]) -> List[Dict[str, str]]:
 
 
 class SearchOutcome(tuple):
-    """(results, provider) più i modi di fallimento. Si spacchetta ancora come coppia."""
+    """(results, provider) più i modi di fallimento, i motori fuori uso (motore, motivo) e quanti risultati il modello
+    ha scartato come non pertinenti. Si spacchetta ancora come coppia."""
 
     failures: frozenset
+    engines: tuple
+    discarded: int
 
-    def __new__(cls, results, provider: str, failures=()):
+    def __new__(cls, results, provider: str, failures=(), engines=(), discarded: int = 0):
         self = super().__new__(cls, (list(results), provider))
         self.failures = frozenset(failures or ())
+        self.engines = tuple(engines or ())
+        self.discarded = int(discarded or 0)
         return self
 
 
 def _modes_of(results) -> set:
     return set(getattr(results, "failures", ()) or ())
+
+
+def _engines_of(results) -> tuple:
+    return tuple(getattr(results, "engines", ()) or ())
+
+
+def engines_notice(engines) -> str:
+    """«Motori fuori uso: brave (too many requests), ...» oppure vuoto."""
+    if not engines:
+        return ""
+    return "Motori fuori uso: " + ", ".join(f"{name} ({reason})" for name, reason in engines) + "."
+
+
+RETRY_BROADER_HINT = (
+    "Se la ricerca è troppo specifica, riprova una sola volta con termini più generali prima di rispondere; "
+    "non chiedere all'utente di allargarla."
+)
 
 
 _MODE_ORDER = (FAILURE_ENGINE, FAILURE_SUSPENDED, FAILURE_CAPTCHA)
@@ -101,7 +123,7 @@ _MODE_PHRASE = {
 }
 
 
-def degradation_notice(modes: set, query: str, *, empty: bool) -> str:
+def degradation_notice(modes: set, query: str, *, empty: bool, engines=()) -> str:
     """Testo per il modello quando la ricerca è degradata, con i modi di fallimento in termini generici.
 
     Un elenco vuoto o parziale, senza questo avviso, si legge come «nessuna pagina su questo prodotto».
@@ -110,15 +132,26 @@ def degradation_notice(modes: set, query: str, *, empty: bool) -> str:
     if not labels:
         return ""
     listed = ", ".join(labels)
+    which = engines_notice(engines)
+    which = f" {which}" if which else ""
     if empty:
         return (
-            f"Ricerca degradata ({listed}): nessun risultato per '{query}', ma alcuni motori non hanno risposto. "
+            f"Ricerca degradata ({listed}): nessun risultato per '{query}', ma alcuni motori non hanno risposto.{which} "
             "L'elenco vuoto non vuol dire che il prodotto non esista sul web: non concluderlo."
         )
     return (
-        f"Ricerca degradata ({listed}): alcuni motori non hanno risposto. "
+        f"Ricerca degradata ({listed}): alcuni motori non hanno risposto.{which} "
         "Un prodotto assente da questi risultati può esistere comunque: non concludere che non esista."
     )
+
+
+def no_relevant_notice(query: str, discarded: int, modes: set, engines) -> str:
+    """Il testo quando i fornitori hanno risposto ma nulla era pertinente: dice anche quali motori erano fuori uso."""
+    text = (f"Nessun risultato pertinente per '{query}': {discarded} risultati trovati e scartati perché non "
+            "riguardano la richiesta (home page o pagine generiche).")
+    if modes or engines:
+        text += " " + (degradation_notice(modes, query, empty=True, engines=engines) or engines_notice(engines))
+    return text
 
 
 def search_with_fallback(
@@ -135,21 +168,41 @@ def search_with_fallback(
     accumulated: List[Dict[str, str]] = []
     provider_used = "None"
     failures: set = set()
+    engines: List[tuple] = []
+    discarded = 0
+    judge = RelevanceJudge()
     primary_lang, fallback_lang = settings.search_primary_lang, settings.search_fallback_lang
 
-    def take(results) -> List[Dict[str, str]]:
+    def take(results, label: str) -> List[Dict[str, str]]:
         failures.update(_modes_of(results))
+        named = _engines_of(results)
+        if _modes_of(results) and not named:
+            named = ((label, "error"),)
+        for pair in named:
+            if pair not in engines:
+                engines.append(pair)
         return list(results or [])
+
+    def relevant_of(q: str, found: List[Dict[str, str]]) -> tuple:
+        """(risultati pertinenti, deciso dal modello). Il modello decide; il filtro a parole è il ripiego."""
+        nonlocal discarded
+        verdict = judge.judge(q, found)
+        if verdict.by_model:
+            discarded += verdict.discarded
+        return verdict.kept, verdict.by_model
+
+    def outcome(found, name: str) -> SearchOutcome:
+        return SearchOutcome(found, name, failures, engines, discarded)
 
     # 1. Primary SearXNG
     if event_callback:
         event_callback("web_prefetch.provider_attempt", {"provider": f"SearXNG ({primary_lang})", "query": query})
     logger.info(f"Trying SearXNG ({primary_lang}) for: {query}")
-    results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=primary_lang))
+    results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=primary_lang), "SearXNG")
     if results:
-        relevant = filter_irrelevant_results(query, results)
+        relevant, _ = relevant_of(query, results)
         if len(relevant) >= _MIN_SATISFACTORY_RESULTS:
-            return SearchOutcome(relevant, f"SearXNG ({primary_lang})", failures)
+            return outcome(relevant, f"SearXNG ({primary_lang})")
         accumulated.extend(relevant)
         provider_used = f"SearXNG ({primary_lang})"
 
@@ -157,13 +210,13 @@ def search_with_fallback(
     unquoted_q = " ".join(query.replace('"', ' ').replace("'", ' ').split())
     if unquoted_q != query and len(accumulated) < _MIN_SATISFACTORY_RESULTS:
         logger.info(f"Retrying SearXNG ({primary_lang}) without restrictive quotes: {unquoted_q}")
-        unquoted_results = take(search_searxng_api(unquoted_q, count=count, time_filter=time_filter, language=primary_lang))
+        unquoted_results = take(search_searxng_api(unquoted_q, count=count, time_filter=time_filter, language=primary_lang), "SearXNG")
         if unquoted_results:
-            relevant = filter_irrelevant_results(unquoted_q, unquoted_results)
+            relevant, _ = relevant_of(unquoted_q, unquoted_results)
             accumulated.extend(relevant)
             accumulated = deduplicate_by_url(accumulated)
             if len(accumulated) >= _MIN_SATISFACTORY_RESULTS:
-                return SearchOutcome(accumulated, f"SearXNG ({primary_lang} unquoted)", failures)
+                return outcome(accumulated, f"SearXNG ({primary_lang} unquoted)")
             provider_used = f"SearXNG ({primary_lang} unquoted)"
 
     # 2. Retry SearXNG fallback language
@@ -172,27 +225,28 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": f"SearXNG ({fallback_lang})", "query": query})
         logger.info(f"Trying SearXNG ({fallback_lang}) for: {query}")
-        results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=fallback_lang))
+        results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=fallback_lang), "SearXNG")
         if results:
-            relevant = filter_irrelevant_results(query, results)
+            relevant, _ = relevant_of(query, results)
             accumulated.extend(relevant)
             accumulated = deduplicate_by_url(accumulated)
             if len(accumulated) >= _MIN_SATISFACTORY_RESULTS:
-                return SearchOutcome(accumulated, f"SearXNG ({fallback_lang})", failures)
+                return outcome(accumulated, f"SearXNG ({fallback_lang})")
             provider_used = f"SearXNG ({primary_lang}+{fallback_lang})"
 
     # 3. Fallback DDGS library
     if event_callback:
         event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (DDGS)", "query": query})
     logger.info(f"Trying DDGS library for: {query}")
-    ddgs_results = take(search_ddgs_library(query, count=count, time_filter=time_filter))
+    ddgs_results = take(search_ddgs_library(query, count=count, time_filter=time_filter), "DDGS")
     if ddgs_results:
-        relevant = filter_irrelevant_results(query, ddgs_results)
-        chosen = relevant if relevant else ddgs_results
+        relevant, by_model = relevant_of(query, ddgs_results)
+        # Con il filtro a parole un elenco vuoto torna all'elenco intero come prima; il modello che scarta tutto vale
+        chosen = relevant if (relevant or by_model) else ddgs_results
         accumulated.extend(chosen)
         accumulated = deduplicate_by_url(accumulated)
         if accumulated:
-            return SearchOutcome(accumulated, "DuckDuckGo (DDGS)", failures)
+            return outcome(accumulated, "DuckDuckGo (DDGS)")
 
     # 4. Fallback DDG HTML scraping
     if not accumulated:
@@ -200,10 +254,10 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (HTML)", "query": query})
         logger.info("Trying DDG HTML fallback")
-        html_results = take(search_duckduckgo_html(query, count=count))
+        html_results = take(search_duckduckgo_html(query, count=count), "DuckDuckGo HTML")
         if html_results:
-            relevant = filter_irrelevant_results(query, html_results)
-            accumulated.extend(relevant if relevant else html_results)
+            relevant, by_model = relevant_of(query, html_results)
+            accumulated.extend(relevant if (relevant or by_model) else html_results)
             provider_used = "DuckDuckGo (HTML)"
 
     # 5. Last resort DDG Instant Answer API
@@ -211,12 +265,12 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (Instant API)", "query": query})
         logger.info("Trying DDG Instant Answer API")
-        api_results = take(search_duckduckgo_api(query))
+        api_results = take(search_duckduckgo_api(query), "DuckDuckGo API")
         if api_results:
             accumulated.extend(api_results)
             provider_used = "DuckDuckGo (Instant API)"
 
-    return SearchOutcome(deduplicate_by_url(accumulated), provider_used, failures)
+    return outcome(deduplicate_by_url(accumulated), provider_used)
 
 
 def execute_search(
@@ -245,11 +299,14 @@ def execute_search(
     start_time = time.time()
     try:
         failures: set = set()
+        engines: List[tuple] = []
+        discarded = 0
         providers: List[str] = []
         searches: List[str] = []
 
         def collect(text: str) -> List[Dict[str, str]]:
             """Una ricerca sullo stesso percorso di sempre; mai due volte la stessa, mai oltre il tetto."""
+            nonlocal discarded
             text = " ".join(text.split())
             if not text or len(searches) >= MAX_SEARCHES or text.casefold() in (q.casefold() for q in searches):
                 return []
@@ -257,6 +314,10 @@ def execute_search(
             outcome = search_with_fallback(text, count=count, event_callback=event_callback)
             found, found_provider = outcome
             failures.update(_modes_of(outcome))
+            discarded += getattr(outcome, "discarded", 0)
+            for pair in _engines_of(outcome):
+                if pair not in engines:
+                    engines.append(pair)
             if found_provider and found_provider != "None" and found_provider not in providers:
                 providers.append(found_provider)
             return list(found)
@@ -291,13 +352,19 @@ def execute_search(
             "degraded": True,
         }
 
+    if engines:
+        logger.warning(f"Ricerca '{clean_query}': {engines_notice(engines)}")
+
     if not raw_results:
-        if failures:
-            summary = degradation_notice(failures, clean_query, empty=True)
+        if discarded:
+            summary = no_relevant_notice(clean_query, discarded, failures, engines)
+        elif failures:
+            summary = degradation_notice(failures, clean_query, empty=True, engines=engines)
         else:
             summary = f"Nessun risultato trovato per '{clean_query}'."
         if len(searches) > 1:
             summary += " Ricerche eseguite: " + "; ".join(searches) + "."
+        summary += " " + RETRY_BROADER_HINT
         return {
             "query": clean_query,
             "success": False,
@@ -306,6 +373,8 @@ def execute_search(
             "summary_text": summary,
             "error": None,
             "degraded": bool(failures),
+            "no_relevant": bool(discarded),
+            "unresponsive_engines": [list(pair) for pair in engines],
         }
 
     # Con più prodotti i gruppi sono già ordinati e messi a turno: classificare tutto sulla query intera
@@ -356,7 +425,7 @@ def execute_search(
 
     # Format text output for LLM context with total character budget enforcement
     output_parts = []
-    notice = degradation_notice(failures, clean_query, empty=False)
+    notice = degradation_notice(failures, clean_query, empty=False, engines=engines)
     if notice:
         output_parts.append(notice)
     if unanswered:
@@ -447,4 +516,5 @@ def execute_search(
         "latency_ms": elapsed_ms,
         "error": None,
         "degraded": bool(failures),
+        "unresponsive_engines": [list(pair) for pair in engines],
     }
