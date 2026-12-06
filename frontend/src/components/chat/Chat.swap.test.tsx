@@ -92,6 +92,22 @@ describe('Chat: modello di partenza e conferma all\'invio', () => {
     expect(onSendMessage).not.toHaveBeenCalled();
   });
 
+  it('«Annulla» lascia il testo scritto nel campo; confermando poi, il messaggio parte e il campo si svuota', async () => {
+    const { onSendMessage } = setup({ provider: 'llamacpp', model: 'PXQN-27B' });
+    await waitFor(() => expect(screen.getByRole('button', { name: /PXQN-27B/ })).toBeTruthy());
+    write('ciao');
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe('ciao');
+
+    fireEvent.submit(screen.getByRole('textbox').closest('form')!);
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: 'Carica «PXQN-27B»' }));
+    await waitFor(() => expect(onSendMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(''));
+  });
+
   it('un modello cloud non chiede nulla', async () => {
     const { onSendMessage } = setup({ provider: 'bedrock', model: 'claude-sonnet' });
     await waitFor(() => expect(screen.getByRole('button', { name: /claude-sonnet/ })).toBeTruthy());

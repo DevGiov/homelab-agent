@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FormattedMessage } from '../../api/chat';
+import { jsonResponse, mockBackend } from '../../test/backend';
 import { AssistantDetails } from './AssistantDetails';
 
 const message = (extra: Partial<FormattedMessage> = {}): FormattedMessage => ({
@@ -62,5 +63,30 @@ describe('AssistantDetails — ricordi esclusi (SENSITIVITY_DESIGN 9.7)', () => 
     renderDetails(message({ memory_withheld: withheld }));
     expect(screen.getByTestId('memory-withheld')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Rispondi in locale' })).toBeNull();
+  });
+});
+
+describe('AssistantDetails — approvazione', () => {
+  it('decidere la scheda avvisa chi ha lo stato col request_id e non muta il messaggio', async () => {
+    mockBackend({ 'POST /v1/approvals/apr_1/resolve': () => jsonResponse({ request_id: 'apr_1', status: 'approved' }) });
+    const onApprovalResolved = vi.fn();
+    const msg = Object.freeze(message({ approval_required: true, request_id: 'apr_1', tool_used: 'list_demo_widgets' }));
+    render(<AssistantDetails message={msg} threadId="t1" isLoading={false} onExecutePlan={() => {}} onApprovalResolved={onApprovalResolved} />);
+
+    fireEvent.click(screen.getByText('Sì (Una volta)'));
+    await vi.waitFor(() => expect(onApprovalResolved).toHaveBeenCalledTimes(1));
+
+    expect(onApprovalResolved).toHaveBeenCalledWith('apr_1', 'approve', expect.objectContaining({ status: 'approved' }));
+    expect(msg.approval_resolved).toBeUndefined();
+    expect(msg.approval_action).toBeUndefined();
+  });
+
+  it('se il messaggio viene segnato deciso da fuori (pannello laterale) la scheda mostra l\'esito', () => {
+    const open = message({ approval_required: true, request_id: 'apr_1', tool_used: 'list_demo_widgets' });
+    const { rerender } = render(<AssistantDetails message={open} threadId="t1" isLoading={false} onExecutePlan={() => {}} />);
+    expect(screen.queryByText(/Tool autorizzato ed eseguito/)).toBeNull();
+
+    rerender(<AssistantDetails message={{ ...open, approval_resolved: true, approval_action: 'approve' }} threadId="t1" isLoading={false} onExecutePlan={() => {}} />);
+    expect(screen.getByText(/Tool autorizzato ed eseguito/)).toBeTruthy();
   });
 });
