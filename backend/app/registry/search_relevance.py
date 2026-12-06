@@ -104,7 +104,7 @@ def _ask_model(provider_name: str, prompt: str) -> Optional[RelevantResults]:
             reasoning_phase=None,
             images=[],
             tag=_TAG,
-            role=roles.EVAL,
+            role=roles.PREFETCH,  # la ricerca web; un ruolo proprio sta in app/llm/roles.py
         )
 
 
