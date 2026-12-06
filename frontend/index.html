@@ -5,9 +5,24 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="description" content="Main-Agent UI: chat con l'agente, piani multi-step ed esecuzione dei tool" />
+    <meta name="theme-color" content="#090d16" />
     <title>Main-Agent UI</title>
+    <!-- Il tema salvato si applica prima del primo disegno: React lo applica solo dopo il montaggio, e con un tema chiaro si vedrebbe prima un fondo scuro. I colori sono quelli di src/theme/themes.ts (un test li confronta). -->
+    <script>
+      (function () {
+        var themes = {"midnight":["#090d16","#f1f5f9"],"cyberpunk":["#07070d","#00f5ff"],"retrowave":["#110d24","#fed7aa"],"ocean":["#061320","#e0f2fe"],"forest":["#09140f","#f0fdf4"],"claude":["#1d1c1a","#f5f2eb"],"dark":["#0b0f19","#f8fafc"],"light":["#f8fafc","#0f172a"]};
+        try {
+          var colors = themes[localStorage.getItem('homelab-agent-theme')];
+          if (!colors) return;
+          var root = document.documentElement;
+          root.style.setProperty('--bg', colors[0]);
+          root.style.setProperty('--fg', colors[1]);
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', colors[0]);
+        } catch (e) {}
+      })();
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 font-sans antialiased selection:bg-blue-500/30 selection:text-blue-200">
+  <body class="font-sans antialiased selection:bg-blue-500/30 selection:text-blue-200">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

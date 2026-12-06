@@ -286,6 +286,7 @@ export const ProviderCard: React.FC<ProviderCardProps> = ({ provider, canStoreSe
             edits={edits}
             onEdit={(key, value) => setEdits((e) => ({ ...e, [key]: value }))}
             onResetField={resetField}
+            modelOptions={modelIds}
             extras={
               kind.discoverable
                 ? {

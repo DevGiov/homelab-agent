@@ -6,6 +6,7 @@ import type { PromptEdit, SendOptions } from '../../hooks/useChat';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
+import { useConfirm } from '../../hooks/useConfirm';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatComposer } from './ChatComposer';
 import { ChatErrorBanner } from './ChatErrorBanner';
@@ -21,6 +22,7 @@ import { SensitivityBar, SensitivityHeaderChip } from '../sensitivity/Sensitivit
 import { useSensitivityBarVisibility } from '../sensitivity/useSensitivityBarVisibility';
 import { useConversationLevel } from '../sensitivity/useConversationLevel';
 import { lastAssistant } from '../../utils/chatMessages';
+import { swapFor, swapRequest } from '../../utils/modelSwap';
 import { joinTags, type SensitivityLevel } from '../../utils/sensitivity';
 
 interface ChatProps {
@@ -86,7 +88,8 @@ export const Chat: React.FC<ChatProps> = ({
   onTaskFinished,
 }) => {
   const models = useModelCatalog();
-  const options = useChatOptions(currentThreadId, models.defaultModel, threadModel);
+  const options = useChatOptions(currentThreadId, models.startModel, threadModel);
+  const { confirm, dialog: swapDialog } = useConfirm();
   const attachments = useImageAttachments();
   const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved);
   // Etichetta mostrata: il livello scelto, unito a quella dell'ultima risposta (motivi compresi)
@@ -101,8 +104,11 @@ export const Chat: React.FC<ChatProps> = ({
   const title = currentThreadTitle || (currentThreadId ? `Conversazione ${currentThreadId}` : 'Nuova conversazione');
   const textOnlyModel = options.selection && !models.isVisionModel(options.selection) ? options.selection.model : null;
 
-  const send = (text: string) => {
+  const send = async (text: string) => {
     const images = attachments.images.map((img) => img.dataUrl);
+    // Il modello della conversazione non è quello in memoria: inviare lo scambia sulla GPU, quindi prima si chiede
+    const swap = swapFor(models.providers, options.selection);
+    if (swap && !(await confirm(swapRequest(swap)))) return;
     onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), sensitivity: conversation.level });
     attachments.clear();
   };
@@ -174,6 +180,7 @@ export const Chat: React.FC<ChatProps> = ({
         <SensitivityBar tag={conversationTag} chosen={conversation.level} onHide={sensitivityBar.hide} />
       )}
       <ConfirmDialog request={conversation.confirmRequest} onAnswer={conversation.answer} />
+      <ConfirmDialog {...swapDialog} />
 
       {bannerError && <ChatErrorBanner message={bannerError} onClose={onClearError} />}
 

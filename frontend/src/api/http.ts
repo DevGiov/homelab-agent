@@ -8,20 +8,36 @@ const API_KEY_STORAGE = 'main_agent_api_key';
 // Chiave iniettata a runtime da /config.json (generato dall'entrypoint Docker)
 let configApiKey = '';
 
-/**
- * Carica la API key da /config.json (servito da nginx a runtime).
- * Va chiamata una volta all'avvio, prima del primo render; in dev senza Docker il file non esiste.
- */
-export async function initApiConfig(): Promise<void> {
+/** Oltre questo tempo il caricamento di /config.json si lascia perdere: le chiamate partono senza la chiave iniettata. */
+export const CONFIG_TIMEOUT_MS = 3000;
+
+// Le chiamate API aspettano la configurazione; il render no
+let configReady: Promise<void> = Promise.resolve();
+
+async function loadApiConfig(): Promise<void> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CONFIG_TIMEOUT_MS);
   try {
-    const res = await fetch('/config.json', { cache: 'no-store' });
+    const res = await fetch('/config.json', { cache: 'no-store', signal: controller.signal });
     if (res.ok) {
       const cfg = await res.json();
       if (cfg.apiKey) configApiKey = cfg.apiKey;
     }
   } catch {
-    // In dev (Vite) /config.json non esiste
+    // In dev (Vite) /config.json non esiste; su una rete lenta il tempo scade
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+/**
+ * Carica la API key da /config.json (servito da nginx a runtime). Va avviata una volta all'avvio, senza aspettarla prima del
+ * primo render: ogni chiamata del client HTTP ne aspetta l'esito (al massimo `CONFIG_TIMEOUT_MS`). In dev senza Docker il
+ * file non esiste.
+ */
+export function initApiConfig(): Promise<void> {
+  configReady = loadApiConfig();
+  return configReady;
 }
 
 export function getApiKey(): string {
@@ -106,6 +122,7 @@ export function apiUrl(path: string, params?: QueryParams): string {
 }
 
 async function request<T>(method: string, path: string, body?: unknown, params?: QueryParams): Promise<T> {
+  await configReady;
   const headers = authHeaders();
   let payload: BodyInit | undefined;
   if (body instanceof FormData) {

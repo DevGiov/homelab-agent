@@ -86,3 +86,17 @@ describe('schede delle impostazioni', () => {
     }
   });
 });
+
+
+describe('chiusura delle impostazioni', () => {
+  it('avvisa i cataloghi dei modelli, perché la chat si aggiorni, e poi chiude', () => {
+    const changed = vi.fn();
+    window.addEventListener('homelab:model-catalog-changed', changed);
+    const onClose = vi.fn();
+    render(<SettingsModal onClose={onClose} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Chiudi' }));
+    window.removeEventListener('homelab:model-catalog-changed', changed);
+    expect(changed).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

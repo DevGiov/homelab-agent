@@ -23,6 +23,21 @@ describe('titoli del testo', () => {
     expect(getByRole('group', { name: 'Tabella' }).getAttribute('tabindex')).toBe('0');
   });
 
+  it('le tabelle scorrono di lato invece di stringersi: tabella larga quanto il contenuto, celle con una larghezza minima', () => {
+    const { container } = render(<MarkdownRenderer content={'| a | b | c |\n| - | - | - |\n| uno | due | tre |'} />);
+    const table = container.querySelector('[role="group"]')!;
+    expect(table.className).toContain('overflow-x-auto');
+    const classes = container.querySelector('table')!.className.split(' ');
+    expect(classes).toEqual(expect.arrayContaining(['min-w-full', 'w-max']));
+    expect(classes).not.toContain('w-full');
+    for (const cell of container.querySelectorAll('th, td')) {
+      expect(cell.className).toContain('min-w-[7rem]');
+      expect(cell.className).toContain('max-w-[22rem]');
+      // Le parole si spezzano solo se non c'è altro modo: `anywhere` ridurrebbe la larghezza minima della cella a un carattere
+      expect(cell.className).toContain('[overflow-wrap:break-word]');
+    }
+  });
+
   it('rende i blocchi di codice, che scorrono in orizzontale, raggiungibili da tastiera', () => {
     const { getByRole } = render(<MarkdownRenderer content={'```bash\necho una-riga-molto-lunga\n```'} />);
     const code = getByRole('group', { name: 'Codice bash' });

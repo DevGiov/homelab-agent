@@ -1,7 +1,8 @@
 // I tipi di provider (docs/providers/PROVIDERS_DESIGN.md, 5.8.2): i campi e le credenziali di ognuno, con i testi della UI.
 import type { FieldSource, FieldValue, ProviderKind } from '../api/providers';
 
-export type FieldType = 'text' | 'bool' | 'list';
+/** `model`: un nome di modello, scelto dall'elenco del provider (con il testo libero come ripiego). */
+export type FieldType = 'text' | 'bool' | 'list' | 'model';
 
 export interface FieldDef {
   key: string;
@@ -29,7 +30,7 @@ export interface KindDef {
 }
 
 const BASE_URL: FieldDef = { key: 'base_url', label: 'Indirizzo (base URL)', type: 'text', required: true, placeholder: 'http://host:porta/v1' };
-const DEFAULT_MODEL: FieldDef = { key: 'default_model', label: 'Modello predefinito', type: 'text' };
+const DEFAULT_MODEL: FieldDef = { key: 'default_model', label: 'Modello predefinito', type: 'model' };
 const MODELS: FieldDef = { key: 'models', label: 'Modelli', type: 'list', required: true, hint: 'Uno per riga.' };
 
 export const PROVIDER_KINDS: Record<ProviderKind, KindDef> = {

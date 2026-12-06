@@ -59,7 +59,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
   const rehypePlugins = useHighlightPlugins(content);
   return (
     // overflow-wrap:anywhere: URL e parole senza spazi vanno a capo dentro il fumetto; i blocchi di codice no (white-space: pre),
-    // scorrono nel loro riquadro
+    // scorrono nel loro riquadro. Le tabelle no: le loro celle tengono una larghezza minima e la tabella scorre di lato
     <div className={`markdown-body stack-y-2 text-fg [overflow-wrap:anywhere] ${className}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
@@ -139,7 +139,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
               aria-label="Tabella"
               className="overflow-x-auto my-3 rounded-xl border border-border shadow-xs bg-panel/40 backdrop-blur-md"
             >
-              <table className="w-full text-left text-xs border-collapse font-sans">
+              <table className="min-w-full w-max text-left text-xs border-collapse font-sans">
                 {children}
               </table>
             </div>
@@ -160,12 +160,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
             </tr>
           ),
           th: ({ children }) => (
-            <th className="px-3 py-2 font-medium text-accent-text">
+            <th className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] font-medium text-accent-text">
               {children}
             </th>
           ),
           td: ({ children }) => (
-            <td className="px-3 py-2 text-xs leading-relaxed">
+            <td className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] text-xs leading-relaxed">
               {children}
             </td>
           ),
