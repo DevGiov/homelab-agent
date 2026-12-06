@@ -202,7 +202,11 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
         logger.warning(f"Recall semantico non riuscito (non bloccante): {e}")
         return "", flows.PUBLIC_TAG
     others = [h for h in hits if h["thread_id"] != thread_id]
-    admitted = _admit(others, policy.facts_k, lambda h: _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
+    # Un fatto nato da contenuto esterno non diventa un ricordo verificabile: il suo testo andrebbe al modello della
+    # verifica, e un'istruzione piantata lì potrebbe convincerlo (design 9.8). Conta con la sua etichetta intera
+    admitted = _admit(others, policy.facts_k,
+                      lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted")
+                      else _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
                       destination, withheld)
     if not admitted:
         return "", flows.PUBLIC_TAG

@@ -8,10 +8,17 @@ tempo scaduto, una risposta non valida, nessun provider con livello `private` o 
 chiedere l'approvazione come prima.
 
 I testi dei ricordi vanno solo a quel modello: non escono altrove e non finiscono nei log.
+
+In un turno che ha letto contenuto non attendibile (`tag.untrusted`) la verifica si fa solo se gli argomenti in uscita
+non portano testo di quel contenuto, con lo stesso controllo deterministico dei comandi (app.security.provenance), e
+solo se tutto il contenuto non attendibile del turno è tra quello che il controllo conosce. Altrimenti si chiede senza
+chiamare il modello: il testo esterno negli argomenti è il canale con cui una pagina potrebbe convincere la verifica
+(W8, punto 2; design 9.8).
 """
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import uuid
@@ -23,6 +30,7 @@ from pydantic import BaseModel
 
 from app.security import flows
 from app.security.flows import Destination, Label, Tag
+from app.security.provenance import Provenance, carried_text
 
 logger = logging.getLogger("flows")
 
@@ -57,6 +65,39 @@ def can_relax(tag: Tag, dest: Destination) -> bool:
     if tag.label == Label.SECRET or tag.without_memory is None or not tag.memory:
         return False
     return flows.can_flow(flows.without_memory_tag(tag), dest).allowed
+
+
+# Contenuto non attendibile il cui testo l'agent loop raccoglie nella provenienza: la ricerca preventiva e i risultati
+# dei tool. Altre origini (un'immagine caricata, un webhook, un messaggio inoltrato, un agente esterno) arrivano nella
+# richiesta o non hanno testo da confrontare: con loro la verifica non si fa
+_COVERED_UNTRUSTED = ("untrusted:web_prefetch",)
+_COVERED_UNTRUSTED_PREFIXES = ("untrusted:tool:",)
+
+
+def untrusted_text_absent(tag: Tag, args: Mapping[str, Any], provenance: Optional[Provenance]) -> bool:
+    """In un turno senza contenuto non attendibile: True. In uno che ne ha letto: True solo se ogni sua origine è tra
+    quelle di cui la provenienza raccoglie il testo, la provenienza c'è, e nessuna parola degli argomenti viene da quel
+    testo senza che l'utente l'abbia scritta (`provenance.carried_text`). Pura: non chiama nessun modello."""
+    if not tag.untrusted:
+        return True
+    if provenance is None or not provenance.untrusted:
+        return False
+    origins = [r for r in tag.reasons if r.startswith("untrusted:")]
+    # Motivi tagliati da `join` (MAX_REASONS): un'origine potrebbe mancare dall'elenco
+    if not origins or len(tag.reasons) >= flows.MAX_REASONS:
+        return False
+    if any(r not in _COVERED_UNTRUSTED and not r.startswith(_COVERED_UNTRUSTED_PREFIXES) for r in origins):
+        return False
+    return carried_text(dict(args), provenance) is None
+
+
+def check_key(tag: Tag, dest: Destination, args: Mapping[str, Any], request: Optional[str]) -> str:
+    """L'impronta di una verifica: ricordi, destinazione, etichetta, argomenti e richiesta. Una richiesta di
+    approvazione la conserva quando la verifica ha già detto "non rivelati" per la stessa uscita (app.security.approvals,
+    `flow_verified`), così l'esecuzione dopo il "Sì" non la ripete."""
+    payload = json.dumps([flows.flow_capability(dest, tag), sorted(tag.memory), tag.untrusted, outgoing_text(args),
+                          (request or "")[:MAX_REQUEST_CHARS]], ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def checker_provider() -> Optional[str]:
@@ -122,10 +163,14 @@ def _ask_model(provider_name: str, prompt: str, tag: Tag) -> Optional[MemoryDisc
 
 
 def memory_not_disclosed(tag: Tag, dest: Destination, args: Mapping[str, Any], request: Optional[str] = None,
-                         timeout: float = CHECK_TIMEOUT_SECONDS) -> bool:
+                         timeout: float = CHECK_TIMEOUT_SECONDS, provenance: Optional[Provenance] = None) -> bool:
     """True solo se il modello locale risponde che gli argomenti non rivelano nulla dei ricordi del tag. Ogni altro
-    esito è False: si chiede conferma come prima."""
+    esito è False: si chiede conferma come prima. In un turno non attendibile prima vale `untrusted_text_absent`."""
     if not can_relax(tag, dest):
+        return False
+    if not untrusted_text_absent(tag, args, provenance):
+        logger.info(f"Turno non attendibile con testo esterno negli argomenti, o senza provenienza completa, verso "
+                    f"{dest.id}: si chiede conferma senza verificare i ricordi")
         return False
     memories = flows.recalled_texts(tag)
     if not memories:

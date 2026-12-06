@@ -118,10 +118,23 @@ class ToolRegistryManager:
                             is_error=False, duration_ms=0,
                             automation_id=automation_id, run_id=run_id, step_run_id=step_run_id,
                         )
+                        # La stessa chiamata può chiedere anche l'uscita di dati: una scheda sola, con i due motivi
+                        flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
+                                                 approved_request=approved_request, provenance=provenance)
+                        if flow is not None and flow["outcome"] == "ask":
+                            guard = approvals.attach_flow(guard, flow["capability"], flow["reason"])
+                            audit_log.log_tool_call(
+                                tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name,
+                                result={"approval_pending": guard["request_id"]}, is_error=False, duration_ms=0,
+                                automation_id=automation_id, run_id=run_id, step_run_id=step_run_id, flow=flow["record"],
+                            )
+                        elif flow is not None and flow["outcome"] == "memory_not_disclosed":
+                            approvals.mark_flow_verified(guard["request_id"], flow["check_key"])
                         return guard
 
                 flow_record, flow_stop, flow_capability = self._flow_check(
-                    tool_name, args, tag, thread_id=thread_id, mode=mode, task=task, approved_request=approved_request)
+                    tool_name, args, tag, thread_id=thread_id, mode=mode, task=task, approved_request=approved_request,
+                    provenance=provenance)
                 if clean and flow_record and flow_record["flow"] == "allow":
                     flow_record["flow"] = "clean"
                 if flow_stop is not None:
@@ -207,56 +220,89 @@ class ToolRegistryManager:
             logger.error(f"Effetto di '{tool_name}' non registrato: {e}", exc_info=True)
 
     @staticmethod
-    def _flow_check(tool_name: str, args: Dict[str, Any], tag: Optional[Any], *, thread_id: Optional[str],
-                    mode: Optional[str], task: Optional[str], approved_request: Optional[approvals.ApprovalRequest],
-                    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
-        """(riga per l'audit, risposta che sostituisce l'esecuzione, capability di rete concessa dall'approvazione).
+    def _flow_decide(tool_name: str, args: Dict[str, Any], tag: Optional[Any], *, thread_id: Optional[str],
+                     task: Optional[str], approved_request: Optional[approvals.ApprovalRequest],
+                     provenance: Optional[Any] = None) -> Optional[Dict[str, Any]]:
+        """Che cosa farebbe il controllo dei flussi, senza creare richieste. None se non si applica (nessun tag o
+        nessuna destinazione); altrimenti `outcome` (allow, approved, memory_not_disclosed, deny, ask), la riga per
+        l'audit (`record`) e, secondo l'esito, `capability`, `net_capability`, `reason`, `decision`, `check_key`.
 
-        Un flusso negato chiede conferma mostrando il testo che uscirebbe. Vale l'approvazione di questa richiesta,
-        oppure un permesso per la chat, che però non vale in un turno che ha letto contenuto non attendibile
-        (decisione 6). "Sempre" non esiste per un'uscita di dati: alzare un livello ammesso si fa dalle impostazioni.
-        Un flusso negato solo per i ricordi richiamati nel turno (profilo, fatti, episodi, riassunto) passa se il modello
-        locale dice che gli argomenti non li rivelano: audit `memory_not_disclosed` (app.security.memory_disclosure)."""
+        Un'uscita già approvata vale se l'approvazione è stata emessa per lei: come richiesta a sé (`command_prefix`) o
+        insieme all'approvazione del tool (`flow_capability`, la scheda unica). Un permesso per la chat non vale in un
+        turno che ha letto contenuto non attendibile (decisione 6). Un'uscita fermata solo dai ricordi richiamati passa
+        se il modello locale dice che gli argomenti non li rivelano (design 9.8), e in un turno non attendibile solo se
+        gli argomenti non portano testo esterno (`memory_disclosure.untrusted_text_absent`)."""
         if tag is None:
-            return None, None, None
+            return None
         tag = flows.join(tag)
         dest = flows.destination_for_tool(tool_name, args)
         if dest is None:
-            return None, None, None
+            return None
         decision = flows.can_flow(tag, dest)
         record = {"label": tag.label.key, "destination": dest.id, "flow": "allow"}
+        out: Dict[str, Any] = {"record": record, "outcome": "allow", "decision": decision, "dest": dest, "tag": tag}
         if decision.allowed:
-            return record, None, None
+            return out
         if tag.label == flows.Label.SECRET:
-            record["flow"] = "deny"
-            return record, {"error": decision.reason, "blocked_by_guardrail": True, "blocked_by_flow": True}, None
+            record["flow"] = out["outcome"] = "deny"
+            return out
 
         capability = flows.flow_capability(dest, tag)
-        net_capability = network.capability_for(dest.id.split(":", 1)[1]) if dest.kind == "http" else None
-        if approved_request is not None and approved_request.command_prefix == capability:
-            record["flow"] = "approved"
-            return record, None, net_capability
+        out["capability"] = capability
+        out["net_capability"] = network.capability_for(dest.id.split(":", 1)[1]) if dest.kind == "http" else None
+        if approved_request is not None and capability in (approved_request.command_prefix, approved_request.flow_capability):
+            record["flow"] = out["outcome"] = "approved"
+            return out
         if not tag.untrusted and permissions.is_command_preapproved(tool_name, capability, thread_id=thread_id):
-            record["flow"] = "approved"
-            return record, None, net_capability
+            record["flow"] = out["outcome"] = "approved"
+            return out
         # Fermata solo dai ricordi richiamati nel turno: se il modello locale dice che gli argomenti non li rivelano,
         # l'uscita parte con il livello che avrebbe senza (design 9.8). Nessuna conferma di rete: l'utente non ha visto
         # l'indirizzo
-        if memory_disclosure.can_relax(tag, dest) and memory_disclosure.memory_not_disclosed(tag, dest, args, task):
-            record["flow"] = "memory_not_disclosed"
-            return record, None, None
+        if memory_disclosure.can_relax(tag, dest):
+            key = memory_disclosure.check_key(tag, dest, args, task)
+            # La verifica fatta quando è nata la richiesta approvata, per la stessa uscita: non si ripete
+            verified = approved_request is not None and approved_request.flow_verified == key
+            if verified or memory_disclosure.memory_not_disclosed(tag, dest, args, task, provenance=provenance):
+                record["flow"] = out["outcome"] = "memory_not_disclosed"
+                out["check_key"] = key
+                out["net_capability"] = None
+                return out
 
-        record["flow"] = "ask"
+        record["flow"] = out["outcome"] = "ask"
         reason = decision.reason
         if tag.untrusted:
             reason += (" Il turno ha letto contenuto non attendibile (web, posta, file): un'autorizzazione già data per "
                        "questa chat non vale, serve una conferma esplicita.")
+        out["reason"] = reason
+        return out
+
+    def _flow_check(self, tool_name: str, args: Dict[str, Any], tag: Optional[Any], *, thread_id: Optional[str],
+                    mode: Optional[str], task: Optional[str], approved_request: Optional[approvals.ApprovalRequest],
+                    provenance: Optional[Any] = None,
+                    ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
+        """(riga per l'audit, risposta che sostituisce l'esecuzione, capability di rete concessa dall'approvazione).
+
+        Un flusso negato chiede conferma mostrando il testo che uscirebbe. "Sempre" non esiste per un'uscita di dati:
+        alzare un livello ammesso si fa dalle impostazioni. Le regole sono in `_flow_decide`."""
+        flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
+                                 approved_request=approved_request, provenance=provenance)
+        if flow is None:
+            return None, None, None
+        record, outcome = flow["record"], flow["outcome"]
+        if outcome in ("allow", "memory_not_disclosed"):
+            return record, None, None
+        if outcome == "approved":
+            return record, None, flow["net_capability"]
+        if outcome == "deny":
+            return record, {"error": flow["decision"].reason, "blocked_by_guardrail": True, "blocked_by_flow": True}, None
+        dest, label = flow["dest"], flow["tag"].label
         req = approvals.create_approval_request(
-            tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
-            command_preview=flows.outgoing_preview(tool_name, args, dest), command_prefix=capability,
+            tool_name, args, thread_id=thread_id, mode=mode, risk_reason=flow["reason"], task=task,
+            command_preview=flows.outgoing_preview(tool_name, args, dest), command_prefix=flow["capability"],
         )
         return record, approvals.approval_response(
-            req, f"Uscita di dati: '{tool_name}' invierebbe a {dest.id} dati {tag.label.key}. Controlla il testo e decidi."), None
+            req, f"Uscita di dati: '{tool_name}' invierebbe a {dest.id} dati {label.key}. Controlla il testo e decidi."), None
 
     @staticmethod
     def _run(reg: BaseToolRegistry, tool_name: str, args: Dict[str, Any], capability: Optional[str],
