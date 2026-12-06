@@ -138,6 +138,12 @@ def web_prefetch_node(state: AgentState) -> AgentState:
     # La ricerca preventiva non chiede conferme: con dati che non possono andare ai motori pubblici non parte. Il loop
     # dell'agente può ancora cercare, chiedendo conferma con la query davanti
     decision = flows.can_flow(query_tag, flows.SEARCH_DESTINATION)
+    if not decision.allowed and _memory_only_and_not_disclosed(query_tag, effective_query, task):
+        # Fermata solo dai ricordi richiamati (anche dentro le risposte salvate) e il modello locale dice che la query
+        # non li rivela: si cerca con il livello senza ricordi (SENSITIVITY_DESIGN 9.8)
+        logger.info("Web prefetch: la query non rivela i ricordi della conversazione, ricerca con il livello senza ricordi")
+        query_tag = flows.without_memory_tag(query_tag)
+        decision = flows.can_flow(query_tag, flows.SEARCH_DESTINATION)
     if not decision.allowed:
         logger.info(f"Web prefetch saltato: {decision.reason}")
         reason = "La conversazione contiene dati riservati: ricerca preventiva non eseguita."
@@ -244,3 +250,12 @@ def web_prefetch_node(state: AgentState) -> AgentState:
             "web_prefetch_data": internal_data,
             "web_prefetch_metadata": public_meta
         }
+
+
+def _memory_only_and_not_disclosed(tag: flows.Tag, query: str, task: str) -> bool:
+    """La query passerebbe senza le parti di memoria e il modello locale dice che non le rivela. Ogni altro esito
+    (turno non attendibile senza provenienza, testi persi, errore) lascia la ricerca preventiva spenta."""
+    from app.security import memory_disclosure
+    if not memory_disclosure.can_relax(tag, flows.SEARCH_DESTINATION):
+        return False
+    return memory_disclosure.memory_not_disclosed(tag, flows.SEARCH_DESTINATION, {"query": query}, task)

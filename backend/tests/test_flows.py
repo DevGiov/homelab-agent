@@ -784,3 +784,37 @@ def test_data_exit_summary_counts_by_destination_and_lists_the_prompts(client):
     assert (latest["flow"], latest["destination"], latest["label"]) == ("ask", "search:web", "private")
     assert latest["summary"] == "nome della persona" and latest["thread_id"] == "t-summary"
     assert client.get("/v1/security/flows?hours=0").json()["hours"] == 1
+
+
+# --- Prefetch e ricordi (08-ROUND2, C-3) -------------------------------------------------------------------------
+
+def _memory_only_private():
+    return flows.join(PUBLIC_TAG, flows.recalled_memory(flows.tag_of("private", "memoria:fatto"), "fatto",
+                                                        "Il compleanno di Anna è il 3 marzo"))
+
+
+def test_prefetch_runs_when_the_query_does_not_reveal_the_recalled_memory():
+    tag = _memory_only_private()
+    with patch("app.security.memory_disclosure.memory_not_disclosed", return_value=True) as check, \
+            patch("app.registry.web_search.execute_search", return_value=FAKE_SEARCH) as fake:
+        res = web_prefetch_node({"task": "novità di llama.cpp", "web_search": "on", "thread_id": "t-pf-mem1",
+                                 "mode": "ask", "tag": tag.to_dict()})
+    assert check.called and fake.called
+    assert res["web_prefetch_metadata"].get("error") != "sensitive"
+
+
+def test_prefetch_stays_off_when_the_query_reveals_the_recalled_memory():
+    tag = _memory_only_private()
+    with patch("app.security.memory_disclosure.memory_not_disclosed", return_value=False), \
+            patch("app.registry.web_search.execute_search", return_value=FAKE_SEARCH) as fake:
+        res = web_prefetch_node({"task": "regalo per Anna", "web_search": "on", "thread_id": "t-pf-mem2",
+                                 "mode": "ask", "tag": tag.to_dict()})
+    assert not fake.called and res["web_prefetch_metadata"]["error"] == "sensitive"
+
+
+def test_prefetch_does_not_ask_the_model_when_more_than_memory_blocks():
+    with patch("app.security.memory_disclosure.memory_not_disclosed") as check, \
+            patch("app.registry.web_search.execute_search", return_value=FAKE_SEARCH) as fake:
+        res = web_prefetch_node({"task": "cerca", "web_search": "on", "thread_id": "t-pf-mem3", "mode": "ask",
+                                 "tag": PRIVATE.to_dict()})
+    assert not check.called and not fake.called and res["web_prefetch_metadata"]["error"] == "sensitive"
