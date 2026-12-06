@@ -105,13 +105,18 @@ export const Chat: React.FC<ChatProps> = ({
   const title = currentThreadTitle || (currentThreadId ? `Conversazione ${currentThreadId}` : 'Nuova conversazione');
   const textOnlyModel = options.selection && !models.isVisionModel(options.selection) ? options.selection.model : null;
 
-  const send = async (text: string) => {
+  /** `false` se l'invio non è partito («Annulla» sul cambio di modello): il campo tiene il testo. */
+  const send = (text: string): boolean | Promise<boolean> => {
     const images = attachments.images.map((img) => img.dataUrl);
+    const go = () => {
+      onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), sensitivity: conversation.level });
+      attachments.clear();
+      return true;
+    };
     // Il modello della conversazione non è quello in memoria: inviare lo scambia sulla GPU, quindi prima si chiede
     const swap = swapFor(models.providers, options.selection);
-    if (swap && !(await confirm(swapRequest(swap)))) return;
-    onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), sensitivity: conversation.level });
-    attachments.clear();
+    if (!swap) return go();
+    return confirm(swapRequest(swap)).then((ok) => (ok ? go() : false));
   };
 
   const actions: MessageActions = {

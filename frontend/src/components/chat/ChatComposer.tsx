@@ -11,7 +11,8 @@ interface ChatComposerProps {
   isPaused: boolean;
   /** Modello scelto che probabilmente non supporta le immagini allegate, se c'è. */
   textOnlyModel: string | null;
-  onSend: (text: string) => void;
+  /** `false` = l'invio non è partito (es. «Annulla» sulla conferma del cambio di modello): il testo resta nel campo. */
+  onSend: (text: string) => boolean | void | Promise<boolean | void>;
   onStop?: () => void;
   onPause?: () => void;
   onResume?: () => void;
@@ -34,14 +35,26 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [input, setInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingRef = useRef(false);
   const { images, isProcessing } = attachments;
   const canSend = input.trim() !== '' || images.length > 0;
 
-  const submit = (e?: React.FormEvent) => {
+  const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canSend || isBusyElsewhere) return;
-    onSend(input.trim());
-    setInput('');
+    // Il campo si svuota alla partenza dell'invio, non prima: se chi manda dice di no, chi scrive non perde il testo.
+    // Un secondo invio mentre il primo aspetta una conferma non parte.
+    if (pendingRef.current) return;
+    pendingRef.current = true;
+    const text = input.trim();
+    try {
+      const sent = onSend(text);
+      // Un invio sincrono svuota subito il campo (come prima); uno che aspetta una conferma lo svuota dopo
+      if (sent instanceof Promise ? (await sent) === false : sent === false) return;
+    } finally {
+      pendingRef.current = false;
+    }
+    setInput((current) => (current.trim() === text ? '' : current));
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
@@ -89,6 +102,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 onClick={() => attachments.remove(img.id)}
                 className="absolute top-1 right-1 p-0.5 rounded-full bg-black/70 text-white/90 hover:text-white hover:bg-rose-600 transition shadow-sm cursor-pointer"
                 title="Rimuovi immagine"
+                aria-label={`Rimuovi l'immagine ${img.name}`}
               >
                 <X size={12} />
               </button>
@@ -108,6 +122,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onClick={openFilePicker}
             className="h-14 w-14 sm:h-16 sm:w-16 rounded-xl border border-dashed border-border hover:border-accent flex flex-col items-center justify-center text-fg-muted hover:text-accent-text transition shrink-0 bg-panel/40 cursor-pointer"
             title="Aggiungi altra immagine"
+            aria-label="Allega un'altra immagine"
           >
             <Paperclip size={16} />
             <span className="text-xs mt-1">+ Altro</span>
@@ -143,6 +158,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           disabled={isBusyElsewhere}
           className="absolute left-2 sm:left-2.5 p-1.5 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer z-10 disabled:opacity-40"
           title="Allega immagine (o trascina/incolla con Ctrl+V)"
+          aria-label="Allega immagine"
         >
           <ImageIcon size={17} />
         </button>
@@ -183,6 +199,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   : 'glass-card border border-border text-fg-muted hover:text-fg hover:border-accent/40'
               }`}
               title={isPaused ? 'Riprendi esecuzione' : 'Metti in pausa'}
+              aria-label={isPaused ? 'Riprendi' : 'Pausa'}
+              aria-pressed={isPaused}
             >
               {isPaused ? <Play size={14} className="fill-current text-amber-400" /> : <Pause size={14} />}
             </button>
@@ -191,6 +209,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               onClick={onStop}
               className={`p-1.5 sm:p-2 ${STATUS_BUTTON.danger} rounded-lg transition active:scale-95 shadow-md shadow-rose-600/30 cursor-pointer`}
               title="Interrompi esecuzione"
+              aria-label="Interrompi"
             >
               <Square size={14} className="fill-current" />
             </button>
@@ -201,6 +220,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             disabled={!canSend}
             className="absolute right-1.5 sm:right-2 p-1.5 sm:p-2 bg-accent hover:bg-accent-hover disabled:opacity-40 disabled:hover:bg-accent text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
             title={images.length > 0 && !input.trim() ? "Invia immagine per l'analisi automatica" : 'Invia messaggio'}
+            aria-label="Invia"
           >
             <Send size={15} />
           </button>
