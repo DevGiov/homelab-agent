@@ -200,7 +200,8 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
         logger.warning(f"Recall semantico non riuscito (non bloccante): {e}")
         return "", flows.PUBLIC_TAG
     others = [h for h in hits if h["thread_id"] != thread_id]
-    admitted = _admit(others, policy.facts_k, lambda h: flows.memory_item_tag("fatto", h), destination, withheld)
+    admitted = _admit(others, policy.facts_k, lambda h: _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
+                      destination, withheld)
     if not admitted:
         return "", flows.PUBLIC_TAG
     relevant = [h for h, _ in admitted]
@@ -209,6 +210,12 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
         header += " (possono essere superati: verificali con i tool prima di agire)"
     tag = flows.join(*(t for _, t in admitted))
     return _facts_block(header, relevant), tag
+
+
+def _recalled(kind: str, tag: Tag, text: Optional[str]) -> Tag:
+    """Il tag di un ricordo con il riferimento al suo testo: un'uscita fermata solo da ricordi che gli argomenti non
+    rivelano la verifica il modello locale (app.security.memory_disclosure, design 9.8)."""
+    return flows.recalled_memory(tag, kind, text or "")
 
 
 def _person_names() -> List[str]:
@@ -249,7 +256,8 @@ def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Dest
     if not similar:
         return "", flows.PUBLIC_TAG
     names = _person_names() if not all(_has_label(e) for e in similar) else []
-    admitted = _admit(similar, policy.episodes_k, lambda e: episode_tag(e, names), destination, withheld)
+    admitted = _admit(similar, policy.episodes_k, lambda e: _recalled("episodio", episode_tag(e, names), e.get("content")),
+                      destination, withheld)
     if not admitted:
         return "", flows.PUBLIC_TAG
     tag = flows.join(*(t for _, t in admitted))
@@ -323,7 +331,7 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     tags = [state.get("tag"), state.get("routing_tag")]
     user_profile = profile.get_profile()["content"]
     if user_profile:
-        profile_tag = flows.tag_of(flows.Label.PRIVATE, "memoria:profilo")
+        profile_tag = _recalled("profilo", flows.tag_of(flows.Label.PRIVATE, "memoria:profilo"), user_profile)
         if destination is not None and not flows.can_flow(profile_tag, destination).allowed:
             withheld.add(profile_tag, 1.0)  # il profilo conta come un solo elemento, sempre pertinente
         else:
@@ -331,7 +339,8 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
             tags.append(profile_tag)
     if summary:
         parts.append(f"### Riepilogo conversazione precedente:\n{summary}")
-        tags.append(flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"))
+        tags.append(_recalled("riassunto", flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"),
+                              summary))
     if recent:
         parts.append("### Messaggi recenti:\n" + _transcript(recent))
         tags.append(_messages_tag(recent))

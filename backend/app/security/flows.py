@@ -15,9 +15,12 @@ regola esplicita è trattato come un server MCP non classificato: risultati `pri
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import sqlite3
+import threading
+from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
@@ -29,6 +32,8 @@ from app.core.config import settings
 logger = logging.getLogger("flows")
 
 MAX_REASONS = 12
+# Ricordi di cui un tag tiene il riferimento (design 9.8); oltre, la regola dei ricordi che non escono non si applica
+MAX_MEMORY_REFS = 64
 
 
 class Label(IntEnum):
@@ -61,15 +66,29 @@ USER_LEVELS = ("public", "internal", "private")
 
 @dataclass(frozen=True)
 class Tag:
+    """`label`, `untrusted` e `reasons` sono l'etichetta. `without_memory` e `memory` servono solo alla regola dei
+    ricordi che non escono (design 9.8): l'etichetta che resterebbe senza le parti di memoria richiamata (None: la
+    stessa di `label`) e i riferimenti ai testi di quelle parti (`recalled_texts`). Un tag costruito a mano, o copiato
+    senza questi campi, ha la sola `label`: è il caso prudente, la regola non si applica."""
     label: Label = Label.PUBLIC
     untrusted: bool = False
     reasons: Tuple[str, ...] = ()
+    without_memory: Optional[Label] = None
+    memory: Tuple[str, ...] = ()
 
     def raised(self, label: Label, reason: str, untrusted: bool = False) -> "Tag":
         return join(self, Tag(label, untrusted, (reason,)))
 
+    @property
+    def label_without_memory(self) -> Label:
+        return self.label if self.without_memory is None else self.without_memory
+
     def to_dict(self) -> Dict[str, Any]:
-        return {"label": self.label.key, "untrusted": self.untrusted, "reasons": list(self.reasons)}
+        data: Dict[str, Any] = {"label": self.label.key, "untrusted": self.untrusted, "reasons": list(self.reasons)}
+        if self.without_memory is not None:
+            data["without_memory"] = self.without_memory.key
+            data["memory"] = list(self.memory)
+        return data
 
     @classmethod
     def from_dict(cls, data: Optional[Mapping[str, Any]]) -> "Tag":
@@ -77,8 +96,18 @@ class Tag:
             return PUBLIC_TAG
         if isinstance(data, Tag):
             return data
-        return cls(Label.parse(data.get("label"), Label.PUBLIC), bool(data.get("untrusted")),
-                   tuple(str(r) for r in (data.get("reasons") or ())))
+        label = Label.parse(data.get("label"), Label.PUBLIC)
+        without_memory: Optional[Label] = None
+        memory: Tuple[str, ...] = ()
+        raw = data.get("without_memory")
+        refs = data.get("memory")
+        # Senza riferimenti ai testi, o con un valore non riconosciuto, la parte senza memoria vale quanto l'etichetta
+        if raw is not None and isinstance(refs, (list, tuple)) and refs:
+            parsed = Label.parse(raw, label)
+            if parsed < label:
+                without_memory, memory = parsed, tuple(str(r) for r in refs)
+        return cls(label, bool(data.get("untrusted")), tuple(str(r) for r in (data.get("reasons") or ())),
+                   without_memory, memory)
 
 
 PUBLIC_TAG = Tag()
@@ -88,6 +117,9 @@ MEMORY_MAINTENANCE_TAG = Tag(Label.PRIVATE, False, ("memoria:manutenzione",))
 
 def join(*tags: Optional[Tag]) -> Tag:
     """Etichetta più alta, non attendibile se lo è una parte, motivi dell'etichetta risultante (in ordine, senza doppioni).
+
+    La parte senza memoria (`without_memory`) è la più alta tra quelle delle parti, e i riferimenti ai ricordi sono
+    l'unione: così resta esatta dopo ogni unione, e un tag che non ne sa nulla conta con la sua etichetta intera.
 
     Accetta anche i dict di `Tag.to_dict` (stato del grafo e checkpoint sono JSON)."""
     parts = [t if isinstance(t, Tag) else Tag.from_dict(t) for t in tags if t]
@@ -100,7 +132,14 @@ def join(*tags: Optional[Tag]) -> Tag:
         for r in t.reasons:
             if r not in reasons and (t.label == label or r.startswith("untrusted:")):
                 reasons.append(r)
-    return Tag(label, any(t.untrusted for t in parts), tuple(reasons[:MAX_REASONS]))
+    without_memory: Optional[Label] = max(t.label_without_memory for t in parts)
+    memory: List[str] = []
+    for t in parts:
+        memory.extend(r for r in t.memory if r not in memory)
+    if without_memory >= label or not memory or len(memory) > MAX_MEMORY_REFS:
+        # Nessuna parte di memoria fa la differenza, o troppe da verificare: vale l'etichetta intera
+        without_memory, memory = None, []
+    return Tag(label, any(t.untrusted for t in parts), tuple(reasons[:MAX_REASONS]), without_memory, tuple(memory))
 
 
 def tag_of(label: Any, reason: str, untrusted: bool = False) -> Tag:
@@ -455,6 +494,50 @@ def memory_item_tag(kind: str, item: Optional[Mapping[str, Any]], default: Label
     item = item or {}
     raw = item.get("sensitivity") or (item.get("metadata") or {}).get("sensitivity")
     return tag_of(Label.parse(raw, default), f"memoria:{kind}")
+
+
+# --- Ricordi richiamati nel turno (design 9.8) -----------------------------------------------------
+
+# Le parti di memoria a cui si applica la regola dei ricordi che non escono (decisione 2 del 6/12/2026): profilo
+# dell'utente, fatti, episodi, riassunto della conversazione. Le procedure, i messaggi, la richiesta e ciò che arriva
+# dai tool no
+RECALLED_KINDS = ("profilo", "fatto", "episodio", "riassunto")
+# Testi dei ricordi per riferimento, solo in memoria e solo in questo processo: li legge la verifica locale
+# (app.security.memory_disclosure). Un riferimento perso (riavvio, testo uscito dalla cache) fa chiedere conferma
+RECALLED_CACHE_SIZE = 4096
+_recalled: "OrderedDict[str, Tuple[str, str]]" = OrderedDict()
+_recalled_lock = threading.Lock()
+
+
+def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
+    """Il tag di un ricordo entrato nel contesto del turno, con il riferimento al suo testo: la parte senza memoria è
+    `public`, così un'uscita fermata solo da ricordi come questo può essere verificata (design 9.8). Un segreto, un
+    tipo di ricordo fuori da RECALLED_KINDS o un testo vuoto restano come sono."""
+    if kind not in RECALLED_KINDS or not (text or "").strip() or tag.label in (Label.PUBLIC, Label.SECRET):
+        return tag
+    ref = "m:" + hashlib.sha256(f"{kind}\0{text}".encode("utf-8")).hexdigest()[:24]
+    with _recalled_lock:
+        _recalled[ref] = (kind, text)
+        _recalled.move_to_end(ref)
+        while len(_recalled) > RECALLED_CACHE_SIZE:
+            _recalled.popitem(last=False)
+    return Tag(tag.label, tag.untrusted, tag.reasons, Label.PUBLIC, (ref,))
+
+
+def recalled_texts(tag: Tag) -> Optional[List[Tuple[str, str]]]:
+    """(tipo, testo) dei ricordi del tag; None se il tag non ne ha o se anche uno solo non è più disponibile."""
+    if tag.without_memory is None or not tag.memory:
+        return None
+    with _recalled_lock:
+        found = [_recalled.get(ref) for ref in tag.memory]
+    if any(item is None for item in found):
+        return None
+    return [item for item in found if item is not None]
+
+
+def without_memory_tag(tag: Tag) -> Tag:
+    """Il tag che avrebbero i dati senza le parti di memoria richiamata (solo l'etichetta conta per `can_flow`)."""
+    return Tag(tag.label_without_memory, tag.untrusted, tuple(r for r in tag.reasons if not r.startswith("memoria:")))
 
 
 # --- Approvazioni e chiamate annidate --------------------------------------------------------------

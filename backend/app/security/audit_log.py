@@ -62,7 +62,8 @@ def log_tool_call(
 ) -> None:
     """Registra in modo persistente una chiamata a un tool. Mai bloccante.
 
-    `flow`: {"label", "destination", "flow"} del controllo di sensibilità (allow, ask, deny, approved)."""
+    `flow`: {"label", "destination", "flow"} del controllo di sensibilità (allow, clean, memory_not_disclosed, ask,
+    deny, approved)."""
     try:
         if isinstance(result, (dict, list)):
             result_str = json.dumps(result, ensure_ascii=False, default=str)[:2000]

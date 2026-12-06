@@ -155,6 +155,8 @@ EXPECTED_ROLES = {
     "evals/suites.py": {"roles.EVAL"},
     "memory/thread_store.py": {"roles.TITLE"},
     "registry/vision.py": {"roles.VISION"},
+    # La verifica dei ricordi che non escono (design della sensibilità 9.8) è una decisione su un'uscita
+    "security/memory_disclosure.py": {"roles.REWRITE_EXIT"},
 }
 
 
