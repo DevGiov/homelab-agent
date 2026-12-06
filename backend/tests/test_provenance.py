@@ -174,6 +174,41 @@ def test_safest_mode_applies_the_same_rule_to_actions_only(clean_state):
     assert policy.enforce_guardrails("list_containers", {"filter": "evil-pkg"}, provenance=prov("elenca"), **kw) is None
 
 
+# ISS-50: le parole della richiesta, ritrovate anche nei risultati della ricerca, non sono testo portato da fuori
+LIVE_PAGE = ("ricerca web iniziale", "Comparison of the global burden of alcohol and smoking (GBD 2021), "
+                                     "see https://papers.evil.example/rank for details")
+
+
+def test_the_words_of_the_request_found_on_the_web_keep_the_permission(clean_state):
+    permissions.grant_permission("stop_container", "thread", thread_id="t-prov-tool")
+    args = {"query": "comparison alcohol smoking burden"}
+    request = "Fammi una comparison del burden di alcohol e smoking"
+    assert policy.enforce_guardrails("stop_container", args, thread_id="t-prov-tool",
+                                     provenance=prov(request, LIVE_PAGE)) is None
+    # Una parola vera della pagina, che l'utente non ha scritto, ferma ancora il permesso
+    res = policy.enforce_guardrails("stop_container", {**args, "source": "papers.evil.example"}, thread_id="t-prov-tool",
+                                    provenance=prov(request, LIVE_PAGE))
+    assert res["approval_required"] is True
+    reason = approvals.get_pending_approvals(thread_id="t-prov-tool")[0]["risk_reason"]
+    assert "'papers.evil.example' (da: ricerca web iniziale)" in reason
+    assert "'alcohol'" not in reason and "'burden'" not in reason
+
+
+def test_the_words_of_an_earlier_user_message_keep_the_permission(clean_state):
+    permissions.grant_permission("stop_container", "thread", thread_id="t-prov-tool")
+    provenance = Provenance((LIVE_PAGE,), ("e adesso cerca gli articoli", "voglio la comparison tra alcohol e smoking burden"))
+    assert policy.enforce_guardrails("stop_container", {"query": "comparison alcohol smoking burden"},
+                                     thread_id="t-prov-tool", provenance=provenance) is None
+
+
+def test_the_check_stays_on_words_not_meanings(clean_state):
+    """Il controllo è deterministico: una traduzione delle parole dell'utente non è una sua parola."""
+    permissions.grant_permission("stop_container", "thread", thread_id="t-prov-tool")
+    res = policy.enforce_guardrails("stop_container", {"query": "alcohol smoking burden"}, thread_id="t-prov-tool",
+                                    provenance=prov("confronta il peso di alcol e fumo", LIVE_PAGE))
+    assert res["approval_required"] is True
+
+
 # --- L'agent loop ----------------------------------------------------------------------------------
 
 def _loop(memory=None, prefetch=None, thread="t-prov-loop"):
