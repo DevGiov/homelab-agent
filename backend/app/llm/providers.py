@@ -10,6 +10,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -41,6 +42,18 @@ LOAD_REQUEST_WAIT = 2.0
 
 # Stati dei processi di llama-swap tradotti nello stato del modello; gli altri valgono `unloaded`
 _MODEL_STATUS_BY_STATE = {"ready": "loaded", "starting": "loading"}
+
+# Parametri di una richiesta che un 400 può nominare (campo strutturato `error.param`) per dire che il modello non fa
+# tool calling nativo; `tool_choice` ha lo stesso effetto di `tools`
+TOOL_PARAMS = ("tools", "tool_choice")
+# (provider, modello) che hanno rifiutato `tools`: ricordati fino al riavvio, anche se il provider viene ricostruito
+_TOOLS_REJECTED: set = set()
+
+
+def mark_tools_unsupported(provider: str, model: str) -> None:
+    """Segna il modello come senza tool calling nativo: l'agent loop usa la selezione strutturata (stesso effetto di un
+    400 su `tools`). Lo ricorda fino al riavvio."""
+    _TOOLS_REJECTED.add((provider, model or ""))
 
 
 class LLMUnavailableError(RuntimeError):
@@ -125,6 +138,10 @@ class LLMProvider(ABC):
         """Un modello scelto tra quelli del server, per chi non ha configurato DEFAULT_MODEL."""
         return ""
 
+    def supports_tools(self, model: Optional[str] = None) -> bool:
+        """Se la richiesta può portare `tools` (tool calling nativo). Falso di base: lo dichiara l'adapter che li invia."""
+        return False
+
     def chat(
         self,
         messages: List[Dict[str, str]],
@@ -139,6 +156,8 @@ class LLMProvider(ABC):
         json_mode: bool = False,
         json_schema: Optional[Dict[str, Any]] = None,
         fallback: Optional[str] = None,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Esegue una chat completion. Ritorna {'content', 'reasoning_content', 'metrics'}; se la richiesta fallisce
         il contenuto è vuoto e 'error' ne riporta il motivo. Ogni chiamata finisce nelle metriche di osservabilità.
@@ -159,6 +178,11 @@ class LLMProvider(ABC):
         `fallback`: il motivo per cui questo provider non è quello che l'utente aveva scelto (`label`, `budget`),
         se la chiamata è un ripiego (app.agent.llm_calls.choose_provider). Finisce nelle metriche.
 
+        `tools` (funzioni OpenAI) e `tool_choice` (di base `auto`): tool calling nativo. Le chiamate di tool arrivano nel
+        risultato come `tool_calls`: [{"id", "name", "arguments": stringa JSON}]. Se il modello non li supporta (segnato
+        così, o un 400 con `param` uguale a `tools` o `tool_choice`) il risultato ha `tools_unsupported`: True e il
+        modello resta segnato fino al riavvio. Non va usato insieme a `json_schema`.
+
         Le chiamate al provider di ripiego (quello locale) passano dal semaforo di app.tasks.gate: quella di un task
         aspetta che la conversazione non stia usando il modello; se intanto il task viene fermato non parte ('error').
         """
@@ -177,10 +201,20 @@ class LLMProvider(ABC):
             # La durata registrata è quella della chiamata, senza l'attesa al semaforo
             with gate.provider_call(local=self.name == fallback_provider_name()):
                 start = time.monotonic()
-                result = self._chat(messages, model=model, max_tokens=max_tokens, reasoning=reasoning,
-                                    stream_callback=stream_callback, json_mode=json_mode, json_schema=json_schema)
+                # Solo chi chiede i tool li riceve: gli adapter che non li conoscono non cambiano firma
+                extra = {"tools": tools, "tool_choice": tool_choice or "auto"} if tools else {}
+                if tools and not self.supports_tools(model):
+                    result = {**_failed("tool calling nativo non supportato dal modello"), "tools_unsupported": True}
+                else:
+                    result = self._chat(messages, model=model, max_tokens=max_tokens, reasoning=reasoning,
+                                        stream_callback=stream_callback, json_mode=json_mode, json_schema=json_schema,
+                                        **extra)
         except gate.GateAborted:
             result = _failed("task fermato prima della chiamata al modello")
+        if tools and result.get("error_param") in TOOL_PARAMS:
+            # La struttura dell'errore dice che il rifiuto è dei tool: da qui in poi niente tool per questo modello
+            mark_tools_unsupported(self.name, model)
+            result["tools_unsupported"] = True
         metrics = result.get("metrics") or {}
         record_llm_call(
             provider=self.name,
@@ -318,6 +352,37 @@ class _InlineReasoningSplitter:
         return [("reasoning" if self.state == "inside" else "content", rest)]
 
 
+def _accumulate_tool_calls(acc: Dict[int, Dict[str, str]], deltas: List[Dict[str, Any]]) -> None:
+    """Un chunk dello stream con `delta.tool_calls`: ogni elemento porta `index` e, a pezzi, `id`, `function.name` e
+    `function.arguments` (la stringa JSON arriva spezzata). Un server che non manda `index` manda ogni chiamata intera:
+    una con `id` è nuova, una senza continua l'ultima."""
+    for item in deltas:
+        if not isinstance(item, dict):
+            continue
+        index = item.get("index")
+        if not isinstance(index, int):
+            index = len(acc) if (item.get("id") or not acc) else max(acc)
+        call = acc.setdefault(index, {"id": "", "name": "", "arguments": ""})
+        if item.get("id"):
+            call["id"] = str(item["id"])
+        function = item.get("function") or {}
+        name = function.get("name")
+        if name and name != call["name"]:
+            call["name"] += name
+        arguments = function.get("arguments")
+        if isinstance(arguments, dict):
+            arguments = json.dumps(arguments, ensure_ascii=False)
+        if arguments:
+            call["arguments"] += str(arguments)
+
+
+def _finish_tool_calls(acc: Dict[int, Dict[str, str]]) -> List[Dict[str, str]]:
+    """Le chiamate accumulate, in ordine di indice, con un id dove il server non l'ha dato. Una senza nome non è una
+    chiamata."""
+    return [{"id": call["id"] or f"call_{uuid.uuid4().hex[:12]}", "name": call["name"], "arguments": call["arguments"]}
+            for _, call in sorted(acc.items()) if call["name"]]
+
+
 class OpenAICompatProvider(LLMProvider):
     """Adapter generico per endpoint OpenAI-compatible (llama.cpp server, vLLM, LM Studio).
 
@@ -348,8 +413,15 @@ class OpenAICompatProvider(LLMProvider):
         headers = self._auth_headers()
         return {"headers": headers} if headers else {}
 
-    def _common_payload(self, messages, model, max_tokens, sampling: Dict[str, Any], json_mode=False, json_schema=None) -> dict:
+    def supports_tools(self, model: Optional[str] = None) -> bool:
+        return (self.name, model or self.default_model) not in _TOOLS_REJECTED
+
+    def _common_payload(self, messages, model, max_tokens, sampling: Dict[str, Any], json_mode=False, json_schema=None,
+                        tools=None, tool_choice=None) -> dict:
         """La parte della richiesta che ogni endpoint OpenAI-compatible capisce."""
+        if not self.llama_cpp:
+            # `reasoning_content` è un campo di llama.cpp: gli altri endpoint possono rifiutare la richiesta
+            messages = [{k: v for k, v in m.items() if k != "reasoning_content"} for m in messages]
         payload = {
             "model": model or self.default_model,
             "messages": messages,
@@ -360,16 +432,21 @@ class OpenAICompatProvider(LLMProvider):
             payload["response_format"] = {"type": "json_schema", "json_schema": {"name": "response", "schema": json_schema}}
         elif json_mode:
             payload["response_format"] = {"type": "json_object"}
+        if tools:
+            payload["tools"] = tools
+            payload["tool_choice"] = tool_choice or "auto"
         payload["stream"] = True
         payload["stream_options"] = {"include_usage": True}
         return payload
 
-    def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None) -> dict:
+    def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None,
+                       tools=None, tool_choice=None) -> dict:
         if not self.llama_cpp:
             sampling = {k: v for k, v in reasoning.sampling.params().items() if k in SAMPLING_PARAMS}
-            return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema)
+            return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema, tools, tool_choice)
         # Ragionamento e avanzamento del prompt sono estensioni di llama.cpp
-        payload = self._common_payload(messages, model, max_tokens, reasoning.sampling.params(), json_mode, json_schema)
+        payload = self._common_payload(messages, model, max_tokens, reasoning.sampling.params(), json_mode, json_schema,
+                                       tools, tool_choice)
         payload.update(reasoning.payload())
         payload["return_progress"] = True
         return payload
@@ -388,7 +465,8 @@ class OpenAICompatProvider(LLMProvider):
     def _http_failure(self, status: int, body: str) -> Dict[str, Any]:
         """Il risultato fallito di una risposta HTTP non riuscita."""
         error = llm_errors.parse_http_error(status, body)
-        return _failed(self._http_error_reason(status, body), llm_errors.kind_of(error))
+        extra = {"error_param": error.param} if error.param else {}
+        return _failed(self._http_error_reason(status, body), llm_errors.kind_of(error), **extra)
 
     def _prepare(self, model: str) -> Optional[str]:
         """Prima della richiesta: il motivo per cui il modello non si può usare, altrimenti lo carica (None = si parte).
@@ -468,7 +546,7 @@ class OpenAICompatProvider(LLMProvider):
         return False
 
     def _chat(self, messages, *, model=None, max_tokens=4096, reasoning: Reasoning,
-              stream_callback=None, json_mode=False, json_schema=None) -> Dict[str, Any]:
+              stream_callback=None, json_mode=False, json_schema=None, tools=None, tool_choice=None) -> Dict[str, Any]:
         """Chat completion sempre in streaming, con l'avanzamento dell'elaborazione del prompt.
 
         llama.cpp invia un chunk per ogni batch del prompt: un prompt lungo non fa scattare il timeout di lettura,
@@ -479,7 +557,7 @@ class OpenAICompatProvider(LLMProvider):
         if reason:
             return _failed(reason)
         payload = self._build_payload(messages, model, max_tokens, reasoning, json_mode=json_mode,
-                                      json_schema=json_schema)
+                                      json_schema=json_schema, tools=tools, tool_choice=tool_choice)
 
         sess = current_session_var.get()
         if sess and sess.is_stopped():
@@ -533,6 +611,8 @@ class OpenAICompatProvider(LLMProvider):
         raw_usage = None
         timings = None
         first_token_time = None
+        # Chiamate di tool a pezzi: indice -> {id, name, arguments (stringa che cresce)}
+        tool_calls: Dict[int, Dict[str, str]] = {}
         for line in res.iter_lines():
             if sess:
                 if sess.is_stopped():
@@ -564,6 +644,10 @@ class OpenAICompatProvider(LLMProvider):
                         if first_token_time is None:
                             first_token_time = time.time()
                         emit_content(c_part)
+                    if delta.get("tool_calls"):
+                        if first_token_time is None:
+                            first_token_time = time.time()
+                        _accumulate_tool_calls(tool_calls, delta["tool_calls"])
             except Exception as e:
                 logger.warning(f"[{self.name}] SSE parse error: {e}")
 
@@ -625,7 +709,11 @@ class OpenAICompatProvider(LLMProvider):
             stream_callback({"type": "metrics", "metrics": metrics})
         elif sess:
             sess.record_metrics(metrics)
-        return {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), "metrics": metrics}
+        result = {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), "metrics": metrics}
+        calls = _finish_tool_calls(tool_calls)
+        if calls:
+            result["tool_calls"] = calls
+        return result
 
     def health(self) -> bool:
         try:
@@ -749,11 +837,12 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         self._rejected: Dict[str, set] = {}
         self._unavailable: Dict[str, str] = {}
 
-    def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None) -> dict:
+    def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None,
+                       tools=None, tool_choice=None) -> dict:
         """Solo il campionamento che il modello accetta (app.llm.cloud_rules): i profili locali non valgono."""
         effective = model or self.default_model
         sampling = sampling_for(effective, reasoning.sampling.params(), self._rejected.get(effective, ()))
-        return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema)
+        return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema, tools, tool_choice)
 
     def _request_kwargs(self, payload: dict) -> Dict[str, Any]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -839,6 +928,7 @@ class OllamaProvider(LLMProvider):
 
     def _chat(self, messages, *, model=None, max_tokens=4096, reasoning: Reasoning,
               stream_callback=None, json_mode=False, json_schema=None) -> Dict[str, Any]:
+        # Niente `tools`: `supports_tools` è falso, l'agent loop usa la selezione strutturata
         url = f"{self.base_url}/api/chat"
         # Convert multimodal OpenAI blocks to Ollama format if necessary
         ollama_messages = []

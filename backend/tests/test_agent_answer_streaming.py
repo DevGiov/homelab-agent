@@ -41,16 +41,16 @@ def _drain(sub) -> list:
 
 
 
-def test_ask_streams_content_before_the_answer_call_ends(session, manager):
-    """Il modello finto della selezione risponde col JSON (senza trasmettere); quello della risposta trasmette due pezzi:
-    al secondo, il primo è già nella sessione. Niente replay a parole alla fine."""
-    seen_while_generating = []
+def _streaming_provider(session, seen_while_generating, *, native: bool):
     provider = MagicMock()
     provider.effective_model.return_value = "Test-Model"
     provider.reasoning_controls = False
 
     def chat(messages, **kwargs):
         callback = kwargs["stream_callback"]
+        if kwargs.get("tools") and not native:
+            # Un provider che rifiuta `tools`: il loop ripiega sulla selezione strutturata
+            return {"content": "", "reasoning_content": "", "error": "x", "tools_unsupported": True}
         if kwargs.get("json_schema"):
             # Come Strata con uno schema JSON: niente pezzi, solo il risultato a fine chiamata
             return {"content": '{"tool_needed": false}', "reasoning_content": ""}
@@ -61,6 +61,33 @@ def test_ask_streams_content_before_the_answer_call_ends(session, manager):
         return {"content": "Ecco la risposta.", "reasoning_content": "Penso alla risposta. "}
 
     provider.chat.side_effect = chat
+    return provider
+
+
+def test_ask_answers_with_one_streamed_call_whose_pieces_arrive_while_it_runs(session, manager):
+    """Con il tool calling nativo la risposta senza tool è l'unica chiamata del turno: i pezzi arrivano mentre il modello
+    scrive (al secondo, il primo è già nella sessione), senza selezione strutturata e senza seconda chiamata."""
+    seen_while_generating = []
+    provider = _streaming_provider(session, seen_while_generating, native=True)
+    sub, _ = session.attach(always=True)
+    with patch("app.agent.llm_calls.get_provider", return_value=provider):
+        res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None, None))
+
+    assert seen_while_generating == ["Ecco "]
+    assert res["final_response"] == "Ecco la risposta."
+    events = _drain(sub)
+    assert [e["delta"] for e in events if e["type"] == "content"] == ["Ecco ", "la risposta."]  # i pezzi del modello
+    assert provider.chat.call_count == 1
+    call = provider.chat.call_args
+    assert [t["function"]["name"] for t in call.kwargs["tools"]] == ["list_containers"]
+    assert "json_schema" not in call.kwargs or not call.kwargs["json_schema"]
+
+
+def test_ask_streams_content_before_the_answer_call_ends_with_the_structured_fallback(session, manager):
+    """Il ripiego (il provider rifiuta `tools`): il modello finto della selezione risponde col JSON (senza trasmettere);
+    quello della risposta trasmette due pezzi. Niente replay a parole alla fine."""
+    seen_while_generating = []
+    provider = _streaming_provider(session, seen_while_generating, native=False)
     sub, _ = session.attach(always=True)
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
         res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None, None))

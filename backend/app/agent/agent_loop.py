@@ -20,8 +20,19 @@ design della sensibilità 9.4, opzione 3). Se non basta, resta la conferma con g
 Una richiesta di approvazione sospende il loop: `checkpoint` ne salva lo stato con l'id della richiesta (turn_checkpoints) e
 `AgentLoop.restore` + `resume` lo riprendono dal passo dopo, con il tool eseguito o con il rifiuto come risultato del passo.
 
+Il passo normale usa il tool calling nativo (`call_llm_native_fn`): una sola chiamata in streaming con il catalogo come
+funzioni (`tools`, `tool_choice` auto). Il ragionamento e il testo arrivano mentre il modello li genera; se chiama dei
+tool (anche più d'uno) si eseguono con gli stessi guardrail di sempre e i risultati rientrano come messaggi `tool` con il
+`tool_call_id`, dopo il messaggio `assistant` che ha le `tool_calls`; se risponde con il testo, quella è la risposta, già
+trasmessa, senza una seconda chiamata. I messaggi nativi stanno in `turn_messages` e quindi nei checkpoint. La selezione
+strutturata (`call_llm_structured_fn`, `ToolSelection`) è il ripiego: quando il provider rifiuta `tools` o il modello è
+segnato senza tool calling (`tools_unsupported` nel risultato della chiamata nativa), il passo e il resto del turno la
+usano, come prima. Resta anche la chiamata che riscrive gli argomenti di un'uscita di dati (`_clean_call`).
+
 Funzioni LLM attese dal chiamante:
 - `call_llm_fn(prompt, system_prompt=..., thinking=..., reasoning_phase=..., tag=..., role=...)` -> {"content", "reasoning_content"}
+- `call_llm_native_fn(prompt, system_prompt, tools, history=..., thinking=..., reasoning_phase=..., tag=..., role=...)` ->
+  {"content", "reasoning_content", "tool_calls": [{"id", "name", "arguments": stringa JSON}]} oppure `tools_unsupported`
 - `call_llm_structured_fn(prompt=..., system_prompt=..., schema_cls=..., ..., thinking=..., images=..., history=..., tag=..., role=...)` -> ToolSelection
 
 Il livello di ragionamento (`thinking`) è quello della fase nella `ThinkingPolicy` della modalità: `select` per la
@@ -38,7 +49,7 @@ from app.agent.llm_calls import LLMCallFailed, stream_queue
 from app.agent.mode_policy import get_mode_policy
 from app.agent.step_events import emit_content_reset, emit_step, step_summary
 from app.agent.stream_session import current_session_var
-from app.agent.tool_catalog import format_catalog_for_prompt
+from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.core.config import settings
 from app.core.text_utils import clean_synthesis_content
@@ -56,6 +67,8 @@ logger = logging.getLogger("agent_loop")
 SEARCH_SIMILARITY_THRESHOLD = 0.80
 SESSION_PAUSE_TIMEOUT_SECONDS = 300
 SELECTION_MAX_TOKENS = 4096
+# Il ragionamento di un passo nativo è quello vero del modello: nella traccia e nella richiesta di approvazione ne resta l'inizio
+TRACE_REASONING_MAX = 2000
 
 
 def _normalize_call_signature(tool_name: str, arguments: Dict[str, Any]) -> str:
@@ -167,7 +180,7 @@ def _llm_error_kind(res: Any) -> Optional[str]:
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
 _PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
                     "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
-                    "untrusted_texts")
+                    "untrusted_texts", "native")
 
 # La chiamata che riscrive gli argomenti di un'uscita: un oggetto JSON piccolo, senza ragionamento
 CLEAN_MAX_TOKENS = 1024
@@ -204,8 +217,11 @@ class AgentLoop:
         request_tag: Optional[Any] = None,
         recent_turns: Optional[str] = None,
         recent_tag: Optional[Any] = None,
+        call_llm_native_fn: Optional[Callable[..., Any]] = None,
     ):
-        """`allowed_tools`, `allowed_registries` e `max_tool_calls` restringono il catalogo e i passi della modalità (step
+        """`call_llm_native_fn`: il passo con il tool calling nativo; senza, o se il provider lo rifiuta, il passo è la
+        selezione strutturata (`call_llm_structured_fn`).
+        `allowed_tools`, `allowed_registries` e `max_tool_calls` restringono il catalogo e i passi della modalità (step
         delle automazioni). `audit` finisce nelle chiamate ai tool; `meta` serve a chi riprende il loop dopo un'approvazione.
         `tag`: sensibilità di ciò che il turno ha già in contesto (richiesta, memoria, prefetch); sale con ogni risultato
         letto e accompagna ogni chiamata a un modello e a un tool (app.security.flows).
@@ -221,6 +237,11 @@ class AgentLoop:
         self.images = images
         self.security_mode = security_mode
         self.interleaved = interleaved
+        self.call_llm_native_fn = call_llm_native_fn
+        # Falso dal momento in cui il provider rifiuta `tools`: il resto del turno usa la selezione strutturata
+        self.native = call_llm_native_fn is not None
+        # Il tool_call_id della chiamata in corso: i suoi risultati e le sue note entrano come messaggi `tool` con questo id
+        self._call_id: Optional[str] = None
         self.now = prompts.current_time()
 
         self.policy = get_mode_policy(mode)
@@ -263,7 +284,7 @@ class AgentLoop:
         # Risultati interi per la sintesi e la loro versione accorciata per i passi di selezione
         self.observations: List[str] = []
         self.history: List[str] = []
-        # Nel loop interleaved lo stesso storico come messaggi, con il pensiero di ogni passo
+        # Nel loop interleaved (o nativo) lo stesso storico come messaggi, con il pensiero di ogni passo
         self.turn_messages: List[Dict[str, Any]] = []
         self.reasonings: List[Tuple[str, str]] = []
         # Risultati dei tool read-only già eseguiti nel turno, conteggio delle chiamate per l'anti-loop
@@ -299,13 +320,21 @@ class AgentLoop:
 
     @classmethod
     def restore(cls, state: Dict[str, Any], call_llm_fn: Optional[Callable[..., Any]],
-                call_llm_structured_fn: Optional[Callable[..., Any]]) -> "AgentLoop":
+                call_llm_structured_fn: Optional[Callable[..., Any]],
+                call_llm_native_fn: Optional[Callable[..., Any]] = None) -> "AgentLoop":
         args = dict(state["constructor"])
         positional = [args.pop(name) for name in ("task", "mode", "memory_context")]
         loop = cls(*positional, call_llm_fn, call_llm_structured_fn, args.pop("thread_id"), None, args.pop("images"),
-                   args.pop("security_mode"), args.pop("interleaved"), **args)
+                   args.pop("security_mode"), args.pop("interleaved"), call_llm_native_fn=call_llm_native_fn, **args)
         for name, value in state["progress"].items():
             setattr(loop, name, value)
+        # I messaggi salvati sono nativi solo se il turno lo era e chi riprende ha la chiamata nativa: altrimenti il loop
+        # riparte dallo storico in testo (un checkpoint di prima dei messaggi nativi non ha il campo)
+        was_native = bool(state["progress"].get("native"))
+        if was_native and call_llm_native_fn is None:
+            loop._leave_native()
+        elif not was_native:
+            loop.native = False
         loop.reasonings = [tuple(r) for r in loop.reasonings]
         loop.pending = state["pending"]
         return loop
@@ -315,6 +344,7 @@ class AgentLoop:
         lo è altrettanto; poi il loop continua dal passo successivo."""
         step_id, tool_name = self.pending["step_id"], self.pending["tool_name"]
         arguments, reasoning = self.pending["arguments"], self.pending["reasoning"]
+        call_id = self.pending.get("call_id")
         # Una chiamata riscritta senza i dati riservati riparte con il tag con cui è stata scritta
         call_tag = flows.join(self.pending["call_tag"]) if self.pending.get("call_tag") else self.tag
         original = self.pending.get("original")
@@ -322,19 +352,24 @@ class AgentLoop:
             self.execution_trace.pop()
 
         summary = step_summary(tool_name, arguments, tag=call_tag)
-        if approved:
-            res = self._execute_approved(step_id, request_id, tool_name, arguments, call_tag, clean=original is not None)
-            if isinstance(res, dict) and res.get("approval_required"):
-                return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original)
-            self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original)
-            emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
-        else:
-            emit_step("end", step_id, tool_name, summary, ok=False)
-            logger.info(f"Step {step_id}: l'utente ha rifiutato '{tool_name}'")
-            self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "reasoning": reasoning,
-                                         "result": {"denied": True}, "error": "Rifiutato dall'utente"})
-            self._note(f"Step {step_id}: the user DENIED the call to '{tool_name}' with arguments {arguments}: it was not executed. "
-                       "Do not try it again. Continue without it if you can, otherwise tell the user what is done and what is missing.")
+        # Il risultato (o il rifiuto) è la risposta alla chiamata nativa rimasta senza messaggio `tool`
+        self._call_id = call_id
+        try:
+            if approved:
+                res = self._execute_approved(step_id, request_id, tool_name, arguments, call_tag, clean=original is not None)
+                if isinstance(res, dict) and res.get("approval_required"):
+                    return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
+                self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original)
+                emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
+            else:
+                emit_step("end", step_id, tool_name, summary, ok=False)
+                logger.info(f"Step {step_id}: l'utente ha rifiutato '{tool_name}'")
+                self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "reasoning": reasoning,
+                                             "result": {"denied": True}, "error": "Rifiutato dall'utente"})
+                self._note(f"Step {step_id}: the user DENIED the call to '{tool_name}' with arguments {arguments}: it was not executed. "
+                           "Do not try it again. Continue without it if you can, otherwise tell the user what is done and what is missing.")
+        finally:
+            self._call_id = None
         return self._react_guarded(step_id + 1)
 
     def _execute_approved(self, step_id: int, request_id: str, tool_name: str, arguments: Dict[str, Any], call_tag: Tag,
@@ -367,11 +402,22 @@ class AgentLoop:
             text = text[:settings.truncation_limit] + "\n... [observations truncated for brevity]"
         return text
 
-    def _remember(self, entry: str):
-        """Una voce dello storico dei passi di selezione: riga di testo e risultato di tool."""
+    def _remember(self, entry: str, native_entry: Optional[str] = None):
+        """Una voce dello storico dei passi: riga di testo e risultato di tool. `native_entry`: il testo del messaggio
+        nel loop nativo, se non è la riga accorciata dello storico."""
         self.history.append(entry)
-        if self.interleaved:
+        if self.native:
+            self._native_message(entry if native_entry is None else native_entry)
+        elif self.interleaved:
             self.turn_messages.append({"role": "tool", "content": entry})
+
+    def _native_message(self, text: str):
+        """Il risultato della chiamata nativa in corso come messaggio `tool` con il suo id; una nota che non risponde a
+        nessuna chiamata (testo scartato, nota dell'utente) è un messaggio dell'utente."""
+        if self._call_id:
+            self.turn_messages.append({"role": "tool", "tool_call_id": self._call_id, "content": text})
+        else:
+            self.turn_messages.append({"role": "user", "content": text})
 
     def _note(self, text: str):
         """Annotazione senza risultato di tool (validazione fallita, loop interrotto): uguale nei due storici."""
@@ -431,8 +477,19 @@ class AgentLoop:
             short = (f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters. The final answer is written "
                      "separately from the full result: do not call the tool again to read the rest, and if no other tool is "
                      "needed set tool_needed=false]")
-        self._remember(f"{header} -> {_guarded(tool_name, short)}")
+        self._remember(f"{header} -> {_guarded(tool_name, short)}", self._native_result(header, tool_name, full))
         return full
+
+    def _native_result(self, header: str, tool_name: str, full: str) -> Optional[str]:
+        """Il risultato come messaggio `tool` del loop nativo. Chi lo legge scrive anche la risposta: non c'è una sintesi
+        a parte sui risultati interi, quindi vale il tetto della sintesi (TRUNCATION_LIMIT per tutti i risultati del
+        turno, ma almeno AGENT_OBSERVATION_LIMIT per ognuno)."""
+        if not self.native:
+            return None
+        used = sum(len(m.get("content") or "") for m in self.turn_messages if m.get("role") == "tool")
+        limit = max(settings.agent_observation_limit, settings.truncation_limit - used)
+        text = full if len(full) <= limit else f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters]"
+        return f"{header} -> {_guarded(tool_name, text)}"
 
     def _ask_llm(self, prompt: str, system_prompt: str, phase: str) -> str:
         """Risposta testuale (fase `answer`); il ragionamento restituito entra nella traccia del turno con l'etichetta `phase`."""
@@ -453,7 +510,7 @@ class AgentLoop:
         if self.max_tool_calls <= 0 or not self.available_tools:
             return self._answer_without_tools()
 
-        if not self.call_llm_structured_fn:
+        if not (self.call_llm_structured_fn or self.call_llm_native_fn):
             return self._plain_answer()
 
         return self._react_guarded()
@@ -479,12 +536,27 @@ class AgentLoop:
         return self._select_tool(1, self._selection_system_prompt())
 
     def _react(self, first_step: int = 1) -> Dict[str, Any]:
-        system_prompt = self._selection_system_prompt()
+        system_prompt = None
+        native_context = None
         for step_id in range(first_step, self.max_tool_calls + 1):
             if self._session_stopped():
                 break
             self._read_notes()
 
+            if self.native:
+                if native_context is None:
+                    native_context = (prompts.native_system_prompt(self.mode), native_tool_definitions(self.available_tools))
+                kind, result = self._native_step(step_id, *native_context)
+                if kind in ("answer", "approval"):
+                    return result
+                if kind == "stop":
+                    break
+                if kind == "next":
+                    continue
+                # "fallback": il provider non fa tool calling nativo, questo passo e i prossimi sono la selezione strutturata
+
+            if system_prompt is None:
+                system_prompt = self._selection_system_prompt()
             selection = self._select_tool(step_id, system_prompt)
             if not selection or (not selection.tool_needed and not selection.parallel_calls) or not selection.tool_name:
                 # La selezione ha deciso che non serve altro: la risposta la scrive una chiamata in streaming. Se il
@@ -497,30 +569,177 @@ class AgentLoop:
             if self._run_parallel(step_id, selection):
                 continue
 
-            tool_name, arguments = selection.tool_name, selection.arguments or {}
+            kind, result = self._handle_call(step_id, selection.tool_name, selection.arguments or {}, selection.reasoning)
+            if kind == "approval":
+                return result
+            if kind == "stop":
+                break
+
+        return self._synthesize_after_loop()
+
+    def _handle_call(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str],
+                     call_id: Optional[str] = None) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Una chiamata scelta dal modello, con tutti i controlli: allowlist, argomenti, riscrittura di un'uscita di dati,
+        anti-ripetizione, esecuzione con guardrail e approvazione. ("approval", risultato del turno) se serve una decisione
+        dell'utente, ("stop", None) se l'anti-loop chiude il loop, altrimenti ("next", None).
+        `call_id`: l'id della `tool_call` nativa a cui risponde il risultato."""
+        self._call_id = call_id
+        try:
             if not self._tool_allowed(tool_name):
-                self._reject_tool(step_id, tool_name, arguments, selection.reasoning)
-                continue
-            if not self._arguments_valid(step_id, tool_name, arguments, selection.reasoning):
-                continue
+                self._reject_tool(step_id, tool_name, arguments, reasoning)
+                return "next", None
+            if not self._arguments_valid(step_id, tool_name, arguments, reasoning):
+                return "next", None
             call_tag, original = self.tag, None
             clean = self._clean_call(tool_name, arguments)
             if clean is not None:
                 original = arguments
                 arguments, call_tag = clean
-            if self._is_repetition(step_id, tool_name, arguments, selection.reasoning):
-                break
+            if self._is_repetition(step_id, tool_name, arguments, reasoning):
+                return "stop", None
 
             # L'evento di fine non c'è per una richiesta di approvazione: il passo resta in corso fino alla decisione
             summary = step_summary(tool_name, arguments, tag=call_tag)
             emit_step("start", step_id, tool_name, summary)
             res, cached = self._execute(step_id, tool_name, arguments, call_tag, clean=original is not None)
             if isinstance(res, dict) and res.get("approval_required"):
-                return self._approval_result(step_id, tool_name, arguments, res, selection.reasoning, call_tag, original)
-            self._record(step_id, tool_name, arguments, res, selection.reasoning, cached, call_tag, original)
+                return "approval", self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
+            self._record(step_id, tool_name, arguments, res, reasoning, cached, call_tag, original)
             emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
+            return "next", None
+        finally:
+            self._call_id = None
 
-        return self._synthesize_after_loop()
+    # --- il passo con il tool calling nativo ------------------------------------
+
+    def _native_step(self, step_id: int, system_prompt: str, tools: List[Dict[str, Any]]) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Una chiamata in streaming che sceglie i tool o scrive la risposta. Ritorna (tipo, risultato):
+        `answer` il testo è la risposta (già trasmesso), `approval` una chiamata aspetta l'utente (risultato del turno),
+        `next` si passa al passo dopo, `stop` il loop si chiude, `fallback` il provider non fa tool calling nativo."""
+        phase = f"Step {step_id}: Analisi e Selezione Tool" if step_id > 1 else "Analisi e Selezione Tool"
+        res = self.call_llm_native_fn(
+            prompts.native_user_prompt(self.task, self.now, self.memory_context, self.prefetch_block, len(self.images or [])),
+            system_prompt, tools,
+            history=list(self.turn_messages),
+            thinking=self.policy.thinking.select,
+            reasoning_phase=phase,
+            tag=self.tag,
+            role=roles.ANSWER,
+        )
+        if isinstance(res, dict) and res.get("tools_unsupported"):
+            logger.info(f"Step {step_id}: il modello non fa tool calling nativo, uso la selezione strutturata")
+            self._leave_native()
+            return "fallback", None
+        if err := _llm_error(res):
+            raise LLMCallFailed(err, _llm_error_kind(res))
+        sess = current_session_var.get()
+        if sess and sess.is_stopped():
+            return "stop", None
+        content, reasoning = _content(res)
+        if reasoning:
+            self.reasonings.append((phase, reasoning))
+        calls = (res.get("tool_calls") if isinstance(res, dict) else None) or []
+        if not calls:
+            return self._native_answer(step_id, content, reasoning)
+
+        if content.strip():
+            # Il testo detto prima delle chiamate non è la risposta: via dal messaggio che l'utente sta leggendo
+            emit_content_reset()
+        parsed = [self._parse_native_call(c) for c in calls]
+        message: Dict[str, Any] = {
+            "role": "assistant", "content": content,
+            "tool_calls": [{"id": c["id"], "type": "function",
+                            "function": {"name": c["tool_name"], "arguments": json.dumps(c["arguments"], ensure_ascii=False)}}
+                           for c in parsed],
+        }
+        if reasoning and self.interleaved:
+            message["reasoning_content"] = reasoning
+        self.turn_messages.append(message)
+        return self._run_native_calls(step_id, parsed, reasoning[:TRACE_REASONING_MAX])
+
+    def _leave_native(self) -> None:
+        """Da qui il turno usa la selezione strutturata. Se aveva già dei passi nativi, esistono solo nello storico in
+        testo: i messaggi nativi si lasciano e anche lo storico dei passi torna testo."""
+        if self.turn_messages:
+            self.interleaved = False
+        self.native = False
+        self.turn_messages = []
+
+    @staticmethod
+    def _parse_native_call(call: Dict[str, Any]) -> Dict[str, Any]:
+        """Una `tool_call` del modello come {id, tool_name, arguments, error}: gli argomenti sono una stringa JSON che deve
+        essere un oggetto; altrimenti `error` dice perché e gli argomenti restano vuoti."""
+        raw = call.get("arguments")
+        arguments: Dict[str, Any] = {}
+        error = None
+        if isinstance(raw, dict):
+            arguments = raw
+        elif isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    arguments = parsed
+                else:
+                    error = "the arguments must be a JSON object"
+            except ValueError as e:
+                error = f"the arguments are not valid JSON ({e})"
+        return {"id": call["id"], "tool_name": call["name"], "arguments": arguments, "error": error}
+
+    def _native_answer(self, step_id: int, content: str, reasoning: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Il passo non ha chiamato tool: il testo è la risposta, già trasmesso mentre il modello lo scriveva. Se è fatto di
+        chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta."""
+        answer = clean_synthesis_content(content)
+        if is_pseudo_tool_call(answer):
+            emit_content_reset()
+            message: Dict[str, Any] = {"role": "assistant", "content": content}
+            if reasoning and self.interleaved:
+                message["reasoning_content"] = reasoning
+            self.turn_messages.append(message)
+            if self._retry_pseudo_call(step_id, answer):
+                return "next", None
+            answer = ""
+        if not answer:
+            answer = ("The model processed the information but did not produce a text response. Please retry or adjust mode."
+                      if self.observations else
+                      "Il modello ha elaborato le informazioni ma non ha prodotto una risposta testuale. Riprova o cambia modalità.")
+        return "answer", self._result(answer)
+
+    def _run_native_calls(self, step_id: int, calls: List[Dict[str, Any]], reasoning: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+        """Esegue le chiamate del passo come oggi: due o più di sola lettura indipendenti vanno in parallelo, altrimenti si
+        esegue la prima. Ogni chiamata ha il suo messaggio `tool`: quelle non eseguite lo dicono al modello, che le
+        richiede se servono ancora."""
+        for call in (c for c in calls if c["error"]):
+            self._call_id = call["id"]
+            self.execution_trace.append({"step_id": step_id, "tool_name": call["tool_name"], "args": {}, "reasoning": reasoning,
+                                         "error": f"Argomenti non validi: {call['error']}"})
+            self._note(f"Step {step_id}: the call to '{call['tool_name']}' was not executed: {call['error']}. "
+                       "Call it again with a valid JSON object as arguments.")
+        self._call_id = None
+        runnable = [c for c in calls if not c["error"]]
+        if not runnable:
+            return "next", None
+
+        batch = (self._parallel_eligible([{"tool_name": c["tool_name"], "arguments": c["arguments"], "id": c["id"]} for c in runnable])
+                 if len(runnable) > 1 else [])
+        if len(batch) > 1:
+            ran = {c["id"] for c in batch}
+            for call in (c for c in runnable if c["id"] not in ran):
+                self._defer_call(step_id, call)
+            self._run_parallel_calls(step_id, batch, reasoning)
+            return "next", None
+
+        first, *rest = runnable
+        # Prima dell'esecuzione: se la chiamata aspetta un'approvazione il messaggio delle altre c'è già nel checkpoint
+        for call in rest:
+            self._defer_call(step_id, call)
+        return self._handle_call(step_id, first["tool_name"], first["arguments"], reasoning, first["id"])
+
+    def _defer_call(self, step_id: int, call: Dict[str, Any]) -> None:
+        """Una chiamata del passo che non si esegue: risposta al modello come risultato della chiamata."""
+        logger.info(f"Step {step_id}: chiamata a '{call['tool_name']}' rimandata, una chiamata alla volta")
+        self.turn_messages.append({"role": "tool", "tool_call_id": call["id"], "content": (
+            f"Step {step_id}: '{call['tool_name']}' was not executed: only independent read-only calls run together, "
+            "otherwise one call at a time. Call it again in a later step if it is still needed.")})
 
     # --- risposte senza selezione dei tool ------------------------------------
 
@@ -593,7 +812,7 @@ class AgentLoop:
             self.tag = flows.join(self.tag, note.get("tag"))
             self.observations.append(text)
             self.history.append(text)
-            if self.interleaved:
+            if self.interleaved or self.native:
                 self.turn_messages.append({"role": "user", "content": text})
             if self._user_texts is not None:
                 self._user_texts.append(note["text"])
@@ -638,9 +857,14 @@ class AgentLoop:
         if self.pseudo_call_retried:
             return False
         self.pseudo_call_retried = True
-        self._note(f"Step {step_id}: the answer was rejected: it contains tool calls instead of the answer for the user. "
-                   "To use a tool set tool_needed=true and tool_name to an exact name from the catalog; "
-                   "otherwise the answer for the user is written in prose.")
+        if self.native:
+            self._note(f"Step {step_id}: the answer was rejected: it contains tool calls written as text instead of the answer for the user. "
+                       "To use a tool, use the function calling mechanism with an exact name from the tools provided; "
+                       "otherwise the answer for the user is written in prose.")
+        else:
+            self._note(f"Step {step_id}: the answer was rejected: it contains tool calls instead of the answer for the user. "
+                       "To use a tool set tool_needed=true and tool_name to an exact name from the catalog; "
+                       "otherwise the answer for the user is written in prose.")
         return True
 
     def _final_answer(self, step_id: int) -> Optional[Dict[str, Any]]:
@@ -675,16 +899,25 @@ class AgentLoop:
             answer = ""
         return self._result(answer or empty)
 
+    def _parallel_eligible(self, proposed: List[Any]) -> List[Dict[str, Any]]:
+        """Le chiamate proposte che si possono eseguire insieme: di sola lettura, consentite e senza uscita di dati che
+        chieda conferma."""
+        # I tool che possono chiedere un'approvazione durante l'esecuzione restano sequenziali: qui non si sospende
+        return [c for c in proposed
+                if isinstance(c, dict) and c.get("tool_name") and policy.classify_tool(c["tool_name"]) == "safe"
+                and c["tool_name"] not in SEQUENTIAL_ONLY_TOOLS and self._tool_allowed(c["tool_name"])
+                and self._flow_allowed(c["tool_name"], c.get("arguments") or {})]
+
     def _run_parallel(self, step_id: int, selection: ToolSelection) -> bool:
         """Esegue in parallelo le chiamate read-only proposte; False se non ce ne sono almeno due."""
-        # I tool che possono chiedere un'approvazione durante l'esecuzione restano sequenziali: qui non si sospende
-        calls = [c for c in (selection.parallel_calls or [])
-                 if isinstance(c, dict) and c.get("tool_name") and policy.classify_tool(c["tool_name"]) == "safe"
-                 and c["tool_name"] not in SEQUENTIAL_ONLY_TOOLS and self._tool_allowed(c["tool_name"])
-                 and self._flow_allowed(c["tool_name"], c.get("arguments") or {})]
+        calls = self._parallel_eligible(selection.parallel_calls or [])
         if len(selection.parallel_calls or []) <= 1 or len(calls) <= 1:
             return False
+        self._run_parallel_calls(step_id, calls, selection.reasoning)
+        return True
 
+    def _run_parallel_calls(self, step_id: int, calls: List[Dict[str, Any]], reasoning: Optional[str]) -> None:
+        """Esegue le chiamate (due o più) insieme e ne registra i risultati, ognuno con l'id della sua chiamata nativa."""
         logger.info(f"Step {step_id}: esecuzione parallela di {len(calls)} tool read-only")
         summaries = [step_summary(c["tool_name"], c.get("arguments") or {}, tag=self.tag) for c in calls]
         for call, summary in zip(calls, summaries, strict=True):
@@ -701,7 +934,7 @@ class AgentLoop:
                 "tool_name": tool_name,
                 "args": arguments,
                 "result": res,
-                "reasoning": selection.reasoning,
+                "reasoning": reasoning,
                 "parallel": True,
                 "error": res.get("error") if isinstance(res, dict) else None,
             })
@@ -709,9 +942,10 @@ class AgentLoop:
                 self.search_queries.append(str(arguments.get("query", "")).strip())
             sig = _normalize_call_signature(tool_name, arguments)
             self.call_counts[sig] = self.call_counts.get(sig, 0) + 1
+            self._call_id = call.get("id")
             self._observe(f"Step {step_id}.{i} [parallelo]: {tool_name}({call.get('arguments')})", tool_name, res, arguments, self.tag)
+            self._call_id = None
             emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res))
-        return True
 
     def _reject_tool(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str]) -> None:
         logger.warning(f"Step {step_id}: tool '{tool_name}' fuori dall'allowlist")
@@ -783,7 +1017,7 @@ class AgentLoop:
 
     def _approval_result(self, step_id: int, tool_name: str, arguments: Dict[str, Any], res: Dict[str, Any],
                          reasoning: Optional[str], call_tag: Optional[Tag] = None,
-                         original: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                         original: Optional[Dict[str, Any]] = None, call_id: Optional[str] = None) -> Dict[str, Any]:
         """Il guardrail chiede conferma: salva lo stato del loop, notifica la UI e sospende il turno in attesa della decisione."""
         logger.info(f"Step {step_id}: Tool '{tool_name}' richiede approvazione esplicita ({res.get('risk_reason')}).")
         message = res.get("message", "Richiesta di approvazione richiesta.")
@@ -797,7 +1031,8 @@ class AgentLoop:
         if approval["request_id"]:
             turn_checkpoints.save(approval["request_id"], self.checkpoint_kind, self.checkpoint(
                 {"step_id": step_id, "tool_name": tool_name, "arguments": arguments, "reasoning": reasoning,
-                 "call_tag": call_tag.to_dict() if call_tag is not None else None, "original": original}))
+                 "call_tag": call_tag.to_dict() if call_tag is not None else None, "original": original,
+                 "call_id": call_id}))
         q = stream_queue.get()
         if q:
             q.put({"type": "approval_required", "tool_name": tool_name, "arguments": arguments, "message": message, **approval})

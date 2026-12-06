@@ -351,3 +351,25 @@ def format_catalog_for_prompt(tools: List[Dict[str, Any]]) -> str:
         lines.append(f"- `{name}` {badge}: {t.get('description', '')} (args: {params_summary or 'nessuno'})")
         lines.extend(f"  NOTA APPROVATA: {note}" for note in notes.get(name, []))
     return "\n".join(lines)
+
+
+def native_tool_definitions(tools: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Il catalogo come funzioni OpenAI (`tools` della richiesta con il tool calling nativo). Stesse informazioni del
+    catalogo nel prompt: il tag [VIEW]/[EXECUTE] e le note d'uso approvate dall'utente stanno nella descrizione."""
+    from app.memory.procedures import approved_tool_notes
+    from app.security.policy import is_view_tool
+    try:
+        notes = approved_tool_notes()
+    except Exception as e:
+        logger.warning(f"Note sui tool non disponibili (non bloccante): {e}")
+        notes = {}
+    definitions = []
+    for t in tools:
+        name = t.get("name", "")
+        parameters = t.get("parameters")
+        if not isinstance(parameters, dict) or not parameters:
+            parameters = {"type": "object", "properties": {}}
+        description = f"{'[VIEW]' if is_view_tool(name) else '[EXECUTE]'} {t.get('description', '')}".strip()
+        description += "".join(f"\nNOTA APPROVATA: {note}" for note in notes.get(name, []))
+        definitions.append({"type": "function", "function": {"name": name, "description": description, "parameters": parameters}})
+    return definitions

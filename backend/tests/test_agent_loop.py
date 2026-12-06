@@ -207,12 +207,15 @@ def test_gpu_memory_failure_says_the_image_closed_the_model(manager):
     assert res["llm_unavailable"] is True
 
 
-def test_tool_selection_omits_the_image_and_the_answer_keeps_it(manager, monkeypatch):
-    image = "data:image/png;base64,iVBORw0KGgo="
+def _vision_loop(monkeypatch, image, native_supported):
     seen = []
 
     def fake_call_llm(prompt, system_prompt=None, **kwargs):
         seen.append((kwargs.get("role"), kwargs.get("images")))
+        if kwargs.get("tools"):
+            if not native_supported:
+                return {"content": "", "reasoning_content": "", "tools_unsupported": True}
+            return {"content": "un quadrato rosso", "reasoning_content": ""}
         if kwargs.get("role") == "select_tool":
             return {"content": '{"tool_needed": false}', "reasoning_content": ""}
         return {"content": "un quadrato rosso", "reasoning_content": ""}
@@ -224,8 +227,25 @@ def test_tool_selection_omits_the_image_and_the_answer_keeps_it(manager, monkeyp
     from app.agent.llm_calls import agent_loop_llm_fns
 
     res = run_agent_loop("descrivi", "act", images=[image], **agent_loop_llm_fns(None, "Vision-Test", [image]))
+    return seen, res
 
-    assert seen == [("select_tool", []), ("answer", [image])]
+
+def test_the_native_call_that_chooses_and_answers_carries_the_image(manager, monkeypatch):
+    image = "data:image/png;base64,iVBORw0KGgo="
+
+    seen, res = _vision_loop(monkeypatch, image, native_supported=True)
+
+    assert seen == [("answer", [image])]  # una chiamata sola, e vede l'immagine
+    assert res["final_response"] == "un quadrato rosso"
+
+
+def test_tool_selection_omits_the_image_and_the_answer_keeps_it(manager, monkeypatch):
+    """Nel ripiego strutturato la selezione sa solo che c'è un allegato; i pixel restano sulla risposta."""
+    image = "data:image/png;base64,iVBORw0KGgo="
+
+    seen, res = _vision_loop(monkeypatch, image, native_supported=False)
+
+    assert seen == [("answer", [image]), ("select_tool", []), ("answer", [image])]  # il primo è il tentativo nativo
     assert res["final_response"] == "un quadrato rosso"
 
 
