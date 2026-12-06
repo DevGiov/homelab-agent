@@ -19,11 +19,11 @@ function storedWebSearch(): WebSearchMode {
  * Opzioni del prossimo invio scelte nella UI; web search e modalità di sicurezza persistono in localStorage.
  *
  * Il modello è la coppia (provider, modello) ed è per conversazione: vale la scelta fatta dall'utente nel thread, altrimenti
- * quella salvata nella conversazione aperta (`threadModel`), altrimenti la partenza del catalogo (`defaultModel`). Aprire un
+ * quella salvata nella conversazione aperta (`threadModel`), altrimenti la partenza del catalogo (`startModel`: il modello caricato se il provider predefinito è locale, altrimenti il predefinito). Aprire un
  * altro thread, o una chat nuova, scarta la scelta. Il thread creato dal primo messaggio di una chat nuova (da null a un id)
  * è la stessa chat e tiene la scelta.
  */
-export function useChatOptions(threadId: string | null = null, defaultModel: ModelRef | null = null, threadModel: ModelRef | null = null) {
+export function useChatOptions(threadId: string | null = null, startModel: ModelRef | null = null, threadModel: ModelRef | null = null) {
   const [mode, setMode] = useState<AgentMode | 'auto'>('auto');
   const [execute, setExecute] = useState(true);
   const [reasoningBudget, setReasoningBudget] = useState<number | undefined>(undefined);
@@ -38,8 +38,8 @@ export function useChatOptions(threadId: string | null = null, defaultModel: Mod
     previousThread.current = threadId;
   }, [threadId]);
 
-  const selection = chosen ?? (threadId ? threadModel : null) ?? defaultModel;
-  const setSelection = (next: ModelRef) => setChosen(next);
+  const selection = chosen ?? (threadId ? threadModel : null) ?? startModel;
+  const setSelection = (next: ModelRef | null) => setChosen(next);
 
   const setWebSearch = (next: WebSearchMode) => {
     try {

@@ -1,14 +1,35 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getModelCatalog, type CatalogProvider, type ModelCatalogResponse, type ModelDetail, type ModelRef } from '../api/providers';
+import { hasVram } from '../utils/modelSwap';
 
 const VISION_NAME = /qwen3\.6|vl|vision|llava|pixtral|gemma-4/i;
 
 const NO_DETAILS: ModelDetail[] = [];
 
+/** Chi tiene un catalogo ascolta questo evento: lo manda `notifyModelCatalogChanged`. */
+const CATALOG_CHANGED = 'homelab:model-catalog-changed';
+
+/** Le impostazioni (provider, modello predefinito) sono cambiate: i cataloghi aperti si rileggono. */
+export function notifyModelCatalogChanged() {
+  window.dispatchEvent(new Event(CATALOG_CHANGED));
+}
+
 /**
- * Catalogo dei modelli per i selettori: i provider attivi, ognuno con i suoi modelli, e la scelta di partenza (`defaultModel`,
- * la coppia provider e modello di una conversazione nuova). `modelDetails` e `loadedModel` sono quelli del provider
- * predefinito, per i lavori in background che non scelgono un provider.
+ * Da dove parte una conversazione nuova: se il provider predefinito è locale e uno dei suoi modelli è in memoria, quello
+ * (inviare con un altro lo scaricherebbe); altrimenti il predefinito del catalogo. Il predefinito del backend (`default`)
+ * resta quello dei lavori in background.
+ */
+export function startModelOf(providers: CatalogProvider[], defaultModel: ModelRef | null): ModelRef | null {
+  const provider = providers.find((p) => p.name === defaultModel?.provider);
+  if (!provider || !hasVram(provider)) return defaultModel;
+  const loaded = provider.models.find((m) => m.is_loaded);
+  return loaded ? { provider: provider.name, model: loaded.id } : defaultModel;
+}
+
+/**
+ * Catalogo dei modelli per i selettori: i provider attivi, ognuno con i suoi modelli, e la scelta di partenza (`startModel`,
+ * la coppia provider e modello di una conversazione nuova). `defaultModel` è il predefinito del backend; `modelDetails` e
+ * `loadedModel` sono quelli del provider predefinito, per i lavori in background che non scelgono un provider.
  */
 export function useModelCatalog() {
   const [catalog, setCatalog] = useState<ModelCatalogResponse | null>(null);
@@ -23,10 +44,13 @@ export function useModelCatalog() {
 
   useEffect(() => {
     refreshModels();
+    window.addEventListener(CATALOG_CHANGED, refreshModels);
+    return () => window.removeEventListener(CATALOG_CHANGED, refreshModels);
   }, [refreshModels]);
 
   const providers: CatalogProvider[] = catalog?.providers ?? [];
   const defaultModel: ModelRef | null = catalog?.default ?? null;
+  const startModel = useMemo(() => startModelOf(catalog?.providers ?? [], catalog?.default ?? null), [catalog]);
   const modelDetails = providers.find((p) => p.name === defaultModel?.provider)?.models ?? NO_DETAILS;
 
   const isVisionModel = (ref: ModelRef) =>
@@ -34,7 +58,7 @@ export function useModelCatalog() {
 
   const loadedModel = modelDetails.find((d) => d.is_loaded)?.id ?? null;
 
-  return { providers, defaultModel, modelDetails, loadedModel, refreshModels, isVisionModel };
+  return { providers, defaultModel, startModel, modelDetails, loadedModel, refreshModels, isVisionModel };
 }
 
 export type ModelCatalog = ReturnType<typeof useModelCatalog>;
