@@ -166,18 +166,15 @@ describe('scheda unica per il tool e l\'uscita di dati', () => {
     expect(screen.getByText(/Sì, sempre/)).toBeTruthy();
   });
 
+  it('senza righe vuote né motivi', () => {
+    render(<InlineApprovalCard requestId="apr_none" toolName="project_write_file" riskReason={'\n'} />);
+    expect(screen.queryByTestId('data-exit-reason')).toBeNull();
+    expect(screen.getByText('Autorizzazione Tool Richiesta (Guardrail)')).toBeTruthy();
+  });
+
   it('una richiesta con un solo motivo resta com\'era', () => {
     render(<InlineApprovalCard requestId="apr_one" toolName="project_write_file" riskReason="Scrive `note.md`" />);
     expect(screen.getByText('Autorizzazione Tool Richiesta (Guardrail)')).toBeTruthy();
     expect(screen.queryByTestId('data-exit-reason')).toBeNull();
-  });
-});
-
-describe('splitApprovalReasons', () => {
-  it('separa il motivo dell\'uscita di dati', async () => {
-    const { splitApprovalReasons } = await import('./InlineApprovalCard');
-    expect(splitApprovalReasons('A\nUscita di dati: B')).toEqual({ reasons: ['A'], dataExit: 'B' });
-    expect(splitApprovalReasons('A')).toEqual({ reasons: ['A'], dataExit: null });
-    expect(splitApprovalReasons(undefined)).toEqual({ reasons: [], dataExit: null });
   });
 });

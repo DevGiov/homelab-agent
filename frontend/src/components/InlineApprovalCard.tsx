@@ -18,13 +18,13 @@ import { describeDestination, parseFlowCapability } from '../utils/sensitivity';
 import { SensitivityChip } from './sensitivity/SensitivityChip';
 
 /** Il motivo dell'uscita di dati in una scheda unica (tool e uscita di dati insieme): una riga che comincia così. */
-export const DATA_EXIT_REASON_PREFIX = 'Uscita di dati: ';
+const DATA_EXIT_REASON_PREFIX = 'Uscita di dati: ';
 
 /**
  * I motivi di una richiesta, uno per riga. Quando la stessa chiamata chiede anche l'uscita di dati, il backend aggiunge
  * una riga che comincia con DATA_EXIT_REASON_PREFIX: `dataExit` è quella riga, senza il prefisso.
  */
-export function splitApprovalReasons(riskReason?: string | null): { reasons: string[]; dataExit: string | null } {
+function splitApprovalReasons(riskReason?: string | null): { reasons: string[]; dataExit: string | null } {
   const lines = (riskReason || '').split('\n').map((l) => l.trim()).filter(Boolean);
   const exitLine = lines.find((l) => l.startsWith(DATA_EXIT_REASON_PREFIX));
   return {
