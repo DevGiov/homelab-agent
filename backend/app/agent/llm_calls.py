@@ -241,6 +241,10 @@ def call_llm(
     if sess and sess.is_stopped():
         return {"content": "", "reasoning_content": "", "metrics": {}}
 
+    if tools and isinstance(provider, LLMProvider) and not provider.supports_tools(effective_model):
+        # Modello già segnato senza tool calling (un rifiuto precedente): niente richiesta, chi chiama ripiega subito
+        return {"content": "", "reasoning_content": "", "metrics": {}, "tools_unsupported": True}
+
     if choice.fallback and sess:
         # L'interfaccia può dire "risposta dal modello locale"
         sess.put({"type": "provider_fallback", "from": choice.origin, "to": provider.name, "reason": choice.fallback})

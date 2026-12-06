@@ -200,3 +200,21 @@ def test_a_local_server_gets_the_reasoning_of_the_previous_steps(monkeypatch):
     p = provider()
     p.chat(messages, tag=PUBLIC_TAG, role="answer", tools=TOOLS)
     assert endpoint.body["messages"][1]["reasoning_content"] == "penso"
+
+
+def test_a_model_already_marked_is_not_even_called_by_the_agent_helper(monkeypatch):
+    from unittest.mock import patch
+
+    from app.agent import llm_calls
+    from app.llm.providers import fallback_provider_name
+
+    endpoint = Endpoint(monkeypatch, lambda r: sse(chunk(content="ok")))
+    p = OpenAICompatProvider("http://llm.invalid/v1", "model-a", name=fallback_provider_name(), llama_cpp=False)
+    providers.mark_tools_unsupported(p.name, "model-a")
+    with patch("app.agent.llm_calls.get_provider", return_value=p), patch.object(providers, "record_llm_call") as metrics:
+        res = llm_calls.call_llm("ciao", tools=TOOLS, tag=PUBLIC_TAG, role="answer")
+        plain = llm_calls.call_llm("ciao", tag=PUBLIC_TAG, role="answer")
+
+    assert res["tools_unsupported"] is True and not res.get("error")
+    assert metrics.call_count == 1  # solo la chiamata senza tools: l'altra non è una chiamata al modello
+    assert plain["content"] == "ok" and len([r for r in endpoint.requests if r.method == "POST"]) == 1

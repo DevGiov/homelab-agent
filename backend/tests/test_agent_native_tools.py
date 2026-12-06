@@ -167,6 +167,31 @@ def test_calls_that_cannot_run_together_run_one_at_a_time_and_the_rest_is_deferr
     assert "stopped" in results["a"] and "was not executed" in results["b"]
 
 
+def test_the_independent_calls_run_together_and_a_call_that_cannot_is_deferred(manager):
+    manager.execute_tools_parallel.return_value = [{"containers": [101]}, {"status": "running"}]
+    native = model({"tool_calls": [call("a", "list_containers"), call("b", "get_container_status", vmid=101),
+                                   call("c", "stop_container", vmid=101)]}, {"content": "ok"})
+
+    loop(native=native)
+
+    assert [c["tool_name"] for c in manager.execute_tools_parallel.call_args.args[0]] == ["list_containers", "get_container_status"]
+    manager.execute_tool.assert_not_called()
+    results = {m["tool_call_id"]: m["content"] for m in native.call_args_list[1].kwargs["history"] if m["role"] == "tool"}
+    assert set(results) == {"a", "b", "c"} and "was not executed" in results["c"]
+
+
+def test_a_note_from_the_user_during_the_task_enters_the_native_history_as_a_user_message(manager):
+    manager.execute_tool.return_value = {"ok": True}
+    native = model({"tool_calls": [call("a", "list_containers")]}, {"content": "fatto"})
+    notes = iter([[], [{"text": "usa solo il CT 101"}]])
+
+    with patch("app.tasks.store.take_notes", side_effect=lambda task_id: next(notes)):
+        loop(native=native, meta={"task_id": "task-1"})
+
+    last = native.call_args_list[1].kwargs["history"][-1]
+    assert last["role"] == "user" and "usa solo il CT 101" in last["content"]
+
+
 def test_arguments_that_are_not_json_are_reported_as_the_result_of_that_call(manager):
     native = model({"tool_calls": [{"id": "x", "name": "get_container_status", "arguments": '{"vmid": '}]}, {"content": "ok"})
 

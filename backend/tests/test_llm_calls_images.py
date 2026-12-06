@@ -18,12 +18,12 @@ def _photo(width: int, height: int) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _send(monkeypatch, images, history=None, model="Vision-Test"):
+def _send(monkeypatch, images, history=None, model="Vision-Test", **kwargs):
     provider = MagicMock()
     provider.effective_model.return_value = model
     provider.chat.return_value = {"content": "ok", "reasoning_content": "", "metrics": {}}
     monkeypatch.setattr(llm_calls, "get_provider", lambda *a: provider)
-    llm_calls.call_llm("descrivi", images=images, history=history, tag=_TAG, role=roles.ANSWER)
+    llm_calls.call_llm("descrivi", images=images, history=history, tag=_TAG, role=roles.ANSWER, **kwargs)
     return provider.chat.call_args.args[0]
 
 
@@ -55,6 +55,16 @@ def test_a_call_with_history_carries_no_image(monkeypatch):
     assert messages[-2:] == history
 
 
+def test_the_native_step_keeps_the_image_before_the_history_of_its_steps(monkeypatch):
+    """Con il tool calling nativo la chiamata dei passi è anche quella che scrive la risposta: guarda l'immagine."""
+    history = [{"role": "assistant", "content": "", "tool_calls": []}, {"role": "tool", "tool_call_id": "c", "content": "r"}]
+
+    messages = _send(monkeypatch, [_photo(64, 48)], history=history, images_with_history=True)
+
+    assert len(_image_parts(messages)) == 1
+    assert messages[-2:] == history and isinstance(messages[-3]["content"], list)
+
+
 def test_a_model_without_vision_still_gets_the_note_when_there_is_history(monkeypatch):
     history = [{"role": "assistant", "content": "passo 1"}]
 
@@ -62,3 +72,17 @@ def test_a_model_without_vision_still_gets_the_note_when_there_is_history(monkey
 
     assert "non supporta la visione" in messages[0]["content"]
     assert messages[-1] == history[0]
+
+
+def test_the_agent_loop_native_call_sends_the_attached_image_with_the_step_history(monkeypatch):
+    provider = MagicMock()
+    provider.effective_model.return_value = "Vision-Test"
+    provider.chat.return_value = {"content": "ok", "reasoning_content": "", "metrics": {}}
+    monkeypatch.setattr(llm_calls, "get_provider", lambda *a: provider)
+    fns = llm_calls.agent_loop_llm_fns(None, "Vision-Test", [_photo(64, 48)])
+
+    fns["call_llm_native_fn"]("descrivi", "sistema", [{"type": "function", "function": {"name": "t"}}],
+                              history=[{"role": "tool", "tool_call_id": "c", "content": "r"}], tag=_TAG, role=roles.ANSWER)
+
+    assert len(_image_parts(provider.chat.call_args.args[0])) == 1
+    assert provider.chat.call_args.kwargs["tools"] == [{"type": "function", "function": {"name": "t"}}]
