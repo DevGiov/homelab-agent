@@ -1,7 +1,7 @@
 # Sensibilità dei dati: design
 
 **Data:** 13 novembre 2026
-**Stato:** decisioni prese il 13/11/2026 ([sezione 10](#10-decisioni)). Fasi S0 e S1 costruite il 13/11/2026 ([9.1](#91-s0-come-è-stata-costruita), [9.2](#92-s1-come-è-stata-costruita)), S2 e S3 il 14/11/2026 ([9.3](#93-s2-come-è-stata-costruita), [9.4](#94-s3-come-è-stata-costruita)); il 14/11/2026 anche le uscite riscritte senza i dati riservati e l'etichetta dei fatti per provenienza ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)), e la regola sui comandi che portano testo non attendibile ([9.6](#96-comandi-che-portano-testo-non-attendibile)); S4 arriva con il primo provider cloud.
+**Stato:** decisioni prese il 13/11/2026 ([sezione 10](#10-decisioni)). Fasi S0 e S1 costruite il 13/11/2026 ([9.1](#91-s0-come-è-stata-costruita), [9.2](#92-s1-come-è-stata-costruita)), S2 e S3 il 14/11/2026 ([9.3](#93-s2-come-è-stata-costruita), [9.4](#94-s3-come-è-stata-costruita)); il 14/11/2026 anche le uscite riscritte senza i dati riservati e l'etichetta dei fatti per provenienza ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)), e la regola sui comandi che portano testo non attendibile ([9.6](#96-comandi-che-portano-testo-non-attendibile)); S4 arriva con il primo provider cloud. Il 6/12/2026 i ricordi richiamati che non escono ([9.8](#98-ricordi-che-non-escono)).
 **Contesto:** oggi ogni chiamata a un modello resta su un server locale. Prima di aggiungere un provider cloud, un agente di coding esterno o un canale di chat su un servizio di terzi serve una regola, applicata dal codice, che dica quali dati possono andare dove.
 
 Il documento descrive cosa esce oggi dal backend (verificato sul codice del ramo `dev`), il modello proposto (un'etichetta su ogni dato, un livello ammesso per ogni destinazione, un solo controllo), dove si aggancia al codice esistente e in che ordine costruirlo.
@@ -177,6 +177,8 @@ Valori di partenza sensati per le famiglie di tool esistenti: stato dell'infrast
 - `execute_tool` riceve il `tag` della chiamata che ha scritto gli argomenti e restituisce, con il risultato, il `tag` del risultato.
 
 **Argomenti dei tool.** Sono testo scritto da un modello, quindi portano l'etichetta della chiamata che li ha prodotti. È la regola che ferma l'uscita più realistica: il modello che, avendo in contesto un fatto su una persona, lo mette in una query di ricerca.
+
+**Ricordi richiamati.** Fanno eccezione, dal 6/12/2026, le uscite che sarebbero fermate solo dai ricordi richiamati nel turno: il modello locale verifica se gli argomenti li rivelano ([9.8](#98-ricordi-che-non-escono)). Il tag del turno non cambia.
 
 **Persistenza.** Il messaggio dell'assistente salva l'etichetta del turno. Al turno successivo la cronologia rientra con le etichette dei messaggi che contiene: una conversazione che ha toccato un dato privato resta privata finché quei messaggi sono nella finestra o nel riassunto.
 
@@ -515,9 +517,35 @@ Il controllo usa `can_flow` con la stessa destinazione del provider: nessuna reg
 
 **Poi, il classificatore.** Una passata con il modello locale, dopo il consolidamento notturno, propone etichette basate sul contenuto (modalità "proposte", revisione nella vista Memoria). Contraddice in parte la prima riga della sezione 11, che scartava un modello giudice perché un errore è un'uscita di dati. Per questo propone e non applica: i rilevatori deterministici hanno l'ultima parola, le etichette messe dall'utente non si toccano, e prima di fidarsi serve una suite che misuri quanti fatti privati finirebbero pubblici. Da progettare dopo il filtro.
 
+### 9.8 Ricordi che non escono
+
+Decisa dal maintainer il 6/12/2026 (decisione 12), dopo l'uso reale ([ISS-50](../status/06-USAGE-2026-12-06.md#iss-50)): domande generiche ("cos'è il KV cache") richiamavano per somiglianza un fatto privato qualsiasi, il turno diventava `private`, e da lì ogni ricerca web chiedeva l'approvazione per l'uscita di dati, anche se la query non conteneva nulla del fatto. Codice: [memory_disclosure.py](../../backend/app/security/memory_disclosure.py), `Tag.without_memory` e `recalled_memory` in [flows.py](../../backend/app/security/flows.py), il controllo in `ToolRegistryManager._flow_check`.
+
+**La regola.** Un ricordo richiamato rende privati i dati in uscita solo se esce davvero. Quando gli argomenti di un tool sarebbero fermati verso la loro destinazione **solo** dalle parti di memoria richiamata, si chiede al modello locale se gli argomenti rivelano qualcosa di quei ricordi. Con un "no" l'uscita parte senza conferma; in ogni altro caso si chiede come prima.
+
+| Cosa | Com'è definito |
+| :--- | :--- |
+| Parti di memoria richiamata | Quelle che `retrieve_memory_node` mette nel contesto: profilo dell'utente, fatti di altre conversazioni, episodi di esecuzione, riassunto della conversazione. Ognuna porta nel tag il riferimento al suo testo |
+| Parti che non cambiano | La richiesta, i messaggi della conversazione, le procedure approvate, i risultati dei tool (anche `recall_memory` e `search_conversations`), il contenuto non attendibile. Un segreto non si verifica mai: resta bloccato |
+| "Solo dalle parti di memoria" | Il tag tiene, accanto all'etichetta, quella che avrebbe senza le parti di memoria richiamata (`without_memory`), calcolata a ogni `join` come la più alta tra quelle delle parti. Se il tag senza memoria non può andare alla destinazione, si chiede subito, senza chiamare il modello |
+| Il modello della verifica | Quello del turno se il suo livello ammesso è `private`, altrimenti quello di ripiego se lo è; altrimenti nessuno, e si chiede. Riceve i testi dei ricordi, la richiesta dell'utente (ciò che l'utente ha scritto non conta come rivelato) e gli argomenti interi, non l'anteprima accorciata. Risposta strutturata `{"reveals": true/false}`, senza ragionamento, al massimo 45 s |
+| Cosa fa chiedere | "Sì"; un errore; un tempo scaduto; una risposta non valida; nessun provider `private`; un testo di ricordo non più disponibile (riavvio, cache dei testi piena); ricordi o argomenti oltre i limiti (non si tagliano: il modello deve vedere tutto) |
+| Audit | Un'uscita passata così ha `flow: "memory_not_disclosed"`, con l'etichetta intera e la destinazione |
+
+**Perché resta sana.** Il tag del turno non scende: la risposta, il messaggio salvato e ogni chiamata successiva hanno l'etichetta di prima, e ogni nuova uscita si verifica di nuovo. La verifica cambia solo l'esito di un'uscita fermata dai ricordi, e solo verso l'esito più severo quando qualcosa non torna. I testi dei ricordi restano in una cache del processo; il tag porta solo il loro riferimento (un hash), anche nello stato del grafo e nei checkpoint. Vanno solo al modello della verifica, che può già riceverli. Un tag copiato a mano, o letto da un dato salvato prima di questa regola, non ha la parte senza memoria: vale l'etichetta intera.
+
+**Limiti, noti e accettati.**
+
+- **È un modello a decidere.** La sezione 11 scartava un modello che giudica la sensibilità, perché un errore è un'uscita di dati. Qui il modello non mette etichette: risponde a una domanda stretta (questo testo rivela questi ricordi?), nel dubbio deve dire sì, e un errore tecnico fa chiedere. Un "no" sbagliato resta possibile, ed è il prezzo accettato per non chiedere a ogni ricerca.
+- **Testo scritto dopo aver letto contenuto non attendibile.** Gli argomenti possono contenere un'istruzione piantata in una pagina per convincere la verifica. Il prompt li presenta tra delimitatori con un valore casuale, come dati, e dice di ignorare ogni istruzione dentro; ma la difesa è del modello, non del codice. Se l'uso reale lo richiede, la regola si può limitare ai turni senza contenuto non attendibile (`tag.untrusted`).
+- **Una chiamata in più** al modello locale per ogni uscita fermata dai ricordi, non per le altre. Usa il modello già caricato, per non far scambiare i modelli al server.
+- **Ruolo nelle metriche.** La verifica usa il ruolo `rewrite_exit`, quello delle uscite riscritte: un ruolo suo è da aggiungere in `app/llm/roles.py`.
+
+**Insieme.** Lo stesso giorno: i tool MCP che il server dichiara di sola lettura (`readOnlyHint: true`, senza `destructiveHint: true`) sono letture quando il rischio nelle impostazioni è `auto`, e un rischio scelto dall'utente vince sempre; non chiedono più "Modifica dello stato dell'infrastruttura" e non passano dal controllo della provenienza ([9.6](#96-comandi-che-portano-testo-non-attendibile)). Il controllo della provenienza resta deterministico: le parole della richiesta e dei messaggi dell'utente non contano come portate da fuori, una loro traduzione sì.
+
 ## 10. Decisioni
 
-Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10) e il 30/11/2026 (11).
+Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11) e il 6/12/2026 (12).
 
 | # | Domanda | Decisione | Note |
 | :--- | :--- | :--- | :--- |
@@ -532,12 +560,13 @@ Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10) e il 30/11/2026 (
 | 9 | Etichetta di un fatto estratto da una conversazione | Quella dei messaggi da cui nasce, invece di `private` (14/11/2026) | Fatto, con letture per livello dopo la revisione ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
 | 10 | Segno "non attendibile" su fatti e messaggi | Sui fatti sì, mostrato e presentato al modello come dato; sui messaggi recenti no, per non togliere valore alle autorizzazioni (14/11/2026) | Fatto ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
 | 11 | Memoria richiamata con un provider cloud (30/11/2026) | Prima il filtro per livello al richiamo, con l'avviso e "Rispondi in locale"; poi il classificatore in modalità "proposte" | [9.7](#97-memoria-richiamata-secondo-il-provider) |
+| 12 | Un ricordo richiamato rende privata ogni uscita del turno? (6/12/2026) | Solo se esce davvero: lo decide il modello locale, e se la verifica fallisce si chiede come prima | [9.8](#98-ricordi-che-non-escono) |
 
 ## 11. Alternative scartate
 
 | Alternativa | Perché no |
 | :--- | :--- |
-| Un modello che giudica la sensibilità di ogni messaggio | Inaffidabile, e un errore è un'uscita di dati; aggiunge una chiamata a ogni passo. Resta utile solo come rilevatore che alza |
+| Un modello che giudica la sensibilità di ogni messaggio | Inaffidabile, e un errore è un'uscita di dati; aggiunge una chiamata a ogni passo. Resta utile solo come rilevatore che alza. Eccezione stretta dal 6/12/2026: la verifica dei ricordi che non escono ([9.8](#98-ricordi-che-non-escono)) |
 | Etichetta unica per conversazione | Semplice, ma un solo dato privato sposta tutto sul modello più debole |
 | Due agenti separati, uno privato e uno no | Due memorie e due insiemi di tool; l'utente diventa lo smistatore |
 | Variabile di contesto per l'etichetta del turno | Meno codice da toccare, ma si perde nei thread dei tool in parallelo e nasconde quali chiamate vedono cosa |
