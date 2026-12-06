@@ -339,6 +339,7 @@ def enforce_guardrails(
     security_mode: str = "normal",
     task: Optional[str] = None,
     provenance: Optional[Provenance] = None,
+    approved_request_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Applica i guardrail multilivello prima dell'esecuzione di un tool in base alla modalità di rischio:
@@ -360,6 +361,9 @@ def enforce_guardrails(
     l'utente. Un permesso già dato (per la chat o per sempre) non vale per un'azione che modifica qualcosa se i suoi
     argomenti portano testo venuto da quel contenuto: si chiede di nuovo, dicendo quali parole e da dove (decisione 6).
     In modalità DANGEROUS non si applica: lì l'utente ha rinunciato a ogni conferma.
+
+    `approved_request_id`: la chiamata è quella che l'utente ha appena approvato. Restano i blocchi (Tier 1, tool
+    bloccato), poi parte senza altre conferme, e il log dice con quale approvazione.
     """
     raw_cmd = args.get("command") or args.get("cmd") or ""
     clean_name = normalize_tool_name(tool_name)
@@ -383,6 +387,11 @@ def enforce_guardrails(
         reason = f"Il tool '{tool_name}' è bloccato nelle impostazioni dei server MCP."
         logger.warning(f"Guardrail BLOCKED [{sec_mode}]: {reason}")
         return {"blocked": True, "reason": reason, "tool_name": tool_name, "security_mode": sec_mode}
+
+    # 2a. Chiamata già approvata dall'utente: nessun'altra conferma (Tier 1 e blocchi già verificati)
+    if approved_request_id:
+        logger.info(f"Guardrail: tool '{tool_name}' eseguito con l'approvazione {approved_request_id}")
+        return None
 
     # 2. MODALITÀ DANGEROUS: Bypass approvazioni per tutti i tool (Tier 1 già verificato)
     if sec_mode in ("dangerous", "bypass-dangerous", "bypass"):

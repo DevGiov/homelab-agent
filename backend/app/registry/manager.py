@@ -99,9 +99,9 @@ class ToolRegistryManager:
             tool_names = [t.get("name") for t in reg_tools if isinstance(t, dict)]
             if tool_name in tool_names:
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
-                guard_mode = "dangerous" if approved_request else security_mode
-                guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=guard_mode, task=task,
-                                                  provenance=provenance)
+                guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
+                                                  task=task, provenance=provenance,
+                                                  approved_request_id=approved_request.request_id if approved_request else None)
                 if guard is not None:
                     if guard.get("blocked"):
                         audit_log.log_tool_call(
