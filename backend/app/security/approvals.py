@@ -40,6 +40,12 @@ class ApprovalRequest:
     resolved_by: Optional[str] = None
     # La scadenza è created_at + ttl_seconds, la stessa di expires_at sul database (il ripristino la ricava da lì)
     ttl_seconds: int = APPROVAL_TTL_SECONDS
+    # Scheda unica (W8, punto 3): la stessa chiamata chiedeva anche l'uscita di dati con questa capability (`flow:...`);
+    # il "Sì" vale per entrambe. Solo in memoria: dopo un riavvio l'uscita si chiede di nuovo, a parte
+    flow_capability: Optional[str] = None
+    # Impronta di una verifica dei ricordi già passata per questa uscita (memory_disclosure.check_key): l'esecuzione
+    # dopo il "Sì" non la ripete. Solo in memoria: dopo un riavvio la verifica si rifà
+    flow_verified: Optional[str] = None
 
 
 _APPROVALS: Dict[str, ApprovalRequest] = {}
@@ -143,6 +149,44 @@ def approval_response(req: ApprovalRequest, message: str, *, security_mode: Opti
     if security_mode:
         response["security_mode"] = security_mode
     return response
+
+
+FLOW_REASON_PREFIX = "Uscita di dati: "
+
+
+def attach_flow(response: Dict[str, Any], capability: str, reason: str) -> Dict[str, Any]:
+    """Aggiunge a una richiesta del guardrail ancora in attesa l'uscita di dati che la stessa chiamata chiede: una
+    scheda sola con i due motivi, su righe separate (la seconda comincia con FLOW_REASON_PREFIX). Il "Sì" approva
+    entrambe; "in questa chat" e "sempre" seguono le regole di ciascuna (`resolve_approval`)."""
+    request_id = response["request_id"]
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+        if req is None or req.status != "pending":
+            return response
+        req.flow_capability = capability
+        req.risk_reason = f"{req.risk_reason or ''}\n{FLOW_REASON_PREFIX}{reason}".strip()
+        risk_reason, deadline = req.risk_reason, _deadline(req)
+        row = {"request_id": req.request_id, "run_id": req.thread_id or "chat_session", "tool_name": req.tool_name,
+               "arguments": req.arguments, "command_preview": req.command_preview, "command_prefix": req.command_prefix,
+               "risk_reason": risk_reason, "status": "pending",
+               "created_at": datetime.fromtimestamp(req.created_at, tz=timezone.utc).isoformat(),
+               "expires_at": datetime.fromtimestamp(deadline, tz=timezone.utc).isoformat()}
+    try:
+        # Stessa richiesta: la riga esistente prende il motivo nuovo (ON CONFLICT aggiorna il motivo)
+        approvals_db.create_automation_approval(row)
+    except Exception as e:
+        logger.debug(f"Motivo dell'uscita di dati non scritto sul database per '{request_id}': {e}")
+    logger.info(f"Approval request {request_id}: aggiunta l'uscita di dati '{capability}' (scheda unica)")
+    return {**response, "risk_reason": risk_reason,
+            "message": f"{response.get('message', '')} La stessa conferma vale per l'uscita di dati: {reason}".strip()}
+
+
+def mark_flow_verified(request_id: str, key: str) -> None:
+    """La verifica dei ricordi ha già detto "non rivelati" per l'uscita di questa richiesta (vedi `flow_verified`)."""
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+        if req is not None and req.status == "pending":
+            req.flow_verified = key
 
 
 # --- Approvazioni emerse a runtime (il bisogno di conferma si scopre durante l'esecuzione) ---
@@ -413,6 +457,13 @@ def resolve_approval(
             # destinazione si alza dalle impostazioni, non da una richiesta
             logger.info(f"Approval {request_id}: 'sempre' su un'uscita di dati vale solo per questa chat")
             normalized_action = "approve_thread"
+
+        if req.flow_capability and req.thread_id and normalized_action in ("approve_thread", "approve_always", "always"):
+            # Scheda unica: l'uscita di dati vale per questa chat, mai per sempre, come una richiesta a sé (e, come lì,
+            # il permesso non vale nei turni che hanno letto contenuto non attendibile)
+            permissions.grant_permission(req.tool_name, "thread", thread_id=req.thread_id,
+                                         command_prefix=req.flow_capability, created_by=resolved_by)
+            logger.info(f"Approval {request_id}: uscita di dati '{req.flow_capability}' autorizzata per il thread")
 
         if normalized_action == "approve_thread" and req.thread_id:
             permissions.grant_permission(req.tool_name, "thread", thread_id=req.thread_id, command_prefix=req.command_prefix, created_by=resolved_by)

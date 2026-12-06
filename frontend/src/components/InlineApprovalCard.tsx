@@ -17,6 +17,22 @@ import { formatApiError } from '../utils/error';
 import { describeDestination, parseFlowCapability } from '../utils/sensitivity';
 import { SensitivityChip } from './sensitivity/SensitivityChip';
 
+/** Il motivo dell'uscita di dati in una scheda unica (tool e uscita di dati insieme): una riga che comincia così. */
+const DATA_EXIT_REASON_PREFIX = 'Uscita di dati: ';
+
+/**
+ * I motivi di una richiesta, uno per riga. Quando la stessa chiamata chiede anche l'uscita di dati, il backend aggiunge
+ * una riga che comincia con DATA_EXIT_REASON_PREFIX: `dataExit` è quella riga, senza il prefisso.
+ */
+function splitApprovalReasons(riskReason?: string | null): { reasons: string[]; dataExit: string | null } {
+  const lines = (riskReason || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const exitLine = lines.find((l) => l.startsWith(DATA_EXIT_REASON_PREFIX));
+  return {
+    reasons: lines.filter((l) => l !== exitLine),
+    dataExit: exitLine ? exitLine.slice(DATA_EXIT_REASON_PREFIX.length) : null,
+  };
+}
+
 export interface InlineApprovalCardProps {
   requestId: string;
   toolName: string;
@@ -98,6 +114,9 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
   const isFlowRequest = Boolean(commandPrefix?.startsWith('flow:'));
   const flow = parseFlowCapability(commandPrefix);
   const netHost = isNetRequest ? commandPrefix!.slice(4).trim() : null;
+  // Scheda unica: il tool chiede conferma e la stessa chiamata farebbe uscire dati. Un "Sì" vale per entrambe
+  const { reasons, dataExit } = splitApprovalReasons(riskReason);
+  const combined = !isFlowRequest && dataExit !== null;
   // Codice (es. python_interpreter fuori sandbox) invece di un comando shell
   const isCodePreview = !argumentsData?.command && !argumentsData?.cmd && typeof argumentsData?.code === 'string';
   const deadlineMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
@@ -123,7 +142,11 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
           </div>
           <div className="min-w-0">
             <h3 className="text-xs font-semibold text-amber-200 truncate">
-              {flow ? 'Uscita di dati: serve la tua conferma' : 'Autorizzazione Tool Richiesta (Guardrail)'}
+              {flow
+                ? 'Uscita di dati: serve la tua conferma'
+                : combined
+                  ? 'Autorizzazione Tool e uscita di dati'
+                  : 'Autorizzazione Tool Richiesta (Guardrail)'}
             </h3>
             <div className="text-xs text-amber-300 font-mono">
               ID: {requestId}
@@ -151,10 +174,21 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
         )}
 
         {/* Risk motivation */}
-        {riskReason && (
-          <div className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5">
+        {reasons.map((reason, i) => (
+          <div key={i} className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5">
             <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-400" />
-            <span>{riskReason}</span>
+            <span>{reason}</span>
+          </div>
+        ))}
+
+        {/* Scheda unica: il secondo motivo, l'uscita di dati */}
+        {combined && (
+          <div data-testid="data-exit-reason" className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5">
+            <ShieldAlert size={15} className="shrink-0 mt-0.5 text-amber-400" />
+            <span>
+              <strong>Uscita di dati:</strong> {dataExit} Il "Sì" vale anche per questa uscita; "sempre" la autorizza solo
+              per questa chat.
+            </span>
           </div>
         )}
 
@@ -216,7 +250,11 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
             {resolvedAction === 'approve' && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs font-medium text-emerald-300">
                 <Check size={16} className="shrink-0 text-emerald-400" />
-                <span>Tool autorizzato ed eseguito per questa sola chiamata.</span>
+                <span>
+                  {combined
+                    ? "Tool e uscita di dati autorizzati per questa sola chiamata."
+                    : 'Tool autorizzato ed eseguito per questa sola chiamata.'}
+                </span>
               </div>
             )}
             {resolvedAction === 'approve_thread' && (
@@ -225,7 +263,7 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
                 <span>
                   {flow
                     ? `Invio a ${describeDestination(flow.destination)} autorizzato per questa conversazione, per dati fino a questo livello (non dopo aver letto contenuto non attendibile).`
-                    : `Tool autorizzato per l'intera conversazione corrente${displayPrefix ? ` (prefisso: "${displayPrefix}")` : ''}.`}
+                    : `Tool autorizzato per l'intera conversazione corrente${displayPrefix ? ` (prefisso: "${displayPrefix}")` : ''}${combined ? ", con l'uscita di dati (non dopo aver letto contenuto non attendibile)" : ''}.`}
                 </span>
               </div>
             )}
@@ -235,7 +273,7 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
                 <span>
                   {isNetRequest
                     ? `Host ${netHost} aggiunto agli host ammessi (modificabili in Impostazioni > Sicurezza).`
-                    : `Tool autorizzato permanentemente${displayPrefix ? ` per "${displayPrefix}"` : ''} (salvato nei permessi globali).`}
+                    : `Tool autorizzato permanentemente${displayPrefix ? ` per "${displayPrefix}"` : ''} (salvato nei permessi globali)${combined ? "; l'uscita di dati vale solo per questa conversazione" : ''}.`}
                 </span>
               </div>
             )}

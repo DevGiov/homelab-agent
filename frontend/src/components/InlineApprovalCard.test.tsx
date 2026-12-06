@@ -149,3 +149,32 @@ describe('funzioni della scheda', () => {
       'Richiesta già risolta. Non accetta altre decisioni.');
   });
 });
+
+// W8, punto 3: una scheda sola quando la chiamata chiede il tool e l'uscita di dati
+describe('scheda unica per il tool e l\'uscita di dati', () => {
+  const both =
+    'Scrive `note.md` nel progetto `progetto-finto` (commit e push nel repository dei progetti)\n' +
+    'Uscita di dati: Dati private (memoria:profilo) verso projects:files, che ammette al massimo internal.';
+
+  it('mostra i due motivi e dice che il Sì vale per entrambi', () => {
+    render(<InlineApprovalCard requestId="apr_both" toolName="project_write_file" riskReason={both} />);
+    expect(screen.getByText('Autorizzazione Tool e uscita di dati')).toBeTruthy();
+    expect(screen.getByText(/Scrive `note.md`/)).toBeTruthy();
+    expect(screen.getByTestId('data-exit-reason').textContent).toContain('verso projects:files');
+    expect(screen.getByTestId('data-exit-reason').textContent).toContain('solo per questa chat');
+    // "Sempre" resta: vale per il tool
+    expect(screen.getByText(/Sì, sempre/)).toBeTruthy();
+  });
+
+  it('senza righe vuote né motivi', () => {
+    render(<InlineApprovalCard requestId="apr_none" toolName="project_write_file" riskReason={'\n'} />);
+    expect(screen.queryByTestId('data-exit-reason')).toBeNull();
+    expect(screen.getByText('Autorizzazione Tool Richiesta (Guardrail)')).toBeTruthy();
+  });
+
+  it('una richiesta con un solo motivo resta com\'era', () => {
+    render(<InlineApprovalCard requestId="apr_one" toolName="project_write_file" riskReason="Scrive `note.md`" />);
+    expect(screen.getByText('Autorizzazione Tool Richiesta (Guardrail)')).toBeTruthy();
+    expect(screen.queryByTestId('data-exit-reason')).toBeNull();
+  });
+});
