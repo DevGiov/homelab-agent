@@ -1,5 +1,7 @@
 """Ricerca per parole e ibrida, tool search_conversations ed episodi di esecuzione, su un database temporaneo."""
 
+import threading
+
 import pytest
 
 from app.agent.nodes import respond
@@ -92,10 +94,17 @@ def test_episode_describes_tools_errors_and_outcome():
     assert episodes.remember_episode("Riavvia", "act", [{"tool_name": "exec_lxc_command", "approval_required": True}], "t") is None
 
 
+def _join_memory_threads():
+    """L'episodio si salva in un thread a parte dopo la risposta (ISS-47): il test lo aspetta."""
+    for t in [t for t in threading.enumerate() if t.name == "remember-turn"]:
+        t.join(10)
+
+
 def test_act_turn_saves_an_episode_and_later_act_turns_see_it(sandbox):
     respond.respond_node({"thread_id": "t1", "task": "Riavvia Immich sul CT 130", "mode": "act",
                           "execution_trace": TRACE, "final_response": "Non riuscito"})
     respond.respond_node({"thread_id": "t1", "task": "Che ore sono?", "mode": "chat", "final_response": "Le 10"})
+    _join_memory_threads()
     assert vector_store.count_memory("episode") == 1
 
     act = retrieve_memory_node({"thread_id": "t2", "task": "Riavvia Immich sul CT 130", "mode": "act"})["memory_context"]

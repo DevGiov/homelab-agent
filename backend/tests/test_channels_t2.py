@@ -135,7 +135,7 @@ class ApprovalLoop:
         self.registry.execute_tool.side_effect = execute_tool
         self.select = MagicMock(side_effect=[
             ToolSelection(tool_needed=True, tool_name=PUBLIC_TOOL, arguments={"title": "report-17"}, reasoning="serve"),
-            ToolSelection(tool_needed=False, final_answer="Fatto.")])
+            ToolSelection(tool_needed=False)])
         fns = {"call_llm_fn": MagicMock(return_value={"content": "Fatto: il report è salvato."}),
                "call_llm_structured_fn": self.select, "interleaved": False}
         monkeypatch.setattr("app.agent.agent_loop.get_registry_manager", lambda: self.registry)

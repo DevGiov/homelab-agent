@@ -197,7 +197,6 @@ class TestAgentLoopWithMocks(unittest.TestCase):
                 self.arguments = kw.get("arguments", {})
                 self.confidence = 0.9
                 self.reasoning = kw.get("reasoning", "")
-                self.final_answer = kw.get("final_answer")
                 self.parallel_calls = kw.get("parallel_calls")
 
         from app.registry.manager import get_registry_manager
@@ -229,14 +228,15 @@ class TestAgentLoopWithMocks(unittest.TestCase):
 
     def test_direct_answer(self):
         sel = [type("S", (), {"tool_needed": False, "tool_name": None, "arguments": {},
-                              "reasoning": "", "final_answer": "Risposta diretta!", "parallel_calls": None})()]
+                              "reasoning": "", "parallel_calls": None})()]
         res, calls = self._run_loop(sel)
-        self.assertEqual(res["final_response"], "Risposta diretta!")
+        # La risposta viene dalla chiamata in streaming, non dalla selezione
+        self.assertEqual(res["final_response"], "risposta mock")
         self.assertEqual(calls, [])
 
     def test_cache_dedup(self):
-        s1 = SimpleNamespace(tool_needed=True, tool_name="list_containers", arguments={}, reasoning="a", final_answer=None, parallel_calls=None)
-        s2 = SimpleNamespace(tool_needed=True, tool_name="list_containers", arguments={}, reasoning="b", final_answer=None, parallel_calls=None)
+        s1 = SimpleNamespace(tool_needed=True, tool_name="list_containers", arguments={}, reasoning="a", parallel_calls=None)
+        s2 = SimpleNamespace(tool_needed=True, tool_name="list_containers", arguments={}, reasoning="b", parallel_calls=None)
         res, calls = self._run_loop([s1, s2])
         # list_containers è safe/read-only: la seconda chiamata deve usare la cache.
         cached_steps = [t for t in res["execution_trace"] if t.get("cached")]
@@ -265,7 +265,7 @@ class TestAgentLoopWithMocks(unittest.TestCase):
             {"name": "stop_container", "description": "fake", "parameters": {"type": "object", "properties": {}}}
         ]
 
-        s1 = SimpleNamespace(tool_needed=True, tool_name="stop_container", arguments={"vmid": 1}, reasoning="", final_answer=None, parallel_calls=None)
+        s1 = SimpleNamespace(tool_needed=True, tool_name="stop_container", arguments={"vmid": 1}, reasoning="", parallel_calls=None)
 
         from app.agent.agent_loop import run_agent_loop
 

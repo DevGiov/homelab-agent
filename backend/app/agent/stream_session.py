@@ -2,22 +2,42 @@
 
 Gestisce lo stato di stop/pause/resume, il calcolo dei token/secondo,
 il buffer di stato live per la riconnessione e il broadcasting multi-subscriber.
+
+Lo stato terminale (`completed`, `error`, `stopped`) e il suo broadcast avvengono sotto lo stesso lock, e chi legge lo
+stream chiede `drained()` sotto quel lock: un generatore SSE non chiude mai prima di aver consegnato il `final`
+(ISS-49b). `iter_sse` è il generatore comune delle risposte SSE di un turno.
 """
+import asyncio
 import contextvars
+import json
 import logging
 import queue
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+# Dopo tanti secondi senza eventi lo stream manda un commento `: ping`: tiene vivo il collegamento dietro un proxy e dice
+# al client che il turno è ancora in corso (watchdog del frontend)
+HEARTBEAT_SECONDS = 15.0
+# Il proxy inverso non deve accumulare lo stream: arriva a pezzi mentre il modello genera
+SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+# Ogni quanto il generatore controlla disconnessione, fine del turno e battito
+_POLL_SECONDS = 0.25
+
+
+def sse_data(item: Any) -> str:
+    return f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
 
 
 class StreamSession:
     def __init__(self, thread_id: str, task: str = "", mode: Optional[str] = None):
         self.thread_id = thread_id
         self.task = task
-        self.mode = mode or "chat"
+        # None finché il router non decide (`set_mode`); una modalità forzata dall'utente è nota subito
+        self.mode = mode
+        self.mode_decided = False
         self.status = "running"  # running, paused, completed, stopped, error
         self.stop_event = threading.Event()
         self.pause_event = threading.Event()
@@ -46,7 +66,11 @@ class StreamSession:
         self.pause_waits_forever = False
 
         self.subscribers: List[queue.Queue] = []
-        self._lock = threading.Lock()
+        # Rientrante: lo stato terminale e il suo broadcast stanno sotto lo stesso lock
+        self._lock = threading.RLock()
+        # Scatta quando il turno ha consegnato `final`, `error` o la sentinella, o è stato fermato: chi deve lavorare
+        # "dopo la risposta" (memoria del turno) aspetta questo
+        self.delivered = threading.Event()
 
     def is_active(self) -> bool:
         """Indica se il processo di elaborazione è attualmente in corso (running o paused)."""
@@ -62,11 +86,13 @@ class StreamSession:
         return self.status in ("completed", "stopped", "error")
 
     def stop(self) -> None:
-        self.status = "stopped"
-        self.completed_time = time.time()
-        self.stop_event.set()
-        self.pause_event.set()  # Sblocca se era in attesa su pausa
-        self.broadcast({"type": "status", "status": "stopped"})
+        with self._lock:
+            self.status = "stopped"
+            self.completed_time = time.time()
+            self.stop_event.set()
+            self.pause_event.set()  # Sblocca se era in attesa su pausa
+            self.broadcast({"type": "status", "status": "stopped"})
+        self.delivered.set()
         logger.info(f"StreamSession[{self.thread_id}]: stop impostato")
 
     def pause(self) -> None:
@@ -82,6 +108,13 @@ class StreamSession:
             self.pause_event.set()
             self.broadcast({"type": "status", "status": "running"})
             logger.info(f"StreamSession[{self.thread_id}]: ripresa impostata")
+
+    def set_mode(self, mode: str) -> None:
+        """Il router ha deciso la modalità del turno: la sessione la ricorda (snapshot `sync`, messaggio live) e la UI
+        la riceve con l'evento `mode`."""
+        self.mode = mode
+        self.mode_decided = True
+        self.put({"type": "mode", "mode": mode})
 
     def record_metrics(self, m: Optional[Dict[str, Any]]) -> None:
         if not m:
@@ -113,20 +146,35 @@ class StreamSession:
         """
         Riceve eventi di streaming (interfaccia compatibile con queue.Queue).
         Aggiorna il buffer di stato live e inoltra a tutti i subscriber connessi.
+
+        `final`, `error` e la sentinella cambiano lo stato terminale: stato e broadcast sotto lo stesso lock.
         """
         if event is None:
-            if self.status == "running":
-                self.status = "completed"
-                self.completed_time = time.time()
-            self.broadcast(None)
+            with self._lock:
+                if self.status == "running":
+                    self.status = "completed"
+                    self.completed_time = time.time()
+                self.broadcast(None)
+            self.delivered.set()
             return
 
-        if isinstance(event, dict):
-            ev_type = event.get("type")
+        ev_type = event.get("type") if isinstance(event, dict) else None
+        if ev_type in ("final", "error"):
+            with self._lock:
+                self._apply_terminal(event)
+                self.broadcast(event)
+            self.delivered.set()
+            return
+
+        # Aggiornamento del buffer e broadcast insieme, sotto il lock: chi si aggancia (`attach`) vede lo snapshot e i soli
+        # eventi successivi, senza duplicati
+        with self._lock:
             if ev_type == "reasoning":
                 self.reasoning_content += event.get("delta", "")
             elif ev_type == "content":
                 self.partial_content += event.get("delta", "")
+            elif ev_type == "content_reset":
+                self.partial_content = ""
             elif ev_type == "metrics":
                 raw_m = event.get("metrics")
                 self.record_metrics(raw_m)
@@ -137,21 +185,38 @@ class StreamSession:
                 note = {k: event.get(k) for k in ("from", "to", "reason")}
                 if note not in self.fallbacks:
                     self.fallbacks.append(note)
-            elif ev_type == "final":
-                self.status = "completed"
-                self.completed_time = time.time()
-                self.final_response = event.get("response")
-                if isinstance(self.final_response, dict):
-                    if not self.partial_content and self.final_response.get("response"):
-                        self.partial_content = self.final_response.get("response")
-                    if not self.reasoning_content and self.final_response.get("reasoning_content"):
-                        self.reasoning_content = self.final_response.get("reasoning_content")
-            elif ev_type == "error":
-                self.status = "error"
-                self.completed_time = time.time()
-                self.error = event.get("error")
+            self.broadcast(event)
 
-        self.broadcast(event)
+    def _apply_terminal(self, event: Dict[str, Any]) -> None:
+        if event["type"] == "error":
+            self.status = "error"
+            self.completed_time = time.time()
+            self.error = event.get("error")
+            return
+        self.status = "completed"
+        self.completed_time = time.time()
+        self.final_response = event.get("response")
+        if isinstance(self.final_response, dict):
+            if not self.partial_content and self.final_response.get("response"):
+                self.partial_content = self.final_response.get("response")
+            if not self.reasoning_content and self.final_response.get("reasoning_content"):
+                self.reasoning_content = self.final_response.get("reasoning_content")
+
+    def attach(self, always: bool) -> Tuple[queue.Queue, Optional[Dict[str, Any]]]:
+        """Iscrive un client e ne prende lo snapshot `sync` nello stesso istante (sotto il lock di `put`): lo snapshot e gli
+        eventi che seguono non si sovrappongono. `always`: lo snapshot c'è sempre (aggancio a un turno in corso); senza,
+        solo se il turno ha già prodotto qualcosa (modalità decisa, ragionamento, testo, ripiego, pausa)."""
+        with self._lock:
+            sub = self.subscribe()
+            started = always or bool(self.reasoning_content or self.partial_content or self.fallbacks or self.is_paused()
+                                     or self.mode_decided)
+            return sub, self.get_snapshot() if started else None
+
+    def drained(self, sub: queue.Queue) -> bool:
+        """Il turno è finito e al subscriber non resta nulla da leggere. Letto sotto il lock con cui `put` cambia stato e
+        inoltra: non può vedere lo stato terminale senza il suo evento già in coda."""
+        with self._lock:
+            return not self.is_active() and sub.empty()
 
     def _record_step(self, event: Dict[str, Any]) -> None:
         """Il passo in corso è il tool attivo; un passo finito entra nella traccia (lo `sync` di chi si riaggancia)."""
@@ -206,6 +271,41 @@ class StreamSession:
             "metrics": self.get_metrics(),
             "fallbacks": list(self.fallbacks),
         }
+
+
+async def iter_sse(sess: StreamSession, is_disconnected: Callable[[], Awaitable[bool]], *,
+                   snapshot_always: bool, label: str) -> AsyncIterator[str]:
+    """Gli eventi SSE di un turno per un client che si iscrive alla sessione (`StreamSession.attach`): prima lo snapshot
+    `sync` (sempre, o solo se il turno ha già prodotto qualcosa), poi ogni evento man mano che arriva, un commento `: ping` dopo `HEARTBEAT_SECONDS` di silenzio, infine `[DONE]`.
+
+    Esce alla sentinella, a un client disconnesso o quando il turno è finito e la coda è vuota: quest'ultimo controllo è
+    `StreamSession.drained`, sotto il lock con cui lo stato terminale e il `final` vengono inoltrati, quindi un `final`
+    non si perde (ISS-49b). Il generatore si disiscrive sempre."""
+    sub_q, snapshot = sess.attach(snapshot_always)
+    try:
+        if snapshot is not None:
+            yield sse_data(snapshot)
+        last_sent = time.monotonic()
+        while True:
+            if await is_disconnected():
+                logger.info(f"Client SSE disconnesso per thread '{label}'. L'elaborazione continua in background.")
+                break
+            if sess.drained(sub_q):
+                break
+            try:
+                item = await asyncio.to_thread(sub_q.get, timeout=_POLL_SECONDS)
+            except queue.Empty:
+                if time.monotonic() - last_sent >= HEARTBEAT_SECONDS:
+                    last_sent = time.monotonic()
+                    yield ": ping\n\n"
+                continue
+            if item is None:
+                break
+            last_sent = time.monotonic()
+            yield sse_data(item)
+    finally:
+        sess.unsubscribe(sub_q)
+        yield "data: [DONE]\n\n"
 
 
 _active_sessions: Dict[str, StreamSession] = {}

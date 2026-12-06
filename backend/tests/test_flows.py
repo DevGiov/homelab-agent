@@ -255,7 +255,7 @@ def test_the_loop_tag_rises_with_what_it_reads_and_goes_with_the_next_call(manag
     select = MagicMock(side_effect=[
         ToolSelection(tool_needed=True, tool_name="recall_memory", arguments={"query": "Ada"}),
         ToolSelection(tool_needed=True, tool_name="web_search", arguments={"query": "Esempiopoli"}),
-        ToolSelection(tool_needed=False, final_answer="Risposta finale abbastanza lunga da essere accettata."),
+        ToolSelection(tool_needed=False),
     ])
     loop = AgentLoop("cerca", "ask", None, _llm(), select, "t-loop", None, None, "normal", tag=PUBLIC_TAG)
     res = loop.run()
@@ -271,7 +271,7 @@ def test_secrets_in_tool_results_never_reach_the_context(manager):
     manager.execute_tool.return_value = {"output": "token=sk-proj-abcdefghijklmnopqrstuvwx123456"}
     select = MagicMock(side_effect=[
         ToolSelection(tool_needed=True, tool_name="recall_memory", arguments={"query": "x"}),
-        ToolSelection(tool_needed=False, final_answer="Risposta finale abbastanza lunga da essere accettata."),
+        ToolSelection(tool_needed=False),
     ])
     loop = AgentLoop("x", "ask", None, _llm(), select, "t-loop-secret", None, None, "normal")
     loop.run()
@@ -285,7 +285,7 @@ def test_parallel_calls_that_would_need_a_data_exit_approval_run_one_at_a_time(m
                 {"tool_name": "web_search", "arguments": {"query": "b"}}]
     select = MagicMock(side_effect=[
         ToolSelection(tool_needed=True, tool_name="web_search", arguments={"query": "a"}, parallel_calls=parallel),
-        ToolSelection(tool_needed=False, final_answer="Risposta finale abbastanza lunga da essere accettata."),
+        ToolSelection(tool_needed=False),
     ])
     AgentLoop("x", "ask", None, _llm(), select, "t-par", None, None, "normal", tag=PRIVATE).run()
     manager.execute_tools_parallel.assert_not_called()
@@ -327,7 +327,7 @@ def test_recalled_facts_from_untrusted_content_are_shown_as_data_and_do_not_mark
 
 # --- Uscite riscritte senza i dati riservati del turno (opzione 3) ------------------------------------
 
-FINAL = ToolSelection(tool_needed=False, final_answer="Risposta finale abbastanza lunga da essere accettata.")
+FINAL = ToolSelection(tool_needed=False)
 MEMORY = "### Fatti ricordati da altre conversazioni:\n- Il codice cliente dell'utente è 4458812"
 
 

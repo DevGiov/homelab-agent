@@ -367,7 +367,7 @@ def _flows_fns(*selections, clean=None):
     """Selezioni dei tool in ordine; `clean`: gli argomenti che scrive la chiamata pulita (None: dice che non basta)."""
     from app.agent.tool_schemas import CleanArguments, ToolSelection
 
-    queue = list(selections) + [ToolSelection(tool_needed=False, final_answer="Risposta finale abbastanza lunga.")]
+    queue = list(selections) + [ToolSelection(tool_needed=False)]
 
     def structured(prompt, system_prompt, schema_cls, **kw):
         if schema_cls is CleanArguments:

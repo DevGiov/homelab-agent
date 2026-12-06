@@ -18,8 +18,11 @@ async def list_approvals(thread_id: Optional[str] = None):
     return {"pending": approvals.get_pending_approvals(thread_id=thread_id)}
 
 @router.post("/v1/approvals/{request_id}/resolve", dependencies=[Depends(verify_api_key)])
-async def resolve_approval_endpoint(request_id: str, req_body: ResolveApprovalRequest):
+def resolve_approval_endpoint(request_id: str, req_body: ResolveApprovalRequest):
     """
+    Route `def`, non `async`: senza checkpoint la risoluzione esegue il tool e una sintesi del modello (a lungo), e
+    FastAPI la esegue in un thread invece che nell'event loop, dove ferma ogni richiesta e ogni stream (ISS-49c).
+
     Risolve una richiesta di approvazione tool con scope:
     - 'deny': rifiuta l'azione
     - 'approve': autorizza l'azione una tantum
@@ -30,14 +33,14 @@ async def resolve_approval_endpoint(request_id: str, req_body: ResolveApprovalRe
 
 
 @router.post("/v1/approvals/{request_id}/approve", dependencies=[Depends(verify_api_key)])
-async def approve_request(request_id: str):
+def approve_request(request_id: str):
     """Retrocompatibilità: approva singola esecuzione."""
-    return await resolve_approval_endpoint(request_id, ResolveApprovalRequest(action="approve"))
+    return resolve_approval_endpoint(request_id, ResolveApprovalRequest(action="approve"))
 
 @router.post("/v1/approvals/{request_id}/deny", dependencies=[Depends(verify_api_key)])
-async def deny_request(request_id: str):
+def deny_request(request_id: str):
     """Retrocompatibilità: nega esecuzione."""
-    return await resolve_approval_endpoint(request_id, ResolveApprovalRequest(action="deny"))
+    return resolve_approval_endpoint(request_id, ResolveApprovalRequest(action="deny"))
 
 @router.get("/v1/permissions", dependencies=[Depends(verify_api_key)])
 async def get_permissions(thread_id: Optional[str] = None):

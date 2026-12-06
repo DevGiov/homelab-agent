@@ -1,13 +1,19 @@
 import json
 import logging
+import threading
 from typing import Any
 
 from app.agent.procedure_distillation import distill
 from app.agent.state import AgentState
+from app.agent.stream_session import current_session_var
+from app.llm import providers
 from app.memory.episodes import remember_episode
 from app.security import flows
 
 logger = logging.getLogger("graph")
+
+# Quanto il thread della memoria aspetta che la risposta sia stata consegnata prima di partire comunque
+DELIVERY_WAIT_SECONDS = 120.0
 
 
 def _format_tool_result(tool_name: str, result: Any) -> str:
@@ -75,6 +81,38 @@ def _format_tool_result(tool_name: str, result: Any) -> str:
     return f"**Esito elaborazione tool**: `{tool_name}`\n\n{raw_data}"
 
 
+def remember_turn(state: AgentState, task: str, thread_id: str) -> None:
+    """Salva l'episodio di esecuzione del turno e l'eventuale procedura che insegna, come proposta. Non bloccante: un
+    errore si registra e basta."""
+    try:
+        turn_tag = flows.join(state.get("tag"))
+        if remember_episode(task, state["mode"], state["execution_trace"], thread_id, sensitivity=turn_tag.label.key):
+            logger.info(f"Memoria: episodio di esecuzione salvato dal thread '{thread_id}'")
+            if distill(task, state["execution_trace"], thread_id, model=state.get("model"), tag=turn_tag):
+                logger.info(f"Memoria: procedura proposta dall'esecuzione nel thread '{thread_id}'")
+    except Exception as e:
+        logger.warning(f"Salvataggio dell'episodio non riuscito (non bloccante): {e}")
+
+
+def _remember_after_delivery(state: AgentState, task: str, thread_id: str) -> None:
+    """L'episodio e la procedura (una chiamata al modello, `distill`) si salvano in un thread a parte, come il titolo, dopo
+    che la risposta è stata consegnata: il turno non aspetta la memoria (ISS-47). Il thread parte appena la sessione ha
+    consegnato `final`, `error` o la sentinella; senza sessione (turno sincrono nei test) parte subito."""
+    sess = current_session_var.get()
+    provider = providers.turn_provider_var.get()
+    snapshot = dict(state)
+
+    def work():
+        if sess is not None:
+            sess.delivered.wait(DELIVERY_WAIT_SECONDS)
+        # Un thread nuovo non eredita il contesto del turno: il provider va rimesso, la sessione no (le chiamate della
+        # memoria non devono scrivere sullo stream di un turno già finito)
+        providers.turn_provider_var.set(provider)
+        remember_turn(snapshot, task, thread_id)
+
+    threading.Thread(target=work, name="remember-turn", daemon=True).start()
+
+
 def respond_node(state: AgentState) -> AgentState:
     """Formats final response if not already set and, for act/plan turns that ran tools, saves the execution episode
     and any procedure it teaches, as a proposal. The message itself is saved by the caller in thread_store; its facts
@@ -103,19 +141,13 @@ def respond_node(state: AgentState) -> AgentState:
         # Un turno sospeso su un'approvazione diventa un episodio quando finisce. Il turno che crea un task ha modalità
         # `task` e non ha eseguito nulla: l'episodio lo salva il task
         if state.get("mode") in ("act", "plan") and state.get("execution_trace") and not state.get("approval_required"):
-            try:
-                turn_tag = flows.join(state.get("tag"))
-                if remember_episode(task, state["mode"], state["execution_trace"], thread_id, sensitivity=turn_tag.label.key):
-                    logger.info(f"Memoria: episodio di esecuzione salvato dal thread '{thread_id}'")
-                    if distill(task, state["execution_trace"], thread_id, model=state.get("model"), tag=turn_tag):
-                        logger.info(f"Memoria: procedura proposta dall'esecuzione nel thread '{thread_id}'")
-            except Exception as e:
-                logger.warning(f"Salvataggio dell'episodio non riuscito (non bloccante): {e}")
+            _remember_after_delivery(state, task, thread_id)
     else:
         logger.info(f"Modalità Incognito attiva per thread '{thread_id}': episodio non salvato.")
 
     return {
         "final_response": formatted,
+        "error": state.get("error"),
         "web_prefetch_data": state.get("web_prefetch_data"),
         "web_prefetch_metadata": state.get("web_prefetch_metadata"),
         "approval_required": state.get("approval_required"),

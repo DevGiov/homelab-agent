@@ -70,6 +70,7 @@ def act_graph_node(state: AgentState) -> AgentState:
         "execution_trace": trace,
         "final_response": ans,
         "reasoning_content": reasoning,
+        "error": loop_res.get("error"),
         "approval_required": loop_res.get("approval_required"),
         "request_id": loop_res.get("request_id"),
         "approval_prompt": loop_res.get("approval_prompt"),

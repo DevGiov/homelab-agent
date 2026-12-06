@@ -2,9 +2,18 @@ import logging
 
 from app.agent import mode_router as router
 from app.agent.state import AgentState
+from app.agent.stream_session import current_session_var
 from app.security import flows
 
 logger = logging.getLogger("graph")
+
+
+def _announce_mode(mode: str) -> None:
+    """La modalità decisa va alla sessione del turno: la UI la mostra subito (evento `mode`) e chi si aggancia dopo la
+    trova nello snapshot."""
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.set_mode(mode)
 
 
 def mode_router_node(state: AgentState) -> AgentState:
@@ -14,6 +23,7 @@ def mode_router_node(state: AgentState) -> AgentState:
     preset = state.get("preset_route")
     if preset and preset.get("mode"):
         logger.info(f"Mode Router: decisione del turno che ha creato il task, mode='{preset['mode']}'")
+        _announce_mode(preset["mode"])
         return {"mode": preset["mode"], "route_decision": preset}
     task = state.get("task", "")
     force_mode = state.get("force_mode")
@@ -37,6 +47,7 @@ def mode_router_node(state: AgentState) -> AgentState:
         tag=flows.join(state.get("routing_tag") or state.get("tag")),
     )
     logger.info(f"Mode Router decision: mode='{decision.mode}', web_search_needed={decision.web_search_needed}, query='{decision.web_search_query}' (has_images={has_images}, prev_mode={previous_mode})")
+    _announce_mode(decision.mode)
     return {
         "mode": decision.mode,
         "route_decision": decision.to_dict()

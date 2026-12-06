@@ -1,10 +1,8 @@
 """Esecuzione del grafo LangGraph per le richieste API (sincrona e in streaming)."""
-import asyncio
 import contextvars
 import inspect
 import json
 import logging
-import queue
 import threading
 import time
 import uuid
@@ -21,10 +19,12 @@ from app.agent.graph import build_graph
 from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
 from app.agent.nodes.respond import respond_node
 from app.agent.stream_session import (
+    SSE_HEADERS,
     StreamSession,
     create_session,
     current_session_var,
     get_session,
+    iter_sse,
     remove_session,
 )
 from app.agent.turn_resume import meta_of, resume_checkpoint
@@ -76,6 +76,8 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         provider=provider,
         model=_turn_model(provider, model),
         response=final_state.get("final_response", ""),
+        error=final_state.get("error"),
+        isError=bool(final_state.get("error")),
         tool_used=plan_dict.get("tool_name"),
         plan_steps=plan_dict.get("plan_steps"),
         plan_structure=final_state.get("plan_structure") or plan_dict.get("plan_structure"),
@@ -351,6 +353,8 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
         return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
                               web_search, images, security_mode, sensitivity, provider)
     finally:
+        # Un turno sincrono non ha un `final` da consegnare: chiude la sessione come il lavoratore dello streaming
+        sess.put(None)
         remove_session(effective_thread_id)
         _finish_turn(effective_thread_id, sess)
 
@@ -627,32 +631,14 @@ def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optio
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
 
-        return StreamingResponse(queued_generator(), media_type="text/event-stream")
+        return StreamingResponse(queued_generator(), media_type="text/event-stream", headers=SSE_HEADERS)
     sess = submission.session
-    effective_thread_id = sess.thread_id
 
-    async def event_generator():
-        sub_q = sess.subscribe()
-        try:
-            # Se la sessione ha già prodotto reasoning o token, invia uno snapshot di sync iniziale
-            if sess.reasoning_content or sess.partial_content or sess.fallbacks or sess.is_paused():
-                yield f"data: {json.dumps(sess.get_snapshot(), ensure_ascii=False)}\n\n"
+    async def never_disconnected() -> bool:
+        return False
 
-            while True:
-                if request is not None and await request.is_disconnected():
-                    logger.info(f"Client SSE disconnesso per thread '{effective_thread_id}'. L'elaborazione continua in background.")
-                    break
-                if not sess.is_active() and sub_q.empty():
-                    break
-                try:
-                    item = await asyncio.to_thread(sub_q.get, timeout=0.25)
-                except queue.Empty:
-                    continue
-                if item is None:
-                    break
-                yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
-        finally:
-            sess.unsubscribe(sub_q)
-            yield "data: [DONE]\n\n"
-
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    # Il turno è già partito: lo snapshot c'è solo se ha già prodotto qualcosa (modalità, ragionamento, testo...)
+    return StreamingResponse(
+        iter_sse(sess, request.is_disconnected if request is not None else never_disconnected,
+                 snapshot_always=False, label=sess.thread_id),
+        media_type="text/event-stream", headers=SSE_HEADERS)

@@ -35,6 +35,10 @@ class ChatResponse(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     response: str
+    # Il turno si è interrotto per un errore del modello: `response` è la frase per l'utente, `error` il motivo e
+    # `isError` dice al client di mostrarla come errore (anche nella cronologia: viene salvata con is_error)
+    error: Optional[str] = None
+    isError: bool = False
     tool_used: Optional[str] = None
     plan_steps: Optional[List[str]] = None
     plan_structure: Optional[Dict[str, Any]] = None

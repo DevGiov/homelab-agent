@@ -4,6 +4,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.agent import llm_calls
+from app.agent.agent_loop import user_message_for_llm_error
 from app.agent.agent_prompts import current_time
 from app.agent.mode_policy import get_mode_policy
 from app.agent.nodes.act import execute_plan_node
@@ -203,6 +204,12 @@ def plan_graph_node(state: AgentState) -> AgentState:
     turn_tag = flows.join(state.get("tag"))
     llm_plan_res = draft_plan(user_prompt, system_prompt, model=model, thinking_budget=state.get("reasoning_budget"),
                               images=state.get("images"), tag=turn_tag)
+    if isinstance(llm_plan_res, dict) and llm_plan_res.get("error"):
+        # Il modello non ha scritto il piano: il turno si chiude con la frase di errore, non con un piano vuoto
+        error = str(llm_plan_res["error"])
+        message = user_message_for_llm_error(error, llm_plan_res.get("error_kind"))
+        return {"plan": {"mode": "plan", "tool_needed": False, "direct_answer": message}, "final_response": message,
+                "reasoning_content": llm_plan_res.get("reasoning_content") or None, "error": error}
     llm_plan = llm_plan_res.get("content", "") if isinstance(llm_plan_res, dict) else ""
     plan_steps = []
     if llm_plan:

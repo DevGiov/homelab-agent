@@ -44,3 +44,11 @@ def emit_step(phase: str, index: int, tool: str, summary: str, ok: Optional[bool
     if sess is None:
         return
     sess.put({"type": "step", "phase": phase, "index": index, "tool": tool, "summary": summary, "ok": ok})
+
+
+def emit_content_reset() -> None:
+    """Il testo già trasmesso del messaggio in corso va scartato (nuovo tentativo, pseudo-chiamata di tool): il contenuto
+    riparte da zero, il ragionamento resta. La sessione ne azzera `partial_content`, per chi si riaggancia."""
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.put({"type": "content_reset"})
