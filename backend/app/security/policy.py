@@ -9,6 +9,7 @@ import re
 import shlex
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
 from app.security import permissions
 from app.security.approvals import approval_response, create_approval_request
@@ -150,12 +151,25 @@ def normalize_tool_name(tool_name: str) -> str:
     return re.sub(r'^[a-zA-Z0-9_-]+__', '', tool_name)
 
 
+def declared_read_only(tool_name: str) -> bool:
+    """Il server MCP dichiara il tool di sola lettura: `readOnlyHint: true` e non `destructiveHint: true` (le due
+    insieme si contraddicono, e nel dubbio il tool resta una modifica). False per un tool che non è di un server MCP,
+    o se il catalogo non è leggibile."""
+    try:
+        hints = get_mcp_hub().annotations(tool_name)
+    except Exception as e:
+        logger.warning(f"Suggerimenti MCP di '{tool_name}' non leggibili: {e}")
+        return False
+    return hints.get("readOnlyHint") is True and hints.get("destructiveHint") is not True
+
+
 def is_view_tool(tool_name: str) -> bool:
-    """Tool di sola lettura (VIEW): il rischio scelto nelle impostazioni MCP prevale sulla whitelist per nome."""
+    """Tool di sola lettura (VIEW). Il rischio scelto nelle impostazioni MCP prevale sempre; con `auto` vale la
+    whitelist per nome, poi l'annotazione `readOnlyHint` dichiarata dal server MCP (ISS-50)."""
     risk = tool_setting(tool_name).risk
     if risk != "auto":
         return risk == "view"
-    return normalize_tool_name(tool_name) in VIEW_TOOLS
+    return normalize_tool_name(tool_name) in VIEW_TOOLS or declared_read_only(tool_name)
 
 
 def analyze_command_safety(command: str) -> Tuple[str, Optional[str]]:

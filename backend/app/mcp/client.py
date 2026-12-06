@@ -27,6 +27,31 @@ LIST_TIMEOUT_SECONDS = 25.0
 CALL_TIMEOUT_SECONDS = 120.0
 
 
+# Suggerimenti di un tool MCP (specifica 2025-03-26, `ToolAnnotations`): nome nel protocollo -> attributo dell'SDK
+_ANNOTATION_FIELDS = {
+    "readOnlyHint": "read_only_hint",
+    "destructiveHint": "destructive_hint",
+    "idempotentHint": "idempotent_hint",
+    "openWorldHint": "open_world_hint",
+}
+
+
+def tool_annotations(tool: Any) -> Dict[str, bool]:
+    """I suggerimenti booleani che il server dichiara per il tool, con i nomi del protocollo; {} se non ne dichiara.
+    Accetta l'oggetto dell'SDK (attributi snake_case) e un dict (camelCase, come arriva in JSON)."""
+    raw = getattr(tool, "annotations", None)
+    if raw is None and isinstance(tool, dict):
+        raw = tool.get("annotations")
+    if raw is None:
+        return {}
+    found: Dict[str, bool] = {}
+    for name, attr in _ANNOTATION_FIELDS.items():
+        value = raw.get(name, raw.get(attr)) if isinstance(raw, dict) else getattr(raw, attr, None)
+        if isinstance(value, bool):
+            found[name] = value
+    return found
+
+
 class MCPClient:
     def __init__(self, url: str, api_key: str = ""):
         self.url = url
@@ -110,7 +135,8 @@ class MCPClient:
     # --- API ------------------------------------------------------------------
 
     def list_tools(self) -> List[Dict[str, Any]]:
-        """Tool esposti dal server: [{name, description, inputSchema}]."""
+        """Tool esposti dal server: [{name, description, inputSchema, annotations}]. `annotations` sono i suggerimenti
+        del server sul comportamento del tool (`readOnlyHint`, `destructiveHint`, ...), solo quelli dichiarati."""
         with self._lock:
             for attempt in (1, 2):
                 try:
@@ -121,6 +147,7 @@ class MCPClient:
                             "name": t.name,
                             "description": t.description or "",
                             "inputSchema": t.input_schema or {"type": "object", "properties": {}},
+                            "annotations": tool_annotations(t),
                         }
                         for t in result.tools
                     ]

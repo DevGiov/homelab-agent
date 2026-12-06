@@ -30,7 +30,7 @@ class ServerStatus:
 
 @dataclass
 class _Discovery:
-    """Tool di un server come li espone il server stesso: [{name, description, inputSchema}]."""
+    """Tool di un server come li espone il server stesso: [{name, description, inputSchema, annotations}]."""
     tools: List[Dict[str, Any]] = field(default_factory=list)
     status: ServerStatus = field(default_factory=ServerStatus)
 
@@ -114,7 +114,8 @@ class MCPHub:
                 self._loaded_at = time.time()
 
     def tools(self, include_disabled: bool = False, force: bool = False) -> List[Dict[str, Any]]:
-        """Catalogo: [{name, description, parameters, server, enabled, risk}]; senza `include_disabled` solo i tool attivi."""
+        """Catalogo: [{name, description, parameters, server, enabled, risk, annotations}]; senza `include_disabled` solo
+        i tool attivi. `annotations`: i suggerimenti dichiarati dal server (`readOnlyHint`, ...), {} se nessuno."""
         self.refresh(force)
         settings = store.tool_settings()
         with self._lock:
@@ -131,9 +132,21 @@ class MCPHub:
                             "server": server_id,
                             "enabled": setting.enabled,
                             "risk": setting.risk,
+                            "annotations": dict(tool.get("annotations") or {}),
                         }
                     )
             return catalog
+
+    def annotations(self, tool_name: str) -> Dict[str, bool]:
+        """I suggerimenti dichiarati dal server per un tool del catalogo, dall'ultimo elenco letto: non interroga i
+        server (chi esegue un tool ha appena letto il catalogo). {} per un tool sconosciuto o senza suggerimenti."""
+        with self._lock:
+            route = self._routes.get(tool_name)
+            if route is None:
+                return {}
+            discovery = self._discoveries.get(route[0])
+            tool = next((t for t in discovery.tools if t["name"] == route[1]), None) if discovery else None
+            return dict((tool or {}).get("annotations") or {})
 
     def status(self) -> Dict[str, ServerStatus]:
         with self._lock:
