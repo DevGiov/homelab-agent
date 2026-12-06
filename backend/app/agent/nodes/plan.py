@@ -4,6 +4,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from app.agent import llm_calls
+from app.agent import mode_router as router
 from app.agent.agent_loop import user_message_for_llm_error
 from app.agent.agent_prompts import current_time
 from app.agent.mode_policy import get_mode_policy
@@ -140,12 +141,12 @@ def plan_graph_node(state: AgentState) -> AgentState:
     from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY, wrap_untrusted_web_evidence
 
     now_str = current_time()
-    task_lower = task.lower()
-    is_automation_request = any(kw in task_lower for kw in [
-        "crea automazione", "crea un'automazione", "automatizza", "nuova automazione",
-        "schedula", "task ricorrente", "crea loop", "programma ogni",
-        "create automation", "create an automation", "automate", "schedule recurring", "schedule daily"
-    ])
+    # L'intento (automazione o piano) lo decide il modello: il router lo scrive nella decisione del turno; se manca
+    # (modalità forzata, scorciatoia, chiamata fallita) lo chiede una chiamata breve, e senza risposta il piano è normale
+    intent = (state.get("route_decision") or {}).get("intent")
+    if intent not in router.PLAN_INTENTS:
+        intent = router.classify_plan_intent(task, model, flows.join(state.get("routing_tag") or state.get("tag")))
+    is_automation_request = intent == "automation"
 
     if is_automation_request:
         system_prompt = (

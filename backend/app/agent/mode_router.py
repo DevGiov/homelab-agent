@@ -21,6 +21,9 @@ class RouteDecision:
     web_search_needed: bool = False
     web_search_query: Optional[str] = None
     reasoning: Optional[str] = None
+    # Deciso dal modello: "automation" (l'utente vuole creare o programmare un'automazione ricorrente) o "plan".
+    # None = il modello non l'ha deciso (scorciatoia, chiamata fallita): il nodo del piano lo chiede a parte
+    intent: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -28,6 +31,7 @@ class RouteDecision:
             "web_search_needed": self.web_search_needed,
             "web_search_query": self.web_search_query,
             "reasoning": self.reasoning,
+            "intent": self.intent,
         }
 
 
@@ -216,12 +220,17 @@ Web Search Policy:
   1. The request strictly targets local homelab infrastructure and tools (Proxmox LXC/VMs, local containers, local files, local calendar, local automations, local bash) where external web information is irrelevant.
   2. Casual greetings, chit-chat, pleasantries, or questions about the assistant itself.
 - web_search_query: If web_search_needed is true, formulate a concise, targeted search query (3-6 words, no filler words). If false, set to null.
+
+Intent (in whatever language the user writes):
+- 'automation': the user wants to create, schedule or propose a recurring automation, loop or scheduled task (for example "every morning send me the weather").
+- 'plan': anything else, including one-off requests.
 {user_directives}
 Reply EXCLUSIVELY with a JSON object matching this schema:
 {{
   "mode": "chat" | "ask" | "act" | "plan",
   "web_search_needed": true | false,
   "web_search_query": "concise query" | null,
+  "intent": "automation" | "plan",
   "reasoning": "one short sentence, at most 15 words"
 }}"""
 
@@ -265,7 +274,8 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             mode=mode,
             web_search_needed=web_search_needed,
             web_search_query=web_search_query,
-            reasoning=parsed.get("reasoning")
+            reasoning=parsed.get("reasoning"),
+            intent=_valid_intent(parsed.get("intent")),
         )
         logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
         return decision
@@ -298,6 +308,34 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
         web_search_query=user_input if web_needed else None,
         reasoning="Fallback decision due to router timeout/offline"
     )
+
+
+PLAN_INTENTS = ("automation", "plan")
+
+
+def _valid_intent(value: Any) -> Optional[str]:
+    """L'intento dichiarato dal modello se è uno dei due ammessi, altrimenti None (nessuna decisione)."""
+    intent = str(value).lower().strip() if isinstance(value, str) else ""
+    return intent if intent in PLAN_INTENTS else None
+
+
+def classify_plan_intent(task: str, model: Optional[str], tag: Tag) -> str:
+    """Chiamata breve per le richieste che il router non ha classificato (modalità forzata, scorciatoie, chiamata
+    fallita): "automation" o "plan". Se la chiamata fallisce o il campo manca, "plan": un piano si mostra prima di
+    eseguirlo, quindi è l'esito prudente."""
+    system_prompt = (
+        "You classify the intent of a user request, written in any language.\n"
+        "- 'automation': the user wants to create, schedule or propose a recurring automation, loop or scheduled task "
+        "(for example \"every morning send me the weather\").\n"
+        "- 'plan': anything else, including one-off requests.\n"
+        "Reply EXCLUSIVELY with a JSON object: {\"intent\": \"automation\" | \"plan\"}"
+    )
+    try:
+        parsed = _ask_router_model(system_prompt, f"User Request: '{task}'", model, tag)
+    except Exception as e:
+        logger.warning(f"Intento del piano non classificato ({e}): piano normale")
+        return "plan"
+    return _valid_intent((parsed or {}).get("intent")) or "plan"
 
 
 def _ask_router_model(system_prompt: str, user_prompt: str, model: Optional[str], tag: Tag) -> Optional[Dict[str, Any]]:
@@ -342,6 +380,9 @@ def _salvage_router_fields(text: str) -> Dict[str, Any]:
         query_key = re.search(r'"web_search_query"\s*:\s*"([^"]+)"', text)
         if query_key:
             salvaged["web_search_query"] = query_key.group(1)
+        intent_key = re.search(r'"intent"\s*:\s*"(automation|plan)"', lower)
+        if intent_key:
+            salvaged["intent"] = intent_key.group(1)
         return salvaged
     mode_word = re.search(r'\b(chat|ask|act|plan)\b', lower)
     if mode_word:

@@ -11,12 +11,7 @@ from app.security import flows
 def chat_graph_node(state: AgentState) -> AgentState:
     """Subgraph for free conversation & fast queries with direct LLM response (non-agentic, 0 tools)."""
     task = state.get("task", "")
-    task_lower = task.lower()
     memory_context = state.get("memory_context") or ""
-
-    if any(kw in task_lower for kw in ["chi sei", "presentati", "chi sei tu"]):
-        ans = "Sono l'agente AI per la gestione del tuo homelab. Posso assisterti sull'infrastruttura e sui servizi, eseguire azioni operative tramite i tool MCP connessi, condurre analisi visive su immagini e grafici, eseguire ricerche web ed elaborare codice in sandbox."
-        return {"plan": {"mode": "chat", "tool_needed": False, "direct_answer": ans}, "final_response": ans}
 
     policy = get_mode_policy("chat")
     model = state.get("model")
@@ -27,6 +22,7 @@ def chat_graph_node(state: AgentState) -> AgentState:
     system_prompt = (
         "You are the Homelab AI Management Assistant (mode: CHAT).\n"
         "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their message (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
+        "Identity: you are the AI agent that manages the user's homelab. In its other modes you can help with the infrastructure and services, run operational actions through the connected MCP tools, analyse images and charts, search the web and run code in a sandbox. If asked who you are, say so in your own words.\n"
         "You do not have access to execution tools in this mode: respond directly in conversational natural language using your internal knowledge, visual perception, and web prefetch data if provided.\n"
         "Homelab Core Knowledge:\n"
         "- The homelab has a dedicated native 'Automazioni & Loop' engine and UI tab.\n"
