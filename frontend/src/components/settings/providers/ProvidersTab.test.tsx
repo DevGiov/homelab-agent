@@ -79,6 +79,9 @@ const costs: ProviderCosts = {
   reached: { bedrock: false },
 };
 
+/** Il catalogo che risponde `GET /v1/models`: i modelli che la lista del campo «Modello predefinito» offre. */
+let catalogProviders: unknown[] = [];
+
 interface Options {
   providers?: ProviderConfig[];
   canStoreSecrets?: boolean;
@@ -96,7 +99,7 @@ function setup({ providers = [llama, bedrock, custom], canStoreSecrets = true, p
     {
       'GET /v1/providers': () => jsonResponse(body()),
       'GET /v1/providers/costs': () => jsonResponse(costs),
-      'GET /v1/models': () => jsonResponse({ providers: [], default: null }),
+      'GET /v1/models': () => jsonResponse({ providers: catalogProviders, default: null }),
       'POST /v1/providers': (req) => jsonResponse({ ...custom, name: req.body.name }, 201),
       'PUT /v1/providers/settings': (req) => jsonResponse({ default_provider: 'llamacpp', fallback_provider: 'llamacpp', ...req.body }),
       'PUT /v1/providers/ceilings/total': () => jsonResponse({ scope: 'total', monthly_usd: 50 }),
@@ -155,6 +158,88 @@ describe('scheda Provider: elenco', () => {
     setup();
     await openCard('bedrock', 'AWS Bedrock');
     expect(screen.getByText(/mancano: Regione AWS, Modelli/)).toBeTruthy();
+  });
+});
+
+describe('scheda Provider: modello predefinito', () => {
+  beforeEach(() => {
+    catalogProviders = [
+      {
+        name: 'llamacpp',
+        display_name: 'llama-swap',
+        kind: 'openai_compat',
+        cloud: false,
+        clearance: 'private',
+        healthy: true,
+        models: ['Strata-Qwen4-35B-A3B-Compact', 'PXQN-Qwen3.8-27B-OneCard-MTP'].map((id) => ({ id, is_vision: false, input_modalities: ['text'] })),
+      },
+    ];
+  });
+  afterEach(() => {
+    catalogProviders = [];
+  });
+
+  const field = () => screen.getByRole('combobox', { name: /Modello predefinito/ }) as HTMLInputElement;
+
+  it('è una lista con ricerca dei modelli del provider, con «Nessuno» in testa', async () => {
+    setup();
+    await openCard('llamacpp', 'llama-swap');
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: /Modello predefinito/ })).toBeNull());
+    fireEvent.focus(field());
+    const options = within(screen.getByRole('listbox', { name: 'Modelli del provider' })).getAllByRole('option').map((o) => o.textContent);
+    expect(options).toEqual(['Nessuno: usa il modello caricato', 'Strata-Qwen4-35B-A3B-Compact', 'PXQN-Qwen3.8-27B-OneCard-MTP']);
+  });
+
+  it('scegliere un modello lo salva con il solo campo cambiato', async () => {
+    const { requests } = setup();
+    await openCard('llamacpp', 'llama-swap');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Modello predefinito/ })).toBeTruthy());
+    fireEvent.focus(field());
+    fireEvent.click(screen.getByRole('option', { name: 'Strata-Qwen4-35B-A3B-Compact' }));
+    expect(field().value).toBe('Strata-Qwen4-35B-A3B-Compact');
+    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/providers/llamacpp')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/providers/llamacpp')[0].body).toEqual({ fields: { default_model: 'Strata-Qwen4-35B-A3B-Compact' } });
+  });
+
+  it('«Nessuno» svuota il campo: il valore vuoto vuol dire il modello caricato', async () => {
+    const withModel = { ...llama, fields: { ...llama.fields, default_model: { value: 'PXQN-Qwen3.8-27B-OneCard-MTP', source: 'ui' as const } } };
+    const { requests } = setup({ providers: [withModel, bedrock, custom] });
+    await openCard('llamacpp', 'llama-swap');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Modello predefinito/ })).toBeTruthy());
+    expect(field().value).toBe('PXQN-Qwen3.8-27B-OneCard-MTP');
+    fireEvent.focus(field());
+    fireEvent.click(screen.getByRole('option', { name: 'Nessuno: usa il modello caricato' }));
+    expect(field().value).toBe('');
+    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/providers/llamacpp')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/providers/llamacpp')[0].body).toEqual({ fields: { default_model: '' } });
+  });
+
+  it('scrivendo la lista si restringe, e un nome fuori elenco resta con un avviso', async () => {
+    setup();
+    await openCard('llamacpp', 'llama-swap');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Modello predefinito/ })).toBeTruthy());
+    fireEvent.change(field(), { target: { value: 'pxqn' } });
+    expect(within(screen.getByRole('listbox', { name: 'Modelli del provider' })).getAllByRole('option').map((o) => o.textContent)).toEqual(['Nessuno: usa il modello caricato', 'PXQN-Qwen3.8-27B-OneCard-MTP']);
+    expect(screen.getByRole('status').textContent).toContain('«pxqn» non è nell\'elenco del provider');
+    fireEvent.change(field(), { target: { value: 'Strata-Qwen4-35B-A3B-Compact' } });
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('da tastiera: frecce e Invio scelgono, Esc chiude la lista', async () => {
+    setup();
+    await openCard('llamacpp', 'llama-swap');
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Modello predefinito/ })).toBeTruthy());
+    fireEvent.focus(field());
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    fireEvent.keyDown(field(), { key: 'ArrowDown' });
+    fireEvent.keyDown(field(), { key: 'Enter' });
+    expect(field().value).toBe('Strata-Qwen4-35B-A3B-Compact');
+    fireEvent.focus(field());
+    expect(screen.queryByRole('listbox')).not.toBeNull();
+    fireEvent.keyDown(field(), { key: 'Escape' });
+    expect(screen.queryByRole('listbox')).toBeNull();
   });
 });
 

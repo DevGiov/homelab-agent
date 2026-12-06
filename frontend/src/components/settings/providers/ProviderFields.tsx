@@ -2,6 +2,7 @@ import React, { useId } from 'react';
 import { RotateCcw } from 'lucide-react';
 import type { ProviderField, ProviderKind, ProviderOrigin, ProviderSecret } from '../../../api/providers';
 import { PROVIDER_KINDS, SOURCE_LABELS, toFormValue, type FieldDef, type SecretDef } from '../../../utils/providerKinds';
+import { ModelField } from './ModelField';
 import { inputClass, labelClass, secretStatus } from './providerStyles';
 
 interface FieldsProps {
@@ -16,11 +17,13 @@ interface FieldsProps {
   onResetField: (key: string) => void;
   /** Contenuto da mettere sotto un campo, per chiave (la ricerca dei modelli sotto `models`). */
   extras?: Record<string, React.ReactNode>;
+  /** I modelli del provider, dal catalogo: con questi il campo del modello è una lista con ricerca; senza, un campo di testo. */
+  modelOptions?: string[];
   disabled?: boolean;
 }
 
 /** I campi del tipo di provider, ognuno con l'origine del suo valore e il pulsante per tornare al `.env`. */
-export const ProviderFields: React.FC<FieldsProps> = ({ kind, origin, fields, edits, onEdit, onResetField, extras, disabled }) => {
+export const ProviderFields: React.FC<FieldsProps> = ({ kind, origin, fields, edits, onEdit, onResetField, extras, modelOptions, disabled }) => {
   const baseId = useId();
   return (
     <div className="stack-y-2.5">
@@ -34,6 +37,7 @@ export const ProviderFields: React.FC<FieldsProps> = ({ kind, origin, fields, ed
             value={edits[def.key] ?? toFormValue(def, fields[def.key]?.value)}
             onEdit={(v) => onEdit(def.key, v)}
             onReset={() => onResetField(def.key)}
+            modelOptions={modelOptions}
             disabled={disabled}
           />
           {extras?.[def.key]}
@@ -51,10 +55,11 @@ interface FieldProps {
   value: string | boolean;
   onEdit: (value: string | boolean) => void;
   onReset: () => void;
+  modelOptions?: string[];
   disabled?: boolean;
 }
 
-const Field: React.FC<FieldProps> = ({ id, def, origin, field, value, onEdit, onReset, disabled }) => {
+const Field: React.FC<FieldProps> = ({ id, def, origin, field, value, onEdit, onReset, modelOptions, disabled }) => {
   const source = field?.source ?? 'default';
   const canReset = origin === 'env' && source === 'ui';
   const hintId = `${id}-hint`;
@@ -107,7 +112,16 @@ const Field: React.FC<FieldProps> = ({ id, def, origin, field, value, onEdit, on
           aria-describedby={def.hint ? hintId : undefined}
           className={`${inputClass} font-mono resize-y`}
         />
-      ) : def.type === 'text' ? (
+      ) : def.type === 'model' && modelOptions ? (
+        <ModelField
+          id={id}
+          value={String(value)}
+          onChange={onEdit}
+          options={modelOptions}
+          disabled={disabled}
+          aria-describedby={def.hint ? hintId : undefined}
+        />
+      ) : def.type === 'text' || def.type === 'model' ? (
         <input
           id={id}
           type="text"

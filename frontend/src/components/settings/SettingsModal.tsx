@@ -9,11 +9,17 @@ import { ProvidersTab } from './providers/ProvidersTab';
 import { SecurityTab } from './SecurityTab';
 import { TaskTab } from './tasks/TaskTab';
 import { useModalFocus } from '../../hooks/useModalFocus';
+import { notifyModelCatalogChanged } from '../../hooks/useModelCatalog';
 
 type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
-export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCloseModal }) => {
+  // Le impostazioni cambiano provider e modello predefinito: chiudendole la chat rilegge il catalogo
+  const onClose = () => {
+    notifyModelCatalogChanged();
+    onCloseModal();
+  };
   const titleId = useId();
   const baseId = useId();
   const [activeTab, setActiveTab] = useState<SettingsTab>('general');
