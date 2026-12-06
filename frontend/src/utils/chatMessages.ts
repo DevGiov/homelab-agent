@@ -69,8 +69,9 @@ export function finalizeMessage(response: ChatResponse, id: string, streamedReas
 export function applySnapshot(msg: FormattedMessage, snapshot: StreamSnapshot): FormattedMessage {
   return {
     ...msg,
-    reasoning_content: snapshot.reasoning_content || msg.reasoning_content || '',
-    content: snapshot.content || msg.content || '',
+    // Lo snapshot è lo stato accumulato, non un delta: se dice `''` (testo scartato da un `content_reset`) vale lui
+    reasoning_content: snapshot.reasoning_content ?? msg.reasoning_content ?? '',
+    content: snapshot.content ?? msg.content ?? '',
     mode: snapshot.mode || msg.mode,
     tool_used: snapshot.tool_used || msg.tool_used,
     plan_steps: snapshot.plan_steps || msg.plan_steps,
@@ -125,4 +126,23 @@ export function webPrefetchFromEvent(
 /** Dallo storico: una richiesta di approvazione seguita da altri messaggi è già stata decisa (o è superata). */
 export function markResolvedApprovals(messages: FormattedMessage[]): FormattedMessage[] {
   return messages.map((m, i) => (m.approval_required && i < messages.length - 1 ? { ...m, approval_resolved: true } : m));
+}
+
+/** La richiesta di approvazione `requestId` sta in questo messaggio (nei suoi campi o in un passo della trace). */
+const hasApprovalRequest = (m: FormattedMessage, requestId: string) =>
+  m.request_id === requestId || Boolean(m.execution_trace?.some((t) => t.request_id === requestId));
+
+/** Segna decisa la scheda di approvazione `requestId` (da un'altra scheda, dal pannello o dalla scheda stessa): nuovo stato, nessuna mutazione. */
+export function markApprovalResolved(messages: FormattedMessage[], requestId: string, action: string): FormattedMessage[] {
+  return messages.map((m) => (hasApprovalRequest(m, requestId) ? { ...m, approval_resolved: true, approval_action: action } : m));
+}
+
+/** Testo vero: un ragionamento o una risposta di soli spazi non riempie la bolla. */
+export const hasText = (text?: string | null): boolean => Boolean(text && text.trim());
+
+/** Cosa dice l'indicatore di attesa del messaggio in corso: la riconnessione, o il tool che sta girando; null se niente. */
+export function waitLabel(msg: FormattedMessage): string | null {
+  if (msg.reconnecting) return 'Riconnessione…';
+  if (msg.liveStep) return msg.liveStep.tool ? `In esecuzione: ${msg.liveStep.tool}…` : 'Esecuzione di un passo…';
+  return null;
 }

@@ -40,6 +40,7 @@ function MainLayout() {
     error: threadError,
     setError: setThreadError,
     loadThreads,
+    refreshAfterTurn,
     registerThread,
     isMissingThread,
     deleteThread,
@@ -63,8 +64,8 @@ function MainLayout() {
   // Il primo messaggio dà l'id alla conversazione nuova: / diventa /c/<id> al posto della voce corrente, così
   // indietro non riporta a una chat vuota
   const handleThreadCreated = useCallback(
-    (threadId: string) => {
-      registerThread(threadId);
+    (threadId: string, firstMessage: string) => {
+      registerThread(threadId, firstMessage);
       navigate({ view: 'chat', threadId }, { replace: true });
     },
     [registerThread],
@@ -93,7 +94,7 @@ function MainLayout() {
     loadThreadHistory,
     handleApprovalResolved,
     diagnostics,
-  } = useChat(currentThreadId, handleThreadCreated);
+  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn);
 
   // Dove porta ogni vista: la chat riapre l'ultima conversazione
   const routeForView = (view: AppView): Route => (view === 'chat' ? { view, threadId: currentThreadId } : viewRoute(view));
@@ -208,7 +209,7 @@ function MainLayout() {
         {currentView === 'chat' ? (
           <Chat
             currentThreadId={currentThreadId}
-            currentThreadTitle={currentThreadTitle}
+            currentThreadTitle={threadTitle}
             threadLevel={threadLevel}
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
@@ -296,6 +297,7 @@ function MainLayout() {
             messages={currentMessages}
             selectedMessageId={selectedMessageId}
             onSelectMessageId={setSelectedMessageId}
+            onApprovalResolved={handleApprovalResolved}
           />
         </div>
       )}

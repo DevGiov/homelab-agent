@@ -1,7 +1,12 @@
 import React from 'react';
 
-export const ThinkingIndicator: React.FC = () => (
-  <div className="flex items-center gap-2 text-fg-muted py-0.5">
+interface ThinkingIndicatorProps {
+  /** Cosa sta succedendo (il tool in corso, la riconnessione); senza, il testo generico. */
+  label?: string;
+}
+
+export const ThinkingIndicator: React.FC<ThinkingIndicatorProps> = ({ label = 'Ragionamento ed esecuzione...' }) => (
+  <div className="flex items-center gap-2 text-fg-muted py-0.5" role="status">
     <div className="flex stack-x-1">
       {[0, 150, 300].map((delay) => (
         <div
@@ -11,6 +16,6 @@ export const ThinkingIndicator: React.FC = () => (
         />
       ))}
     </div>
-    <span className="ml-1 text-xs font-sans">Ragionamento ed esecuzione...</span>
+    <span className="ml-1 text-xs font-sans">{label}</span>
   </div>
 );

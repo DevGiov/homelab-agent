@@ -5,15 +5,19 @@ import {
   stopChatStream,
   pauseChatStream,
   resumeChatStream,
+  StreamError,
   type AgentMode,
   type ChatResponse,
+  type ExecutionTraceItem,
   type FormattedMessage,
   type MessageVersion,
   type SecurityMode,
   type StreamHandlers,
   type WebSearchMode,
 } from '../api/chat';
-import { getThreadDetails, saveMessageVersions, switchMessageVersion } from '../api/threads';
+import { ApiError } from '../api/http';
+import { getThreadDetails, saveMessageVersions, switchMessageVersion, type ThreadDetails } from '../api/threads';
+import type { ResolveApprovalResponse } from '../api/approvals';
 import { formatApiError } from '../utils/error';
 import {
   applySnapshot,
@@ -21,6 +25,7 @@ import {
   extractMessageVersion,
   finalizeMessage,
   lastAssistant,
+  markApprovalResolved,
   markResolvedApprovals,
   mirrorToVersion,
   nowTime,
@@ -36,6 +41,98 @@ import { toChatRequest, useTurnQueue } from './useTurnQueue';
 const QUEUE_ATTACH_ATTEMPTS = 10;
 const QUEUE_ATTACH_DELAY_MS = 300;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * Tempi dello stream (modificabili dai test). Il backend manda un battito `: ping` dopo 15 s di silenzio: oltre `stallMs`
+ * senza byte lo stream è considerato morto. Dopo una caduta ci si riaggancia subito e poi con un backoff fino a
+ * `reconnectDelaysMs.at(-1)`; dopo `maxReconnects` cadute di fila si rinuncia.
+ */
+export const STREAM_TIMING = {
+  stallMs: 45_000,
+  watchdogTickMs: 5_000,
+  reconnectDelaysMs: [0, 1_000, 2_000, 4_000, 8_000, 16_000, 30_000],
+  maxReconnects: 12,
+  // Un collegamento che ha retto così a lungo azzera il conteggio delle cadute
+  healthyMs: 20_000,
+};
+
+/** Perché uno stream è stato interrotto da questo lato: `user` (Interrompi), `stall` (nessun byte), `replaced` (un altro stream per lo stesso thread). */
+type AbortReason = 'user' | 'stall' | 'replaced';
+
+/** Un turno seguito dalla UI: l'invio, la rigenerazione, un aggancio o la ripresa dopo un'approvazione. Uno per thread. */
+interface Follow {
+  controller: AbortController;
+  lastActivity: number;
+  gotEvent: boolean;
+  /** `final` ricevuto, o thread non più attivo: il turno è chiuso. */
+  finished: boolean;
+  /** Il backend ha messo il messaggio in coda: lo stream si chiude da solo senza `final`. */
+  queued: boolean;
+  abortedBy: AbortReason | null;
+  /** In attesa del prossimo tentativo di riaggancio. */
+  reconnecting: boolean;
+  /** Sveglia l'attesa del backoff: ritenta subito. */
+  wake: (() => void) | null;
+  /** Il messaggio che questo turno sta riempiendo: porta l'avviso di riconnessione. */
+  update: MessageUpdate | null;
+  /** Aggiunge ai handler il conteggio dell'attività e degli eventi che servono al riaggancio. */
+  track: (handlers: StreamHandlers) => StreamHandlers;
+}
+
+const wasStoppedHere = (f: Follow) => f.abortedBy === 'user' || f.abortedBy === 'replaced';
+
+function newFollow(): Follow {
+  const follow: Follow = {
+    controller: new AbortController(),
+    lastActivity: Date.now(),
+    gotEvent: false,
+    finished: false,
+    queued: false,
+    abortedBy: null,
+    reconnecting: false,
+    wake: null,
+    update: null,
+    track: (h) => ({
+      ...h,
+      onActivity: () => {
+        follow.lastActivity = Date.now();
+        h.onActivity?.();
+      },
+      onEvent: (type) => {
+        follow.gotEvent = true;
+        h.onEvent?.(type);
+      },
+      onFinal: (response) => {
+        follow.finished = true;
+        h.onFinal?.(response);
+      },
+      onQueued: (event) => {
+        follow.queued = true;
+        h.onQueued?.(event);
+      },
+    }),
+  };
+  return follow;
+}
+
+/** Ferma lo stream di un turno da questo lato (il turno sul backend continua). */
+function abortFollow(follow: Follow, reason: AbortReason) {
+  follow.abortedBy ??= reason;
+  follow.controller.abort();
+  follow.wake?.();
+}
+
+/**
+ * Un errore da cui si può riprendere: la rete, non il backend. Un `ApiError` o un evento `error` sono errori veri;
+ * nei tentativi di riaggancio restano ritentabili il backend non raggiungibile (status 0) e gli errori 5xx.
+ */
+function isRecoverable(err: unknown, retryServerErrors: boolean): boolean {
+  if (err instanceof StreamError) return false;
+  if (err instanceof ApiError) return retryServerErrors && (err.status === 0 || err.status >= 500);
+  return true;
+}
+
+type Outcome = 'done' | 'dropped' | 'stopped';
 
 export interface SendOptions {
   mode?: AgentMode;
@@ -61,7 +158,19 @@ export interface PromptEdit {
 
 type MessageUpdate = (fn: (msg: FormattedMessage) => FormattedMessage) => void;
 
-export function useChat(currentThreadId: string | null, onThreadCreated?: (id: string) => void) {
+/** La risoluzione di un'approvazione; `response` e la trace ci sono se il backend ha già eseguito il tool e risposto. */
+export type ApprovalResolution = ResolveApprovalResponse & {
+  response?: string;
+  execution_trace?: ExecutionTraceItem[];
+  arguments?: Record<string, any>;
+};
+
+export function useChat(
+  currentThreadId: string | null,
+  onThreadCreated?: (id: string, firstMessage: string) => void,
+  /** Un turno è finito (`final`): chi ha l'elenco delle conversazioni lo rilegge. */
+  onTurnFinished?: (threadId: string) => void
+) {
   const [threadMessagesMap, setThreadMessagesMap] = useState<Record<string, FormattedMessage[]>>({});
   const [currentThreadTitle, setCurrentThreadTitle] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState<boolean>(false);
@@ -79,13 +188,25 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     setThreadModel(null);
   }, [currentThreadId]);
 
-  const isSendingRef = useRef<boolean>(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const activeThreadIdRef = useRef<string | null>(null);
-  // Thread a cui appartiene lo stream in corso (stato, per la UI)
+  // I callback di un turno vivono più a lungo del render che li ha creati: leggono la conversazione aperta e il callback
+  // di fine turno da qui
+  const currentThreadIdRef = useRef<string | null>(currentThreadId);
+  currentThreadIdRef.current = currentThreadId;
+  const onTurnFinishedRef = useRef(onTurnFinished);
+  onTurnFinishedRef.current = onTurnFinished;
+
+  // Un turno seguito per thread, ciascuno col suo AbortController: "Interrompi" ferma quello che l'utente vede
+  const streamsRef = useRef<Map<string, Follow>>(new Map());
+  // Thread a cui appartiene lo stream più recente (stato, per la UI)
   const [streamThreadId, setStreamThreadId] = useState<string | null>(null);
-  const { queued: queuedMessages, setQueue, submit: submitQueued, remove: handleRemoveQueued } = useTurnQueue(currentThreadId, setChatError);
-  // Thread dopo il cui turno ne parte uno dalla coda (da `final.queued_next`, o da uno stop con la coda non vuota)
+  const {
+    queued: queuedMessages,
+    setQueue,
+    addQueued,
+    submit: submitQueued,
+    remove: handleRemoveQueued,
+  } = useTurnQueue(currentThreadId, setChatError);
+  // Thread dopo il cui turno ne parte uno dalla coda (da `final.queued_next`, da uno stop con la coda non vuota, o da un invio accodato)
   const followQueueRef = useRef<string | null>(null);
   const loadHistoryRef = useRef<(threadId: string, waitActive?: boolean) => Promise<void>>(async () => {});
   const followQueue = useCallback(async () => {
@@ -112,10 +233,23 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     (update: MessageUpdate, query: string): StreamHandlers => ({
       onReasoning: (delta) => update((m) => ({ ...m, reasoning_content: (m.reasoning_content || '') + delta })),
       onContent: (delta) => update((m) => ({ ...m, content: (m.content || '') + delta })),
+      // Il testo già trasmesso è stato scartato (nuovo tentativo, pseudo-chiamata di tool): riparte da zero, il ragionamento resta
+      onContentReset: () => update((m) => ({ ...m, content: '' })),
+      onMode: (mode) => {
+        update((m) => ({ ...m, mode }));
+        setDiagnostics((d) => ({ ...d, activeMode: mode }));
+      },
+      onStep: (step) => update((m) => ({ ...m, liveStep: step.phase === 'start' ? { tool: step.tool, summary: step.summary } : undefined })),
+      // Pausa e ripresa decise da un altro dispositivo
+      onStatus: (status) => {
+        if (status === 'paused') setIsPaused(true);
+        else if (status === 'running') setIsPaused(false);
+      },
       onMetrics: (metrics) => update((m) => ({ ...m, metrics })),
       onFallback: (note) => update((m) => withFallback(m, note)),
       onSync: (snapshot) => {
         update((m) => applySnapshot(m, snapshot));
+        if (snapshot.mode) setDiagnostics((d) => ({ ...d, activeMode: snapshot.mode }));
         if (snapshot.is_paused !== undefined) setIsPaused(Boolean(snapshot.is_paused));
       },
       onRetrieval: (event, data) =>
@@ -124,27 +258,216 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     []
   );
 
-  const startStream = useCallback((threadId: string) => {
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    isSendingRef.current = true;
-    activeThreadIdRef.current = threadId;
-    setStreamThreadId(threadId);
-    setIsLoadingChat(true);
-    return controller.signal;
+  /** Il `final` di un turno: coda, titolo, diagnostica, elenco delle conversazioni. */
+  const finishTurn = useCallback(
+    (threadId: string, response: ChatResponse) => {
+      noteQueuedNext(threadId, response);
+      if (response.thread_title && threadId === currentThreadIdRef.current) setCurrentThreadTitle(response.thread_title);
+      setDiagnostics(diagnosticsOf(response));
+      onTurnFinishedRef.current?.(threadId);
+    },
+    [noteQueuedNext]
+  );
+
+  /** Handler di un turno che riempie il messaggio `update` e lo chiude con il `final`. */
+  const turnHandlers = useCallback(
+    (threadId: string, update: MessageUpdate, query: string): StreamHandlers => ({
+      ...liveHandlers(update, query),
+      onFinal: (response) => {
+        finishTurn(threadId, response);
+        update((m) => finalizeMessage(response, m.id, m.reasoning_content));
+      },
+    }),
+    [liveHandlers, finishTurn]
+  );
+
+  const endFollow = useCallback((threadId: string, follow: Follow) => {
+    const streams = streamsRef.current;
+    // Un altro stream ha preso il posto di questo per lo stesso thread: non lo si chiude
+    if (streams.get(threadId) !== follow) return;
+    streams.delete(threadId);
+    const remaining = [...streams.keys()].at(-1) ?? null;
+    setStreamThreadId(remaining);
+    if (remaining === null) {
+      setIsLoadingChat(false);
+      setIsPaused(false);
+    }
   }, []);
 
-  const endStream = useCallback(() => {
-    setIsLoadingChat(false);
-    setIsPaused(false);
-    isSendingRef.current = false;
-    setStreamThreadId(null);
-    abortControllerRef.current = null;
+  /** Chiude l'indicatore di caricamento, se nessuno stream lavora. */
+  const settleLoading = useCallback(() => {
+    if (streamsRef.current.size === 0) setIsLoadingChat(false);
+  }, []);
+
+  /** Mette lo storico salvato del thread nello stato; restituisce i messaggi. */
+  const applyHistory = useCallback(
+    (threadId: string, details: ThreadDetails): FormattedMessage[] => {
+      const messages = markResolvedApprovals(details.messages ?? []);
+      if (threadId === currentThreadIdRef.current) {
+        setCurrentThreadTitle(details.title || null);
+        setThreadLevel(isLevel(details.sensitivity_level) ? details.sensitivity_level : null);
+        setThreadModel(details.provider && details.model ? { provider: details.provider, model: details.model } : null);
+      }
+      updateThread(threadId, () => messages);
+      setQueue(threadId, details.queued);
+      setDiagnostics(diagnosticsOf(lastAssistant(messages)));
+      return messages;
+    },
+    [updateThread, setQueue]
+  );
+
+  /** Il messaggio che l'aggancio a un turno in corso riempie: l'ultimo dell'assistente, o uno nuovo. */
+  const liveMessageFor = useCallback(
+    (threadId: string, details: ThreadDetails, messages: FormattedMessage[]): MessageUpdate => {
+      setIsPaused(Boolean(details.is_paused));
+      // Il seguito di un turno sospeso su un'approvazione è un messaggio nuovo, non quello con la richiesta
+      // Se l'ultimo messaggio è dell'utente (un messaggio della coda appena partito) il turno è nuovo
+      const last = messages[messages.length - 1];
+      const reuse = last?.sender === 'assistant' && !last.approval_required;
+      const assistantMsgId = reuse ? last.id : `ast_live_${threadId}`;
+      if (!reuse) {
+        setDiagnostics({});
+        updateThread(threadId, (msgs) => [
+          ...msgs,
+          { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp: nowTime() },
+        ]);
+      }
+      return messageUpdater(threadId, assistantMsgId);
+    },
+    [updateThread, messageUpdater]
+  );
+
+  /**
+   * Il riaggancio: rilegge il thread (lo storico è la verità) e, se il turno lavora ancora, si riattacca al suo stream, il cui
+   * snapshot `sync` porta tutto quello che è stato prodotto nel frattempo.
+   */
+  const resync = useCallback(
+    async (threadId: string, follow: Follow, signal: AbortSignal) => {
+      const details = await getThreadDetails(threadId);
+      if (signal.aborted || wasStoppedHere(follow)) return;
+      const messages = applyHistory(threadId, details);
+      if (!details.is_active) {
+        follow.finished = true;
+        return;
+      }
+      const update = liveMessageFor(threadId, details, messages);
+      follow.update = update;
+      await attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '')), signal);
+    },
+    [applyHistory, liveMessageFor, turnHandlers]
+  );
+
+  /** Un tentativo di stream, col controllo dei byte: dice come è finito. Rilancia gli errori veri. */
+  const runAttempt = useCallback(
+    async (follow: Follow, attempt: (signal: AbortSignal) => Promise<void>, retryServerErrors: boolean): Promise<Outcome> => {
+      if (wasStoppedHere(follow)) return 'stopped';
+      follow.controller = new AbortController();
+      follow.abortedBy = null;
+      follow.lastActivity = Date.now();
+      follow.gotEvent = false;
+      follow.finished = false;
+      follow.queued = false;
+      const timer = setInterval(() => {
+        if (!follow.abortedBy && Date.now() - follow.lastActivity >= STREAM_TIMING.stallMs) abortFollow(follow, 'stall');
+      }, STREAM_TIMING.watchdogTickMs);
+      try {
+        await attempt(follow.controller.signal);
+      } catch (err) {
+        if (!isRecoverable(err, retryServerErrors)) throw err;
+        console.warn('Stream interrotto, ci si riaggancia:', err);
+      } finally {
+        clearInterval(timer);
+      }
+      if (follow.finished || follow.queued) return 'done';
+      if (wasStoppedHere(follow)) return 'stopped';
+      return 'dropped';
+    },
+    []
+  );
+
+  /**
+   * Segue un turno fino alla fine. Un errore di rete o uno stream che finisce senza `final` non chiudono il turno: il messaggio
+   * resta con l'avviso "Riconnessione…" e ci si riaggancia al thread, subito e poi con un backoff. Un errore del backend
+   * (`ApiError`, evento `error`) viene rilanciato. `first` apre il primo stream; i successivi sono sempre agganci al thread.
+   */
+  const followTurn = useCallback(
+    async (threadId: string, first: (signal: AbortSignal, follow: Follow) => Promise<void>): Promise<void> => {
+      const previous = streamsRef.current.get(threadId);
+      if (previous) abortFollow(previous, 'replaced');
+      const follow = newFollow();
+      streamsRef.current.set(threadId, follow);
+      setStreamThreadId(threadId);
+      setIsLoadingChat(true);
+      try {
+        let retrying = false;
+        let failures = 0;
+        for (;;) {
+          const startedAt = Date.now();
+          const outcome = await runAttempt(
+            follow,
+            retrying ? (signal) => resync(threadId, follow, signal) : (signal) => first(signal, follow),
+            retrying
+          );
+          if (outcome !== 'dropped') return;
+
+          const healthy = follow.gotEvent && Date.now() - startedAt >= STREAM_TIMING.healthyMs;
+          failures = healthy ? 1 : failures + 1;
+          if (failures > STREAM_TIMING.maxReconnects) {
+            follow.update?.((m) => ({ ...m, reconnecting: false }));
+            setChatError('Connessione persa. Il turno continua sul server: ricarica la pagina per rivederlo.');
+            return;
+          }
+          follow.reconnecting = true;
+          follow.update?.((m) => ({ ...m, reconnecting: true }));
+          const delays = STREAM_TIMING.reconnectDelaysMs;
+          const delay = delays[Math.min(failures - 1, delays.length - 1)];
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, delay);
+            follow.wake = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          follow.wake = null;
+          follow.reconnecting = false;
+          retrying = true;
+        }
+      } finally {
+        endFollow(threadId, follow);
+      }
+    },
+    [runAttempt, resync, endFollow]
+  );
+
+  // La pagina torna visibile (o riemerge dalla cache indietro/avanti): uno stream caduto mentre era in background si riprende
+  // subito; uno che non riceve byte da troppo tempo si interrompe e ci si riaggancia. Lo stesso al ritorno della rete.
+  useEffect(() => {
+    const recover = (force: boolean) => {
+      for (const follow of streamsRef.current.values()) {
+        if (follow.reconnecting) follow.wake?.();
+        else if (!follow.abortedBy && (force || Date.now() - follow.lastActivity >= STREAM_TIMING.stallMs)) abortFollow(follow, 'stall');
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') recover(false);
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) recover(true);
+    };
+    const onOnline = () => recover(false);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
+    };
   }, []);
 
   const loadThreadHistory = useCallback(
     async (threadId: string, waitActive = false) => {
-      if (isSendingRef.current && activeThreadIdRef.current === threadId) return;
+      if (streamsRef.current.has(threadId)) return;
       setIsLoadingChat(true);
       let details;
       try {
@@ -155,58 +478,27 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
         }
       } catch (err) {
         console.warn(`Storico del thread ${threadId} non caricato:`, err);
-        setIsLoadingChat(false);
+        settleLoading();
         return;
       }
 
-      const messages = markResolvedApprovals(details.messages ?? []);
-      setCurrentThreadTitle(details.title || null);
-      setThreadLevel(isLevel(details.sensitivity_level) ? details.sensitivity_level : null);
-      setThreadModel(details.provider && details.model ? { provider: details.provider, model: details.model } : null);
-      updateThread(threadId, () => messages);
-      setQueue(threadId, details.queued);
-      setDiagnostics(diagnosticsOf(lastAssistant(messages)));
-
+      const messages = applyHistory(threadId, details);
       if (!details.is_active) {
-        setIsLoadingChat(false);
+        settleLoading();
         return;
       }
 
-      // Turno ancora in esecuzione in background: ci si riaggancia allo stream live
-      activeThreadIdRef.current = threadId;
-      setIsPaused(Boolean(details.is_paused));
-      // Il seguito di un turno sospeso su un'approvazione è un messaggio nuovo, non quello con la richiesta
-      // Se l'ultimo messaggio è dell'utente (un messaggio della coda appena partito) il turno è nuovo
-      const last = messages[messages.length - 1];
-      const reuse = last?.sender === 'assistant' && !last.approval_required;
-      const assistantMsgId = reuse ? last.id : `ast_live_${threadId}`;
-      if (!reuse) {
-        updateThread(threadId, (msgs) => [
-          ...msgs,
-          { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp: nowTime() },
-        ]);
-      }
-      const update = messageUpdater(threadId, assistantMsgId);
-      const signal = startStream(threadId);
-      attachToThreadStream(
-        threadId,
-        {
-          ...liveHandlers(update, ''),
-          onFinal: (response) => {
-            noteQueuedNext(threadId, response);
-            update((m) => finalizeMessage(response, m.id, m.reasoning_content));
-            setDiagnostics(diagnosticsOf(response));
-          },
-        },
-        signal
-      )
+      // Turno ancora in esecuzione in background: ci si riaggancia allo stream live (senza aspettarne la fine)
+      const live = details;
+      void followTurn(threadId, (signal, follow) => {
+        const update = liveMessageFor(threadId, live, messages);
+        follow.update = update;
+        return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '')), signal);
+      })
         .catch((err) => console.error('Errore nello stream riagganciato:', err))
-        .finally(() => {
-          endStream();
-          void followQueue();
-        });
+        .finally(() => void followQueue());
     },
-    [updateThread, messageUpdater, liveHandlers, startStream, endStream, setQueue, noteQueuedNext, followQueue]
+    [applyHistory, liveMessageFor, turnHandlers, followTurn, settleLoading, followQueue]
   );
   loadHistoryRef.current = loadThreadHistory;
 
@@ -224,41 +516,49 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
       const threadId = currentThreadId || `thread_${Date.now()}`;
 
       // Turno in corso: il messaggio va in coda e compare a parte; parte quando finisce il turno attuale
-      if (isSendingRef.current) {
+      if (streamsRef.current.size > 0) {
         // Un altro thread sta lavorando: qui non si parte (la UI blocca il campo, `isBusyElsewhere`)
-        if (activeThreadIdRef.current !== threadId) return;
-        if (!(await submitQueued(threadId, input, options))) await loadThreadHistory(threadId, true);
+        if (!streamsRef.current.has(threadId)) return;
+        if (!(await submitQueued(threadId, input, options))) {
+          // Il turno è partito subito: lo si segue appena finisce quello in corso (se è già finito, subito)
+          if (streamsRef.current.has(threadId)) followQueueRef.current = threadId;
+          else await loadThreadHistory(threadId, true);
+        }
         return;
       }
 
-      activeThreadIdRef.current = threadId;
-      if (!currentThreadId) onThreadCreated?.(threadId);
+      if (!currentThreadId) onThreadCreated?.(threadId, input);
 
       const images = options.images?.length ? options.images : undefined;
       const timestamp = nowTime();
+      const userMsgId = `user_${Date.now()}`;
       const assistantMsgId = `ast_${Date.now()}`;
       updateThread(threadId, (msgs) => [
         ...msgs,
-        { id: `user_${Date.now()}`, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode },
+        { id: userMsgId, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode },
         { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp },
       ]);
 
       const request = toChatRequest(threadId, input, options, images);
       const update = messageUpdater(threadId, assistantMsgId);
-      const signal = startStream(threadId);
+      setDiagnostics({});
       try {
-        await sendStreamMessage(
-          request,
-          {
-            ...liveHandlers(update, input),
-            onFinal: (response) => {
-              noteQueuedNext(threadId, response);
-              update((m) => finalizeMessage(response, m.id, m.reasoning_content));
-              setDiagnostics(diagnosticsOf(response));
-            },
-          },
-          signal
-        );
+        await followTurn(threadId, (signal, follow) => {
+          follow.update = update;
+          return sendStreamMessage(
+            request,
+            follow.track({
+              ...turnHandlers(threadId, update, input),
+              // Il thread aveva già un turno (fermato da poco, o di un altro dispositivo): il messaggio è in coda, non in conversazione
+              onQueued: (event) => {
+                updateThread(threadId, (msgs) => msgs.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId));
+                addQueued(threadId, event, input, images);
+                followQueueRef.current = threadId;
+              },
+            }),
+            signal
+          );
+        });
       } catch (err) {
         console.error('Invio del messaggio fallito:', err);
         const errMsg = formatApiError(err, "Invio del messaggio all'agente non riuscito");
@@ -267,17 +567,23 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
           ...msgs.filter((m) => m.id !== assistantMsgId),
           { id: `err_${Date.now()}`, sender: 'assistant', content: `Errore: ${errMsg}`, timestamp: nowTime(), isError: true },
         ]);
-      } finally {
-        endStream();
       }
       await followQueue();
     },
-    [currentThreadId, onThreadCreated, updateThread, messageUpdater, liveHandlers, startStream, endStream, submitQueued, loadThreadHistory, noteQueuedNext, followQueue]
+    [currentThreadId, onThreadCreated, updateThread, messageUpdater, turnHandlers, followTurn, addQueued, submitQueued, loadThreadHistory, followQueue]
   );
 
-  const withActiveThread = useCallback(
+  /** Il thread a cui vanno stop, pausa e ripresa: quello che l'utente vede se lavora, altrimenti l'ultimo che lavora. */
+  const controlledThread = useCallback((): string | null => {
+    const current = currentThreadIdRef.current;
+    const streams = streamsRef.current;
+    if (current && streams.has(current)) return current;
+    return [...streams.keys()].at(-1) ?? current;
+  }, []);
+
+  const withControlledThread = useCallback(
     async (action: (threadId: string) => Promise<unknown>, label: string) => {
-      const threadId = activeThreadIdRef.current || currentThreadId;
+      const threadId = controlledThread();
       if (!threadId) return false;
       try {
         await action(threadId);
@@ -287,28 +593,29 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
         return false;
       }
     },
-    [currentThreadId]
+    [controlledThread]
   );
 
   const handleStop = useCallback(async () => {
-    abortControllerRef.current?.abort();
-    await withActiveThread(stopChatStream, 'Stop');
-    endStream();
+    const threadId = controlledThread();
+    const follow = threadId ? streamsRef.current.get(threadId) : undefined;
+    if (follow) abortFollow(follow, 'user');
+    await withControlledThread(stopChatStream, 'Stop');
+    if (threadId && follow) endFollow(threadId, follow);
     // Lo stop ferma solo il turno in corso: la coda parte
-    const threadId = activeThreadIdRef.current || currentThreadId;
     if (threadId && queuedMessages.length > 0) {
       followQueueRef.current = threadId;
       await followQueue();
     }
-  }, [withActiveThread, endStream, currentThreadId, queuedMessages.length, followQueue]);
+  }, [controlledThread, withControlledThread, endFollow, queuedMessages.length, followQueue]);
 
   const handlePause = useCallback(async () => {
-    if (await withActiveThread(pauseChatStream, 'Pausa')) setIsPaused(true);
-  }, [withActiveThread]);
+    if (await withControlledThread(pauseChatStream, 'Pausa')) setIsPaused(true);
+  }, [withControlledThread]);
 
   const handleResume = useCallback(async () => {
-    if (await withActiveThread(resumeChatStream, 'Ripresa')) setIsPaused(false);
-  }, [withActiveThread]);
+    if (await withControlledThread(resumeChatStream, 'Ripresa')) setIsPaused(false);
+  }, [withControlledThread]);
 
   const handleSwitchVersion = useCallback(
     (messageId: string, targetIndex: number) => {
@@ -363,50 +670,54 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
       const live = liveHandlers(updateWithVersion, userMsg.content);
       let streamedReasoning = '';
 
-      const signal = startStream(threadId);
+      setDiagnostics({});
       try {
-        await sendStreamMessage(
-          {
-            input: userMsg.content,
-            thread_id: threadId,
-            force_mode: (userMsg.mode as AgentMode) || undefined,
-            execute: true,
-            reasoning_budget: userMsg.reasoningBudget,
-            // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
-            provider: override ? override.provider : userMsg.provider,
-            model: override ? undefined : userMsg.model,
-            images: userMsg.images,
-            security_mode: userMsg.security_mode,
-          },
-          {
-            ...live,
-            onReasoning: (delta) => {
-              streamedReasoning += delta;
-              live.onReasoning?.(delta);
+        await followTurn(threadId, (signal, follow) => {
+          follow.update = updateWithVersion;
+          return sendStreamMessage(
+            {
+              input: userMsg.content,
+              thread_id: threadId,
+              force_mode: (userMsg.mode as AgentMode) || undefined,
+              execute: true,
+              reasoning_budget: userMsg.reasoningBudget,
+              // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
+              provider: override ? override.provider : userMsg.provider,
+              model: override ? undefined : userMsg.model,
+              images: userMsg.images,
+              security_mode: userMsg.security_mode,
             },
-            onFinal: (response) => {
-              noteQueuedNext(threadId, response);
-              if (response.thread_title) setCurrentThreadTitle(response.thread_title);
-              const final = finalizeMessage(response, assistantMsgId, streamedReasoning);
-              const finalVersions = versions.map((v, idx) => (idx === versionIndex ? extractMessageVersion(final) : v));
-              update((m) => ({ ...m, ...final, versions: finalVersions, versionIndex }));
-              saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
-              setDiagnostics(diagnosticsOf(response));
-            },
-          },
-          signal
-        );
+            follow.track({
+              ...live,
+              onReasoning: (delta) => {
+                streamedReasoning += delta;
+                live.onReasoning?.(delta);
+              },
+              onFinal: (response) => {
+                finishTurn(threadId, response);
+                const final = finalizeMessage(response, assistantMsgId, streamedReasoning);
+                const finalVersions = versions.map((v, idx) => (idx === versionIndex ? extractMessageVersion(final) : v));
+                update((m) => ({ ...m, ...final, versions: finalVersions, versionIndex }));
+                saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
+              },
+              // Il thread aveva già un turno: la richiesta è in coda, e lo storico riletto a suo tempo rimette la risposta com'era
+              onQueued: (event) => {
+                addQueued(threadId, event, userMsg.content, userMsg.images);
+                followQueueRef.current = threadId;
+              },
+            }),
+            signal
+          );
+        });
       } catch (err) {
         console.error('Rigenerazione fallita:', err);
         const errMsg = formatApiError(err, 'Errore durante la rigenerazione');
         setChatError(errMsg);
         update((m) => ({ ...m, content: `[Errore: ${errMsg}]`, isError: true }));
-      } finally {
-        endStream();
       }
       await followQueue();
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, liveHandlers, startStream, endStream, noteQueuedNext, followQueue]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
   );
 
   const handleEditPrompt = useCallback(
@@ -447,49 +758,41 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
     [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, handleRegenerateMessage, handleSendMessage]
   );
 
+  /** Una richiesta di approvazione è stata decisa: dalla scheda nel messaggio o dal pannello laterale. */
   const handleApprovalResolved = useCallback(
-    async (action: string, res?: any) => {
-      if (!currentThreadId) return;
+    async (requestId: string, action: string, res?: ApprovalResolution) => {
+      const threadId = res?.thread_id || currentThreadId;
+      if (!threadId) return;
+
+      // La scheda nel messaggio risulta decisa, qualunque sia l'origine della decisione
+      updateThread(threadId, (msgs) => markApprovalResolved(msgs, requestId, action));
 
       // Il turno riprende dopo la decisione: il seguito arriva in streaming in un messaggio nuovo
       if (res?.resumed) {
-        const threadId = res.thread_id || currentThreadId;
-        activeThreadIdRef.current = threadId;
         const assistantMsgId = `ast_res_${Date.now()}`;
         updateThread(threadId, (msgs) => [
           ...msgs,
           { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp: nowTime() },
         ]);
         const update = messageUpdater(threadId, assistantMsgId);
-        const signal = startStream(threadId);
-        let finished = false;
+        setDiagnostics({});
         try {
-          await attachToThreadStream(
-            threadId,
-            {
-              ...liveHandlers(update, ''),
-              onFinal: (response) => {
-                finished = true;
-                noteQueuedNext(threadId, response);
-                update((m) => finalizeMessage(response, m.id, m.reasoning_content));
-                setDiagnostics(diagnosticsOf(response));
-              },
-            },
-            signal
-          );
+          await followTurn(threadId, (signal, follow) => {
+            follow.update = update;
+            return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '')), signal);
+          });
         } catch (err) {
           console.error('Errore nello stream della ripresa:', err);
-        } finally {
-          endStream();
+          // Fa fede lo stato salvato
+          await loadThreadHistory(threadId);
         }
-        // Turno finito prima dell'aggancio, o stream interrotto: fa fede lo stato salvato
-        if (!finished) await loadThreadHistory(threadId);
         await followQueue();
         return;
       }
 
       // Aggiornamento ottimistico se la risoluzione restituisce già la risposta del tool
       if (res?.response) {
+        const answer = res.response;
         const executionTrace = res.execution_trace || [
           {
             step_id: 1,
@@ -499,12 +802,12 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
             reasoning: `Tool approvato ed eseguito (${action})`,
           },
         ];
-        updateThread(currentThreadId, (msgs) => [
+        updateThread(threadId, (msgs) => [
           ...msgs,
           {
             id: `ast_res_${Date.now()}`,
             sender: 'assistant',
-            content: res.response,
+            content: answer,
             timestamp: nowTime(),
             mode: 'act',
             tool_used: res.tool_name,
@@ -519,9 +822,9 @@ export function useChat(currentThreadId: string | null, onThreadCreated?: (id: s
       }
 
       // Sincronizzazione completa con lo stato salvato dal backend
-      await loadThreadHistory(currentThreadId);
+      await loadThreadHistory(threadId);
     },
-    [currentThreadId, updateThread, messageUpdater, liveHandlers, startStream, endStream, loadThreadHistory, noteQueuedNext, followQueue]
+    [currentThreadId, updateThread, messageUpdater, turnHandlers, followTurn, loadThreadHistory, followQueue]
   );
 
   const currentMessages = currentThreadId ? threadMessagesMap[currentThreadId] || [] : [];

@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Cpu,
 } from 'lucide-react';
+import type { ApprovalAction, ResolveApprovalResponse } from './api/approvals';
 import type {
   ExecutionTraceItem,
   PlanStructure,
@@ -46,6 +47,8 @@ interface ToolLogProps {
   messages?: FormattedMessage[];
   selectedMessageId?: string | null;
   onSelectMessageId?: (id: string | null) => void;
+  /** Un'approvazione decisa dal pannello: la chat segna la scheda e, se il turno riprende, si aggancia. */
+  onApprovalResolved?: (requestId: string, action: ApprovalAction, res: ResolveApprovalResponse) => void;
 }
 
 export const ToolLog: React.FC<ToolLogProps> = ({
@@ -63,6 +66,7 @@ export const ToolLog: React.FC<ToolLogProps> = ({
   messages,
   selectedMessageId,
   onSelectMessageId,
+  onApprovalResolved,
 }) => {
   const [tab, setTab] = useState<PanelTab>('diagnostics');
 
@@ -74,7 +78,8 @@ export const ToolLog: React.FC<ToolLogProps> = ({
 
   // Derive active values: if a specific message is selected, inspect that message; otherwise use live/props
   const latestAssistantMsg = (messages || []).slice().reverse().find((m) => m.sender === 'assistant');
-  const activeMode = selectedMsg ? selectedMsg.mode : mode;
+  // Modalità, modello e metriche vengono dallo stesso messaggio (l'ultimo): durante il turno non si mescolano col turno prima
+  const activeMode = selectedMsg ? selectedMsg.mode : latestAssistantMsg ? latestAssistantMsg.mode : mode;
   const activeTool = selectedMsg ? selectedMsg.tool_used : toolUsed;
   const activePlanSteps = selectedMsg ? selectedMsg.plan_steps : planSteps;
   const activePlanStructure = selectedMsg ? selectedMsg.plan_structure : planStructure;
@@ -236,7 +241,7 @@ export const ToolLog: React.FC<ToolLogProps> = ({
               )}
 
               {/* Pending Approvals */}
-              <ApprovalsPanel threadId={currentThreadId} />
+              <ApprovalsPanel threadId={currentThreadId} onResolved={onApprovalResolved} />
 
               {/* Active Mode Card */}
               {activeMode && (

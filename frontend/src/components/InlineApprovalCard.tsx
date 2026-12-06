@@ -47,8 +47,11 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
 }) => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [activeAction, setActiveAction] = useState<ApprovalAction | null>(null);
-  const [resolved, setResolved] = useState<boolean>(isResolvedInitially);
-  const [resolvedAction, setResolvedAction] = useState<string | null>(resolvedActionInitially || null);
+  // Decisa da questa scheda, o dal pannello laterale (il messaggio la segna decisa e ce lo dice dalle props)
+  const [resolvedHere, setResolved] = useState<boolean>(false);
+  const [resolvedActionHere, setResolvedAction] = useState<string | null>(null);
+  const resolved = resolvedHere || isResolvedInitially;
+  const resolvedAction = resolvedActionHere || resolvedActionInitially || null;
   const [resolvedResult, setResolvedResult] = useState<any | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   // Chiusa dal backend (404 / 409 già risolta / 410): i pulsanti restano visibili ma disabilitati

@@ -295,7 +295,10 @@ describe('App: una URL per ogni conversazione', () => {
     expect(await screen.findByText('Ciao a te')).toBeTruthy();
     // Lo storico della conversazione appena nata non si carica: i messaggi sono già quelli in streaming
     expect(historyLoads(requests, threadId)).toBe(0);
-    expect(screen.getByText('Prenota un volo di prova')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Messaggi' })).getByText('Prenota un volo di prova')).toBeTruthy();
+    // La conversazione nuova è già nell'elenco (col titolo provvisorio: l'inizio del primo messaggio), senza ricaricare la pagina
+    const list = screen.getByRole('list', { name: 'Conversazioni' });
+    expect(within(list).getByRole('link', { name: /Prenota un volo di prova/ }).getAttribute('href')).toBe(`/c/${threadId}`);
   });
 
   it('una conversazione che non esiste torna a / senza lasciare la voce', async () => {

@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { EyeOff, Image as ImageIcon } from 'lucide-react';
+import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
@@ -47,7 +48,7 @@ interface ChatProps {
   onStop?: () => void;
   onPause?: () => void;
   onResume?: () => void;
-  onApprovalResolved?: (action: string, res?: any) => void;
+  onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
   isPaused?: boolean;
   isLoading: boolean;
   error: string | null;

@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { sendStreamMessage, type ChatRequest } from '../api/chat';
+import { sendStreamMessage, type ChatRequest, type QueuedEvent } from '../api/chat';
 import { removeQueuedMessage, type QueuedItem } from '../api/threads';
 import { formatApiError } from '../utils/error';
 import type { SendOptions } from './useChat';
@@ -37,34 +37,32 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
     setQueueMap((prev) => ({ ...prev, [threadId]: items ?? [] }));
   }, []);
 
+  /** Mette in coda, nella UI, il messaggio che il backend ha accodato (evento `queued` di un invio). */
+  const addQueued = useCallback((threadId: string, event: QueuedEvent, input: string, images?: string[]) => {
+    const item: QueuedMessage = {
+      queue_id: event.queue_id,
+      task: input,
+      created_at: new Date().toISOString(),
+      images: images?.length ?? 0,
+      previews: images?.length ? images : undefined,
+    };
+    setQueueMap((prev) => ({ ...prev, [threadId]: [...(prev[threadId] ?? []), item] }));
+  }, []);
+
   /** Manda il messaggio mentre il thread è occupato. Restituisce false se il backend l'ha invece avviato subito. */
   const submit = useCallback(async (threadId: string, input: string, options: SendOptions) => {
     const images = options.images?.length ? options.images : undefined;
     let queued = false;
     // Se il primo evento non è `queued` il turno è partito subito (l'altro era appena finito): si smette di leggere
     const controller = new AbortController();
-    const bail = () => {
-      if (!queued) controller.abort();
-    };
     try {
       await sendStreamMessage(toChatRequest(threadId, input, options, images), {
-        onSync: bail,
-        onReasoning: bail,
-        onContent: bail,
-        onMetrics: bail,
-        onFallback: bail,
-        onRetrieval: bail,
-        onFinal: bail,
+        onEvent: (type) => {
+          if (type !== 'queued') controller.abort();
+        },
         onQueued: (event) => {
           queued = true;
-          const item: QueuedMessage = {
-            queue_id: event.queue_id,
-            task: input,
-            created_at: new Date().toISOString(),
-            images: images?.length ?? 0,
-            previews: images,
-          };
-          setQueueMap((prev) => ({ ...prev, [threadId]: [...(prev[threadId] ?? []), item] }));
+          addQueued(threadId, event, input, images);
         },
       }, controller.signal);
     } catch (err) {
@@ -72,7 +70,7 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
       return true;
     }
     return queued;
-  }, [onError]);
+  }, [onError, addQueued]);
 
   const remove = useCallback(
     async (queueId: string) => {
@@ -89,5 +87,5 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
   );
 
   const queued = currentThreadId ? queueMap[currentThreadId] ?? [] : [];
-  return { queued, setQueue, submit, remove };
+  return { queued, setQueue, addQueued, submit, remove };
 }

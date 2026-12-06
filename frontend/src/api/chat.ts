@@ -126,7 +126,9 @@ export interface ChatResponse {
   web_prefetch?: WebPrefetchData;
   metrics?: StreamMetrics;
   thread_title?: string;
-  error?: string;
+  error?: string | null;
+  /** La risposta è un errore del modello (messaggio per l'utente in `response`). */
+  isError?: boolean;
   approval_required?: boolean;
   request_id?: string;
   approval_prompt?: string;
@@ -189,6 +191,10 @@ export interface FormattedMessage extends MessageVersion {
   sender: 'user' | 'assistant';
   versions?: MessageVersion[];
   versionIndex?: number;
+  /** Solo mentre il turno è in corso: il passo di un tool che sta girando (evento `step`). */
+  liveStep?: { tool?: string; summary?: string };
+  /** Solo mentre il turno è in corso: lo stream è caduto e la UI si sta riagganciando. */
+  reconnecting?: boolean;
 }
 
 /** Stato accumulato del turno, inviato all'aggancio a uno stream già avviato. */
@@ -222,7 +228,26 @@ export interface MemoryWithheld {
   local_provider?: string | null;
 }
 
+/** Passo di un tool nel turno (evento `step`): `start` all'inizio, `end` alla fine con l'esito. */
+export interface StepEvent {
+  phase: 'start' | 'end';
+  index?: number;
+  tool?: string;
+  summary?: string;
+  ok?: boolean;
+}
+
 export interface StreamHandlers {
+  /** Ogni evento decodificato, prima del suo handler (il tipo, es. `content` o `queued`). */
+  onEvent?: (type: string) => void;
+  /** Byte ricevuti dallo stream, anche solo un `: ping`. */
+  onActivity?: () => void;
+  onMode?: (mode: string) => void;
+  /** Il testo già trasmesso è stato scartato: il contenuto del messaggio riparte da zero. */
+  onContentReset?: () => void;
+  onStep?: (step: StepEvent) => void;
+  /** Pausa o ripresa decise altrove (`paused`, `running`, `stopped`). */
+  onStatus?: (status: string) => void;
   onReasoning?: (delta: string) => void;
   onContent?: (delta: string) => void;
   onFinal?: (response: ChatResponse) => void;
@@ -233,12 +258,33 @@ export interface StreamHandlers {
   onQueued?: (queued: QueuedEvent) => void;
 }
 
+/** Errore dichiarato dal backend dentro lo stream (evento `error`) o dal client che non può leggerlo: non si riprova. */
+export class StreamError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StreamError';
+  }
+}
+
 async function consumeStream(response: Response, handlers: StreamHandlers): Promise<void> {
   if (!response.ok) throw await errorFromResponse(response);
-  if (!response.body) throw new Error('ReadableStream non supportato da questo browser.');
+  if (!response.body) throw new StreamError('ReadableStream non supportato da questo browser.');
 
-  for await (const event of readSseEvents(response.body)) {
+  for await (const event of readSseEvents(response.body, handlers.onActivity)) {
+    handlers.onEvent?.(event.type);
     switch (event.type) {
+      case 'mode':
+        handlers.onMode?.(event.mode);
+        break;
+      case 'content_reset':
+        handlers.onContentReset?.();
+        break;
+      case 'step':
+        handlers.onStep?.({ phase: event.phase, index: event.index, tool: event.tool, summary: event.summary, ok: event.ok });
+        break;
+      case 'status':
+        handlers.onStatus?.(event.status);
+        break;
       case 'sync':
         handlers.onSync?.(event);
         break;
@@ -265,12 +311,12 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         handlers.onFinal?.(event.queued_next === undefined ? event.response : { ...event.response, queued_next: Boolean(event.queued_next) });
         break;
       case 'error':
-        throw new Error(event.error || 'Errore durante la generazione');
+        throw new StreamError(event.error || 'Errore durante la generazione');
     }
   }
 }
 
-const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
+export const isAbort = (err: unknown) => err instanceof DOMException && err.name === 'AbortError';
 
 /**
  * Avvia un turno in streaming. La promise fallisce su errore HTTP, di rete o evento `error`
