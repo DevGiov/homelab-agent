@@ -587,8 +587,32 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
         if text:
             # `untrusted`: la risposta è stata scritta dopo aver letto contenuto non attendibile (pagine web, email)
             history.append({"role": sender, "content": text, "mode": mode, "tool_used": tool_used, "created_at": created_at,
-                            "sensitivity": sensitivity, "untrusted": bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted"))})
+                            "sensitivity": sensitivity, "untrusted": bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted")),
+                            "tag": _saved_tag(sensitivity, sensitivity_json, versions_json)})
     return history
+
+
+def _saved_tag(label: Optional[str], detail_json: Optional[str], versions_json: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Il tag intero salvato con il messaggio (con la parte senza memoria e i riferimenti ai ricordi richiamati, design
+    9.8), per `flows.message_tag`. None se non c'è, se non è dell'etichetta salvata, o se il messaggio ha più versioni:
+    il tag descrive solo l'ultima risposta salvata, e la versione mostrata può essere un'altra. Senza, vale l'etichetta
+    intera."""
+    if not label or not detail_json:
+        return None
+    if versions_json:
+        try:
+            versions = json.loads(versions_json)
+        except ValueError:
+            return None
+        if not isinstance(versions, list) or len(versions) > 1:
+            return None
+    try:
+        detail = json.loads(detail_json)
+    except ValueError:
+        return None
+    if not isinstance(detail, dict) or detail.get("label") != label:
+        return None
+    return detail
 
 
 def get_summary(thread_id: str) -> Tuple[str, int]:

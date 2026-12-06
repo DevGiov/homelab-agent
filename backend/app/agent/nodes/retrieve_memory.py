@@ -81,7 +81,9 @@ def _transcript(messages: List[Dict[str, Any]]) -> str:
 
 
 def _messages_tag(messages: List[Dict[str, Any]]) -> Tag:
-    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"]) for m in messages))
+    """Il tag dei messaggi: una risposta scritta da un turno che aveva richiamato ricordi porta i loro riferimenti
+    (`thread_store.get_history`, campo `tag`), così la verifica dei ricordi vale anche per lei (design 9.8, C-3)."""
+    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"], m.get("tag")) for m in messages))
 
 
 def _update_summary(previous: str, messages: List[Dict[str, Any]], model: Optional[str], tag: Tag) -> str:

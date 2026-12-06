@@ -480,12 +480,24 @@ def _kb_result_label(result: Any, default: Label) -> Label:
 
 # --- Sorgenti della memoria ------------------------------------------------------------------------
 
-def message_tag(sensitivity: Optional[str], role: str) -> Tag:
+def message_tag(sensitivity: Optional[str], role: str, saved: Optional[Mapping[str, Any]] = None) -> Tag:
     """Messaggio salvato: la sua etichetta. Senza etichetta, un messaggio dell'utente vale `public` come uno nuovo;
     una risposta dell'assistente vale `private`, perché non si sa cosa aveva letto il turno che l'ha scritta
-    (risposte precedenti alle etichette, o salvate da un percorso che non le calcola)."""
+    (risposte precedenti alle etichette, o salvate da un percorso che non le calcola).
+
+    `saved`: il tag intero salvato con il messaggio (`Tag.to_dict` del turno che l'ha scritto). Se porta la parte senza
+    memoria e i riferimenti ai ricordi richiamati, e la sua etichetta è quella del messaggio, il tag del messaggio li
+    riprende: un'uscita fermata solo da quei ricordi si verifica come nel turno che li aveva richiamati (design 9.8,
+    C-3). Senza, o con un'etichetta diversa da quella salvata, vale l'etichetta intera. Il segno "non attendibile" non
+    passa ai messaggi (decisione 10)."""
     label = Label.parse(sensitivity, Label.PRIVATE if role == "assistant" else Label.PUBLIC)
-    return Tag(label, False, (f"messaggio:{role}",) if label > Label.PUBLIC else ())
+    reasons = (f"messaggio:{role}",) if label > Label.PUBLIC else ()
+    if isinstance(saved, Mapping) and Label.PUBLIC < label < Label.SECRET:
+        stored = Tag.from_dict(saved)
+        # from_dict tiene la parte senza memoria solo se è più bassa dell'etichetta e ci sono i riferimenti ai testi
+        if stored.label == label and stored.without_memory is not None:
+            return Tag(label, False, reasons, stored.without_memory, stored.memory)
+    return Tag(label, False, reasons)
 
 
 def memory_item_tag(kind: str, item: Optional[Mapping[str, Any]], default: Label = Label.PRIVATE) -> Tag:

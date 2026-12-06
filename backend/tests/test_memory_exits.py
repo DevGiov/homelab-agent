@@ -273,3 +273,87 @@ def test_an_approved_call_is_logged_with_its_approval(caplog):
     assert fake.called and "result" in res
     assert f"eseguito con l'approvazione {request.request_id}" in caplog.text
     assert "[DANGEROUS]" not in caplog.text
+
+
+# --- C-3: i ricordi viaggiano con le risposte salvate (W8, punto 1) --------------------------------
+
+def _answered(thread_id: str, sensitivity, versions=None) -> list:
+    """Una risposta salvata con il tag del turno che l'ha scritta, poi riletta come la rilegge il turno dopo."""
+    from app.memory import thread_store
+    thread_store.init_db()
+    thread_store.save_user_message(thread_id, "dove posso trovare un buon cardiologo?")
+    thread_store.save_assistant_message(thread_id, {"response": "Ecco alcuni consigli generali.", "mode": "chat",
+                                                    "sensitivity": sensitivity}, versions=versions)
+    return thread_store.get_history(thread_id)
+
+
+def test_a_saved_answer_of_a_turn_with_memories_keeps_their_references():
+    turn = join(tag_of("public", "richiesta"), recalled_fact())
+    history = _answered("t-w8-saved", turn.to_dict())
+    tag = memory_node._messages_tag(history)
+    assert tag.label == Label.PRIVATE and tag.reasons == ("messaggio:assistant",)
+    assert tag.without_memory == Label.PUBLIC and tag.memory == turn.memory
+    assert flows.recalled_texts(tag) == [("fatto", FACT)]
+
+
+def test_a_reread_answer_relaxes_with_the_model_saying_no(model):
+    history = _answered("t-w8-relax", join(tag_of("public", "richiesta"), recalled_fact()).to_dict())
+    tag = join(tag_of("public", "richiesta"), memory_node._messages_tag(history))
+    res, fake = _search(tag, "t-w8-relax", query="subito amplificatore usato")
+    assert fake.called and not res.get("approval_required")
+    assert _flow_row("t-w8-relax")["flow"] == "memory_not_disclosed"
+    assert FACT in model.calls[0]["prompt"]
+
+
+def test_a_reread_answer_whose_memory_texts_are_lost_keeps_the_full_label(model):
+    turn = join(tag_of("public", "richiesta"), recalled_fact("Fatto che il riavvio farà sparire"))
+    history = _answered("t-w8-lost", turn.to_dict())
+    with flows._recalled_lock:
+        flows._recalled.pop(turn.memory[0])
+    res, fake = _search(join(tag_of("public", "richiesta"), memory_node._messages_tag(history)), "t-w8-lost")
+    assert res.get("approval_required") and not fake.called and model.calls == []
+    assert "messaggio:assistant" in res["risk_reason"]
+
+
+@pytest.mark.parametrize("saved", [
+    None,                                                                   # risposta salvata senza tag intero
+    "private",                                                              # solo l'etichetta
+    join(tag_of("public", "richiesta"), recalled_fact(),
+         tag_of("private", "tool:recall_memory")).to_dict(),                # una parte privata che non è memoria
+])
+def test_an_answer_without_usable_memory_references_counts_with_its_full_label(saved):
+    history = _answered(f"t-w8-full-{id(saved)}", saved)
+    tag = memory_node._messages_tag(history)
+    assert tag.label >= Label.INTERNAL and tag.without_memory is None and tag.memory == ()
+
+
+def test_an_answer_whose_saved_label_differs_from_its_tag_counts_with_its_full_label():
+    from app.memory import thread_store
+    _answered("t-w8-raised", join(tag_of("public", "richiesta"), recalled_fact()).to_dict())
+    conn = thread_store._get_conn()
+    try:  # l'etichetta della riga cambiata dopo il salvataggio: il tag intero non la descrive più
+        conn.execute("UPDATE thread_messages SET sensitivity = 'internal' WHERE thread_id = 't-w8-raised' AND sender = 'assistant'")
+        conn.commit()
+    finally:
+        conn.close()
+    tag = memory_node._messages_tag(thread_store.get_history("t-w8-raised"))
+    assert tag.label == Label.INTERNAL and tag.without_memory is None
+
+
+def test_an_answer_with_more_versions_counts_with_its_full_label():
+    turn = join(tag_of("public", "richiesta"), recalled_fact())
+    versions = [{"content": "prima versione, scritta da un altro turno"}, {"content": "Ecco alcuni consigli generali."}]
+    history = _answered("t-w8-versions", turn.to_dict(), versions=versions)
+    tag = memory_node._messages_tag(history)
+    assert tag.label == Label.PRIVATE and tag.without_memory is None
+
+
+def test_message_tag_never_lowers_a_label_without_memory_references():
+    assert flows.message_tag("private", "assistant", {"label": "private", "without_memory": "public"}).without_memory is None
+    assert flows.message_tag("secret", "assistant", {"label": "secret", "without_memory": "public",
+                                                     "memory": ["m:x"]}).without_memory is None
+    kept = flows.message_tag("private", "assistant", {"label": "private", "without_memory": "internal", "memory": ["m:x"]})
+    assert kept.label == Label.PRIVATE and kept.without_memory == Label.INTERNAL and not kept.untrusted
+    # Il segno "non attendibile" del turno non passa al messaggio (decisione 10), la parte senza memoria sì
+    assert not flows.message_tag("private", "assistant", {"label": "private", "untrusted": True,
+                                                          "without_memory": "public", "memory": ["m:x"]}).untrusted
