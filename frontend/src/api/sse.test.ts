@@ -44,3 +44,13 @@ describe('readSseEvents', () => {
     expect(await collect(chunkedStream(['data: {"n":1}\n\ndata: {"n":2}']))).toEqual([{ n: 1 }]);
   });
 });
+
+describe('readSseEvents — attività', () => {
+  it('un commento `: ping` non è un evento ma conta come attività', async () => {
+    const onActivity = vi.fn();
+    const events = [];
+    for await (const e of readSseEvents(chunkedStream([': ping\n\n', ': ping\n\n', 'data: {"n":1}\n\n']), onActivity)) events.push(e);
+    expect(events).toEqual([{ n: 1 }]);
+    expect(onActivity).toHaveBeenCalledTimes(3);
+  });
+});

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { checkHealth } from '../api/system';
 import {
   listThreads,
@@ -7,13 +7,28 @@ import {
   type ThreadItem,
 } from '../api/threads';
 
+// Il titolo di una conversazione lo genera il modello dopo il `final`: lo si rilegge una seconda volta dopo questo tempo
+const TITLE_REFRESH_MS = 6000;
+const LOCAL_TITLE_CHARS = 60;
+
+/** Voce locale di una conversazione appena nata, finché l'elenco del backend non la porta: il titolo è l'inizio del primo messaggio. */
+function localThread(threadId: string, firstMessage?: string): ThreadItem {
+  const text = (firstMessage ?? '').replace(/\s+/g, ' ').trim();
+  const title = text.length > LOCAL_TITLE_CHARS ? `${text.slice(0, LOCAL_TITLE_CHARS - 1)}…` : text;
+  return { thread_id: threadId, title: title || undefined, last_message: null, checkpoint_count: 0, is_active: true };
+}
+
 /** Elenco delle conversazioni e salute del backend. Quale conversazione è aperta lo dice la URL (useRoute). */
 export function useThreads() {
-  const [threads, setThreads] = useState<ThreadItem[]>([]);
+  const [fetchedThreads, setFetchedThreads] = useState<ThreadItem[]>([]);
   // Vero dopo il primo elenco arrivato: prima non si sa quali conversazioni esistono
   const [hasLoadedThreads, setHasLoadedThreads] = useState(false);
-  // Conversazioni nate in questa pagina, che l'elenco caricato prima non contiene ancora
-  const [createdThreadIds, setCreatedThreadIds] = useState<string[]>([]);
+  // Conversazioni nate in questa pagina, che l'elenco del backend può non contenere ancora: compaiono al primo invio
+  const [created, setCreated] = useState<ThreadItem[]>([]);
+  const threads = useMemo(
+    () => [...created.filter((c) => !fetchedThreads.some((t) => t.thread_id === c.thread_id)), ...fetchedThreads],
+    [created, fetchedThreads]
+  );
   const [isLoadingThreads, setIsLoadingThreads] = useState<boolean>(false);
   const [isBackendHealthy, setIsBackendHealthy] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,17 +44,32 @@ export function useThreads() {
   }, []);
 
   // Fetch threads list
-  const loadThreads = useCallback(async () => {
-    setIsLoadingThreads(true);
+  // `silent`: lettura in sottofondo (a fine turno), senza il giro del pulsante di aggiornamento né il banner d'errore
+  const loadThreads = useCallback(async (silent = false) => {
+    if (!silent) setIsLoadingThreads(true);
     try {
-      setThreads(await listThreads());
+      setFetchedThreads(await listThreads());
       setHasLoadedThreads(true);
     } catch (err: any) {
       console.error('Failed to load threads:', err);
-      setError("Impossibile raggiungere l'API di Main Agent: controlla che il backend sia in esecuzione.");
+      if (!silent) setError("Impossibile raggiungere l'API di Main Agent: controlla che il backend sia in esecuzione.");
     } finally {
-      setIsLoadingThreads(false);
+      if (!silent) setIsLoadingThreads(false);
     }
+  }, []);
+
+  // Un turno è finito: l'elenco si rilegge subito (anteprima, ordine, pallino) e di nuovo dopo qualche secondo (titolo generato)
+  const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshAfterTurn = useCallback(() => {
+    void loadThreads(true);
+    if (titleTimer.current) clearTimeout(titleTimer.current);
+    titleTimer.current = setTimeout(() => {
+      titleTimer.current = null;
+      void loadThreads(true);
+    }, TITLE_REFRESH_MS);
+  }, [loadThreads]);
+  useEffect(() => () => {
+    if (titleTimer.current) clearTimeout(titleTimer.current);
   }, []);
 
   useEffect(() => {
@@ -50,20 +80,20 @@ export function useThreads() {
   }, [verifyHealth, loadThreads]);
 
   /** Una conversazione appena creata da questa pagina esiste anche se l'elenco non la mostra ancora. */
-  const registerThread = useCallback((threadId: string) => {
-    setCreatedThreadIds((prev) => (prev.includes(threadId) ? prev : [...prev, threadId]));
+  const registerThread = useCallback((threadId: string, firstMessage?: string) => {
+    setCreated((prev) => (prev.some((t) => t.thread_id === threadId) ? prev : [localThread(threadId, firstMessage), ...prev]));
     setError(null);
   }, []);
 
   /** Vero quando l'elenco è arrivato e la conversazione non c'è: eliminata, o un link a una che non è mai esistita. */
   const isMissingThread = (threadId: string) =>
-    hasLoadedThreads && !createdThreadIds.includes(threadId) && !threads.some((t) => t.thread_id === threadId);
+    hasLoadedThreads && !threads.some((t) => t.thread_id === threadId);
 
   const deleteThread = useCallback(async (threadId: string) => {
     try {
       await deleteThreadApi(threadId);
-      setThreads((prev) => prev.filter((t) => t.thread_id !== threadId));
-      setCreatedThreadIds((prev) => prev.filter((id) => id !== threadId));
+      setFetchedThreads((prev) => prev.filter((t) => t.thread_id !== threadId));
+      setCreated((prev) => prev.filter((t) => t.thread_id !== threadId));
     } catch (err: any) {
       console.error(`Failed to delete thread ${threadId}:`, err);
       setError(`Eliminazione della conversazione ${threadId} non riuscita`);
@@ -73,8 +103,8 @@ export function useThreads() {
   const deleteAllThreads = useCallback(async () => {
     try {
       await deleteAllThreadsApi();
-      setThreads([]);
-      setCreatedThreadIds([]);
+      setFetchedThreads([]);
+      setCreated([]);
     } catch (err: any) {
       console.error('Failed to clear threads:', err);
       setError('Eliminazione delle conversazioni non riuscita');
@@ -88,6 +118,7 @@ export function useThreads() {
     error,
     setError,
     loadThreads,
+    refreshAfterTurn,
     registerThread,
     isMissingThread,
     deleteThread,

@@ -19,6 +19,34 @@ export const sseBody = (events: Array<object | string>) =>
 export const sseResponse = (events: Array<object | string>) =>
   new Response(chunkedStream([sseBody(events)]), { headers: { 'Content-Type': 'text/event-stream' } });
 
+type OpenSse = Response & { push: (events: Array<object | string>) => void; fail: (err: unknown) => void; end: () => void };
+
+/**
+ * Stream SSE che emette gli eventi e poi resta aperto, come un turno che sta ancora lavorando; chiude (con l'errore di
+ * abort del browser) quando la richiesta viene annullata. `push`, `fail` ed `end` lo fanno proseguire dal test.
+ */
+export function openSseResponse(events: Array<object | string>, signal?: AbortSignal | null): OpenSse {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) {
+      controller = c;
+      c.enqueue(encoder.encode(sseBody(events)));
+      signal?.addEventListener('abort', () => {
+        try {
+          c.error(new DOMException('Aborted', 'AbortError'));
+        } catch {
+          // già chiuso
+        }
+      });
+    },
+  });
+  const res = new Response(body, { headers: { 'Content-Type': 'text/event-stream' } }) as OpenSse;
+  res.push = (more) => controller.enqueue(encoder.encode(sseBody(more)));
+  res.fail = (err) => controller.error(err);
+  res.end = () => controller.close();
+  return res;
+}
+
 export const jsonResponse = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 

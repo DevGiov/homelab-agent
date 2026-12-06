@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FormattedMessage } from '../api/chat';
-import { jsonResponse, mockBackend, sseResponse, type RecordedRequest } from '../test/backend';
+import { jsonResponse, mockBackend, openSseResponse, sseResponse, type RecordedRequest } from '../test/backend';
 import { useChat } from './useChat';
 import { useChatOptions } from './useChatOptions';
 
@@ -86,7 +86,7 @@ describe('useChat — invio', () => {
     const onThreadCreated = vi.fn();
     const { result } = renderHook(() => useChat(null, onThreadCreated));
     await act(() => result.current.handleSendMessage('ciao', { execute: true }));
-    expect(onThreadCreated).toHaveBeenCalledWith(expect.stringMatching(/^thread_\d+$/));
+    expect(onThreadCreated).toHaveBeenCalledWith(expect.stringMatching(/^thread_\d+$/), 'ciao');
   });
 
   it('su evento `error` sostituisce il placeholder con un messaggio di errore', async () => {
@@ -178,12 +178,12 @@ describe('useChat — turni in corso', () => {
             { id: 'a1', sender: 'assistant', content: '', timestamp: '10:00' },
           ],
         }),
-      [`GET /v1/threads/${THREAD}/stream`]: () =>
-        sseResponse([{ type: 'sync', content: 'Già scritto', reasoning_content: 'pensiero' }, { type: 'content', delta: ', poi il resto.' }]),
+      [`GET /v1/threads/${THREAD}/stream`]: (_req, init) =>
+        openSseResponse([{ type: 'sync', content: 'Già scritto', reasoning_content: 'pensiero' }, { type: 'content', delta: ', poi il resto.' }], init?.signal),
     });
     const { result } = renderHook(() => useChat(THREAD));
 
-    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    await waitFor(() => expect(result.current.currentMessages[1]?.content).toBe('Già scritto, poi il resto.'));
     expect(result.current.currentMessages[1]).toMatchObject({
       id: 'a1',
       content: 'Già scritto, poi il resto.',
@@ -203,12 +203,12 @@ describe('useChat — turni in corso', () => {
             { id: 'a1', sender: 'assistant', content: '', timestamp: '10:00' },
           ],
         }),
-      [`GET /v1/threads/${THREAD}/stream`]: () =>
-        sseResponse([note, { ...note }, { ...note, from: 'cloud2', reason: 'label' }, { type: 'content', delta: 'ok' }]),
+      [`GET /v1/threads/${THREAD}/stream`]: (_req, init) =>
+        openSseResponse([note, { ...note }, { ...note, from: 'cloud2', reason: 'label' }, { type: 'content', delta: 'ok' }], init?.signal),
     });
     const { result } = renderHook(() => useChat(THREAD));
 
-    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    await waitFor(() => expect(result.current.currentMessages[1]?.content).toBe('ok'));
     expect(result.current.currentMessages[1].fallbacks).toEqual([
       { from: 'cloud', to: 'local', reason: 'budget' },
       { from: 'cloud2', to: 'local', reason: 'label' },
@@ -319,7 +319,7 @@ describe('useChat — ripresa dopo un\'approvazione', () => {
     });
     const { result } = await renderChat();
 
-    await act(() => result.current.handleApprovalResolved('approve', { resumed: true, thread_id: THREAD }));
+    await act(() => result.current.handleApprovalResolved('apr_1', 'approve', { request_id: 'apr_1', status: 'approved', resumed: true, thread_id: THREAD }));
 
     expect(contents(result.current.currentMessages)).toEqual(['assistant: Confermi?', 'assistant: Fatto: tutti i passi eseguiti.']);
     expect(result.current.currentMessages[0].id).toBe('a1');

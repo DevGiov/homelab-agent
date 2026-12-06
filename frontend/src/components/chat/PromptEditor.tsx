@@ -62,6 +62,7 @@ export const PromptEditor: React.FC<PromptEditorProps> = ({ message, defaults, m
             <ModelSelector
               selected={selection}
               onSelect={setSelection}
+              align="left"
               providers={models.providers}
               onRefreshModels={models.refreshModels}
             />

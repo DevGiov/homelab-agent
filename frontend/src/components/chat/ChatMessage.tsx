@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Bot, Check, Copy, Maximize2, Pencil, User } from 'lucide-react';
+import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { PromptEdit } from '../../hooks/useChat';
@@ -8,6 +9,7 @@ import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import ReasoningBlock from '../ReasoningBlock';
 import { STATUS_FILL } from '../../theme/statusFill';
+import { hasText, waitLabel } from '../../utils/chatMessages';
 import { AssistantDetails } from './AssistantDetails';
 import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
@@ -22,7 +24,7 @@ export interface MessageActions {
   onAnswerLocally?: (messageId: string, provider: string) => void;
   onEditPrompt?: (messageId: string, edit: PromptEdit) => void;
   onSwitchVersion?: (messageId: string, index: number) => void;
-  onApprovalResolved?: (action: string, res?: any) => void;
+  onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
   onInspect?: (messageId: string) => void;
   /** Una scheda ha visto finire il suo task: la conversazione rilegge la cronologia. */
   onTaskFinished?: () => void;
@@ -68,7 +70,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const { copied, copy } = useCopyFeedback();
   const isUser = msg.sender === 'user';
   const isGenerating = isLoading && isLast;
-  const isWaiting = isGenerating && !msg.content && !msg.reasoning_content;
+  // Un ragionamento o un testo di soli spazi non riempie la bolla (ReasoningBlock non li mostra): si aspetta ancora
+  const hasReasoning = hasText(msg.reasoning_content);
+  const isWaiting = isGenerating && !hasText(msg.content) && !hasReasoning;
+  // La riconnessione o il tool in corso, nell'indicatore di attesa; col testo già arrivato, in una riga sotto
+  const activity = isGenerating ? waitLabel(msg) : null;
 
   const userContent = isEditing ? (
     <PromptEditor
@@ -129,16 +135,22 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   );
 
   const assistantContent = isWaiting ? (
-    <ThinkingIndicator />
+    <ThinkingIndicator label={activity ?? undefined} />
   ) : (
     <>
-      {msg.reasoning_content && (
-        <ReasoningBlock content={msg.reasoning_content} isStreaming={isGenerating && !msg.content} />
+      {hasReasoning && (
+        <ReasoningBlock content={msg.reasoning_content!} isStreaming={isGenerating && !msg.content} />
       )}
       {msg.task ? (
         <TaskCard taskRef={msg.task} text={msg.content} onFinished={actions.onTaskFinished} />
       ) : (
         msg.content && <MarkdownRenderer content={msg.content} />
+      )}
+      {activity && (
+        <p role="status" className="mt-2 text-xs text-fg-muted flex items-center gap-1.5">
+          <span className="w-1.5 h-1.5 rounded-full bg-accent animate-pulse" aria-hidden="true" />
+          {activity}
+        </p>
       )}
     </>
   );

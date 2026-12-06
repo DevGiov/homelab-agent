@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ShieldAlert, ShieldCheck, Check, X, Clock, RefreshCw, MessageSquare, Terminal } from 'lucide-react';
-import { listApprovals, resolveApproval, type ApprovalItem, type ApprovalAction } from '../api/approvals';
+import { listApprovals, resolveApproval, type ApprovalItem, type ApprovalAction, type ResolveApprovalResponse } from '../api/approvals';
 
 interface ApprovalsPanelProps {
   /** threadId per filtrare le richieste (opzionale: vuoto = tutte) */
   threadId?: string | null;
-  /** callback chiamata dopo approve/deny per notificare il parent */
-  onResolved?: (requestId: string, approved: boolean) => void;
+  /** Chiamata dopo la decisione, con la risposta del backend: se il turno riprende (`resumed`) la chat si aggancia al suo stream. */
+  onResolved?: (requestId: string, action: ApprovalAction, res: ResolveApprovalResponse) => void;
 }
 
 export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ threadId, onResolved }) => {
@@ -36,8 +36,8 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ threadId, onReso
   const handleResolveAction = async (id: string, action: ApprovalAction) => {
     setBusyId(id);
     try {
-      await resolveApproval(id, action);
-      onResolved?.(id, action !== 'deny');
+      const res = await resolveApproval(id, action);
+      onResolved?.(id, action, res);
       await refresh();
     } catch (e: any) {
       console.error(`Approval resolution (${action}) failed`, e);

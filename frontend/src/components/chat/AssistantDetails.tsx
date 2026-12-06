@@ -1,5 +1,6 @@
 import React from 'react';
 import { Globe, AlertTriangle, Lock } from 'lucide-react';
+import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
 import { fallbackNotice } from '../../utils/chatMessages';
 import { ExecutionTraceViewer } from '../ExecutionTraceViewer';
@@ -13,7 +14,7 @@ interface AssistantDetailsProps {
   onExecutePlan: (summary: string) => void;
   /** Presente se la risposta si può rigenerare con il provider di ripiego. */
   onAnswerLocally?: () => void;
-  onApprovalResolved?: (action: string, res?: any) => void;
+  onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
 }
 
 /** Richiesta di approvazione del messaggio: dai campi del messaggio o dal passo della trace che la richiede. */
@@ -80,11 +81,8 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
           threadId={threadId}
           isResolvedInitially={msg.approval_resolved}
           resolvedActionInitially={msg.approval_action}
-          onResolved={(action, res) => {
-            msg.approval_resolved = true;
-            msg.approval_action = action;
-            onApprovalResolved?.(action, res);
-          }}
+          // Il messaggio non si muta: chi ha lo stato (useChat) segna la scheda decisa
+          onResolved={(action, res) => onApprovalResolved?.(approval.requestId, action, res)}
         />
       )}
 

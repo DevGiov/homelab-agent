@@ -5,7 +5,10 @@ import {
   diagnosticsOf,
   extractMessageVersion,
   finalizeMessage,
+  hasText,
+  markApprovalResolved,
   mirrorToVersion,
+  waitLabel,
   webPrefetchFromEvent,
 } from './chatMessages';
 
@@ -80,5 +83,43 @@ describe('ricerca preventiva saltata per dati riservati', () => {
     const { webPrefetchFromEvent: fromEvent } = await import('./chatMessages');
     const res = fromEvent(undefined, 'web_prefetch.skipped', { reason: 'La conversazione contiene dati riservati', label: 'private' }, 'q');
     expect(res).toMatchObject({ success: false, error: 'sensitive', skipped_reason: 'La conversazione contiene dati riservati', label: 'private', sources: [] });
+  });
+});
+
+describe('markApprovalResolved', () => {
+  const msgs: FormattedMessage[] = [
+    { id: 'a1', sender: 'assistant', content: 'x', timestamp: '10:00', request_id: 'apr_1', approval_required: true },
+    { id: 'a2', sender: 'assistant', content: 'y', timestamp: '10:01', execution_trace: [{ tool_name: 't', request_id: 'apr_2', approval_required: true }] },
+    { id: 'a3', sender: 'assistant', content: 'z', timestamp: '10:02' },
+  ];
+
+  it('segna la scheda nei campi del messaggio o nel passo della trace, con oggetti nuovi', () => {
+    const out = markApprovalResolved(msgs, 'apr_2', 'approve');
+    expect(out[1]).toMatchObject({ approval_resolved: true, approval_action: 'approve' });
+    expect(out[0]).toBe(msgs[0]);
+    expect(msgs[1].approval_resolved).toBeUndefined();
+    expect(markApprovalResolved(msgs, 'apr_1', 'deny')[0]).toMatchObject({ approval_resolved: true, approval_action: 'deny' });
+  });
+});
+
+describe('applySnapshot — testo scartato', () => {
+  it('uno snapshot con testo vuoto (dopo un content_reset) vale più del testo locale', () => {
+    const msg: FormattedMessage = { id: 'a', sender: 'assistant', content: 'vecchio', reasoning_content: 'r', timestamp: '10:00' };
+    expect(applySnapshot(msg, { content: '', reasoning_content: 'r' }).content).toBe('');
+    expect(applySnapshot(msg, {}).content).toBe('vecchio');
+  });
+});
+
+describe('waitLabel e hasText', () => {
+  const base: FormattedMessage = { id: 'a', sender: 'assistant', content: '', timestamp: '10:00' };
+  it('la riconnessione prevale, poi il tool in corso', () => {
+    expect(waitLabel({ ...base, reconnecting: true, liveStep: { tool: 'x' } })).toBe('Riconnessione…');
+    expect(waitLabel({ ...base, liveStep: { tool: 'web_search' } })).toBe('In esecuzione: web_search…');
+    expect(waitLabel(base)).toBeNull();
+  });
+  it('il testo di soli spazi non è testo', () => {
+    expect(hasText('  \n ')).toBe(false);
+    expect(hasText(undefined)).toBe(false);
+    expect(hasText(' a ')).toBe(true);
   });
 });

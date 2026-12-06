@@ -295,7 +295,28 @@ describe('App: una URL per ogni conversazione', () => {
     expect(await screen.findByText('Ciao a te')).toBeTruthy();
     // Lo storico della conversazione appena nata non si carica: i messaggi sono già quelli in streaming
     expect(historyLoads(requests, threadId)).toBe(0);
-    expect(screen.getByText('Prenota un volo di prova')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Messaggi' })).getByText('Prenota un volo di prova')).toBeTruthy();
+    // La conversazione nuova è già nell'elenco (col titolo provvisorio: l'inizio del primo messaggio), senza ricaricare la pagina
+    const list = screen.getByRole('list', { name: 'Conversazioni' });
+    expect(within(list).getByRole('link', { name: /Prenota un volo di prova/ }).getAttribute('href')).toBe(`/c/${threadId}`);
+  });
+
+  it('il titolo generato dal modello arriva nell\'intestazione dopo il final, e la conversazione è già nell\'elenco', async () => {
+    mockBackend({
+      'GET /v1/threads': () => jsonResponse(THREADS),
+      'GET /v1/health': () => jsonResponse({ status: 'ok' }),
+      'POST /v1/invoke_stream': () =>
+        sseResponse([{ type: 'final', response: { mode: 'ask', response: 'Ciao a te', thread_title: 'Volo di prova' } }, '[DONE]']),
+    }, [[/^\/v1\/threads\/[^/]+$/, () => jsonResponse({ thread_id: 'x', messages: [] })]]);
+    await renderAt('/');
+    const input = screen.getByRole('textbox', { name: 'Messaggio' });
+    fireEvent.change(input, { target: { value: 'Prenota un volo di prova' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    // Il titolo del `final` è nell'intestazione appena il turno finisce
+    await waitFor(() => expect(screen.getByRole('heading', { level: 2, name: 'Volo di prova' })).toBeTruthy());
+    // La conversazione è nell'elenco; il titolo generato lo porta la seconda lettura (useThreads.test)
+    expect(threadLink(/Prenota un volo di prova/)).toBeTruthy();
   });
 
   it('una conversazione che non esiste torna a / senza lasciare la voce', async () => {
