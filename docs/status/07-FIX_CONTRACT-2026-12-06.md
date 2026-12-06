@@ -1,5 +1,6 @@
 # Correzioni del 6/12/2026: contratto dei lavori
 
+**Stato:** costruito, unito e verificato dal vivo il 6/12/2026 (`635299a`); esito nella [sezione 4](#4-esito-6122026).
 **Base:** `dev` a `9505e0a`, più le decisioni qui sotto. La diagnosi, con file e righe, è in [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md). Questo documento dice chi fa cosa, quali interfacce condividono i lavori e quando un lavoro è finito.
 
 ## 0. Decisioni dell'utente (6/12/2026)
@@ -224,3 +225,38 @@ Ogni lavoro ha un worktree e un ramo da `dev`, non fa push e non fa deploy. Gate
    - un task con approvazione lasciata scadere (TTL ridotto solo nel test);
    - una ricerca web in una conversazione con un fatto richiamato, che passa senza approvazione.
 3. **Scout** dichiara `readOnlyHint` sui suoi tool di ricerca: è una modifica nel suo repository, fatta dall'orchestratore.
+
+## 4. Esito (6/12/2026)
+
+**Gate su `dev` (`635299a`):** pytest 1935, runner 211, Vitest 1219 (79 file). Lint e build sono puliti. Deploy sull'istanza live con backend e frontend.
+
+### 4.1 Verificato dal vivo
+
+- **W1, `ask` con Strata-Qwen4-35B-A3B-Compact.** Il testo arriva a pezzi mentre il modello genera (prima arrivava tutto alla fine). Evento `mode` a 0,1 s, header `Cache-Control: no-cache`. `act` dall'API diventa un task, come da design.
+- **W2 a 390 px.**
+  - Una conversazione nuova compare subito nella lista con il titolo generato.
+  - Con un `pageshow` persistente a metà turno (il caso iOS) lo stream viene interrotto e riagganciato con `GET /threads/{id}/stream`; il testo continua senza errori.
+  - Due approvazioni consecutive in Safest riprendono il turno senza ricaricare.
+- **W3 a 390 px.**
+  - Il menu dei modelli resta nello schermo (21-369 px) e i nomi lunghi si leggono interi.
+  - La conferma "Caricare un altro modello?" compare con il testo del contratto, e "Annulla" lascia il modello caricato.
+  - Le tabelle scorrono di lato (colonne di almeno 121 px).
+  - axe: 0 violazioni.
+- **W4.** Ergo risponde in `ask`. `gpt-6-luna` dà "Il modello scelto non è abilitato sull'account", con `isError`, e nel catalogo ha `available: false` con la nota.
+- **W6.** Una `web_search` in una conversazione con 9 fatti richiamati passa senza approvazione: dal log, "Verifica dei ricordi verso search:web: non rivelati (3 ricordi)". Il log di una chiamata approvata ora dice "eseguito con l'approvazione apr_…".
+- **Modello predefinito.** Impostato su Strata-Qwen4-35B-A3B-Compact dalla scheda Provider.
+
+### 4.2 Non verificato dal vivo
+
+- **W5** (scadenza dei task, fasi dei progetti, Telegram) è coperto solo dai test. La prova al telefono resta all'utente.
+- **Il comportamento reale di Safari su iOS.** WebKit di Playwright non parte su questa macchina; la prova resta all'utente.
+
+### 4.3 Resta aperto
+
+- **In `ask` la scelta del tool resta muta per circa 10 s su Strata.** Strata non trasmette nulla con `response_format` json_schema né json_object. Con i `tools` nativi trasmette il ragionamento da 0,3 s. Proposta: selezione con il tool calling nativo.
+- **Decisione 2.** Un testo di una pagina web potrebbe tentare di ingannare la verifica dei ricordi; la mitigazione sono i delimitatori e "se non sei sicuro, sì". In alternativa si può spegnere il rilassamento nei turni non attendibili, al prezzo di più approvazioni.
+- **ISS-50 punto 4.** Le due schede per la stessa chiamata (tool e uscita di dati) restano separate.
+- **Note.** Una nota trattenuta per il livello dei dati non offre ancora "conferma l'uscita".
+- **Riaggancio.** Una rigenerazione interrotta e riagganciata perde la versione nel carosello. Un invio il cui POST non è mai arrivato non si distingue da un turno già finito.
+- **Euristiche a parole chiave.** Restano quella di "chi sei" in `nodes/chat.py` e le parole delle automazioni in `nodes/plan.py`: è debito, secondo [AGENTS.md](../../AGENTS.md).
+- **Preferiti dei modelli.** Quelli salvati nel formato vecchio (solo il nome) vanno rimessi.

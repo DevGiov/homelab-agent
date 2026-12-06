@@ -50,21 +50,21 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-44](#iss-44) | Una run annullata durante l'ultimo step finisce `completed`; nessun pulsante per annullare una run | S3 | automazioni | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-45](#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat | S3 | automazioni | ✅ Risolto (2026-11-30) |
 | [ISS-46](#iss-46) | Un piano vecchio della conversazione veniva rieseguito da ogni turno `act` con `execute` | S1 | backend/agent | ✅ Risolto (2026-11-30) |
-| [ISS-47](06-USAGE-2026-12-06.md#iss-47) | In ask/act/plan la risposta non arriva in streaming (risposta dentro il JSON della selezione; Strata non trasmette con lo schema) | S1 | agent loop / streaming | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-48](06-USAGE-2026-12-06.md#iss-48) | Uno stream interrotto (iOS in background, rete) non viene mai ripreso: "Load failed" fino al reload | S1 | frontend/streaming | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-49](06-USAGE-2026-12-06.md#iss-49) | Approvazioni in chat: pannello senza ripresa, `final` che si può perdere, risoluzione che blocca l'event loop | S1 | approvazioni | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-50](06-USAGE-2026-12-06.md#iss-50) | Troppe approvazioni: tool MCP di lettura come modifiche, parole comuni come testo esterno, conversazione resa privata da un fatto qualsiasi | S2 | sicurezza/UX | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-51](06-USAGE-2026-12-06.md#iss-51) | Un task in attesa di approvazione non scade mai; un riavvio lo fa fallire | S2 | task | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-52](06-USAGE-2026-12-06.md#iss-52) | Conversazione nuova assente dalla cronologia, titolo non aggiornato; `GET /v1/threads` da 128 KB | S2 | frontend | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-53](06-USAGE-2026-12-06.md#iss-53) | Metriche live: modalità "chat" durante un turno instradato altrove | S3 | streaming/metriche | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-54](06-USAGE-2026-12-06.md#iss-54) | Il selettore parte dal predefinito di `.env` e non dal modello caricato; manca la conferma prima dello swap | S2 | frontend/modelli | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-55](06-USAGE-2026-12-06.md#iss-55) | Bedrock: parametri rifiutati (Ergo vuole `temperature=1`), modelli non abilitati in elenco, errori fuorvianti | S2 | provider cloud | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-56](06-USAGE-2026-12-06.md#iss-56) | Mobile: la lista dei modelli esce dallo schermo; le tabelle si schiacciano | S2 | frontend/mobile | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-57](06-USAGE-2026-12-06.md#iss-57) | Impostazioni: modello predefinito a testo libero; la chat non vede il cambio senza reload | S3 | frontend/impostazioni | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-58](06-USAGE-2026-12-06.md#iss-58) | Primo caricamento: schermo di un colore solo per qualche secondo (non riprodotto in LAN) | S3 | frontend | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-59](06-USAGE-2026-12-06.md#iss-59) | Una richiesta con "tool" ed "elenco" riceve il catalogo dei tool invece di essere eseguita | S2 | agent loop | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-60](06-USAGE-2026-12-06.md#iss-60) | Altri difetti del frontend: coda dopo lo stop, stream di un altro thread, accessibilità | S3 | frontend | 🔴 Aperto (diagnosi 2026-12-06) |
-| [ISS-61](06-USAGE-2026-12-06.md#iss-61) | Task e Telegram: punti aperti dei contratti T0-T5b e difetti trovati in revisione | S2 | task/canali | 🔴 Aperto (diagnosi 2026-12-06) |
+| [ISS-47](06-USAGE-2026-12-06.md#iss-47) | In ask/act/plan la risposta non arriva in streaming (risposta dentro il JSON della selezione; Strata non trasmette con lo schema) | S1 | agent loop / streaming | ✅ Risolto (2026-12-06); resta ~10 s di selezione muta su Strata |
+| [ISS-48](06-USAGE-2026-12-06.md#iss-48) | Uno stream interrotto (iOS in background, rete) non viene mai ripreso: "Load failed" fino al reload | S1 | frontend/streaming | ✅ Risolto (2026-12-06) |
+| [ISS-49](06-USAGE-2026-12-06.md#iss-49) | Approvazioni in chat: pannello senza ripresa, `final` che si può perdere, risoluzione che blocca l'event loop | S1 | approvazioni | ✅ Risolto (2026-12-06) |
+| [ISS-50](06-USAGE-2026-12-06.md#iss-50) | Troppe approvazioni: tool MCP di lettura come modifiche, parole comuni come testo esterno, conversazione resa privata da un fatto qualsiasi | S2 | sicurezza/UX | ✅ Risolto (2026-12-06); resta la doppia scheda per una chiamata |
+| [ISS-51](06-USAGE-2026-12-06.md#iss-51) | Un task in attesa di approvazione non scade mai; un riavvio lo fa fallire | S2 | task | ✅ Risolto (2026-12-06) |
+| [ISS-52](06-USAGE-2026-12-06.md#iss-52) | Conversazione nuova assente dalla cronologia, titolo non aggiornato; `GET /v1/threads` da 128 KB | S2 | frontend | ✅ Risolto (2026-12-06) |
+| [ISS-53](06-USAGE-2026-12-06.md#iss-53) | Metriche live: modalità "chat" durante un turno instradato altrove | S3 | streaming/metriche | ✅ Risolto (2026-12-06) |
+| [ISS-54](06-USAGE-2026-12-06.md#iss-54) | Il selettore parte dal predefinito di `.env` e non dal modello caricato; manca la conferma prima dello swap | S2 | frontend/modelli | ✅ Risolto (2026-12-06) |
+| [ISS-55](06-USAGE-2026-12-06.md#iss-55) | Bedrock: parametri rifiutati (Ergo vuole `temperature=1`), modelli non abilitati in elenco, errori fuorvianti | S2 | provider cloud | ✅ Risolto (2026-12-06) |
+| [ISS-56](06-USAGE-2026-12-06.md#iss-56) | Mobile: la lista dei modelli esce dallo schermo; le tabelle si schiacciano | S2 | frontend/mobile | ✅ Risolto (2026-12-06) |
+| [ISS-57](06-USAGE-2026-12-06.md#iss-57) | Impostazioni: modello predefinito a testo libero; la chat non vede il cambio senza reload | S3 | frontend/impostazioni | ✅ Risolto (2026-12-06) |
+| [ISS-58](06-USAGE-2026-12-06.md#iss-58) | Primo caricamento: schermo di un colore solo per qualche secondo (non riprodotto in LAN) | S3 | frontend | 🟢 Fatto nel codice (2026-12-06); da misurare sul telefono |
+| [ISS-59](06-USAGE-2026-12-06.md#iss-59) | Una richiesta con "tool" ed "elenco" riceve il catalogo dei tool invece di essere eseguita | S2 | agent loop | ✅ Risolto (2026-12-06) |
+| [ISS-60](06-USAGE-2026-12-06.md#iss-60) | Altri difetti del frontend: coda dopo lo stop, stream di un altro thread, accessibilità | S3 | frontend | ✅ Risolto (2026-12-06) |
+| [ISS-61](06-USAGE-2026-12-06.md#iss-61) | Task e Telegram: punti aperti dei contratti T0-T5b e difetti trovati in revisione | S2 | task/canali | 🟢 T-1…T-9 fatti (2026-12-06); restano T4c e i punti in 07 §4 |
 
 ---
 

@@ -195,8 +195,9 @@ diverge da quel punto.
   - `tool_needed`, `tool_name`, `arguments`;
   - `parallel_calls`;
   - `confidence`;
-  - `reasoning`;
-  - `final_answer`.
+  - `reasoning`.
+
+  Dal 6/12/2026 non c'è più `final_answer`: senza tool la risposta viene da una chiamata separata in streaming ([ISS-47](../status/06-USAGE-2026-12-06.md#iss-47)), perché Strata non trasmette nulla con lo schema JSON.
 - **Il pensiero nativo** (`reasoning_content`) finisce in `ToolSelection.raw_thinking` e da lì in `self.reasonings`:
   serve alla UI e alla traccia, **non torna al modello**. Lo stesso vale per il campo `reasoning` del JSON.
 - **La sintesi finale** (`_final_answer`, `_synthesize_after_loop`) è una chiamata separata.
@@ -298,8 +299,8 @@ tool       risultato accorciato del passo 2
     - In alternativa, per Gemma 4 l'interruttore resta spento.
   - Le note del loop (validazione fallita, ripetizione bloccata) vanno rese come messaggi `tool` o come note nel
     risultato.
-  - Il percorso con `final_answer` resta: se lo storico era accorciato si passa comunque dalla sintesi sui risultati
-    interi, come oggi.
+  - (Superato il 6/12/2026: `final_answer` non esiste più, la risposta è sempre una chiamata in streaming sui risultati
+    interi.)
 
 ### D. Tool calling nativo
 
