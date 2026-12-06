@@ -95,11 +95,12 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ threadId, onReso
                     <div className="text-xs font-mono font-semibold text-amber-300 truncate">
                       {item.tool_name}
                     </div>
-                    {item.risk_reason && (
-                      <div className="text-xs text-amber-200 truncate mt-0.5">
-                        {item.risk_reason}
+                    {/* Scheda unica: un motivo per riga (il tool e l'uscita di dati) */}
+                    {(item.risk_reason || '').split('\n').filter((line) => line.trim()).map((reason, i) => (
+                      <div key={i} className="text-xs text-amber-200 truncate mt-0.5">
+                        {reason}
                       </div>
-                    )}
+                    ))}
                     {item.command_preview && (
                       <div className="flex items-center gap-1 font-mono text-xs text-emerald-300 truncate mt-0.5">
                         <Terminal size={9} />
