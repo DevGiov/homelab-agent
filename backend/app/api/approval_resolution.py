@@ -81,7 +81,7 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
             turn_checkpoints.delete(request_id)
             if task_id:
                 from app.tasks.manager import get_manager
-                get_manager().fail_waiting(task_id, "l'approvazione è scaduta")
+                get_manager().fail_waiting(task_id)
         raise error
 
     if task_id:

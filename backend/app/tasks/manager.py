@@ -30,8 +30,13 @@
   un lavoro del piano (`project_item`) avvisa `app.projects.execution` quando chiude (`_finished`): il lavoro diventa
   `done`, `failed` o `canceled` e il piano va avanti.
 - **Riavvio.** `recover`: i task che giravano diventano `failed` (un task esterno con il suo job riprende a seguirlo),
-  quelli in attesa di un'approvazione con il suo checkpoint restano, i `submitted` ripartono; poi i progetti `running`
+  quelli in attesa di un'approvazione ancora valida e con il suo checkpoint restano (se la approvi, ripartono dal
+  checkpoint come un turno di chat: `resume_from_approval`), i `submitted` ripartono; poi i progetti `running`
   riprendono il loro piano.
+- **Scadenza dell'approvazione.** Un'approvazione dura un'ora (`approvals.APPROVAL_TTL_SECONDS`). Un task che la
+  aspetta non ha nessuno che clicchi: `watch_expiry` (un thread, ogni `EXPIRY_CHECK_SECONDS`) e `recover` guardano la
+  scadenza, e alla scadenza il task passa a `failed` con "approvazione scaduta", come uno finito (messaggio nella
+  conversazione, notifica al canale, progetto avvisato).
 """
 import contextvars
 import logging
@@ -63,6 +68,9 @@ FAILED_TEXT = "Il task non è andato a buon fine: {reason}"
 CANCELED_TEXT = "Task annullato. Ciò che aveva già fatto resta: {steps}"
 NO_STEPS = "nessun passo eseguito."
 RESTART_REASON = "interrotto dal riavvio del servizio"
+EXPIRED_REASON = "approvazione scaduta"
+# Ogni quanto si controlla la scadenza delle approvazioni dei task in attesa
+EXPIRY_CHECK_SECONDS = 30.0
 NOTE_MESSAGE = "Nota per il task: {text}"
 NOTE_IN_REQUEST = "Nota dell'utente: {text}"
 NOTES_UNREAD = "Note arrivate dopo l'ultimo passo, non lette dal task:"
@@ -139,6 +147,8 @@ class TaskManager:
         # Le decisioni dello scheduler e i comandi passano da qui: chi parte, chi si ferma, chi occupa un posto
         self._lock = threading.RLock()
         self._runs: Dict[str, _Run] = {}
+        self._watch_stop = threading.Event()
+        self._watcher: Optional[threading.Thread] = None
 
     # --- nascita e scheduling ------------------------------------------------------------------
 
@@ -464,11 +474,53 @@ class TaskManager:
             self._start(task, self._is_local(task), _Resume(checkpoint, request_id, approved))
         return self.summary(task_id)
 
-    def fail_waiting(self, task_id: str, reason: str) -> None:
-        """Il task aspettava un'approvazione che non arriverà più (scaduta): `failed`, con il motivo."""
+    def fail_waiting(self, task_id: str, reason: str = EXPIRED_REASON) -> None:
+        """Il task aspettava un'approvazione che non arriverà più (scaduta): `failed`, con il motivo. La richiesta si
+        chiude e il suo checkpoint si toglie."""
         with self._lock:
-            if self.waiting_on(task_id):
-                self._end_with_error(task_id, reason, None)
+            if not self.waiting_on(task_id):
+                return
+            request_id = self._pending_request(task_id)
+            if request_id:
+                turn_checkpoints.delete(request_id)
+                store.add_event(task_id, "approval", {"request_id": request_id, "decision": "expired"})
+            self._end_with_error(task_id, reason, None)
+
+    def expire_waiting(self) -> List[str]:
+        """I task `input_required` la cui approvazione è scaduta, e che non hanno un lavoratore, passano a `failed`
+        (decisione del 6/12/2026: nessun task resta in attesa oltre la scadenza). Restituisce quelli chiusi."""
+        from app.security import approvals
+
+        expired = []
+        for task in store.by_status(INPUT_REQUIRED):
+            task_id = task["task_id"]
+            request_id = self._pending_request(task_id)
+            if request_id and task_id not in self._runs and approvals.expire_if_past_deadline(request_id):
+                self.fail_waiting(task_id)
+                expired.append(task_id)
+        return expired
+
+    def watch_expiry(self, interval: float = EXPIRY_CHECK_SECONDS) -> None:
+        """Avvia il controllo periodico della scadenza (un thread, una volta sola)."""
+        with self._lock:
+            if self._watcher is not None and self._watcher.is_alive():
+                return
+            self._watch_stop.clear()
+            self._watcher = threading.Thread(target=self._watch, args=(interval,), name="task-expiry", daemon=True)
+            self._watcher.start()
+
+    def stop_watching(self) -> None:
+        self._watch_stop.set()
+        watcher = self._watcher
+        if watcher is not None:
+            watcher.join(timeout=5)
+
+    def _watch(self, interval: float) -> None:
+        while not self._watch_stop.wait(interval):
+            try:
+                self.expire_waiting()
+            except Exception as e:
+                logger.error(f"Controllo della scadenza delle approvazioni dei task non riuscito: {e}", exc_info=True)
 
     def _pending_request(self, task_id: str) -> Optional[str]:
         """La richiesta di approvazione che il task aspetta (l'ultima chiesta)."""
@@ -685,11 +737,19 @@ class TaskManager:
     # --- riavvio ---------------------------------------------------------------------------------
 
     def recover(self) -> None:
-        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione con il checkpoint resta, la coda riparte.
-        Un task esterno con il job sul runner riprende a seguirlo: il job continua anche se il backend si è fermato."""
+        """All'avvio: chi girava è perso (`failed`), chi aspetta un'approvazione ancora valida e con il checkpoint resta
+        (se la approvi riparte dal checkpoint), chi la aspettava oltre la scadenza è `failed` ("approvazione scaduta"),
+        la coda riparte. Un task esterno con il job sul runner riprende a seguirlo: il job continua anche se il backend
+        si è fermato."""
+        from app.security import approvals
+
         for task in store.by_status(WORKING, PAUSED, INPUT_REQUIRED):
             if task["status"] == INPUT_REQUIRED:
                 request_id = self._pending_request(task["task_id"])
+                if request_id and approvals.expire_if_past_deadline(request_id):
+                    logger.warning(f"Task '{task['task_id']}': {EXPIRED_REASON}")
+                    self.fail_waiting(task["task_id"])
+                    continue
                 if request_id and turn_checkpoints.load(request_id) is not None:
                     continue
             if task["executor"] and task["job_id"] and task["status"] == WORKING:

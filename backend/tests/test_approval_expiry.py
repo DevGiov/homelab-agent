@@ -59,15 +59,15 @@ class _Base(unittest.TestCase):
 
 
 class TestChatTtl(_Base):
-    def test_chat_ttl_is_thirty_minutes_and_the_response_carries_it(self):
+    def test_chat_ttl_is_one_hour_and_the_response_carries_it(self):
         res = policy.enforce_guardrails("stop_container", {"vmid": 15})
         req = approvals.get_approval_request(res["request_id"])
-        self.assertEqual(approvals.APPROVAL_TTL_SECONDS, 1800)
-        self.assertEqual(req.ttl_seconds, 1800)
+        self.assertEqual(approvals.APPROVAL_TTL_SECONDS, 3600)
+        self.assertEqual(req.ttl_seconds, 3600)
         stored = approvals_db.get_automation_approval(res["request_id"])
         created = datetime.fromisoformat(stored["created_at"])
         expires = datetime.fromisoformat(stored["expires_at"])
-        self.assertAlmostEqual((expires - created).total_seconds(), 1800, delta=1)
+        self.assertAlmostEqual((expires - created).total_seconds(), 3600, delta=1)
         # La scheda riceve la stessa scadenza, al secondo e con il fuso
         self.assertRegex(res["expires_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00$")
         self.assertAlmostEqual((datetime.fromisoformat(res["expires_at"]) - expires).total_seconds(), 0, delta=1)

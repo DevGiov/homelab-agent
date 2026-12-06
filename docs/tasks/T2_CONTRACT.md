@@ -33,8 +33,8 @@
 - Il pulsante chiama la stessa risoluzione della Web UI, con `resolved_by = "telegram:<id utente>"`:
   - per un turno di conversazione, il canale si iscrive al turno che riprende e consegna la risposta come un turno normale;
   - per un task, il risultato arriva con la notifica di fine task (T1).
-- **Scadenza** delle richieste nate da un canale: 30 minuti. Un pulsante scaduto risponde "Richiesta scaduta.".
-- Le approvazioni delle **run delle automazioni** con `NotificationPolicy.on_approval_needed` arrivano allo stesso modo. Hanno la scadenza delle run (24 ore) e la risoluzione delle run (`resume_run`).
+- **Scadenza** delle richieste nate da un canale: un'ora (come quelle della chat). Un pulsante scaduto risponde "Richiesta scaduta.".
+- Le approvazioni delle **run delle automazioni** con `NotificationPolicy.on_approval_needed` arrivano allo stesso modo. Hanno la scadenza delle run (24 ore) e la risoluzione delle run (`resume_run`). Una run non ha una chat: i pulsanti sono solo **Approva** e **Rifiuta**, senza "Per questa chat".
 
 ## 4. Notifiche delle automazioni (C3)
 

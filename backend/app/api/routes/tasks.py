@@ -1,16 +1,15 @@
 """Task in background del nostro loop (docs/tasks/T1_CONTRACT.md, "API"): elenco, dettaglio con gli eventi, stream della
 sessione del task e i comandi pausa, ripresa e annullamento; le note (T2_CONTRACT.md, punto 1); il ritorno indietro
 (T3_CONTRACT.md, punto 2); i task per gli esecutori esterni (T5A_CONTRACT.md, punto 5.1); la pubblicazione del ramo (T5B_CONTRACT.md, punto 2)."""
-import asyncio
 import json
 import logging
-import queue
 from typing import Annotated, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
+from app.agent.stream_session import SSE_HEADERS, iter_sse
 from app.api.deps import verify_api_key
 from app.executors import service
 from app.executors.service import ExecutorError
@@ -69,37 +68,19 @@ def _sse(event: dict) -> str:
 
 @router.get("/v1/tasks/{task_id}/stream", dependencies=[Depends(verify_api_key)])
 async def task_stream(task_id: str, request: Request):
-    """La sessione del task che gira: `sync`, poi `step`, `content`, `reasoning`, `status`, `final`. Un task che non
-    gira (in coda, in attesa, finito) manda un solo evento `task` con il suo `TaskSummary` e chiude."""
+    """La sessione del task che gira: `sync`, poi `step`, `content`, `reasoning`, `status`, `final` (lo stesso generatore
+    del turno di chat: heartbeat `: ping`, uscita solo a stream svuotato, `[DONE]`). Un task che non gira (in coda, in
+    attesa, finito) manda un solo evento `task` con il suo `TaskSummary` e chiude."""
     task = _task_or_404(task_id)
     sess = get_manager().session(task_id)
     if sess is None or not sess.is_active():
         async def once():
             yield _sse({"type": "task", "task": store.summary(task)})
             yield "data: [DONE]\n\n"
-        return StreamingResponse(once(), media_type="text/event-stream")
+        return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
 
-    async def events():
-        inbox = sess.subscribe()
-        try:
-            yield _sse({**sess.get_snapshot(), "task": get_manager().summary(task_id)})
-            while True:
-                if await request.is_disconnected():
-                    break
-                if not sess.is_active() and inbox.empty():
-                    break
-                try:
-                    item = await asyncio.to_thread(inbox.get, timeout=0.25)
-                except queue.Empty:
-                    continue
-                if item is None:
-                    break
-                yield _sse(item)
-        finally:
-            sess.unsubscribe(inbox)
-            yield "data: [DONE]\n\n"
-
-    return StreamingResponse(events(), media_type="text/event-stream")
+    return StreamingResponse(iter_sse(sess, request.is_disconnected, snapshot_always=True, label=task_id),
+                             media_type="text/event-stream", headers=SSE_HEADERS)
 
 
 def _command(task_id: str, action: str) -> dict:

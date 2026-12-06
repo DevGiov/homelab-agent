@@ -299,8 +299,8 @@ def test_an_approval_of_a_channel_turn_resolves_by_button_and_the_resumed_turn_a
     assert buttons(card) == [("Approva", f"approval:once:{request_id}"), ("Per questa chat", f"approval:chat:{request_id}"),
                              ("Rifiuta", f"approval:deny:{request_id}")]
     assert all(len(data.encode()) <= 64 for _, data in buttons(card))
-    # La richiesta nata dal canale scade dopo 30 minuti
-    assert approvals.get_approval_request(request_id).ttl_seconds == 30 * 60
+    # La richiesta nata dal canale scade dopo un'ora
+    assert approvals.get_approval_request(request_id).ttl_seconds == 60 * 60
 
     bot.take(callback(2, bot.alice, f"approval:{scope}:{request_id}"))
     assert bot.answers() == [resolution]
@@ -341,7 +341,7 @@ def test_an_approval_button_from_another_chat_or_expired_decides_nothing(world, 
     bot.take(callback(2, bot.bob, f"approval:once:{request_id}"))
     assert bot.answers() == [GONE] and approvals.get_approval_request(request_id).status == "pending"
 
-    approvals.get_approval_request(request_id).created_at -= 30 * 60 + 1
+    approvals.get_approval_request(request_id).created_at -= 60 * 60 + 1
     bot.take(callback(3, bot.alice, f"approval:once:{request_id}"))
     assert bot.answers()[-1] == APPROVAL_EXPIRED == "Richiesta scaduta."
     assert approvals.get_approval_request(request_id).status == "expired" and loop.approved_calls() == []

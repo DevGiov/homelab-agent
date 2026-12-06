@@ -458,6 +458,102 @@ def test_an_approval_inside_a_task_waits_in_the_conversation_and_resolving_resum
     assert client.post(f"/v1/approvals/{request_id}/resolve", json={"action": "approve"}).status_code == 409
 
 
+# --- Scadenza e riavvio (ISS-51) -----------------------------------------------------------------------------
+
+def _waiting_task(world, thread, monkeypatch, text="ferma il 101"):
+    """Un task fermo su un'approvazione: (id del task, id della richiesta, registry finto)."""
+    registry, asked = _approval_loop(monkeypatch, world, text)
+    task_id = _turn(text, thread)["task"]["task_id"]
+    _finished(task_id, store.INPUT_REQUIRED)
+    return task_id, asked["request"].request_id, registry
+
+
+def _overdue(request_id):
+    approvals.get_approval_request(request_id).created_at -= approvals.APPROVAL_TTL_SECONDS + 5
+
+
+def test_the_approval_of_a_task_lasts_one_hour(world, thread, monkeypatch):
+    task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
+    assert approvals.APPROVAL_TTL_SECONDS == 3600 and approvals.get_approval_request(request_id).ttl_seconds == 3600
+    approval = [e for e in store.events(task_id) if e["type"] == "approval"][0]
+    assert approval["data"]["expires_at"] and manager_module.get_manager().expire_waiting() == []
+    assert store.get(task_id)["status"] == "input_required"
+
+
+def test_an_expired_approval_fails_the_waiting_task_with_the_reason_and_the_notice(world, thread, monkeypatch, channel_env):
+    hub, channel = channel_env
+    chat = f"chat-{uuid.uuid4().hex[:8]}"
+    task_id, request_id, registry = _waiting_task(world, thread, monkeypatch)
+    store.update(task_id, origin_channel="fake", origin_chat=chat)
+    _overdue(request_id)
+
+    assert manager_module.get_manager().expire_waiting() == [task_id]
+
+    task = store.get(task_id)
+    assert task["status"] == "failed" and task["status_reason"] == "approvazione scaduta" and task["finished_at"]
+    message = _messages(thread)[-1]
+    assert message["content"] == "Il task non è andato a buon fine: approvazione scaduta"
+    assert message["task_id"] == task_id and message["isError"] is True and task["result_message_id"] == message["id"]
+    assert [e["data"].get("decision") for e in store.events(task_id) if e["type"] == "approval"] == [None, "expired"]
+    assert turn_checkpoints.load(request_id) is None
+    assert approvals.get_approval_request(request_id).status == "expired"
+    assert channel.texts(chat) == ["Il task non è andato a buon fine: approvazione scaduta"]
+    # Non si chiude due volte, e il tool non è mai partito
+    assert manager_module.get_manager().expire_waiting() == []
+    assert not [c for c in registry.execute_tool.call_args_list if "approved_request" in c.kwargs]
+
+
+def test_clicking_an_expired_approval_of_a_task_fails_the_task_too(world, thread, client, monkeypatch):
+    task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
+    _overdue(request_id)
+
+    res = client.post(f"/v1/approvals/{request_id}/resolve", json={"action": "approve"})
+
+    assert res.status_code == 410
+    task = store.get(task_id)
+    assert task["status"] == "failed" and task["status_reason"] == "approvazione scaduta"
+    assert [m["content"] for m in _messages(thread)].count("Il task non è andato a buon fine: approvazione scaduta") == 1
+
+
+def test_the_expiry_watcher_closes_the_task_by_itself(world, thread, monkeypatch):
+    task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
+    manager = manager_module.get_manager()
+    manager.watch_expiry(interval=0.05)
+    try:
+        time.sleep(0.2)
+        assert store.get(task_id)["status"] == "input_required"
+        _overdue(request_id)
+        assert _status(task_id, store.FAILED)["status_reason"] == "approvazione scaduta"
+    finally:
+        manager.stop_watching()
+
+
+def test_restart_with_an_expired_approval_fails_the_task_with_the_expiry_reason(world, thread, monkeypatch):
+    task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
+    _overdue(request_id)
+    manager_module.get_manager().recover()
+    task = store.get(task_id)
+    assert task["status"] == "failed" and task["status_reason"] == "approvazione scaduta"
+
+
+def test_a_waiting_task_survives_a_restart_and_resumes_from_its_checkpoint_when_approved(world, thread, client, monkeypatch):
+    task_id, request_id, registry = _waiting_task(world, thread, monkeypatch)
+    # Il processo riparte: restano solo i database (richieste in memoria e lavoratori perduti)
+    approvals._APPROVALS.clear()
+    monkeypatch.setattr(manager_module, "_manager", TaskManager())
+
+    manager_module.get_manager().recover()
+
+    assert store.get(task_id)["status"] == "input_required"
+    assert turn_checkpoints.load(request_id) is not None
+    res = client.post(f"/v1/approvals/{request_id}/resolve", json={"action": "approve"})
+    assert res.status_code == 200 and res.json()["resumed"] is True and res.json()["task_id"] == task_id
+    _finished(task_id)
+    assert _messages(thread)[-1]["content"] == "Fatto: il 101 è fermo come chiesto."
+    assert len([c for c in registry.execute_tool.call_args_list if "approved_request" in c.kwargs]) == 1
+    assert turn_checkpoints.load(request_id) is None
+
+
 # --- Comandi -----------------------------------------------------------------------------------------------
 
 def test_cancel_a_queued_task_removes_it_from_the_queue(world, thread, client):
@@ -635,6 +731,29 @@ def test_the_stream_of_a_running_task_starts_with_a_sync(world, thread, client):
     assert any('"type": "step"' in line for line in lines)
     assert any('"type": "final"' in line and "fatto: sposta la cena" in line for line in lines)
     _finished(task_id)
+
+
+def test_the_task_stream_has_the_sse_headers_and_the_heartbeat_and_ends_with_the_final(world, thread, client, monkeypatch):
+    from app.agent import stream_session as stream_module
+
+    monkeypatch.setattr(stream_module, "HEARTBEAT_SECONDS", 0.2)
+    world.routes["sposta la cena"] = "act"
+    gate_event = world.gate("sposta la cena")
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    assert world.at_gate["sposta la cena"].wait(5)
+    threading.Timer(0.8, gate_event.set).start()
+
+    with client.stream("GET", f"/v1/tasks/{task_id}/stream") as res:
+        assert res.headers["cache-control"] == "no-cache" and res.headers["x-accel-buffering"] == "no"
+        lines = [line for line in res.iter_lines() if line]
+
+    assert ": ping" in lines
+    # Lo stream non chiude prima del `final`: la sentinella arriva dopo di lui
+    assert lines[-1] == "data: [DONE]" and '"type": "final"' in lines[-2]
+    _finished(task_id)
+    with client.stream("GET", f"/v1/tasks/{task_id}/stream") as res:
+        assert res.headers["x-accel-buffering"] == "no"
+        assert [line for line in res.iter_lines() if line][-1] == "data: [DONE]"
 
 
 def test_the_switch_and_the_parallel_limit_are_runtime_settings(world, thread, client):
