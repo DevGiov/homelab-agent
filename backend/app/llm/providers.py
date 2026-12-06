@@ -19,7 +19,8 @@ from urllib.parse import quote
 import httpx
 
 from app.agent.stream_session import current_session_var
-from app.llm import sigv4
+from app.llm import llm_errors, sigv4
+from app.llm.cloud_rules import SAMPLING_PARAMS, sampling_for
 from app.llm.costs import TOTAL_SCOPE
 from app.llm.model_availability import availability_fields, unavailable_reason
 from app.llm.reasoning import Reasoning, resolve
@@ -46,8 +47,10 @@ class LLMUnavailableError(RuntimeError):
     """Il server LLM non ha completato la richiesta (timeout, errore HTTP, connessione)."""
 
 
-def _failed(reason: str) -> Dict[str, Any]:
-    return {"content": "", "reasoning_content": "", "metrics": {}, "error": reason}
+def _failed(reason: str, kind: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
+    """Il risultato di una chiamata fallita. `error_kind`: la classe dell'errore (app.llm.llm_errors), per la frase
+    che vede l'utente."""
+    return {"content": "", "reasoning_content": "", "metrics": {}, "error": reason, "error_kind": kind, **extra}
 
 
 # Motivo distinto da «HTTP 502»: la chat lo traduce nella frase sulla memoria della GPU
@@ -324,8 +327,6 @@ class OpenAICompatProvider(LLMProvider):
 
     # Il server gira su una GPU che il processo condivide col modello: un 502 durante un'immagine è la VRAM esaurita
     local_gpu = True
-    # Campionamento accettato da un endpoint OpenAI: top_k, min_p e repeat_penalty sono estensioni di llama.cpp
-    _SAMPLING_PARAMS = ("temperature", "top_p", "presence_penalty")
 
     def __init__(self, base_url: str, default_model: str, name: str = "openai-compat", timeout: float = 120.0, *,
                  api_key: str = "", llama_cpp: bool = True):
@@ -365,7 +366,7 @@ class OpenAICompatProvider(LLMProvider):
 
     def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None) -> dict:
         if not self.llama_cpp:
-            sampling = {k: v for k, v in reasoning.sampling.params().items() if k in self._SAMPLING_PARAMS}
+            sampling = {k: v for k, v in reasoning.sampling.params().items() if k in SAMPLING_PARAMS}
             return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema)
         # Ragionamento e avanzamento del prompt sono estensioni di llama.cpp
         payload = self._common_payload(messages, model, max_tokens, reasoning.sampling.params(), json_mode, json_schema)
@@ -383,6 +384,11 @@ class OpenAICompatProvider(LLMProvider):
 
     def _http_error_reason(self, status: int, body: str) -> str:
         return f"HTTP {status}"
+
+    def _http_failure(self, status: int, body: str) -> Dict[str, Any]:
+        """Il risultato fallito di una risposta HTTP non riuscita."""
+        error = llm_errors.parse_http_error(status, body)
+        return _failed(self._http_error_reason(status, body), llm_errors.kind_of(error))
 
     def _prepare(self, model: str) -> Optional[str]:
         """Prima della richiesta: il motivo per cui il modello non si può usare, altrimenti lo carica (None = si parte).
@@ -492,7 +498,7 @@ class OpenAICompatProvider(LLMProvider):
                                 # llama-swap risponde 502 quando il processo muore a metà richiesta: con un'immagine è
                                 # il grafo dell'encoder che non entra nella VRAM (il corpo dell'errore non lo dice)
                                 return _failed(GPU_MEMORY_REASON)
-                            return _failed(self._http_error_reason(res.status_code, res.text))
+                            return self._http_failure(res.status_code, res.text)
                         return self._consume_stream(res, stream_callback, sess, start_t)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 # La richiesta non è arrivata al server: ritentare non duplica lavoro
@@ -500,11 +506,11 @@ class OpenAICompatProvider(LLMProvider):
             except httpx.TimeoutException as e:
                 # Il server ha la richiesta ma non risponde: un retry si accoderebbe dietro quella abbandonata
                 logger.warning(f"[{self.name}] timeout LLM, nessun retry: {e!r}")
-                return _failed("timeout")
+                return _failed("timeout", llm_errors.OVERLOADED)
             except Exception as e:
                 logger.warning(f"[{self.name}] LLM call failed unexpectedly: {e}")
                 return _failed(str(e))
-        return _failed("connessione fallita")
+        return _failed("connessione fallita", llm_errors.OVERLOADED)
 
     def _consume_stream(self, res, stream_callback: Optional[StreamCallback], sess, start_t: float) -> Dict[str, Any]:
         content_acc, reasoning_acc = "", ""
@@ -699,17 +705,11 @@ def cloud_http_error_reason(status: int, body: str, hints: Mapping[int, str]) ->
         reason += f": {hints[status]}"
     elif status >= 500:
         reason += ": errore del servizio"
-    try:
-        data = json.loads(body)
-    except ValueError:
-        data = None
-    # Bedrock: {"message": ...}; formato OpenAI: {"error": {"message": ...}}
-    error = data.get("error") if isinstance(data, dict) else None
-    message = error.get("message") if isinstance(error, dict) else (data.get("message") if isinstance(data, dict) else None)
-    if message and status in (401, 403) and re.search(r"not authorized to perform|AccessDenied", str(message), re.I):
+    message = llm_errors.parse_http_error(status, body).message
+    if message and status in (401, 403) and re.search(r"not authorized to perform|AccessDenied", message, re.I):
         # Bedrock risponde 401 anche quando la credenziale è buona ma manca un permesso IAM (per esempio un profilo global.*)
         reason = f"HTTP {status}: permesso IAM mancante per questo modello"
-    return f"{reason} ({str(message)[:200]})" if message else reason
+    return f"{reason} ({message[:200]})" if message else reason
 
 
 class CloudOpenAIProvider(OpenAICompatProvider):
@@ -721,7 +721,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     carica modelli e non consulta il watchdog; i modelli vengono dalla configurazione, perché l'endpoint non ha
     `GET /models`; il ragionamento resta spento (nessun modello cloud ha ancora un profilo in app.llm.reasoning).
     Gli errori HTTP diventano un risultato fallito con il motivo, senza ritentare: un nuovo tentativo di una richiesta
-    arrivata al server potrebbe essere pagato due volte.
+    arrivata al server potrebbe essere pagato due volte. Fa eccezione un 400 che nomina un parametro di campionamento:
+    si ripete una volta senza quel parametro e il modello lo ricorda (finché il provider non viene ricostruito).
+    Un 403 segna il modello come non disponibile per l'account, finché non risponde di nuovo.
     """
 
     _HTTP_HINTS = {
@@ -743,6 +745,15 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         self.region = region
         self.service = service
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        # modello → parametri di campionamento che ha rifiutato; modello → motivo per cui l'account non lo può usare
+        self._rejected: Dict[str, set] = {}
+        self._unavailable: Dict[str, str] = {}
+
+    def _build_payload(self, messages, model, max_tokens, reasoning: Reasoning, json_mode=False, json_schema=None) -> dict:
+        """Solo il campionamento che il modello accetta (app.llm.cloud_rules): i profili locali non valgono."""
+        effective = model or self.default_model
+        sampling = sampling_for(effective, reasoning.sampling.params(), self._rejected.get(effective, ()))
+        return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema)
 
     def _request_kwargs(self, payload: dict) -> Dict[str, Any]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -758,6 +769,34 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
     def _http_error_reason(self, status: int, body: str) -> str:
         return cloud_http_error_reason(status, body, self._HTTP_HINTS)
+
+    def _http_failure(self, status: int, body: str) -> Dict[str, Any]:
+        error = llm_errors.parse_http_error(status, body)
+        if status == 403:
+            # Un cloud risponde 403 a un modello che l'account non può usare: il suo messaggio è la nota del catalogo
+            reason = self._http_error_reason(status, body)
+            return _failed(reason, llm_errors.MODEL_UNAVAILABLE, note=(error.message or reason)[:200])
+        result = super()._http_failure(status, body)
+        if result["error_kind"] == llm_errors.PARAMETER_REJECTED and error.param in SAMPLING_PARAMS:
+            result["rejected_param"] = error.param
+        return result
+
+    def _chat(self, messages, *, model=None, **kwargs) -> Dict[str, Any]:
+        effective = model or self.default_model
+        result = super()._chat(messages, model=model, **kwargs)
+        param = result.pop("rejected_param", None)
+        if param:
+            # Un solo nuovo tentativo, senza il parametro: la richiesta è stata rifiutata prima di generare
+            logger.warning(f"[{self.name}] {effective} rifiuta '{param}': nuovo tentativo senza")
+            self._rejected.setdefault(effective, set()).add(param)
+            result = super()._chat(messages, model=model, **kwargs)
+            result.pop("rejected_param", None)
+        note = result.pop("note", None)
+        if result.get("error_kind") == llm_errors.MODEL_UNAVAILABLE:
+            self._unavailable[effective] = note
+        elif not result.get("error") and (result.get("content") or result.get("reasoning_content")):
+            self._unavailable.pop(effective, None)
+        return result
 
     def _server_model(self) -> str:
         return self.models[0]
@@ -781,6 +820,8 @@ class CloudOpenAIProvider(OpenAICompatProvider):
             "status": "remote",
             "is_loaded": False,
             "is_loading": False,
+            "available": m not in self._unavailable,
+            "availability_note": self._unavailable.get(m),
         } for m in self.models]
 
     def list_models(self) -> List[str]:

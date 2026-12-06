@@ -147,14 +147,14 @@ def test_the_signature_follows_the_clock_on_every_attempt(monkeypatch):
 
 # --- Payload -----------------------------------------------------------------------------------------
 
-def test_the_payload_has_no_llamacpp_fields_and_keeps_the_openai_sampling(monkeypatch):
+def test_the_payload_has_no_llamacpp_fields_and_only_the_temperature_of_the_sampling(monkeypatch):
     endpoint = Endpoint(monkeypatch)
     thinking = Reasoning(True, 2048, effort="high", sampling=Sampling(
         temperature=0.6, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.5, repeat_penalty=1.0))
     cloud(api_key="k").chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model="model-b", max_tokens=300, reasoning=thinking)
     assert endpoint.body == {
-        "model": "model-b", "messages": MESSAGES, "max_tokens": 300, "temperature": 0.6, "top_p": 0.95,
-        "presence_penalty": 0.5, "stream": True, "stream_options": {"include_usage": True},
+        "model": "model-b", "messages": MESSAGES, "max_tokens": 300, "temperature": 0.6,
+        "stream": True, "stream_options": {"include_usage": True},
     }
 
 
@@ -474,6 +474,161 @@ def test_a_timeout_is_not_retried(monkeypatch):
     endpoint = Endpoint(monkeypatch, slow)
     assert cloud(api_key="k").chat(MESSAGES, tag=PUBLIC_TAG, role="answer")["error"] == "timeout"
     assert len(endpoint.requests) == 1
+
+
+# --- Regole per modello, rete di sicurezza, modelli non abilitati (ISS-55) --------------------------------
+
+ERGO = "global.amazon.ergo-1.0"
+ERGO_400 = {"error": {"message": "Invalid value: 0.1. This model accepts 'temperature' only with the value 1.",
+                      "type": "invalid_request_error", "param": "temperature", "code": "invalid_value"}}
+LUNA_403 = {"error": {"message": "openai.gpt-6-luna is not available for this account. You can explore other available "
+                                 "models on Amazon Bedrock."}}
+
+
+def cloud_with(*models, **kw):
+    return CloudOpenAIProvider(BASE_URL, list(models), "bedrock", api_key="k", **kw)
+
+
+@pytest.mark.parametrize("temperature", [0.0, 0.1, 0.3, None])
+def test_ergo_always_gets_its_only_temperature(monkeypatch, temperature):
+    endpoint = Endpoint(monkeypatch)
+    cloud_with(ERGO).chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=temperature)
+    assert endpoint.body["temperature"] == 1.0
+
+
+def test_a_qwen_name_on_bedrock_gets_neither_presence_penalty_nor_top_p_with_the_temperature(monkeypatch):
+    endpoint = Endpoint(monkeypatch)
+    model = "qwen.qwen3-235b-a22b-2507-v1:0"
+    # Il profilo locale di Qwen darebbe top_p, presence_penalty e la sua temperatura; senza temperatura del chiamante
+    # e con quella del chiamante, a un cloud arriva al più la temperatura
+    for temperature in (None, 0.2):
+        for level in ("off", "medium"):
+            cloud_with(model).chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model=model,
+                                   reasoning=resolve(model, level, temperature=temperature))
+            assert set(endpoint.body) & {"top_p", "presence_penalty", "top_k", "min_p", "repeat_penalty"} == set()
+    cloud_with(model).chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model=model,
+                           reasoning=resolve(model, "off", temperature=0.2))
+    assert endpoint.body["temperature"] == 0.2
+
+
+def test_a_model_that_takes_no_sampling_gets_none(monkeypatch):
+    from app.llm import cloud_rules
+    endpoint = Endpoint(monkeypatch)
+    monkeypatch.setattr(cloud_rules, "RULES", [(r"^no-sampling-model$", cloud_rules.CloudRules(no_sampling=True))])
+    cloud_with("no-sampling-model").chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=0.3)
+    assert "temperature" not in endpoint.body
+
+
+def sampling_rejection(request):
+    return httpx.Response(400, json=ERGO_400) if "temperature" in json.loads(request.content) else sse(delta("ok"), usage(5, 1))
+
+
+def test_a_sampling_400_is_retried_once_without_the_parameter_and_remembered(monkeypatch):
+    endpoint = Endpoint(monkeypatch, sampling_rejection)
+    provider = cloud_with("model-x")
+    result = provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=0.3)
+    assert result["content"] == "ok" and not result.get("error")
+    assert len(endpoint.requests) == 2 and "temperature" not in endpoint.body
+    # La seconda richiesta non lo ripete: la regola è ricordata per il modello
+    provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=0.3)
+    assert len(endpoint.requests) == 3 and "temperature" not in endpoint.body
+
+
+def test_a_sampling_400_that_persists_is_not_retried_a_second_time(monkeypatch):
+    endpoint = Endpoint(monkeypatch, lambda r: httpx.Response(400, json=ERGO_400))
+    result = cloud_with("model-x").chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=0.3)
+    assert len(endpoint.requests) == 2 and result["error_kind"] == "parameter_rejected"
+
+
+@pytest.mark.parametrize("error, kind", [
+    ({"error": {"message": "max_tokens is too large", "param": "max_tokens", "code": "invalid_value"}}, "parameter_rejected"),
+    ({"error": {"message": "Something about temperature in the text only", "type": "invalid_request_error"}}, None),
+    ({"message": "Malformed input request"}, None),
+])
+def test_any_other_400_is_not_retried(monkeypatch, error, kind):
+    endpoint = Endpoint(monkeypatch, lambda r: httpx.Response(400, json=error))
+    result = cloud_with("model-x").chat(MESSAGES, tag=PUBLIC_TAG, role="answer", temperature=0.3)
+    assert len(endpoint.requests) == 1 and result["error"].startswith("HTTP 400") and result["error_kind"] == kind
+    assert "temperature" in endpoint.body  # niente è stato tolto
+
+
+def test_a_403_marks_the_model_as_not_available_with_the_provider_message(monkeypatch):
+    endpoint = Endpoint(monkeypatch, lambda r: httpx.Response(403, json=LUNA_403) if json.loads(r.content)["model"] == "luna"
+                        else sse(delta("ok"), usage(5, 1)))
+    provider = cloud_with("luna", "model-b")
+    result = provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model="luna")
+    assert result["error_kind"] == "model_unavailable" and len(endpoint.requests) == 1
+    luna, other = provider.list_models_with_details()
+    assert luna["available"] is False and "is not available for this account" in luna["availability_note"]
+    assert other["available"] is True and other["availability_note"] is None
+    # Torna disponibile quando risponde di nuovo
+    endpoint.handler = lambda r: sse(delta("ok"), usage(5, 1))
+    provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model="luna")
+    assert all(m["available"] for m in provider.list_models_with_details())
+
+
+def test_the_catalog_shows_the_marked_model_as_unavailable(monkeypatch):
+    Endpoint(monkeypatch, lambda r: httpx.Response(403, json=LUNA_403))
+    provider = cloud_with("luna")
+    provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer", model="luna")
+    from app.api.schemas import ModelDetail
+    detail = ModelDetail(**provider.list_models_with_details()[0])
+    assert detail.available is False and detail.availability_note
+
+
+def test_errors_are_classified_so_the_message_does_not_blame_the_model_weight(monkeypatch):
+    from app.llm.llm_errors import user_message
+    endpoint = Endpoint(monkeypatch)
+    provider = cloud_with("model-x")
+    kinds = {}
+    for name, response in {"403": httpx.Response(403, json=LUNA_403), "400": httpx.Response(400, json=ERGO_400),
+                           "429": httpx.Response(429, json={"message": "Too many requests"}),
+                           "503": httpx.Response(503, text="down"), "401": httpx.Response(401, json={"message": "bad"})}.items():
+        endpoint.handler = lambda r, response=response: response
+        kinds[name] = provider.chat(MESSAGES, tag=PUBLIC_TAG, role="answer")
+    assert {k: r["error_kind"] for k, r in kinds.items()} == {
+        "403": "model_unavailable", "400": "parameter_rejected", "429": "overloaded", "503": "overloaded", "401": None}
+    for name in ("403", "400", "401"):
+        assert "più leggero" not in user_message(kinds[name]["error_kind"], kinds[name]["error"])
+    assert "abilitato" in user_message("model_unavailable", "x") and "parametro" in user_message("parameter_rejected", "x")
+    assert "più leggero" in user_message("overloaded", "x")
+
+
+def test_a_timeout_and_a_failed_connection_are_overloads(monkeypatch):
+    def slow(request):
+        raise httpx.ReadTimeout("lento", request=request)
+
+    Endpoint(monkeypatch, slow)
+    assert cloud_with("model-x").chat(MESSAGES, tag=PUBLIC_TAG, role="answer")["error_kind"] == "overloaded"
+
+
+def test_inspect_image_on_a_cloud_does_not_add_the_reasoning_budget(monkeypatch):
+    import io
+
+    from PIL import Image
+
+    from app.registry.vision import VisionRegistry
+    from app.security import flows
+    model = "qwen.qwen3-vl-235b-a22b"
+    remote = cloud_with(model)
+    remote.clearance = Label.PUBLIC
+    monkeypatch.setattr(providers, "_PROVIDERS", {"bedrock": remote})
+    monkeypatch.setattr(providers, "_CLEARANCES", {"bedrock": Label.PUBLIC})
+    token = providers.turn_provider_var.set("bedrock")
+    endpoint = Endpoint(monkeypatch)
+    Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
+    image = Path(settings.uploads_dir) / "test-cloud-vision.png"
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buf, format="PNG")
+    image.write_bytes(buf.getvalue())
+    try:
+        res = flows.run_with_call_tag(PUBLIC_TAG, VisionRegistry().execute_tool, "inspect_image",
+                                      {"image_path_or_url": image.name, "prompt": "cosa c'è?"})
+    finally:
+        image.unlink(missing_ok=True)
+        providers.turn_provider_var.reset(token)
+    assert res.get("success"), res
+    assert endpoint.body["max_tokens"] == 4096 and endpoint.body["temperature"] == 0.2
 
 
 # --- Scelta del provider per chiamata ----------------------------------------------------------------
