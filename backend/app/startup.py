@@ -23,6 +23,7 @@ from app.memory import facts, hybrid_search, procedures, profile, thread_store, 
 from app.observability import health
 from app.observability.store import init_metrics_db
 from app.projects import store as projects_store
+from app.registry import search_quota
 from app.registry.manager import get_registry_manager
 from app.security import audit_log, flows, network, permissions
 from app.tasks import manager as task_manager
@@ -55,6 +56,7 @@ def init_storage() -> None:
     costs.init_costs_db()
     provider_config.init_provider_db()
     runtime_settings.init_db()
+    search_quota.init_db()
     vector_store.init_vector_db()
     facts.init_facts_db()
     hybrid_search.init_search_indexes()

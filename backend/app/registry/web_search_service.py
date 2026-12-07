@@ -1,7 +1,8 @@
 """Web search orchestration service.
 
 Handles:
-- Provider fallback chain (SearXNG en -> SearXNG it -> DDGS -> DDG HTML -> DDG API)
+- Provider fallback chain (Brave, when enabled and within budget -> SearXNG en -> SearXNG it -> DDGS -> DDG HTML -> DDG API)
+- A short in-memory cache of identical provider calls (app.registry.search_cache)
 - Deduplication, ranking, and concurrent safe page fetching
 - Formatting structured results for both backend prefetch and agent tool execution
 - Event notifications for real-time observability
@@ -28,10 +29,15 @@ from app.registry.search_entities import (
     interleave,
     name_in_results,
 )
+from app.registry import search_cache, search_config
 from app.registry.search_providers import (
+    FAILURE_BUDGET,
     FAILURE_CAPTCHA,
     FAILURE_ENGINE,
+    FAILURE_KEY,
+    FAILURE_QUOTA,
     FAILURE_SUSPENDED,
+    search_brave_api,
     search_ddgs_library,
     search_duckduckgo_api,
     search_duckduckgo_html,
@@ -115,11 +121,14 @@ RETRY_BROADER_HINT = (
 )
 
 
-_MODE_ORDER = (FAILURE_ENGINE, FAILURE_SUSPENDED, FAILURE_CAPTCHA)
+_MODE_ORDER = (FAILURE_ENGINE, FAILURE_SUSPENDED, FAILURE_CAPTCHA, FAILURE_KEY, FAILURE_QUOTA, FAILURE_BUDGET)
 _MODE_PHRASE = {
     FAILURE_ENGINE: "errore motore",
     FAILURE_SUSPENDED: "sospeso",
     FAILURE_CAPTCHA: "captcha",
+    FAILURE_KEY: "chiave rifiutata",
+    FAILURE_QUOTA: "limite raggiunto",
+    FAILURE_BUDGET: "budget esaurito",
 }
 
 
@@ -154,6 +163,11 @@ def no_relevant_notice(query: str, discarded: int, modes: set, engines) -> str:
     return text
 
 
+def _cached(provider: str, query: str, language: Optional[str], time_filter: Optional[str], count: int, call):
+    """Una chiamata a un provider, dalla cache se identica a una recente (stessa query, lingua, filtro, conteggio)."""
+    return search_cache.cached_call(provider, query, language, time_filter, count, call)
+
+
 def search_with_fallback(
     query: str,
     count: int = 8,
@@ -172,6 +186,11 @@ def search_with_fallback(
     discarded = 0
     judge = RelevanceJudge()
     primary_lang, fallback_lang = settings.search_primary_lang, settings.search_fallback_lang
+    brave_found = False
+
+    def searxng(q: str, lang: str):
+        return _cached("searxng", q, lang, time_filter, count,
+                       lambda: search_searxng_api(q, count=count, time_filter=time_filter, language=lang))
 
     def take(results, label: str) -> List[Dict[str, str]]:
         failures.update(_modes_of(results))
@@ -192,25 +211,59 @@ def search_with_fallback(
         return verdict.kept, verdict.by_model
 
     def outcome(found, name: str) -> SearchOutcome:
+        if brave_found and not name.startswith("Brave"):
+            name = f"Brave + {name}"
         return SearchOutcome(found, name, failures, engines, discarded)
+
+    # 0. Brave, se attivo, con la chiave e dentro il budget: una chiamata per query. Solo se non ha dato nulla di
+    # pertinente e senza errori, una seconda con la query senza virgolette o nella lingua di ripiego
+    if search_config.is_ready():
+        brave_queries = [(query, primary_lang)]
+        unquoted = " ".join(query.replace('"', ' ').replace("'", ' ').split())
+        if unquoted != query:
+            brave_queries.append((unquoted, primary_lang))
+        elif fallback_lang and fallback_lang != primary_lang:
+            brave_queries.append((query, fallback_lang))
+        for attempt, (brave_q, brave_lang) in enumerate(brave_queries[:2]):
+            if attempt and (accumulated or failures):
+                break
+            if event_callback:
+                event_callback("web_prefetch.provider_attempt", {"provider": "Brave", "query": brave_q})
+            logger.info(f"Trying Brave ({brave_lang}) for: {brave_q}")
+            found = take(_cached("brave", brave_q, brave_lang, time_filter, count,
+                                 lambda: search_brave_api(brave_q, count=count, time_filter=time_filter, language=brave_lang)),
+                         "Brave")
+            if found:
+                relevant, _ = relevant_of(brave_q, found)
+                accumulated = deduplicate_by_url(accumulated + relevant)
+        if accumulated:
+            brave_found = True
+            provider_used = "Brave"
+            if len(accumulated) >= _MIN_SATISFACTORY_RESULTS:
+                return outcome(accumulated, "Brave")
 
     # 1. Primary SearXNG
     if event_callback:
         event_callback("web_prefetch.provider_attempt", {"provider": f"SearXNG ({primary_lang})", "query": query})
     logger.info(f"Trying SearXNG ({primary_lang}) for: {query}")
-    results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=primary_lang), "SearXNG")
+    results = take(searxng(query, primary_lang), "SearXNG")
     if results:
         relevant, _ = relevant_of(query, results)
-        if len(relevant) >= _MIN_SATISFACTORY_RESULTS:
+        if brave_found:
+            accumulated = deduplicate_by_url(accumulated + relevant)
+            if len(accumulated) >= _MIN_SATISFACTORY_RESULTS:
+                return outcome(accumulated, f"SearXNG ({primary_lang})")
+        elif len(relevant) >= _MIN_SATISFACTORY_RESULTS:
             return outcome(relevant, f"SearXNG ({primary_lang})")
-        accumulated.extend(relevant)
+        else:
+            accumulated.extend(relevant)
         provider_used = f"SearXNG ({primary_lang})"
 
     # 1b. If query had restrictive quotes and gave < MIN results, retry unquoted
     unquoted_q = " ".join(query.replace('"', ' ').replace("'", ' ').split())
     if unquoted_q != query and len(accumulated) < _MIN_SATISFACTORY_RESULTS:
         logger.info(f"Retrying SearXNG ({primary_lang}) without restrictive quotes: {unquoted_q}")
-        unquoted_results = take(search_searxng_api(unquoted_q, count=count, time_filter=time_filter, language=primary_lang), "SearXNG")
+        unquoted_results = take(searxng(unquoted_q, primary_lang), "SearXNG")
         if unquoted_results:
             relevant, _ = relevant_of(unquoted_q, unquoted_results)
             accumulated.extend(relevant)
@@ -225,7 +278,7 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": f"SearXNG ({fallback_lang})", "query": query})
         logger.info(f"Trying SearXNG ({fallback_lang}) for: {query}")
-        results = take(search_searxng_api(query, count=count, time_filter=time_filter, language=fallback_lang), "SearXNG")
+        results = take(searxng(query, fallback_lang), "SearXNG")
         if results:
             relevant, _ = relevant_of(query, results)
             accumulated.extend(relevant)
@@ -238,7 +291,8 @@ def search_with_fallback(
     if event_callback:
         event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (DDGS)", "query": query})
     logger.info(f"Trying DDGS library for: {query}")
-    ddgs_results = take(search_ddgs_library(query, count=count, time_filter=time_filter), "DDGS")
+    ddgs_results = take(_cached("ddgs", query, None, time_filter, count,
+                                lambda: search_ddgs_library(query, count=count, time_filter=time_filter)), "DDGS")
     if ddgs_results:
         relevant, by_model = relevant_of(query, ddgs_results)
         # Con il filtro a parole un elenco vuoto torna all'elenco intero come prima; il modello che scarta tutto vale
@@ -254,7 +308,8 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (HTML)", "query": query})
         logger.info("Trying DDG HTML fallback")
-        html_results = take(search_duckduckgo_html(query, count=count), "DuckDuckGo HTML")
+        html_results = take(_cached("ddg_html", query, None, None, count, lambda: search_duckduckgo_html(query, count=count)),
+                            "DuckDuckGo HTML")
         if html_results:
             relevant, by_model = relevant_of(query, html_results)
             accumulated.extend(relevant if (relevant or by_model) else html_results)
@@ -265,7 +320,7 @@ def search_with_fallback(
         if event_callback:
             event_callback("web_prefetch.provider_attempt", {"provider": "DuckDuckGo (Instant API)", "query": query})
         logger.info("Trying DDG Instant Answer API")
-        api_results = take(search_duckduckgo_api(query), "DuckDuckGo API")
+        api_results = take(_cached("ddg_api", query, None, None, 0, lambda: search_duckduckgo_api(query)), "DuckDuckGo API")
         if api_results:
             accumulated.extend(api_results)
             provider_used = "DuckDuckGo (Instant API)"
