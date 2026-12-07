@@ -462,8 +462,14 @@ class AgentLoop:
         # Prima di entrare nel contesto: via i segreti; poi l'etichetta del turno sale con quella del risultato
         full, _ = detectors.redact_secrets(_serialize(res))
         if not _pending_or_blocked(res):
-            result = flows.join(flows.result_tag(tool_name, arguments, res, self._mcp_flows),
-                                detectors.tag_for(full, f"risultato:{tool_name}", self._persons(), detectors.RESULT_KINDS))
+            intrinsic = flows.result_tag(tool_name, arguments, res, self._mcp_flows)
+            found = detectors.tag_for(full, f"risultato:{tool_name}", self._persons(), detectors.RESULT_KINDS)
+            if found.label == flows.Label.PUBLIC and flows.verifiable_result(tool_name, res):
+                # Un risultato attendibile senza dati personali conta con il suo testo nella verifica delle uscite
+                # (design 9.9): un'uscita fermata solo da lui la decide il modello locale. Un risultato non attendibile
+                # resta per intero (`recalled_memory` lo rifiuta): il suo testo andrebbe al modello della verifica
+                intrinsic = flows.recalled_memory(intrinsic, "risultato", full)
+            result = flows.join(intrinsic, found)
             self.tag = flows.join(self.tag, result)
             if result.untrusted:
                 self.untrusted_texts.append([tool_name, full])

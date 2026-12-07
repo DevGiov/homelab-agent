@@ -34,8 +34,9 @@ from app.tasks import store as task_store
 
 logger = logging.getLogger("channels")
 
-# Esiti registrati nell'audit: gli stessi della vista delle uscite (`ask` = chiesta conferma, `approved` = confermata)
-ALLOW, ASK, APPROVED, DENY = "allow", "ask", "approved", "deny"
+# Esiti registrati nell'audit: gli stessi della vista delle uscite (`ask` = chiesta conferma, `approved` = confermata,
+# `memory_not_disclosed` = fermata solo da parti verificabili che il modello locale dice non rivelate, design 9.9)
+ALLOW, ASK, APPROVED, DENY, VERIFIED = "allow", "ask", "approved", "deny", "memory_not_disclosed"
 EXIT_TOOL_NAME = "channel_delivery"
 
 # Una risposta oltre il livello del canale resta sul server per questo tempo, in attesa che l'utente scelga "Mostra qui"
@@ -49,6 +50,9 @@ QUEUE_WAIT_SECONDS = 30 * 60
 
 # L'esito di un task che il canale non può ricevere: solo l'avviso, con il link alla conversazione
 TASK_DONE_NOTICE = "Il task è finito: il risultato è nell'app."
+
+# Una risposta vuota non porta nulla fuori: non si nega mai (W12, punto 3), si dice che non c'è niente da mostrare
+EMPTY_ANSWER = "Nessuna risposta da mostrare: i dettagli sono nell'app."
 
 # Un pulsante che non vale più (o che non è di questa chat)
 GONE = "Non più disponibile: apri l'app."
@@ -232,10 +236,13 @@ class ChannelHub:
                     self._notice(channel, chat_id, "Il turno in corso richiede più tempo: il messaggio resta in coda, "
                                  "la risposta la troverai nell'app.", thread_id)
                 return
-        self._answer(channel.id, chat_id, thread_id, sess)
+        self._answer(channel.id, chat_id, thread_id, sess, request=text)
 
-    def _answer(self, channel_id: str, chat_id: str, thread_id: str, sess: StreamSession) -> None:
-        """Aspetta la fine del turno e consegna la risposta (anche quella di un turno ripreso dopo un'approvazione)."""
+    def _answer(self, channel_id: str, chat_id: str, thread_id: str, sess: StreamSession,
+                request: Optional[str] = None) -> None:
+        """Aspetta la fine del turno e consegna la risposta (anche quella di un turno ripreso dopo un'approvazione).
+        `request`: il messaggio dell'utente, per la verifica della risposta (ciò che l'utente ha scritto non conta come
+        rivelato)."""
         outcome, payload = _wait(sess, runtime_settings.get("channels", "reply_timeout_seconds"))
         # Le impostazioni possono aver sostituito il canale mentre il turno girava: si risponde con quello di adesso,
         # e con il suo livello; se il canale non c'è più, la risposta resta nell'app
@@ -244,7 +251,7 @@ class ChannelHub:
             logger.info(f"Canale '{channel_id}' tolto durante il turno: la risposta resta nell'app")
             return
         if outcome == "final":
-            self._deliver_answer(channel, chat_id, thread_id, payload)
+            self._deliver_answer(channel, chat_id, thread_id, payload, request=request)
         elif outcome == "timeout":
             self._notice(channel, chat_id, "La risposta richiede più tempo: la troverai nell'app.", thread_id)
         elif outcome == "error":
@@ -293,19 +300,32 @@ class ChannelHub:
 
     # --- consegna: il controllo di sensibilità --------------------------------------------------
 
-    def _deliver_answer(self, channel: Channel, chat_id: str, thread_id: str, final: Dict[str, Any]) -> None:
+    def _deliver_answer(self, channel: Channel, chat_id: str, thread_id: str, final: Dict[str, Any],
+                        request: Optional[str] = None) -> None:
+        """La risposta del turno, se il livello del canale la lascia passare. Una risposta vuota non porta nulla fuori:
+        arriva l'avviso con il link, mai un rifiuto. Una risposta fermata solo da parti verificabili esce se il modello
+        locale dice che non le rivela (`_not_disclosed`, design 9.9); altrimenti "Mostra qui" se l'utente può
+        confermare, o l'avviso con il link alla conversazione. Mai scartata in silenzio."""
         if final.get("approval_required"):
             # L'anteprima passa il controllo con l'etichetta del turno in quel momento (C2)
-            self._ask_approval(channel, chat_id, final.get("request_id"), final.get("sensitivity"), thread_id=thread_id)
+            self._ask_approval(channel, chat_id, final.get("request_id"), final.get("sensitivity"), thread_id=thread_id,
+                               request=request)
             return
         text = final.get("response") or ""
         tag = _tag(final.get("sensitivity"))
-        if flows.can_flow(tag, channel.destination()).allowed:
-            self._record(channel, thread_id, tag.label, ALLOW, text)
+        empty = not text.strip()
+        outcome = ALLOW if empty or flows.can_flow(tag, channel.destination()).allowed else None
+        if outcome is None and self._not_disclosed(channel, tag, text, request):
+            outcome = VERIFIED
+        if outcome is not None:
+            self._record(channel, thread_id, Label.PUBLIC if empty else tag.label, outcome, text)
             # Il turno ha creato un task: la risposta immediata porta i suoi pulsanti, e rispondere a lei è una nota
             task = task_store.get((final.get("task") or {}).get("task_id") or "")
             actions = _task_actions(task) if task and task["status"] in task_store.ACTIVE else []
-            ids = self._send_text(channel, chat_id, thread_id, text, actions)
+            if empty:
+                ids = self._notice(channel, chat_id, EMPTY_ANSWER, thread_id, actions=actions)
+            else:
+                ids = self._send_text(channel, chat_id, thread_id, text, actions)
             if task:
                 messages.remember(channel.id, chat_id, ids, task["task_id"])
         elif self._confirmable(channel, tag.label):
@@ -320,16 +340,32 @@ class ChannelHub:
         else:
             self._record(channel, thread_id, tag.label, DENY, text)
             what = "un segreto" if tag.label == Label.SECRET else f"dati {_PLURAL.get(tag.label, tag.label.key)}"
-            self._notice(channel, chat_id, f"La risposta contiene {what} e non la mostro qui.", thread_id)
+            self._notice(channel, chat_id, f"La risposta contiene {what}: la trovi nell'app.", thread_id)
+
+    def _not_disclosed(self, channel: Channel, tag: Tag, text: str, request: Optional[str]) -> bool:
+        """Il testo che uscirebbe verso il canale è fermato solo da parti riservate di cui si conosce il testo, e il
+        modello locale dice che non le contiene né le lascia dedurre (app.security.memory_disclosure, design 9.9).
+        Senza provenienza un turno non attendibile non si verifica: si resta al rifiuto o alla conferma. Ogni errore
+        vale "no"."""
+        from app.security import memory_disclosure
+        dest = channel.destination()
+        try:
+            return memory_disclosure.can_relax(tag, dest) and memory_disclosure.memory_not_disclosed(
+                tag, dest, {"text": text}, request)
+        except Exception as e:
+            logger.warning(f"Verifica della risposta per il canale '{channel.id}' non riuscita: {e}")
+            return False
 
     def notify(self, channel_id: str, chat_id: Optional[str], text: str, tag: Any, *, thread_id: Optional[str] = None,
-               task_id: Optional[str] = None, run_id: Optional[str] = None, withheld: str = TASK_DONE_NOTICE) -> bool:
+               task_id: Optional[str] = None, run_id: Optional[str] = None, withheld: str = TASK_DONE_NOTICE,
+               request: Optional[str] = None) -> bool:
         """L'agente scrive per primo: l'esito di un task nato da questa chat (T1_CONTRACT, punto 7) o di una run (C3),
         con il controllo della risposta di un turno. Se il livello del canale non lo permette arriva solo `withheld`, con
         il link. `chat_id` None: la chat dell'utente del canale (`Channel.owner_chat`). `thread_id`: la conversazione del
         task (senza, quella attuale della chat); `run_id`: una run, con il link alle run al posto della conversazione.
-        `task_id`: i messaggi mandati sono del task (rispondere a loro è una nota). False se il canale o la chat non ci
-        sono."""
+        `task_id`: i messaggi mandati sono del task (rispondere a loro è una nota). `request`: la richiesta del task, per
+        la verifica del testo (design 9.9). Un testo vuoto non porta nulla fuori: arriva `withheld`, registrato come
+        consentito. False se il canale o la chat non ci sono."""
         channel = self._channels.get(channel_id)
         if channel is None:
             logger.info(f"Notifica per il canale '{channel_id}', che non c'è più: l'esito resta nell'app")
@@ -349,8 +385,12 @@ class ChannelHub:
         # Senza etichetta non si presume `public`, come per le risposte
         note_tag = _tag(tag)
         audit_thread = thread_id or run_id
-        if flows.can_flow(note_tag, channel.destination()).allowed:
-            self._record(channel, audit_thread, note_tag.label, ALLOW, text)
+        outcome = ALLOW if flows.can_flow(note_tag, channel.destination()).allowed else None
+        if not text.strip():
+            self._record(channel, audit_thread, Label.PUBLIC, ALLOW, "")
+            ids = self._notice(channel, chat_id, withheld, thread_id, link=link, actions=revert)
+        elif outcome is not None or self._not_disclosed(channel, note_tag, text, request):
+            self._record(channel, audit_thread, note_tag.label, outcome or VERIFIED, text)
             ids = self._send_text(channel, chat_id, thread_id, text, revert + actions, link=link)
         else:
             self._record(channel, audit_thread, note_tag.label, DENY, text)
@@ -363,7 +403,7 @@ class ChannelHub:
 
     def ask_approval(self, channel_id: str, chat_id: Optional[str], request_id: str, tag: Any, *,
                      thread_id: Optional[str] = None, task_id: Optional[str] = None, run_id: Optional[str] = None,
-                     details: Optional[Dict[str, Any]] = None) -> bool:
+                     details: Optional[Dict[str, Any]] = None, request: Optional[str] = None) -> bool:
         """Una richiesta di approvazione nata da un turno o da un task di questa chat, o da una run (`run_id`, verso la
         chat dell'utente del canale se `chat_id` è None). `details`: tool, argomenti, anteprima e motivo, se chi chiama li
         ha già (le run); altrimenti si leggono dalla richiesta. False se il canale o la chat non ci sono."""
@@ -375,26 +415,33 @@ class ChannelHub:
         if not chat_id:
             return False
         self._ask_approval(channel, chat_id, request_id, tag, thread_id=thread_id, task_id=task_id, run_id=run_id,
-                           details=details)
+                           details=details, request=request)
         return True
 
     def _ask_approval(self, channel: Channel, chat_id: str, request_id: Optional[str], tag: Any, *,
                       thread_id: Optional[str] = None, task_id: Optional[str] = None, run_id: Optional[str] = None,
-                      details: Optional[Dict[str, Any]] = None) -> None:
+                      details: Optional[Dict[str, Any]] = None, request: Optional[str] = None) -> None:
         """Il messaggio con il tool, l'anteprima accorciata degli argomenti, il motivo e i pulsanti Approva, Per questa
-        chat (non per le run) e Rifiuta. L'anteprima è un'uscita: se il livello del canale non la lascia partire, solo
-        "Serve una conferma" con il link e nessun pulsante di risposta."""
+        chat (non per le run) e Rifiuta. L'anteprima è un'uscita: se il livello del canale non la lascia partire, e il
+        modello locale non dice che non rivela le parti riservate del turno (design 9.9), solo "Serve una conferma" con
+        il link e nessun pulsante di risposta."""
         link = self.runs_link() if run_id else (self.thread_link(thread_id) if thread_id else None)
         details = details or (_approval_details(request_id) if request_id else None)
         approval_tag = _tag(tag)
         caps = channel.capabilities
         audit_thread = thread_id or run_id or ""
-        if details is None or not caps.buttons or not flows.can_flow(approval_tag, channel.destination()).allowed:
-            self._record(channel, audit_thread, approval_tag.label, DENY, "")
+        text = _approval_text(details) if details is not None else ""
+        outcome = None
+        if details is not None and caps.buttons:
+            if flows.can_flow(approval_tag, channel.destination()).allowed:
+                outcome = ALLOW
+            elif self._not_disclosed(channel, approval_tag, text, request):
+                outcome = VERIFIED
+        if outcome is None:
+            self._record(channel, audit_thread, approval_tag.label, DENY, text)
             ids = self._notice(channel, chat_id, APPROVAL_WITHHELD, thread_id, link=link)
         else:
-            text = _approval_text(details)
-            self._record(channel, audit_thread, approval_tag.label, ALLOW, text)
+            self._record(channel, audit_thread, approval_tag.label, outcome, text)
             actions = [Action("callback", "Approva", f"{APPROVAL_PREFIX}once:{request_id}")]
             if not run_id:
                 # Una run non ha una chat: "per questa chat" non ha senso, e la risoluzione delle run non lo conosce

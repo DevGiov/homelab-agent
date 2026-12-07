@@ -97,8 +97,11 @@ def _fact_rows(conn, rows: List[tuple], scores: Optional[Dict[int, float]] = Non
             "content": content,
             "thread_id": thread_id,
             "source": metadata.get("source", "manual"),
-            # Etichetta data dall'utente al fatto (app.security.flows); senza, un fatto è `private`
+            # Etichetta del fatto (app.security.flows); senza, un fatto è `private`
             "sensitivity": metadata.get("sensitivity"),
+            # Chi l'ha decisa: "user" (vista Memoria), "content" (il modello locale al consolidamento, design 9.9);
+            # None per le etichette di prima, date per provenienza
+            "sensitivity_by": metadata.get("sensitivity_by"),
             # Scritto da un modello che aveva letto contenuto non attendibile: al richiamo si presenta come dato
             "untrusted": bool(metadata.get("untrusted")),
             # CURRENT_TIMESTAMP di SQLite è UTC senza fuso: ISO 8601 esplicito per i client
@@ -316,6 +319,7 @@ def add_fact(
     dedupe: bool = True,
     sensitivity: Optional[str] = None,
     untrusted: bool = False,
+    sensitivity_by: Optional[str] = None,
 ) -> Tuple[Optional[int], bool]:
     """Salva un fatto con le sue entità. Restituisce (id, creato): un quasi-duplicato non viene riscritto ma
     riceve le entità nuove, e l'id è quello del fatto esistente. `entities_checked` segna che le entità sono già
@@ -324,6 +328,7 @@ def add_fact(
     `dedupe=False` salta il controllo dei quasi-duplicati (un aggiornamento esplicito del consolidamento).
     `sensitivity`: etichetta del fatto nuovo (public, internal, private); senza, al richiamo vale il default `private`.
     `untrusted`: il fatto viene da contenuto non attendibile (una risposta scritta dopo aver letto una pagina web).
+    `sensitivity_by`: chi ha deciso l'etichetta (`content`: il modello locale al consolidamento, design 9.9).
     Un quasi-duplicato tiene l'etichetta e il segno del fatto esistente."""
     content = content.strip()
     if not content:
@@ -335,6 +340,8 @@ def add_fact(
     metadata: Dict[str, Any] = {"source": source}
     if sensitivity is not None:
         metadata["sensitivity"] = sensitivity
+        if sensitivity_by:
+            metadata["sensitivity_by"] = sensitivity_by
     if untrusted:
         metadata["untrusted"] = True
     fact_id = duplicate or vector_store.add_memory(content, kind="fact", thread_id=thread_id, metadata=metadata, created_at=created_at)
@@ -380,7 +387,9 @@ def update_fact(fact_id: int, content: str, entities: Iterable[Dict[str, str]]) 
 
 
 def set_fact_sensitivity(fact_id: int, level: Optional[str]) -> Optional[Dict[str, Any]]:
-    """Etichetta di un fatto (public, internal, private); None torna al default della sorgente (private)."""
+    """Etichetta scelta dall'utente per un fatto (public, internal, private), segnata come sua (`sensitivity_by` =
+    "user"): vince sempre, e non si verifica con il modello nelle uscite (design 9.9). None torna al default della
+    sorgente (private)."""
     from app.security.flows import USER_LEVELS
     if level is not None and level not in USER_LEVELS:
         raise ValueError(f"Sensibilità non valida: {level!r} ({', '.join(USER_LEVELS)})")
@@ -389,11 +398,11 @@ def set_fact_sensitivity(fact_id: int, level: Optional[str]) -> Optional[Dict[st
     conn = vector_store._get_conn()
     try:
         if level is None:
-            conn.execute("UPDATE vec_memory SET metadata_json = json_remove(COALESCE(metadata_json, '{}'), '$.sensitivity') "
-                         "WHERE id = ?", (fact_id,))
+            conn.execute("UPDATE vec_memory SET metadata_json = json_remove(COALESCE(metadata_json, '{}'), '$.sensitivity', "
+                         "'$.sensitivity_by') WHERE id = ?", (fact_id,))
         else:
-            conn.execute("UPDATE vec_memory SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.sensitivity', ?) "
-                         "WHERE id = ?", (level, fact_id))
+            conn.execute("UPDATE vec_memory SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.sensitivity', ?, "
+                         "'$.sensitivity_by', 'user') WHERE id = ?", (level, fact_id))
         conn.commit()
     finally:
         conn.close()

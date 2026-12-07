@@ -81,9 +81,13 @@ def _transcript(messages: List[Dict[str, Any]]) -> str:
 
 
 def _messages_tag(messages: List[Dict[str, Any]]) -> Tag:
-    """Il tag dei messaggi: una risposta scritta da un turno che aveva richiamato ricordi porta i loro riferimenti
-    (`thread_store.get_history`, campo `tag`), così la verifica dei ricordi vale anche per lei (design 9.8, C-3)."""
-    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"], m.get("tag")) for m in messages))
+    """Il tag dei messaggi. Una risposta dell'assistente con il tag intero salvato (`thread_store.get_history`, campo
+    `tag`) conta con il suo testo nella verifica delle uscite (design 9.9, `flows.verifiable_answer`); altrimenti porta
+    i riferimenti ai ricordi del turno che l'ha scritta (design 9.8, C-3) o l'etichetta intera. I messaggi dell'utente
+    valgono sempre per intero."""
+    names = _person_names() if any(m["role"] == "assistant" for m in messages) else []
+    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"], m.get("tag"), m.get("content"), names)
+                        for m in messages))
 
 
 def _update_summary(previous: str, messages: List[Dict[str, Any]], model: Optional[str], tag: Tag) -> str:
@@ -203,9 +207,10 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
         return "", flows.PUBLIC_TAG
     others = [h for h in hits if h["thread_id"] != thread_id]
     # Un fatto nato da contenuto esterno non diventa un ricordo verificabile: il suo testo andrebbe al modello della
-    # verifica, e un'istruzione piantata lì potrebbe convincerlo (design 9.8). Conta con la sua etichetta intera
+    # verifica, e un'istruzione piantata lì potrebbe convincerlo (design 9.8). Nemmeno un fatto con un'etichetta scelta
+    # dall'utente: vince sempre (design 9.9). Contano con la loro etichetta intera
     admitted = _admit(others, policy.facts_k,
-                      lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted")
+                      lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted") or flows.user_labelled(h)
                       else _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
                       destination, withheld)
     if not admitted:
