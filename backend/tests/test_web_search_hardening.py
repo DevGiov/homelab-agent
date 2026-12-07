@@ -198,3 +198,34 @@ class TestExecuteSearchHardening(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFetchDeadline(unittest.TestCase):
+    """Le pagine si scaricano con un tetto complessivo: una pagina lenta non ferma il turno."""
+
+    @patch("app.registry.web_search_service._FETCH_DEADLINE_S", 0.3)
+    @patch("app.registry.web_search_service.is_safe_url", return_value=True)
+    @patch("app.registry.web_search_service.search_with_fallback")
+    def test_a_slow_page_is_left_behind_and_the_fast_ones_are_kept(self, mock_fallback, _safe):
+        import threading
+        import time
+
+        release = threading.Event()
+        pages = [_page(f"Opera {i}", f"https://opera.example/{i}", "Teatro dell'Opera, programma di dicembre") for i in range(3)]
+        mock_fallback.return_value = SearchOutcome(pages, "SearXNG (en)")
+
+        def fetch(url):
+            if url.endswith("/1"):
+                release.wait(5)
+                return {"success": False}
+            return {"success": True, "url": url, "title": "t", "content": "Programma di dicembre: " + "x" * 80}
+
+        with patch("app.registry.web_search_service.fetch_webpage_content", side_effect=fetch):
+            started = time.monotonic()
+            res = execute_search("Teatro dell'Opera dicembre")
+            elapsed = time.monotonic() - started
+        release.set()
+
+        self.assertLess(elapsed, 2.0)
+        fetched = sorted(p["source_index"] for p in res["fetched_content"])
+        self.assertEqual(fetched, [1, 3])

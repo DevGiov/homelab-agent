@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.config import settings
@@ -69,6 +69,10 @@ def run_with_event_sink(callback: Callable[[str, Dict[str, Any]], None], fn, *ar
 _MAX_CONTENT_CHARS = 2000
 _MAX_TOTAL_CONTENT_CHARS = 8000
 _MAX_WORKERS = 4
+# Tetto della fase di download delle pagine: si tengono quelle arrivate, le altre restano indietro. Il timeout di
+# `fetch_webpage_content` vale per ogni lettura dalla rete, non per la pagina, e una pagina lenta fermava il turno (7/12/2026:
+# 11 s su 36 di attesa del primo testo)
+_FETCH_DEADLINE_S = 6.0
 _MIN_SATISFACTORY_RESULTS = 3
 
 
@@ -462,12 +466,15 @@ def execute_search(
 
     fetched_content: List[Dict[str, Any]] = []
     if urls_to_fetch:
-        with ThreadPoolExecutor(max_workers=_MAX_WORKERS) as executor:
+        # Niente `with`: alla chiusura aspetterebbe anche le pagine lasciate indietro
+        executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS)
+        try:
             future_to_url = {
                 executor.submit(fetch_webpage_content, url): url
                 for url in urls_to_fetch
             }
-            for future in as_completed(future_to_url):
+            done, pending = wait(future_to_url, timeout=_FETCH_DEADLINE_S)
+            for future in done:
                 url = future_to_url[future]
                 try:
                     res = future.result()
@@ -476,6 +483,11 @@ def execute_search(
                         fetched_content.append(res)
                 except Exception as e:
                     logger.warning(f"Errore fetching pagina {url}: {e}")
+            if pending:
+                logger.info(f"Pagine lasciate indietro dopo {_FETCH_DEADLINE_S:g}s: "
+                            + ", ".join(future_to_url[f] for f in pending))
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
         fetched_content.sort(key=lambda c: c.get("source_index", 999))
         logger.info(f"Pagine scaricate con successo: {len(fetched_content)}/{len(urls_to_fetch)}")
