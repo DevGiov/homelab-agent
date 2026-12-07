@@ -81,7 +81,6 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     oppure `EMBEDDING_WARMUP=0` nell'ambiente per spegnerlo). Un errore di caricamento resta nel log.
     """
     settings.validate_security()
-    _warm_embeddings_async(warm_embeddings)
     init_storage()
     get_registry_manager()
     if settings.enable_automation_scheduler:
@@ -96,6 +95,7 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     task_manager.get_manager().recover()
     # Un task fermo su un'approvazione che scade: nessuno clicca, lo vede il controllo periodico
     task_manager.get_manager().watch_expiry()
+    _warm_embeddings_async(warm_embeddings)
 
 
 # Valori di `EMBEDDING_WARMUP` che spengono il caricamento all'avvio
@@ -112,6 +112,13 @@ def _warm_embeddings_enabled(flag: Optional[bool]) -> bool:
 def _warm_embeddings_async(flag: Optional[bool]) -> None:
     """Carica il modello di embedding senza bloccare l'avvio. Un errore non ferma il servizio."""
     if not _warm_embeddings_enabled(flag):
+        return
+    # L'import (numpy, onnxruntime) si fa qui, nel thread che avvia: due thread che importano numpy insieme falliscono
+    # con "partially initialized module" (7/12/2026). In background resta solo la costruzione del modello, la parte lenta
+    try:
+        import fastembed  # noqa: F401
+    except Exception as e:
+        logger.warning(f"Modello di embedding non caricato all'avvio (non bloccante): {e}")
         return
 
     def load() -> None:
