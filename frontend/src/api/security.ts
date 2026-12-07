@@ -75,6 +75,12 @@ export interface DataExitDestination {
   lowered: number;
   /** Uscite consentite perché gli argomenti sono stati riscritti senza i dati riservati del turno. */
   clean?: number;
+  /** Fermate solo da parti riservate che il modello locale dice non rivelate (design della sensibilità 9.8, 9.9). */
+  memory_not_disclosed?: number;
+  /** Coperte da un permesso già dato per la chat (non sono risposte a una conferma). */
+  permitted?: number;
+  /** Quota delle conferme chieste nel periodo approvate così com'erano (approved / ask); null senza conferme. */
+  approved_share?: number | null;
   labels: Record<string, number>;
 }
 

@@ -24,17 +24,26 @@ const FLOW_TEXT: Record<string, string> = {
   lowered: 'livello abbassato',
 };
 
-type ExitCountKey = 'allow' | 'clean' | 'ask' | 'approved' | 'deny';
+type ExitCountKey = 'allow' | 'clean' | 'memory_not_disclosed' | 'ask' | 'approved' | 'deny';
+type Destination = DataExitSummary['destinations'][number];
 
 const EXIT_COLUMNS: Array<{ key: ExitCountKey; label: string; accent?: boolean }> = [
   { key: 'allow', label: 'Consentite' },
   { key: 'clean', label: 'Riscritte' },
+  { key: 'memory_not_disclosed', label: 'Verificate' },
   { key: 'ask', label: 'Conferme', accent: true },
   { key: 'approved', label: 'Autorizzate' },
   { key: 'deny', label: 'Bloccate' },
 ];
 
-const exitCount = (d: DataExitSummary['destinations'][number], key: ExitCountKey) => d[key] ?? 0;
+/** "Autorizzate" conta anche le uscite coperte da un permesso già dato per la chat. */
+const exitCount = (d: Destination, key: ExitCountKey) => (key === 'approved' ? d.approved + (d.permitted ?? 0) : (d[key] ?? 0));
+
+/** Quota delle conferme approvate senza modifiche (backend: audit_log.flow_summary, approved_share). */
+const formatShare = (share: number | null | undefined) => (share == null ? '—' : `${Math.round(share * 100)}%`);
+
+const SHARE_TITLE =
+  'Conferme approvate così com\'erano, sul totale delle conferme chieste nel periodo. Vicino al 100% vuol dire che le conferme sono rumore.';
 
 /** Quanto spesso il controllo delle uscite di dati interviene: per destinazione, e le ultime richieste di conferma. */
 export const DataExitsSection: React.FC = () => {
@@ -65,12 +74,15 @@ export const DataExitsSection: React.FC = () => {
     (acc, d) => ({
       allow: acc.allow + d.allow,
       clean: acc.clean + (d.clean ?? 0),
+      verified: acc.verified + (d.memory_not_disclosed ?? 0),
       ask: acc.ask + d.ask,
-      approved: acc.approved + d.approved,
+      approved: acc.approved + exitCount(d, 'approved'),
+      approvedAsked: acc.approvedAsked + Math.min(d.approved, d.ask),
       deny: acc.deny + d.deny,
     }),
-    { allow: 0, clean: 0, ask: 0, approved: 0, deny: 0 }
+    { allow: 0, clean: 0, verified: 0, ask: 0, approved: 0, approvedAsked: 0, deny: 0 }
   );
+  const totalShare = totals.ask ? totals.approvedAsked / totals.ask : null;
 
   return (
     <div className="bg-panel/70 border border-border rounded-xl p-3.5 stack-y-2.5" data-testid="data-exits">
@@ -100,8 +112,9 @@ export const DataExitsSection: React.FC = () => {
       <p className="text-xs text-fg-muted leading-relaxed">
         Ogni chiamata che porta dati fuori dal backend passa da un controllo: <strong>consentita</strong> se la destinazione può
         ricevere quei dati. Se non può, l'agente prova a <strong>riscrivere</strong> la chiamata vedendo solo la richiesta e i
-        dati che la destinazione può ricevere; se non basta, <strong>chiede conferma</strong> mostrando cosa invierebbe. Tante
-        conferme sui dati pubblici o interni dicono che le etichette sono troppo strette.
+        dati che la destinazione può ricevere; se i dati riservati sono solo ricordi, risposte o risultati di cui conosce il
+        testo, il modello locale <strong>verifica</strong> se escono davvero; se non basta, <strong>chiede conferma</strong>{' '}
+        mostrando cosa invierebbe. Se quasi tutte le conferme vengono approvate senza modifiche, sono rumore.
       </p>
 
       {error && (
@@ -118,9 +131,10 @@ export const DataExitsSection: React.FC = () => {
       ) : (
         <>
           <div className="text-xs text-fg">
-            {totals.allow} consentite · {totals.clean} riscritte senza dati riservati ·{' '}
-            <span className="text-amber-300">{totals.ask} conferme chieste</span> · {totals.approved} autorizzate dopo una conferma ·{' '}
-            {totals.deny} bloccate
+            {totals.allow} consentite · {totals.clean} riscritte senza dati riservati · {totals.verified} verificate dal modello locale ·{' '}
+            <span className="text-amber-300">{totals.ask} conferme chieste</span> · {totals.approved} autorizzate ·{' '}
+            {totals.deny} bloccate ·{' '}
+            <span title={SHARE_TITLE}>conferme approvate senza modifiche: {formatShare(totalShare)}</span>
           </div>
           {/* Sotto sm ogni destinazione è una scheda impilata (la tabella a sei colonne scorrerebbe in orizzontale); da sm la tabella */}
           <ul aria-label="Uscite per destinazione" className="stack-y-1.5 sm:hidden">
@@ -134,6 +148,10 @@ export const DataExitsSection: React.FC = () => {
                       <dd className={`tabular-nums ${accent ? 'text-amber-300' : 'text-fg'}`}>{exitCount(d, key)}</dd>
                     </div>
                   ))}
+                  <div className="flex items-baseline justify-between gap-2" title={SHARE_TITLE}>
+                    <dt className="text-fg-muted">Senza modifiche</dt>
+                    <dd className="tabular-nums text-fg">{formatShare(d.approved_share)}</dd>
+                  </div>
                 </dl>
               </li>
             ))}
@@ -143,11 +161,14 @@ export const DataExitsSection: React.FC = () => {
               <thead>
                 <tr className="text-fg-muted text-left">
                   <th className="font-medium py-1 pr-2">Destinazione</th>
-                  <th className="font-medium py-1 px-2 text-right">Consentite</th>
-                  <th className="font-medium py-1 px-2 text-right">Riscritte</th>
-                  <th className="font-medium py-1 px-2 text-right">Conferme</th>
-                  <th className="font-medium py-1 px-2 text-right">Autorizzate</th>
-                  <th className="font-medium py-1 pl-2 text-right">Bloccate</th>
+                  {EXIT_COLUMNS.map(({ key, label }) => (
+                    <th key={key} className="font-medium py-1 px-2 text-right">
+                      {label}
+                    </th>
+                  ))}
+                  <th className="font-medium py-1 pl-2 text-right" title={SHARE_TITLE}>
+                    Senza modifiche
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -156,11 +177,12 @@ export const DataExitsSection: React.FC = () => {
                     <td className="py-1 pr-2 text-fg" title={d.destination}>
                       {describeDestination(d.destination)}
                     </td>
-                    <td className="py-1 px-2 text-right tabular-nums">{d.allow}</td>
-                    <td className="py-1 px-2 text-right tabular-nums">{d.clean ?? 0}</td>
-                    <td className="py-1 px-2 text-right tabular-nums text-amber-300">{d.ask}</td>
-                    <td className="py-1 px-2 text-right tabular-nums">{d.approved}</td>
-                    <td className="py-1 pl-2 text-right tabular-nums">{d.deny}</td>
+                    {EXIT_COLUMNS.map(({ key, accent }) => (
+                      <td key={key} className={`py-1 px-2 text-right tabular-nums ${accent ? 'text-amber-300' : ''}`}>
+                        {exitCount(d, key)}
+                      </td>
+                    ))}
+                    <td className="py-1 pl-2 text-right tabular-nums">{formatShare(d.approved_share)}</td>
                   </tr>
                 ))}
               </tbody>

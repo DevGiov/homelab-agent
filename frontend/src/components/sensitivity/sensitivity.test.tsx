@@ -234,6 +234,8 @@ describe('uscite di dati', () => {
     await waitFor(() => expect(screen.getByText('7 consentite', { exact: false })).toBeTruthy());
     expect(screen.getByText('3 riscritte senza dati riservati', { exact: false })).toBeTruthy();
     expect(screen.getByRole('columnheader', { name: 'Riscritte' })).toBeTruthy();
+    // Il totale si ricava dai conteggi (1 approvata su 2 conferme), anche senza approved_share per destinazione
+    expect(screen.getByText('conferme approvate senza modifiche: 50%', { exact: false })).toBeTruthy();
     expect(screen.getAllByText('la ricerca web (motori pubblici)').length).toBeGreaterThan(0);
     expect(screen.getByText('regalo drone')).toBeTruthy();
     expect(screen.getByText('conferma chiesta')).toBeTruthy();
@@ -254,7 +256,8 @@ describe('uscite di dati su telefono', () => {
         jsonResponse({
           hours: 168,
           destinations: [
-            { destination: 'search:web', allow: 7, clean: 3, ask: 2, approved: 1, deny: 4, lowered: 0, labels: { public: 10 } },
+            { destination: 'search:web', allow: 7, clean: 3, memory_not_disclosed: 5, ask: 2, approved: 1, permitted: 2, deny: 4, lowered: 0,
+              approved_share: 0.5, labels: { public: 10 } },
             { destination: 'thread', allow: 0, ask: 0, approved: 0, deny: 0, lowered: 1, labels: { public: 1 } },
           ],
           recent: [],
@@ -268,11 +271,17 @@ describe('uscite di dati su telefono', () => {
     const card = within(cards[0]);
     expect(card.getByText('la ricerca web (motori pubblici)')).toBeTruthy();
     const pairs = Array.from(cards[0].querySelectorAll('dt')).map((dt) => [dt.textContent, dt.nextElementSibling?.textContent]);
-    expect(pairs).toEqual([['Consentite', '7'], ['Riscritte', '3'], ['Conferme', '2'], ['Autorizzate', '1'], ['Bloccate', '4']]);
+    expect(pairs).toEqual([
+      ['Consentite', '7'], ['Riscritte', '3'], ['Verificate', '5'], ['Conferme', '2'], ['Autorizzate', '3'], ['Bloccate', '4'],
+      ['Senza modifiche', '50%'],
+    ]);
 
     const table = screen.getByRole('table');
     expect(table.parentElement?.className.split(/\s+/)).toEqual(expect.arrayContaining(['hidden', 'sm:block']));
-    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Destinazione', 'Consentite', 'Riscritte', 'Conferme', 'Autorizzate', 'Bloccate']);
+    expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual([
+      'Destinazione', 'Consentite', 'Riscritte', 'Verificate', 'Conferme', 'Autorizzate', 'Bloccate', 'Senza modifiche',
+    ]);
+    expect(screen.getByText('conferme approvate senza modifiche: 50%', { exact: false })).toBeTruthy();
   });
 });
 
