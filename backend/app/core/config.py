@@ -108,8 +108,8 @@ class Settings(BaseSettings):
     # --- Ricerca web ---
     # Vuoto = ricerca web via SearXNG disattivata
     searxng_url: str = Field(default="", alias="SEARXNG_URL")
-    # Engine abilitati sull'istanza SearXNG (categoria general/web)
-    searxng_engines: str = Field(default="google,bing,duckduckgo,brave,startpage", alias="SEARXNG_ENGINES")
+    # Motori chiesti a SearXNG: quelli che rispondono da un IP di casa (verificato il 7/12/2026, docs/status/09-ROUND3)
+    searxng_engines: str = Field(default="yandex,duckduckgo,bing", alias="SEARXNG_ENGINES")
     search_primary_lang: str = Field(default="en", alias="SEARCH_PRIMARY_LANG")
     search_fallback_lang: str = Field(default="it", alias="SEARCH_FALLBACK_LANG")
     # Brave Search API (app.registry.search_config, sezione `search`): la chiave è dell'installazione, vive solo in
