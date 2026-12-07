@@ -329,23 +329,45 @@ def fact_label(op: FactOperation, messages: List[Dict[str, Any]], related: List[
       dall'utente, alzato dai rilevatori;
     - i fatti mostrati alla lettura con un'etichetta scelta dall'utente (`sensitivity_by` = "user"): vince sempre,
       anche sul fatto che li ripete o li sostituisce;
-    - privato se il testo contiene un dato personale (segreto, IBAN, codice fiscale, email, persona della memoria) o se
-      tra le entità c'è una persona.
+    - i rilevatori sul testo (segreto, IBAN, codice fiscale, carta, telefono, email, persona della memoria: privato;
+      indirizzo della rete locale: interno) e le persone tra le entità (privato).
     Il segno "non attendibile" resta per provenienza: lo porta se lo portava qualcosa di ciò che la lettura ha visto."""
     base = flows.tag_of(content, "fatto:contenuto") if content is not None else flows.tag_of(flows.Label.PRIVATE,
                                                                                             "fatto:senza-etichetta")
     tags = [base]
     tags.extend(flows.message_tag(m.get("sensitivity"), "user") for m in messages if m.get("role", "user") == "user")
     tags.extend(flows.memory_item_tag("fatto", f) for f in related if flows.user_labelled(f))
-    tags.append(detectors.tag_for(op.fact, "fatto", person_names, kinds=detectors.RESULT_KINDS))
+    # Tutti i rilevatori, anche telefoni, carte e indirizzi della rete locale (`internal`): il testo di un fatto non è
+    # un output tecnico, i falsi positivi dei risultati dei tool qui non ci sono
+    tags.append(detectors.tag_for(op.fact, "fatto", person_names))
     if any(e.type == "person" for e in op.entities):
         tags.append(flows.tag_of(flows.Label.PRIVATE, "fatto:person"))
     tag = flows.join(*tags)
     # Non attendibile se lo era qualcosa di ciò che la chiamata ha letto: una risposta scritta dopo una pagina web,
     # o un fatto che già portava il segno
-    untrusted = any(m.get("untrusted") for m in messages) or any(f.get("untrusted") for f in related)
+    untrusted = _read_untrusted(messages, related)
     # I fatti accettano le etichette che l'utente può scegliere: un segreto non diventa un fatto più alto di privato
     return flows.Tag(min(tag.label, flows.Label.PRIVATE), untrusted, tag.reasons)
+
+
+def _read_untrusted(messages: List[Dict[str, Any]], related: List[Dict[str, Any]]) -> bool:
+    """Una lettura che ha visto qualcosa di non attendibile: una risposta scritta dopo una pagina web, o un fatto che già
+    portava il segno. I fatti che scrive portano il segno (`fact_label`)."""
+    return any(m.get("untrusted") for m in messages) or any(f.get("untrusted") for f in related)
+
+
+def _labels_by_trust(ops: List[FactOperation], messages: List[Dict[str, Any]], related: List[Dict[str, Any]],
+                     model: Optional[str]) -> List[Optional[flows.Label]]:
+    """Le etichette dal contenuto (`content_labels`), separando i fatti per fiducia: quelli attendibili in una chiamata,
+    ogni fatto non attendibile in una chiamata sua. Un testo piantato in una pagina web e finito in un fatto non può
+    così abbassare l'etichetta di un altro fatto della stessa chiamata. Il modello vede il testo senza segreti
+    (l'etichetta li conta comunque: `fact_label` usa il testo intero)."""
+    if not ops:
+        return []
+    texts = [detectors.redact_secrets(op.fact)[0] for op in ops]
+    if not _read_untrusted(messages, related):
+        return content_labels(texts, model)
+    return [content_labels([text], model)[0] for text in texts]
 
 
 def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], related: List[Dict[str, Any]],
@@ -373,8 +395,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             continue
         if len(op.fact.strip()) > 5:
             to_write.append(op)
-    # Il modello delle etichette vede il testo senza segreti (l'etichetta li conta comunque: `fact_label` usa il testo intero)
-    proposed = content_labels([detectors.redact_secrets(op.fact)[0] for op in to_write], model) if to_write else []
+    proposed = _labels_by_trust(to_write, messages, related, model)
     for op, content in zip(to_write, proposed, strict=True):
         date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
         label = fact_label(op, messages, related, person_names, content)

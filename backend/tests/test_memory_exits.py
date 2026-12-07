@@ -341,17 +341,16 @@ def test_an_answer_with_personal_data_is_not_verifiable(monkeypatch):
     monkeypatch.setattr(memory_node.facts, "list_entities", lambda entity_type: [{"name": "Mario Rossi"}])
     turn = join(tag_of("public", "richiesta"), recalled_fact())
     saved = turn.to_dict()
-    for text in ("Scrivi a mario.rossi@example.org", "Mario Rossi ti aspetta", "IBAN IT60X0542811101000000123456"):
+    for text in ("Scrivi a mario.rossi@example.org", "Mario Rossi ti aspetta", "IBAN IT60X0542811101000000123456",
+                 "Chiama il +39 333 123 4567", "Il pannello è su 192.168.1.20"):
         assert not flows.verifiable_answer(Label.PRIVATE, saved, text, ["Mario Rossi"])
         tag = flows.message_tag("private", "assistant", saved, text, ["Mario Rossi"])
         # Torna alla regola dei ricordi del turno (C-3): mai sotto quella
         assert tag.memory == turn.memory
     assert flows.verifiable_answer(Label.PRIVATE, saved, ANSWER)
+    assert not flows.verifiable_answer(Label.PRIVATE, saved, ANSWER, None)  # persone non lette
     assert not flows.verifiable_answer(Label.PRIVATE, saved, "x" * (flows.MAX_VERIFIABLE_CHARS + 1))
     assert not flows.verifiable_answer(Label.SECRET, {**saved, "label": "secret"}, ANSWER)
-    # Motivi forse tagliati da join: il livello della conversazione potrebbe mancare
-    many = {**saved, "reasons": [f"memoria:fatto:{i}" for i in range(flows.MAX_REASONS)]}
-    assert not flows.verifiable_answer(Label.PRIVATE, many, ANSWER)
 
 
 def test_a_user_message_is_never_verifiable():

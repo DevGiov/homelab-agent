@@ -261,6 +261,7 @@ class AgentLoop:
         self.clean_context: List[Dict[str, Any]] = []
         self._mcp_flows = flows.mcp_flow_settings()
         self._person_names: Optional[List[str]] = None
+        self._persons_unknown = False  # persone della memoria non lette: nessun risultato diventa verificabile
         self._user_texts: Optional[List[str]] = None
         # Ciò che il turno ha letto da contenuto scritto da altri, come coppie [origine, testo]: serve a riconoscere
         # un comando già autorizzato che porta testo venuto da lì (app.security.provenance). I fatti ricordati da
@@ -437,6 +438,7 @@ class AgentLoop:
             except Exception as e:
                 logger.warning(f"Nomi delle persone per i rilevatori non disponibili: {e}")
                 self._person_names = []
+                self._persons_unknown = True
         return self._person_names
 
     def _provenance(self) -> Provenance:
@@ -464,10 +466,13 @@ class AgentLoop:
         if not _pending_or_blocked(res):
             intrinsic = flows.result_tag(tool_name, arguments, res, self._mcp_flows)
             found = detectors.tag_for(full, f"risultato:{tool_name}", self._persons(), detectors.RESULT_KINDS)
-            if found.label == flows.Label.PUBLIC and flows.verifiable_result(tool_name, res):
-                # Un risultato attendibile senza dati personali conta con il suo testo nella verifica delle uscite
-                # (design 9.9): un'uscita fermata solo da lui la decide il modello locale. Un risultato non attendibile
-                # resta per intero (`recalled_memory` lo rifiuta): il suo testo andrebbe al modello della verifica
+            if (found.label == flows.Label.PUBLIC and not self._persons_unknown
+                    and not detectors.scan(full, self._persons())
+                    and flows.verifiable_result(tool_name, res, self._mcp_flows)):
+                # Un risultato attendibile in cui nessun rilevatore (anche telefoni, carte, indirizzi della rete locale)
+                # trova nulla conta con il suo testo nella verifica delle uscite (design 9.9): un'uscita fermata solo da
+                # lui la decide il modello locale. Un risultato non attendibile resta per intero (`recalled_memory` lo
+                # rifiuta): il suo testo andrebbe al modello della verifica
                 intrinsic = flows.recalled_memory(intrinsic, "risultato", full)
             result = flows.join(intrinsic, found)
             self.tag = flows.join(self.tag, result)

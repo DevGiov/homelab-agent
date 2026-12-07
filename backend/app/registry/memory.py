@@ -142,8 +142,8 @@ class MemoryRegistry(BaseToolRegistry):
             # con un'etichetta scelta dall'utente non lascia verificare il risultato con il suo testo
             if f.get("untrusted"):
                 item["untrusted"] = True
-            if f.get("sensitivity_by"):
-                item["sensitivity_by"] = f["sensitivity_by"]
+            if flows.user_labelled(f):  # anche un'etichetta di prima di W12, senza autore: vale come dell'utente
+                item["sensitivity_by"] = flows.USER_LABEL
             results.append(item)
         out: Dict[str, Any] = {"results": results}
         if withheld:
