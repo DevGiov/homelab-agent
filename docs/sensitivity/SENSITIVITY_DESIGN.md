@@ -1,7 +1,7 @@
 # Sensibilità dei dati: design
 
 **Data:** 13 novembre 2026
-**Stato:** decisioni prese il 13/11/2026 ([sezione 10](#10-decisioni)). Fasi S0 e S1 costruite il 13/11/2026 ([9.1](#91-s0-come-è-stata-costruita), [9.2](#92-s1-come-è-stata-costruita)), S2 e S3 il 14/11/2026 ([9.3](#93-s2-come-è-stata-costruita), [9.4](#94-s3-come-è-stata-costruita)); il 14/11/2026 anche le uscite riscritte senza i dati riservati e l'etichetta dei fatti per provenienza ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)), e la regola sui comandi che portano testo non attendibile ([9.6](#96-comandi-che-portano-testo-non-attendibile)); S4 arriva con il primo provider cloud. Il 6/12/2026 i ricordi richiamati che non escono ([9.8](#98-ricordi-che-non-escono)).
+**Stato:** decisioni prese il 13/11/2026 ([sezione 10](#10-decisioni)). Fasi S0 e S1 costruite il 13/11/2026 ([9.1](#91-s0-come-è-stata-costruita), [9.2](#92-s1-come-è-stata-costruita)), S2 e S3 il 14/11/2026 ([9.3](#93-s2-come-è-stata-costruita), [9.4](#94-s3-come-è-stata-costruita)); il 14/11/2026 anche le uscite riscritte senza i dati riservati e l'etichetta dei fatti per provenienza ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)), e la regola sui comandi che portano testo non attendibile ([9.6](#96-comandi-che-portano-testo-non-attendibile)); S4 arriva con il primo provider cloud. Il 6/12/2026 i ricordi richiamati che non escono ([9.8](#98-ricordi-che-non-escono)); il 7/12/2026 le etichette decise dal modello ([9.9](#99-etichette-decise-dal-modello)).
 **Contesto:** oggi ogni chiamata a un modello resta su un server locale. Prima di aggiungere un provider cloud, un agente di coding esterno o un canale di chat su un servizio di terzi serve una regola, applicata dal codice, che dica quali dati possono andare dove.
 
 Il documento descrive cosa esce oggi dal backend (verificato sul codice del ramo `dev`), il modello proposto (un'etichetta su ogni dato, un livello ammesso per ogni destinazione, un solo controllo), dove si aggancia al codice esistente e in che ordine costruirlo.
@@ -113,7 +113,7 @@ Tre fonti, in ordine di affidabilità. Solo le prime due sono deterministiche.
 | Risposta dell'assistente | `thread_messages` | Quella della chiamata che l'ha scritta | Come la chiamata | Colonna `sensitivity` |
 | Riassunto del thread | `thread_summaries` | La più alta tra i messaggi coperti | | Nuova colonna |
 | Profilo dell'utente | `memory/profile.py` | `private` | `trusted` | Fissa |
-| Fatti ed entità | `vec_memory`, `memory_entities` | Dal consolidamento: l'etichetta di ciò che la chiamata ha letto, a letture per livello ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)); scritti a mano o senza etichetta: `private`. L'utente può cambiare un singolo fatto | `trusted` | `metadata_json` del fatto (esiste già) |
+| Fatti ed entità | `vec_memory`, `memory_entities` | Dal consolidamento: quella che il modello locale propone dal contenuto, mai sotto i pavimenti deterministici ([9.9](#99-etichette-decise-dal-modello); prima, per provenienza: [9.5](#95-uscite-riscritte-e-fatti-per-provenienza)); scritti a mano o senza etichetta: `private`. L'utente può cambiare un singolo fatto, e la sua scelta vince | `trusted` | `metadata_json` del fatto (esiste già) |
 | Episodi e procedure | `vec_memory` (`kind='episode'`, `'procedure'`) e tabella `procedures` | Quella del turno da cui nascono | | `metadata_json` del record; nuova colonna in `procedures` |
 | Documento della knowledge base | `vec_memory`, record `kind='kb'` | Scelta al caricamento, `internal` se non indicata | `trusted` (lo carica l'utente) | `metadata_json` dei chunk |
 | Posta | IMAP, `email_fetch_unread` | `private` | `untrusted` | Regola del tool |
@@ -178,7 +178,7 @@ Valori di partenza sensati per le famiglie di tool esistenti: stato dell'infrast
 
 **Argomenti dei tool.** Sono testo scritto da un modello, quindi portano l'etichetta della chiamata che li ha prodotti. È la regola che ferma l'uscita più realistica: il modello che, avendo in contesto un fatto su una persona, lo mette in una query di ricerca.
 
-**Ricordi richiamati.** Fanno eccezione, dal 6/12/2026, le uscite che sarebbero fermate solo dai ricordi richiamati nel turno: il modello locale verifica se gli argomenti li rivelano ([9.8](#98-ricordi-che-non-escono)). Il tag del turno non cambia.
+**Ricordi richiamati.** Fanno eccezione, dal 6/12/2026, le uscite che sarebbero fermate solo dai ricordi richiamati nel turno: il modello locale verifica se gli argomenti li rivelano ([9.8](#98-ricordi-che-non-escono)). Dal 7/12/2026 vale per ogni parte riservata di cui si conosce il testo (risposte rilette, risultati dei tool attendibili), solo per i tool di sola lettura, e anche per i canali ([9.9](#99-etichette-decise-dal-modello)). Il tag del turno non cambia.
 
 **Persistenza.** Il messaggio dell'assistente salva l'etichetta del turno. Al turno successivo la cronologia rientra con le etichette dei messaggi che contiene: una conversazione che ha toccato un dato privato resta privata finché quei messaggi sono nella finestra o nel riassunto.
 
@@ -515,7 +515,7 @@ Il controllo usa `can_flow` con la stessa destinazione del provider: nessuna reg
 
 **Costruito il 30/11/2026** (`recall_destination` in `agent/llm_calls.py`, `_admit` e `Withheld` in `agent/nodes/retrieve_memory.py`; avviso e "Rispondi in locale" nella Web UI). Verifica sui dati veri dell'istanza, con il testo di un fatto privato come richiesta e senza chiamare modelli: con il provider locale il turno è `private` e i fatti entrano tutti; con Bedrock il turno resta `public`, entrano i fatti pubblici e restano fuori 4 fatti privati, di cui 2 pertinenti. **Resta fuori dal filtro la memoria letta dai tool** (`recall_memory`, `search_conversations`): in una prova su Bedrock il richiamo iniziale non aveva fatti, ma il modello ha chiamato `recall_memory`, il risultato era privato (una persona) e il turno è ripiegato in locale. Lo stesso giorno la regola è stata estesa a `recall_memory`: con un provider che non riceve `private` il tool restituisce solo i fatti che il provider può ricevere, con una nota su quanti ne ha esclusi; ogni fatto porta la sua etichetta e il tag del risultato è la più alta tra quelle dei fatti restituiti (prima era `private` sempre). Resta `private` fisso `search_conversations`: i suoi estratti vengono dall'indice FTS, che non conserva l'etichetta del messaggio.
 
-**Poi, il classificatore.** Una passata con il modello locale, dopo il consolidamento notturno, propone etichette basate sul contenuto (modalità "proposte", revisione nella vista Memoria). Contraddice in parte la prima riga della sezione 11, che scartava un modello giudice perché un errore è un'uscita di dati. Per questo propone e non applica: i rilevatori deterministici hanno l'ultima parola, le etichette messe dall'utente non si toccano, e prima di fidarsi serve una suite che misuri quanti fatti privati finirebbero pubblici. Da progettare dopo il filtro.
+**Poi, il classificatore** (superato il 7/12/2026 da [9.9](#99-etichette-decise-dal-modello): il modello etichetta i fatti nuovi al consolidamento, sopra i pavimenti deterministici, invece di proporre etichette da rivedere). Una passata con il modello locale, dopo il consolidamento notturno, propone etichette basate sul contenuto (modalità "proposte", revisione nella vista Memoria). Contraddice in parte la prima riga della sezione 11, che scartava un modello giudice perché un errore è un'uscita di dati. Per questo propone e non applica: i rilevatori deterministici hanno l'ultima parola, le etichette messe dall'utente non si toccano, e prima di fidarsi serve una suite che misuri quanti fatti privati finirebbero pubblici. Da progettare dopo il filtro.
 
 ### 9.8 Ricordi che non escono
 
@@ -558,9 +558,64 @@ Decisa dal maintainer il 6/12/2026 (decisione 12), dopo l'uso reale ([ISS-50](..
 
 **Insieme.** Lo stesso giorno: i tool MCP che il server dichiara di sola lettura (`readOnlyHint: true`, senza `destructiveHint: true`) sono letture quando il rischio nelle impostazioni è `auto`, e un rischio scelto dall'utente vince sempre; non chiedono più "Modifica dello stato dell'infrastruttura" e non passano dal controllo della provenienza ([9.6](#96-comandi-che-portano-testo-non-attendibile)). Il controllo della provenienza resta deterministico: le parole della richiesta e dei messaggi dell'utente non contano come portate da fuori, una loro traduzione sì.
 
+### 9.9 Etichette decise dal modello
+
+Decisa dal maintainer il 7/12/2026 (decisione 13, W12 di [09-ROUND3](../status/09-ROUND3-2026-12-07.md)). Dall'uso reale (20/11-6/12): nessuna conferma di uscita chiesta conteneva un dato personale, e l'utente le ha approvate tutte; sul canale Telegram 7 risposte non sono arrivate, 3 delle quali vuote. La causa è la propagazione per provenienza: un fatto privato richiamato rende privato il turno, la risposta salvata e poi la conversazione, anche quando ciò che esce non ne contiene nulla. Tre punti tenevano in piedi la cascata: i fatti senza etichetta valgono `private`; la verifica di [9.8](#98-ricordi-che-non-escono) copriva solo i ricordi; Telegram ammette al massimo `internal`, quindi negava anche le risposte vuote. Il principio è quello di `AGENTS.md`: le decisioni sul significato le prende il modello, con un esito prudente quando non risponde e un test con un modello finto; le espressioni regolari restano per i controlli deterministici.
+
+**1. L'etichetta di un fatto nuovo dal contenuto** (`memory_consolidation.content_labels`, `fact_label`). Al consolidamento, dopo la chiamata che propone i fatti, una seconda chiamata al modello locale riceve solo i testi dei fatti da scrivere (senza segreti, tra delimitatori con un valore casuale, un fatto per riga) e dà a ognuno un'etichetta: `public` (conoscenza generale, fatti pubblici, gusti e preferenze generiche), `internal` (l'impianto dell'utente senza dati personali: dispositivi, servizi, progetti, nomi e indirizzi della rete di casa), `private` (l'utente o le persone vicine come persone: luoghi, orari, salute, soldi, lavoro, relazioni, contatti, credenziali). Una chiamata per lettura, con il tag della manutenzione della memoria: parte solo verso un provider che riceve `private`.
+
+| Cosa | Come conta |
+| :--- | :--- |
+| Etichetta del contenuto | La base. Sostituisce l'etichetta per provenienza delle risposte dell'assistente e dei fatti mostrati alla lettura, e il default `private` |
+| Nessuna risposta, errore, risposta non valida, numero mancante o ripetuto | `private` per quel fatto |
+| Messaggi dell'utente letti | Pavimento: la loro etichetta è il livello della conversazione scelto dall'utente, alzato dai rilevatori |
+| Fatti con un'etichetta scelta dall'utente mostrati alla lettura | Pavimento: la scelta dell'utente vince anche sul fatto che li ripete o li sostituisce |
+| Rilevatori sul testo del fatto (segreto, IBAN, codice fiscale, email, persona della memoria) e persone tra le entità | Pavimento: `private`. Si calcolano sul testo intero, prima di togliere i segreti |
+| Segno "non attendibile" | Resta per provenienza, come in 9.5: l'etichetta del contenuto vale anche per questi fatti, il segno non cambia |
+
+Le letture per livello di 9.5 restano: decidono cosa vede ogni lettura, quindi a quali messaggi dell'utente si applica il pavimento. Un fatto salvato così porta `sensitivity_by: "content"`; un'etichetta scelta dalla vista Memoria porta `sensitivity_by: "user"` (`facts.set_fact_sensitivity`). I fatti salvati prima restano con la loro etichetta, e quelli senza etichetta restano `private`: nessuna passata li rietichetta.
+
+**2. "I dati riservati escono davvero?" per ogni parte di cui si conosce il testo** (`memory_disclosure`, `flows.recalled_memory`, `verifiable_answer`, `verifiable_result`). La verifica di 9.8 non cambia forma: il tag tiene l'etichetta che avrebbe senza le parti verificabili (`without_memory`) e i riferimenti ai loro testi; se senza di esse l'uscita passerebbe, il modello locale vede le parti, la richiesta dell'utente e gli argomenti interi, e dice se gli argomenti le contengono o le lasciano dedurre. Cambia quali parti sono verificabili:
+
+| Parte | Verificabile con il suo testo | Altrimenti |
+| :--- | :--- | :--- |
+| Profilo, fatti, episodi, riassunto (9.8) | Come prima | Un fatto nato da contenuto esterno, o con un'etichetta scelta dall'utente sopra `public`, conta per intero |
+| Risposta dell'assistente riletta dalla conversazione | Se ha il tag intero salvato con la stessa etichetta, il turno che l'ha scritta non aveva letto contenuto non attendibile, l'etichetta non viene dal livello della conversazione (né i motivi sono stati tagliati), i rilevatori non ci trovano dati personali e sta nei limiti. Il testo è quello che il turno ha in contesto e sta nel database: un riavvio non lo perde | I riferimenti ai ricordi del turno che l'ha scritta (9.8, C-3), o l'etichetta intera |
+| Risultato di un tool | Se è attendibile, i rilevatori non ci trovano dati personali e sta nei limiti. Non lo sono mai: output di comandi e log (possono contenere testo scritto da altri, una riga di log con lo User-Agent di chi ha fatto la richiesta), `knowledge_search` (etichetta scelta dall'utente), `search_conversations` (l'indice non conserva etichette né segni), `recall_memory` con un fatto non attendibile o etichettato dall'utente | L'etichetta intera |
+| Messaggi dell'utente, richiesta, procedure, contenuto non attendibile | Mai | L'etichetta intera |
+
+| Regola | Com'è definita |
+| :--- | :--- |
+| Solo tool di sola lettura | La verifica non si chiede mai per un tool che modifica qualcosa (`policy.classify_tool`): lì l'utente decide con gli argomenti veri |
+| Rilevatori sugli argomenti | Prima del modello: se trovano un dato che la destinazione non può ricevere (segreti, IBAN, codice fiscale, carte, telefoni, email, persone della memoria, indirizzi della rete locale verso internet) si chiede, senza chiamare il modello. Se le persone della memoria non si leggono, si chiede |
+| Turni non attendibili | La regola di W8 (9.8) resta: la verifica si fa solo se gli argomenti non portano testo del contenuto letto. Senza provenienza (i canali, la ricerca preventiva) un turno non attendibile non si verifica |
+| Limiti | Una parte oltre 16.000 caratteri non diventa verificabile; le parti di una verifica insieme fino a 24.000, gli argomenti fino a 6.000: oltre, si chiede invece di tagliare |
+| Esito | Solo "non rivelate" lascia passare; "rivelate", errore, tempo scaduto, risposta non valida, nessun provider `private`, testo non più disponibile: si chiede come prima. Nell'audit l'uscita passata così resta `memory_not_disclosed` (il nome viene da 9.8; ora vale per ogni parte verificabile), e la vista delle uscite la conta come "Verificate" |
+| Prompt | Breve, in inglese, con le parti, la richiesta e gli argomenti tra delimitatori con un valore casuale, presentati come dati e non come istruzioni; nel dubbio "rivelate" |
+
+**3. Telegram e gli altri canali** (`ChannelHub._deliver_answer`, `notify`, `_ask_approval`). Una risposta vuota non porta nulla fuori: arriva "Nessuna risposta da mostrare" con il link alla conversazione, registrata come consentita (`public`), mai negata. Una risposta, una notifica di task o l'anteprima di un'approvazione oltre il livello del canale passano dalla stessa verifica, con il testo come argomento e la richiesta dell'utente (il messaggio del canale, o la richiesta del task): se le parti riservate non escono, il testo parte (`memory_not_disclosed`). Altrimenti come prima: "Mostra qui" se l'utente può confermare, oppure l'avviso con il link alla conversazione nella Web UI ("la trovi nell'app"), mai uno scarto silenzioso. `TELEGRAM_CLEARANCE` e il limite dei canali non cambiano. La riga dell'audit di un'anteprima trattenuta porta la sua lunghezza vera: prima risultava di 0 caratteri, ed è probabile che fossero queste le "risposte vuote" negate dell'uso reale (da verificare nell'audit dell'istanza).
+
+Non si riscrive la risposta senza i dati riservati: la riscrittura delle uscite (9.5) scrive gli argomenti con una chiamata che non vede i dati privati, e al momento della consegna il contesto del loop non c'è più; ripulire il testo con un modello che lo ha letto è l'esito che 7.1 vuole sempre confermato. Resta un punto aperto.
+
+**4. La metrica del rumore** (`audit_log.flow_summary`, vista delle uscite di dati). Per destinazione `approved_share`: le conferme approvate così com'erano sul totale delle conferme chieste nel periodo (approved / ask, al massimo 1, nessun valore senza conferme). Le schede di conferma non permettono modifiche: approvarne una vuol dire approvare il testo mostrato. Perché il conto sia giusto, un'uscita coperta da un permesso già dato per la chat ora si registra `permitted` e non `approved`; la vista le somma ancora nella colonna "Autorizzate". Le righe precedenti a W12 contano i permessi come approvazioni: da qui anche il limite a 1. La Web UI mostra la colonna "Senza modifiche" per destinazione e la quota complessiva nel riepilogo.
+
+**Invarianti.**
+
+- L'etichetta che l'utente sceglie per un fatto vince sempre: il modello non la cambia, non la verifica nelle uscite, e il fatto che la sostituisce non scende sotto di lei.
+- Ciò che l'utente scrive porta la sua etichetta: i messaggi dell'utente e la richiesta non sono mai verificabili, e il livello della conversazione è un pavimento anche per i fatti che ne nascono.
+- I rilevatori deterministici sono un pavimento: sui fatti al consolidamento, sulle risposte e sui risultati prima di renderli verificabili, sugli argomenti prima di chiamare il modello.
+- La verifica non si fa mai per un tool che modifica qualcosa, e un segreto resta bloccato.
+- Nessun testo scritto da altri va al modello della verifica come parte riservata: fatti, risposte e risultati non attendibili contano per intero, e la regola di W8 sugli argomenti resta.
+- Ogni esito che non sia un "no" valido del modello è l'esito di prima: si chiede, o il fatto è `private`.
+- Il tag del turno non scende: la verifica cambia solo l'esito di una singola uscita, che si rifà alla prossima.
+
+**Limiti, noti e accettati.** Un modello che sbaglia un'etichetta (`public` a un fatto personale che i rilevatori non vedono) porta quel fatto nei turni come pubblico: è il prezzo deciso per togliere la cascata, e la vista Memoria permette di correggerlo, con la correzione che poi vince. Un "no" sbagliato della verifica fa uscire un dato: era già il limite di 9.8, ora su più parti. I fatti senza etichetta di prima restano `private` finché non si rietichettano. La ricerca preventiva e i canali non hanno la provenienza: nei turni non attendibili non si verificano.
+
+Verifica: test con il modello finto per ogni esito (non rivelate, rivelate, errore, nessuna risposta, risposta non valida) in `tests/test_private_exits.py`, `tests/test_memory_exits.py`, `tests/test_consolidation.py` e `tests/test_channels.py`; 18 mutazioni sulle regole di sicurezza, 17 colte dai test, la rimasta equivalente (il controllo dei rilevatori prima di rendere verificabile un risultato, che l'unione dei tag fa già).
+
 ## 10. Decisioni
 
-Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11) e il 6/12/2026 (12).
+Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11), il 6/12/2026 (12) e il 7/12/2026 (13).
 
 | # | Domanda | Decisione | Note |
 | :--- | :--- | :--- | :--- |
@@ -576,12 +631,13 @@ Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (1
 | 10 | Segno "non attendibile" su fatti e messaggi | Sui fatti sì, mostrato e presentato al modello come dato; sui messaggi recenti no, per non togliere valore alle autorizzazioni (14/11/2026) | Fatto ([9.5](#95-uscite-riscritte-e-fatti-per-provenienza)) |
 | 11 | Memoria richiamata con un provider cloud (30/11/2026) | Prima il filtro per livello al richiamo, con l'avviso e "Rispondi in locale"; poi il classificatore in modalità "proposte" | [9.7](#97-memoria-richiamata-secondo-il-provider) |
 | 12 | Un ricordo richiamato rende privata ogni uscita del turno? (6/12/2026) | Solo se esce davvero: lo decide il modello locale, e se la verifica fallisce si chiede come prima. Secondo giro (stesso giorno): vale anche per le risposte salvate da un turno con ricordi; nei turni non attendibili solo senza testo esterno negli argomenti; una scheda sola quando servono l'approvazione del tool e quella dell'uscita | [9.8](#98-ricordi-che-non-escono) |
+| 13 | Le etichette per provenienza fanno chiedere conferme che nell'uso reale erano tutte falsi positivi (7/12/2026) | L'etichetta di un fatto nuovo la propone il modello locale dal contenuto; la verifica "i dati riservati escono davvero?" vale per ogni parte di cui si conosce il testo e per i canali; i pavimenti deterministici e l'etichetta scelta dall'utente restano | [9.9](#99-etichette-decise-dal-modello) |
 
 ## 11. Alternative scartate
 
 | Alternativa | Perché no |
 | :--- | :--- |
-| Un modello che giudica la sensibilità di ogni messaggio | Inaffidabile, e un errore è un'uscita di dati; aggiunge una chiamata a ogni passo. Resta utile solo come rilevatore che alza. Eccezione stretta dal 6/12/2026: la verifica dei ricordi che non escono ([9.8](#98-ricordi-che-non-escono)) |
+| Un modello che giudica la sensibilità di ogni messaggio | Inaffidabile, e un errore è un'uscita di dati; aggiunge una chiamata a ogni passo. Resta utile solo come rilevatore che alza. Eccezioni strette: dal 6/12/2026 la verifica dei ricordi che non escono ([9.8](#98-ricordi-che-non-escono)); dal 7/12/2026 l'etichetta dei fatti nuovi dal contenuto e la verifica estesa a ogni parte di cui si conosce il testo, sempre sopra i pavimenti deterministici ([9.9](#99-etichette-decise-dal-modello)) |
 | Etichetta unica per conversazione | Semplice, ma un solo dato privato sposta tutto sul modello più debole |
 | Due agenti separati, uno privato e uno no | Due memorie e due insiemi di tool; l'utente diventa lo smistatore |
 | Variabile di contesto per l'etichetta del turno | Meno codice da toccare, ma si perde nei thread dei tool in parallelo e nasconde quali chiamate vedono cosa |
