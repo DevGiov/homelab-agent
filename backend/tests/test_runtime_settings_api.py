@@ -606,7 +606,7 @@ def test_an_answer_in_flight_goes_out_through_the_channel_that_replaced_the_old_
     env.hub.replace(new)
     gate.set()
     worker.join(5)
-    assert old.sent == [] and new.texts() == ["La risposta contiene dati interni e non la mostro qui. (nessun link configurato)"]
+    assert old.sent == [] and new.texts() == ["La risposta contiene dati interni: la trovi nell'app. (nessun link configurato)"]
     # Tolto del tutto: la risposta resta nell'app
     gate.clear()
     worker = env.hub.dispatch(InboundMessage("fake", "c1", "u1", "ciao"))
