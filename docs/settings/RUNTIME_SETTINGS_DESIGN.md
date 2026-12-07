@@ -27,6 +27,7 @@ Decisione del maintainer del 27/11/2026:
 | Provider: `LLAMA_CPP_URL`, `OLLAMA_URL`, `DEFAULT_MODEL`, `*_CLEARANCE`, Bedrock e AWS | UI, subito | ✅ PU |
 | Canali: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_CLEARANCE`, `WEB_UI_URL`, `CHANNEL_REPLY_TIMEOUT_SECONDS` | UI, subito (il canale si riavvia da solo) | **R1** |
 | Ricerca web: `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | UI, subito | R2 |
+| Brave Search API: `BRAVE_SEARCH_API_KEY` (credenziale), con interruttore, budget mensile, prezzo per 1.000 richieste e richieste al secondo (sezione `search`, scheda "Ricerca web"; consumo del mese in `mcp.db`, tabella `search_usage`) | UI, subito | W11 ([09-ROUND3](../status/09-ROUND3-2026-12-07.md)) |
 | Agente: `AGENT_OBSERVATION_LIMIT`, `TRUNCATION_LIMIT`, `AGENT_INTERLEAVED_THINKING` | UI, subito | R2 |
 | Servizi: `WATCHDOG_URL`, `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | UI, subito | R2 |
 | Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` | UI; il campionatore e lo scheduler si riavviano da soli, se non si può: "dal prossimo riavvio" | R2 |
