@@ -17,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Dict, List, Optional
 
 from app.core.config import settings
+from app.registry import search_cache, search_config
 from app.registry.search_content import (
     extract_key_points,
     fetch_webpage_content,
@@ -29,7 +30,6 @@ from app.registry.search_entities import (
     interleave,
     name_in_results,
 )
-from app.registry import search_cache, search_config
 from app.registry.search_providers import (
     FAILURE_BUDGET,
     FAILURE_CAPTCHA,
@@ -188,6 +188,10 @@ def search_with_fallback(
     primary_lang, fallback_lang = settings.search_primary_lang, settings.search_fallback_lang
     brave_found = False
 
+    def brave(q: str, lang: str):
+        return _cached("brave", q, lang, time_filter, count,
+                       lambda: search_brave_api(q, count=count, time_filter=time_filter, language=lang))
+
     def searxng(q: str, lang: str):
         return _cached("searxng", q, lang, time_filter, count,
                        lambda: search_searxng_api(q, count=count, time_filter=time_filter, language=lang))
@@ -230,9 +234,7 @@ def search_with_fallback(
             if event_callback:
                 event_callback("web_prefetch.provider_attempt", {"provider": "Brave", "query": brave_q})
             logger.info(f"Trying Brave ({brave_lang}) for: {brave_q}")
-            found = take(_cached("brave", brave_q, brave_lang, time_filter, count,
-                                 lambda: search_brave_api(brave_q, count=count, time_filter=time_filter, language=brave_lang)),
-                         "Brave")
+            found = take(brave(brave_q, brave_lang), "Brave")
             if found:
                 relevant, _ = relevant_of(brave_q, found)
                 accumulated = deduplicate_by_url(accumulated + relevant)

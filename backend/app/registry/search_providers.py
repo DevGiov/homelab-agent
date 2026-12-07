@@ -123,6 +123,7 @@ def get_searxng_url() -> Optional[str]:
 # Motori che SearXNG ha dichiarato sospesi ("Suspended: ..."): non si interrogano per questa finestra, perché una
 # richiesta in più non li riattiva e fa solo lavorare gli altri
 SUSPENSION_WINDOW_S = 600
+_monotonic = time.monotonic
 _suspended: Dict[str, float] = {}
 _suspended_lock = threading.Lock()
 
@@ -133,7 +134,7 @@ def _configured_engines() -> List[str]:
 
 def note_suspended_engines(engines: Iterable[Tuple[str, str]], now: Optional[float] = None) -> None:
     """Ricorda i motori che SearXNG dà per sospesi (il motivo contiene «Suspended»)."""
-    now = time.monotonic() if now is None else now
+    now = _monotonic() if now is None else now
     with _suspended_lock:
         for name, reason in engines:
             if "suspended" in (reason or "").lower():
@@ -142,7 +143,7 @@ def note_suspended_engines(engines: Iterable[Tuple[str, str]], now: Optional[flo
 
 def suspended_engines(now: Optional[float] = None) -> Dict[str, float]:
     """I motori ancora sospesi con i secondi che restano; toglie quelli scaduti."""
-    now = time.monotonic() if now is None else now
+    now = _monotonic() if now is None else now
     with _suspended_lock:
         for name in [n for n, until in _suspended.items() if until <= now]:
             del _suspended[name]
