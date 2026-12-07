@@ -9,12 +9,13 @@ vi.mock('./SecurityTab', () => ({ SecurityTab: () => <div>contenuto sicurezza</d
 vi.mock('./mcp/McpTab', () => ({ McpTab: () => <div>contenuto mcp</div> }));
 vi.mock('./channels/ChannelsTab', () => ({ ChannelsTab: () => <div>contenuto canali</div> }));
 vi.mock('./tasks/TaskTab', () => ({ TaskTab: () => <div>contenuto task</div> }));
+vi.mock('./search/SearchTab', () => ({ SearchTab: () => <div>contenuto ricerca</div> }));
 
 import { SettingsModal } from './SettingsModal';
 
 afterEach(cleanup);
 
-const NAMES = ['Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task'];
+const NAMES = ['Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Ricerca web'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {
@@ -23,8 +24,8 @@ describe('schede delle impostazioni', () => {
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => t.textContent)).toEqual(NAMES);
     expect(list.contains(tabs[0])).toBe(true);
-    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false', 'false']);
-    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false', 'false', 'false']);
+    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1]);
 
     const panel = screen.getByRole('tabpanel');
     expect(panel.getAttribute('aria-labelledby')).toBe(tabs[0].id);
@@ -63,14 +64,14 @@ describe('schede delle impostazioni', () => {
     expect(screen.getByText('contenuto provider')).toBeTruthy();
 
     press('End');
-    expect(document.activeElement).toBe(tab('Task'));
-    expect(screen.getByText('contenuto task')).toBeTruthy();
+    expect(document.activeElement).toBe(tab('Ricerca web'));
+    expect(screen.getByText('contenuto ricerca')).toBeTruthy();
 
     press('ArrowRight');
     expect(document.activeElement).toBe(tab('Generale'));
 
     press('ArrowLeft');
-    expect(document.activeElement).toBe(tab('Task'));
+    expect(document.activeElement).toBe(tab('Ricerca web'));
 
     press('Home');
     expect(document.activeElement).toBe(tab('Generale'));

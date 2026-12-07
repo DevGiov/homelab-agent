@@ -78,7 +78,7 @@ export function testTelegramBot(draftToken?: string): Promise<TelegramTestResult
   return http.post('/settings/channels/telegram/test', draftToken ? { secrets: { bot_token: draftToken } } : undefined);
 }
 
-// --- Sezioni generiche: `tasks` ed `executors` (stesse route `/settings/{section}`) ---
+// --- Sezioni generiche: `tasks`, `executors` e `search` (stesse route `/settings/{section}`) ---
 
 /** Le impostazioni dei task del nostro ciclo. */
 export interface TaskSettings {
@@ -126,6 +126,37 @@ export interface ExecutorSettingsPatch {
   secrets?: { runner_token?: string | null };
 }
 
-export const getSection = <T>(section: 'tasks' | 'executors'): Promise<T> => http.get(`/settings/${section}`);
-export const patchSection = <T>(section: 'tasks' | 'executors', patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);
-export const resetSection = <T>(section: 'tasks' | 'executors'): Promise<T> => http.post(`/settings/${section}/reset`);
+/** Il consumo del mese di Brave (sezione `search`): richieste fatte, spesa stimata e budget, in dollari. */
+export interface SearchUsage {
+  month: string;
+  requests: number;
+  spend_usd: number;
+  budget_usd: number;
+  /** La prossima richiesta supererebbe il budget: Brave viene saltato fino al mese dopo. */
+  exhausted: boolean;
+}
+
+export const SEARCH_NUMBER_KEYS = ['monthly_budget_usd', 'price_per_1000_usd', 'max_requests_per_second'] as const;
+export type SearchNumberKey = (typeof SEARCH_NUMBER_KEYS)[number];
+
+/** La sezione `search`: Brave Search API, con la chiave in sola scrittura. */
+export interface SearchSettings {
+  enabled: SettingField<boolean>;
+  monthly_budget_usd: SettingField<number>;
+  price_per_1000_usd: SettingField<number>;
+  max_requests_per_second: SettingField<number>;
+  secrets: { brave_api_key: SecretStatus };
+  status: { usage: SearchUsage; problem: string | null };
+  can_store_secrets: boolean;
+}
+
+export interface SearchSettingsPatch {
+  fields?: Partial<Record<'enabled' | SearchNumberKey, boolean | number | null>>;
+  secrets?: { brave_api_key?: string | null };
+}
+
+export type SettingsSectionName = 'tasks' | 'executors' | 'search';
+
+export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
+export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);
+export const resetSection = <T>(section: SettingsSectionName): Promise<T> => http.post(`/settings/${section}/reset`);

@@ -112,6 +112,9 @@ class Settings(BaseSettings):
     searxng_engines: str = Field(default="google,bing,duckduckgo,brave,startpage", alias="SEARXNG_ENGINES")
     search_primary_lang: str = Field(default="en", alias="SEARCH_PRIMARY_LANG")
     search_fallback_lang: str = Field(default="it", alias="SEARCH_FALLBACK_LANG")
+    # Brave Search API (app.registry.search_config, sezione `search`): la chiave è dell'installazione, vive solo in
+    # .env o nelle impostazioni; vuota = Brave non si usa. Interruttore, budget e limiti stanno nella sezione
+    brave_search_api_key: str = Field(default="", alias="BRAVE_SEARCH_API_KEY", repr=False)
 
     # --- Firecracker ---
     # Vuoto = sandbox non configurata (il codice chiede l'approvazione invece di eseguire)
