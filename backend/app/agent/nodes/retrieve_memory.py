@@ -22,6 +22,7 @@ from app.agent.mode_policy import MemoryPolicy, get_mode_policy
 from app.agent.state import AgentState
 from app.llm import roles
 from app.memory import episodes, facts, procedures, profile, thread_store
+from app.memory.recall_relevance import RecallJudge
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import detectors, flows
 from app.security.flows import Destination, Tag
@@ -189,8 +190,19 @@ def _facts_block(header: str, recalled: List[Dict[str, Any]]) -> str:
     return "\n\n".join(blocks)
 
 
+def _judged(judge: Optional[RecallJudge], admitted: List[Tuple[Dict[str, Any], Tag]]) -> List[Tuple[Dict[str, Any], Tag]]:
+    """I ricordi ammessi che il modello giudica utili alla richiesta (W14). Senza giudice, o senza risposta valida, tutti.
+    Un ricordo `secret` non va al modello: resta."""
+    if judge is None or not admitted:
+        return admitted
+    items = [item for item, _ in admitted]
+    kept = {id(item) for item in judge.keep(items, [str(item.get("content") or "") for item in items],
+                                            [tag.label != flows.Label.SECRET for _, tag in admitted])}
+    return [(item, tag) for item, tag in admitted if id(item) in kept]
+
+
 def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination: Optional[Destination] = None,
-                    withheld: Optional[Withheld] = None) -> Tuple[str, Tag]:
+                    withheld: Optional[Withheld] = None, judge: Optional[RecallJudge] = None) -> Tuple[str, Tag]:
     """Fatti di altri thread pertinenti alla richiesta (quelli del thread sono già nella conversazione), con la data,
     e il loro tag: `private` salvo un'etichetta diversa data al fatto. Con una `destination` (provider che non riceve
     `private`) entrano solo i fatti che può ricevere, e il tag è quello dei fatti inclusi."""
@@ -208,6 +220,7 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
                       lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted")
                       else _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
                       destination, withheld)
+    admitted = _judged(judge, admitted)
     if not admitted:
         return "", flows.PUBLIC_TAG
     relevant = [h for h, _ in admitted]
@@ -249,7 +262,7 @@ def episode_tag(episode: Dict[str, Any], person_names: Optional[List[str]] = Non
 
 
 def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Destination] = None,
-                     withheld: Optional[Withheld] = None) -> Tuple[str, Tag]:
+                     withheld: Optional[Withheld] = None, judge: Optional[RecallJudge] = None) -> Tuple[str, Tag]:
     """Episodi di esecuzione simili alla richiesta: tool usati, errori ed esito, con l'etichetta di `episode_tag`.
     Con una `destination` entrano solo quelli che il provider può ricevere (se ne cercano il doppio per riempire)."""
     if not policy.episodes_k:
@@ -264,6 +277,7 @@ def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Dest
     names = _person_names() if not all(_has_label(e) for e in similar) else []
     admitted = _admit(similar, policy.episodes_k, lambda e: _recalled("episodio", episode_tag(e, names), e.get("content")),
                       destination, withheld)
+    admitted = _judged(judge, admitted)
     if not admitted:
         return "", flows.PUBLIC_TAG
     tag = flows.join(*(t for _, t in admitted))
@@ -311,6 +325,7 @@ def recent_turns_node(state: AgentState) -> AgentState:
         "request_tag": input_tag.to_dict(),
         "previous_mode": last_assistant["mode"] if last_assistant else None,
         "last_tool_used": last_assistant["tool_used"] if last_assistant else None,
+        "recent_tools": thread_store.recent_tool_names(context_thread(state)),
     }
 
 
@@ -350,11 +365,16 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     if recent:
         parts.append("### Messaggi recenti:\n" + _transcript(recent))
         tags.append(_messages_tag(recent))
-    recalled, facts_tag = _recalled_facts(task, thread_id, policy, destination, withheld)
+    # I ricordi richiamati passano da un modello locale che tiene solo quelli utili alla richiesta (W14). La richiesta
+    # va a un modello solo se il suo livello lo permette, come per il router
+    judge = None
+    if (policy.facts_k or policy.episodes_k) and flows.join(state.get("routing_tag")).label < flows.Label.SECRET:
+        judge = RecallJudge(task, state.get("routing_context"))
+    recalled, facts_tag = _recalled_facts(task, thread_id, policy, destination, withheld, judge)
     if recalled:
         parts.append(recalled)
         tags.append(facts_tag)
-    executions, episodes_tag = _past_executions(task, policy, destination, withheld)
+    executions, episodes_tag = _past_executions(task, policy, destination, withheld, judge)
     if executions:
         parts.append(executions)
         tags.append(episodes_tag)

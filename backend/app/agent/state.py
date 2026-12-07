@@ -26,6 +26,8 @@ class AgentState(TypedDict, total=False):
     memory_context: Optional[str]
     previous_mode: Optional[str]
     last_tool_used: Optional[str]
+    # I tool chiamati nelle ultime risposte del thread: il passo nativo li invia sempre (W14)
+    recent_tools: Optional[List[str]]
     route_decision: Optional[Dict[str, Any]]
     # La decisione del router presa dal turno che ha creato il task: il task la riusa senza chiamare il router
     preset_route: Optional[Dict[str, Any]]

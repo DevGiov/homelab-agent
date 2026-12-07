@@ -592,6 +592,33 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     return history
 
 
+def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
+    """I tool chiamati nelle ultime `messages` risposte dell'assistente del thread (dalla traccia di esecuzione), dal più
+    vecchio, senza doppioni. Il turno successivo li tiene tra i tool inviati al modello (W14)."""
+    if not thread_id:
+        return []
+    conn = _get_conn()
+    try:
+        rows = conn.execute("""
+            SELECT execution_trace_json FROM thread_messages
+            WHERE thread_id = ? AND sender = 'assistant'
+            ORDER BY rowid DESC LIMIT ?
+        """, (thread_id, messages)).fetchall()
+    finally:
+        conn.close()
+    names: List[str] = []
+    for (trace_json,) in reversed(rows):
+        try:
+            trace = json.loads(trace_json) if trace_json else None
+        except ValueError:
+            continue
+        for entry in trace if isinstance(trace, list) else []:
+            name = entry.get("tool_name") if isinstance(entry, dict) else None
+            if isinstance(name, str) and name and name not in names:
+                names.append(name)
+    return names
+
+
 def _saved_tag(label: Optional[str], detail_json: Optional[str], versions_json: Optional[str]) -> Optional[Dict[str, Any]]:
     """Il tag intero salvato con il messaggio (con la parte senza memoria e i riferimenti ai ricordi richiamati, design
     9.8), per `flows.message_tag`. None se non c'è, se non è dell'etichetta salvata, o se il messaggio ha più versioni:

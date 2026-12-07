@@ -1,7 +1,7 @@
 from app.agent import llm_calls
 from app.agent.agent_loop import run_agent_loop
 from app.agent.state import AgentState
-from app.agent.turn_resume import clean_sources, turn_meta
+from app.agent.turn_resume import clean_sources, tool_scope, turn_meta
 
 
 def ask_graph_node(state: AgentState) -> AgentState:
@@ -22,6 +22,7 @@ def ask_graph_node(state: AgentState) -> AgentState:
         meta=turn_meta(state),
         tag=state.get("tag"),
         **clean_sources(state),
+        **tool_scope(state),
         **llm_calls.agent_loop_llm_fns(state.get("reasoning_budget"), model, state.get("images")),
     )
 
