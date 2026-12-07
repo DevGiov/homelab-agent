@@ -480,24 +480,55 @@ def _kb_result_label(result: Any, default: Label) -> Label:
 
 # --- Sorgenti della memoria ------------------------------------------------------------------------
 
-def message_tag(sensitivity: Optional[str], role: str, saved: Optional[Mapping[str, Any]] = None) -> Tag:
+def message_tag(sensitivity: Optional[str], role: str, saved: Optional[Mapping[str, Any]] = None,
+                text: Optional[str] = None, person_names: Optional[Iterable[str]] = ()) -> Tag:
     """Messaggio salvato: la sua etichetta. Senza etichetta, un messaggio dell'utente vale `public` come uno nuovo;
     una risposta dell'assistente vale `private`, perché non si sa cosa aveva letto il turno che l'ha scritta
     (risposte precedenti alle etichette, o salvate da un percorso che non le calcola).
 
-    `saved`: il tag intero salvato con il messaggio (`Tag.to_dict` del turno che l'ha scritto). Se porta la parte senza
-    memoria e i riferimenti ai ricordi richiamati, e la sua etichetta è quella del messaggio, il tag del messaggio li
-    riprende: un'uscita fermata solo da quei ricordi si verifica come nel turno che li aveva richiamati (design 9.8,
-    C-3). Senza, o con un'etichetta diversa da quella salvata, vale l'etichetta intera. Il segno "non attendibile" non
-    passa ai messaggi (decisione 10)."""
+    `saved`: il tag intero salvato con il messaggio (`Tag.to_dict` del turno che l'ha scritto). `text`: il testo del
+    messaggio come entra nel contesto; `person_names`: le persone della memoria per i rilevatori (None: non lette).
+
+    Una risposta dell'assistente che `verifiable_answer` ammette diventa una parte verificabile con il suo testo
+    (design 9.9), ma solo fino al **pavimento del turno che l'ha scritta**: la parte senza memoria del tag salvato,
+    cioè l'etichetta di tutto ciò che quel turno aveva letto e che non era verificabile (richiesta, livello della
+    conversazione, fatti etichettati dall'utente o nati da contenuto esterno, log, documenti, ...). La risposta
+    abbassa solo ciò che era già verificabile nel turno che l'ha scritta: un'uscita fermata da lei si verifica con il
+    modello locale, che vede il testo che il turno ha in contesto. Senza pavimento sotto l'etichetta (tag salvato
+    senza parte senza memoria), vale l'etichetta intera. Altrimenti, se il tag salvato porta i riferimenti ai ricordi
+    richiamati (design 9.8, C-3), il tag del messaggio li riprende. Un messaggio dell'utente vale sempre per intero.
+    Il segno "non attendibile" non passa ai messaggi (decisione 10)."""
     label = Label.parse(sensitivity, Label.PRIVATE if role == "assistant" else Label.PUBLIC)
     reasons = (f"messaggio:{role}",) if label > Label.PUBLIC else ()
+    if role == "assistant" and text is not None and verifiable_answer(label, saved, text, person_names):
+        floor = Tag.from_dict(saved).label_without_memory  # type: ignore[arg-type]
+        if floor < label:
+            part = recalled_memory(Tag(label, False, reasons), "messaggio", text)
+            if part.memory:
+                return Tag(label, False, reasons, floor, part.memory)
     if isinstance(saved, Mapping) and Label.PUBLIC < label < Label.SECRET:
         stored = Tag.from_dict(saved)
         # from_dict tiene la parte senza memoria solo se è più bassa dell'etichetta e ci sono i riferimenti ai testi
         if stored.label == label and stored.without_memory is not None:
             return Tag(label, False, reasons, stored.without_memory, stored.memory)
     return Tag(label, False, reasons)
+
+
+def verifiable_answer(label: Label, saved: Optional[Mapping[str, Any]], text: str,
+                      person_names: Optional[Iterable[str]] = ()) -> bool:
+    """Una risposta dell'assistente può contare con il suo testo nella verifica delle uscite (design 9.9) solo se:
+    è `internal` o `private`; ha il tag intero salvato, della stessa etichetta (sappiamo cosa aveva letto il turno e
+    qual è il suo pavimento, vedi `message_tag`); quel turno non aveva letto contenuto non attendibile (il testo
+    andrebbe al modello della verifica, e un'istruzione piantata lì potrebbe convincerlo); i rilevatori, tutti, non
+    trovano nel testo dati personali (con le persone della memoria: se non si leggono, no); il testo sta nei limiti."""
+    if not (Label.PUBLIC < label < Label.SECRET) or not isinstance(saved, Mapping) or person_names is None:
+        return False
+    if Label.parse(saved.get("label"), Label.SECRET) != label or saved.get("untrusted"):
+        return False
+    if not (text or "").strip() or len(text) > MAX_VERIFIABLE_CHARS:
+        return False
+    from app.security import detectors
+    return not detectors.scan(text, person_names)
 
 
 def memory_item_tag(kind: str, item: Optional[Mapping[str, Any]], default: Label = Label.PRIVATE) -> Tag:
@@ -508,13 +539,16 @@ def memory_item_tag(kind: str, item: Optional[Mapping[str, Any]], default: Label
     return tag_of(Label.parse(raw, default), f"memoria:{kind}")
 
 
-# --- Ricordi richiamati nel turno (design 9.8) -----------------------------------------------------
+# --- Parti verificabili del turno (design 9.8, 9.9) ------------------------------------------------
 
-# Le parti di memoria a cui si applica la regola dei ricordi che non escono (decisione 2 del 6/12/2026): profilo
-# dell'utente, fatti, episodi, riassunto della conversazione. Le procedure, i messaggi, la richiesta e ciò che arriva
-# dai tool no
-RECALLED_KINDS = ("profilo", "fatto", "episodio", "riassunto")
-# Testi dei ricordi per riferimento, solo in memoria e solo in questo processo: li legge la verifica locale
+# Le parti del contesto di cui la verifica delle uscite conosce il testo (decisione 12 del 6/12/2026, estesa il
+# 7/12/2026 con W12): profilo dell'utente, fatti, episodi, riassunto della conversazione, risposte dell'assistente
+# rilette dalla conversazione, risultati dei tool. Le procedure, i messaggi dell'utente, la richiesta e il contenuto non
+# attendibile no: contano sempre con la loro etichetta intera
+RECALLED_KINDS = ("profilo", "fatto", "episodio", "riassunto", "messaggio", "risultato")
+# Oltre questa lunghezza un testo non diventa verificabile: la verifica non lo vedrebbe intero (e la cache resta piccola)
+MAX_VERIFIABLE_CHARS = 16000
+# Testi delle parti per riferimento, solo in memoria e solo in questo processo: li legge la verifica locale
 # (app.security.memory_disclosure). Un riferimento perso (riavvio, testo uscito dalla cache) fa chiedere conferma
 RECALLED_CACHE_SIZE = 4096
 _recalled: "OrderedDict[str, Tuple[str, str]]" = OrderedDict()
@@ -522,10 +556,11 @@ _recalled_lock = threading.Lock()
 
 
 def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
-    """Il tag di un ricordo entrato nel contesto del turno, con il riferimento al suo testo: la parte senza memoria è
-    `public`, così un'uscita fermata solo da ricordi come questo può essere verificata (design 9.8). Un segreto, un
-    tipo di ricordo fuori da RECALLED_KINDS o un testo vuoto restano come sono."""
-    if kind not in RECALLED_KINDS or not (text or "").strip() or tag.label in (Label.PUBLIC, Label.SECRET):
+    """Il tag di una parte verificabile entrata nel contesto del turno, con il riferimento al suo testo: la parte senza
+    memoria è `public`, così un'uscita fermata solo da parti come questa può essere verificata (design 9.8, 9.9). Un
+    segreto, un tag non attendibile, un tipo fuori da RECALLED_KINDS, un testo vuoto o troppo lungo restano come sono."""
+    if (kind not in RECALLED_KINDS or not (text or "").strip() or len(text) > MAX_VERIFIABLE_CHARS
+            or tag.untrusted or tag.label in (Label.PUBLIC, Label.SECRET)):
         return tag
     ref = "m:" + hashlib.sha256(f"{kind}\0{text}".encode("utf-8")).hexdigest()[:24]
     with _recalled_lock:
@@ -534,6 +569,59 @@ def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
         while len(_recalled) > RECALLED_CACHE_SIZE:
             _recalled.popitem(last=False)
     return Tag(tag.label, tag.untrusted, tag.reasons, Label.PUBLIC, (ref,))
+
+
+# Risultati dei tool che non diventano verificabili (design 9.9): l'output dei comandi e i log possono contenere testo
+# scritto da altri (una riga di log con lo User-Agent di chi ha fatto la richiesta) anche se il server non è
+# classificato non attendibile; i documenti della knowledge base hanno un'etichetta scelta dall'utente; gli estratti di
+# `search_conversations` vengono da un indice che non conserva né l'etichetta né il segno dei messaggi
+_UNVERIFIABLE_RESULTS = _PRIVATE_OUTPUT_TOOLS | {"knowledge_search", "search_conversations"}
+# Il calendario mescola calendari e feed di terzi (nomi, descrizioni): nessun suo risultato si verifica
+_UNVERIFIABLE_PREFIXES = ("calendar_",)
+
+
+def verifiable_result(tool_name: str, result: Any, mcp_table: Optional[Dict[str, McpFlowSetting]] = None) -> bool:
+    """Se il risultato di un tool può contare con il suo testo nella verifica delle uscite (design 9.9). Il chiamante
+    controlla anche che sia attendibile e che i rilevatori non ci trovino dati personali. Un tool di un server MCP solo
+    se il server (o il tool) ha una classificazione esplicita e non è non attendibile: un server non classificato non
+    dice chi scrive i suoi risultati. `recall_memory`: solo se nessun fatto restituito viene da contenuto non
+    attendibile o ha un'etichetta scelta dall'utente sopra `public` (l'etichetta data a mano vince sempre)."""
+    clean, ns = _clean(tool_name)
+    if clean in _UNVERIFIABLE_RESULTS or clean.startswith(_UNVERIFIABLE_PREFIXES):
+        return False
+    if (_TOOL_FLOWS.get(tool_name) or (_TOOL_FLOWS.get(clean) if ns is None else None)) is None:
+        setting = mcp_setting_for(tool_name, mcp_table)
+        if not setting.classified or setting.untrusted:
+            return False
+    if clean == "recall_memory":
+        hits = result.get("results") if isinstance(result, dict) else None
+        if not isinstance(hits, list):
+            return False
+        for hit in hits:
+            if not isinstance(hit, dict) or hit.get("untrusted"):
+                return False
+            if hit.get("sensitivity_by") == USER_LABEL and Label.parse(hit.get("sensitivity"), Label.PRIVATE) > Label.PUBLIC:
+                return False
+    return True
+
+
+# Chi ha deciso l'etichetta di un fatto (metadato `sensitivity_by`): l'utente dalla vista Memoria, o il modello locale
+# dal contenuto al consolidamento (design 9.9). Senza: etichetta di prima di W12, per provenienza
+USER_LABEL = "user"
+CONTENT_LABEL = "content"
+
+
+def user_labelled(item: Optional[Mapping[str, Any]]) -> bool:
+    """Un fatto con un'etichetta scelta dall'utente sopra `public`: conta sempre con quell'etichetta, non si verifica.
+    Un'etichetta senza `sensitivity_by` (messa prima di W12: a mano, o per provenienza dal consolidamento) vale come
+    scelta dall'utente: non si sa chi l'ha messa, e questo è il caso prudente. Un fatto senza etichetta no."""
+    item = item or {}
+    meta = item.get("metadata") or {}
+    raw = item.get("sensitivity") or meta.get("sensitivity")
+    if not raw:
+        return False
+    by = item.get("sensitivity_by") or meta.get("sensitivity_by")
+    return by != CONTENT_LABEL and Label.parse(raw, Label.PRIVATE) > Label.PUBLIC
 
 
 def recalled_texts(tag: Tag) -> Optional[List[Tuple[str, str]]]:

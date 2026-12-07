@@ -130,14 +130,21 @@ class MemoryRegistry(BaseToolRegistry):
             if destination is not None and not flows.can_flow(tag, destination).allowed:
                 withheld += 1
                 continue
-            results.append({
+            item = {
                 "fact": f["content"],
                 "entities": [e["name"] for e in f["entities"]],
                 "score": f["score"],
                 "thread_id": f["thread_id"],
                 "created_at": f["created_at"],
                 "sensitivity": tag.label.key,
-            })
+            }
+            # Per la verifica delle uscite (flows.verifiable_result, design 9.9): un fatto nato da contenuto esterno o
+            # con un'etichetta scelta dall'utente non lascia verificare il risultato con il suo testo
+            if f.get("untrusted"):
+                item["untrusted"] = True
+            if flows.user_labelled(f):  # anche un'etichetta di prima di W12, senza autore: vale come dell'utente
+                item["sensitivity_by"] = flows.USER_LABEL
+            results.append(item)
         out: Dict[str, Any] = {"results": results}
         if withheld:
             out["note"] = (f"{withheld} fatti pertinenti esclusi: il provider di questo turno non può riceverli. "

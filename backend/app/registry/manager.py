@@ -230,12 +230,15 @@ class ToolRegistryManager:
         """Che cosa farebbe il controllo dei flussi, senza creare richieste. None se non si applica (nessun tag o
         nessuna destinazione); altrimenti `outcome` (allow, approved, memory_not_disclosed, deny, ask), la riga per
         l'audit (`record`) e, secondo l'esito, `capability`, `net_capability`, `reason`, `decision`, `check_key`.
+        Nell'audit un'uscita coperta da un permesso già dato per la chat è `permitted`, una approvata rispondendo alla
+        sua conferma è `approved` (design 9.9: la quota di conferme approvate senza modifiche).
 
         Un'uscita già approvata vale se l'approvazione è stata emessa per lei: come richiesta a sé (`command_prefix`) o
         insieme all'approvazione del tool (`flow_capability`, la scheda unica). Un permesso per la chat non vale in un
         turno che ha letto contenuto non attendibile (decisione 6). Un'uscita fermata solo dai ricordi richiamati passa
         se il modello locale dice che gli argomenti non li rivelano (design 9.8), e in un turno non attendibile solo se
-        gli argomenti non portano testo esterno (`memory_disclosure.untrusted_text_absent`)."""
+        gli argomenti non portano testo esterno (`memory_disclosure.untrusted_text_absent`). Dal 7/12/2026 (W12, design
+        9.9) la verifica vale per ogni parte riservata di cui si conosce il testo, e solo per i tool di sola lettura."""
         if tag is None:
             return None
         tag = flows.join(tag)
@@ -258,12 +261,15 @@ class ToolRegistryManager:
             record["flow"] = out["outcome"] = "approved"
             return out
         if not tag.untrusted and permissions.is_command_preapproved(tool_name, capability, thread_id=thread_id):
-            record["flow"] = out["outcome"] = "approved"
+            # Un permesso dato prima per la chat: non è la risposta a una conferma (la metrica del rumore li separa)
+            out["outcome"] = "approved"
+            record["flow"] = "permitted"
             return out
-        # Fermata solo dai ricordi richiamati nel turno: se il modello locale dice che gli argomenti non li rivelano,
-        # l'uscita parte con il livello che avrebbe senza (design 9.8). Nessuna conferma di rete: l'utente non ha visto
-        # l'indirizzo
-        if memory_disclosure.can_relax(tag, dest):
+        # Fermata solo da parti riservate di cui si conosce il testo (ricordi, risposte rilette, risultati attendibili):
+        # se il modello locale dice che gli argomenti non le rivelano, l'uscita parte con il livello che avrebbe senza
+        # (design 9.8, 9.9). Mai per un tool che non è di sola lettura: lì decide l'utente con gli argomenti veri.
+        # Nessuna conferma di rete: l'utente non ha visto l'indirizzo
+        if policy.classify_tool(tool_name, args) == "safe" and memory_disclosure.can_relax(tag, dest):
             key = memory_disclosure.check_key(tag, dest, args, task)
             # La verifica fatta quando è nata la richiesta approvata, per la stessa uscita: non si ripete
             verified = approved_request is not None and approved_request.flow_verified == key

@@ -390,7 +390,7 @@ def test_above_the_confirmation_level_gives_the_notice_and_the_link_only(env):
     message = env.channel.sent[-1][1]
     assert [a.kind for a in message.actions] == ["open"] and message.link
     assert "4711" not in " ".join(env.channel.texts())
-    assert "La risposta contiene dati privati e non la mostro qui." in " ".join(env.channel.texts())
+    assert "La risposta contiene dati privati: la trovi nell'app." in " ".join(env.channel.texts())
     assert env.exits() == [("channel:fake", "private", "deny")]
 
 
@@ -674,7 +674,17 @@ def test_a_long_answer_is_delivered_in_several_chunks_within_the_limit(env):
 def test_an_empty_answer_is_still_delivered(env):
     env.graph(answer="")
     env.say("ciao")
-    assert env.channel.texts() == ["(risposta vuota)"]
+    assert env.channel.texts() == [hub_module.EMPTY_ANSWER]
+    assert [a.kind for a in env.channel.sent[-1][1].actions] == ["open"]
+
+
+@pytest.mark.parametrize("label", ["private", "secret"])
+def test_an_empty_answer_of_a_private_turn_is_never_denied(env, label):
+    """W12, punto 3: una risposta vuota non porta nulla fuori. Prima finiva negata (o con "Mostra qui")."""
+    env.graph(answer="  ", label=label)
+    env.say("ciao")
+    assert env.channel.texts() == [hub_module.EMPTY_ANSWER] and env.channel.sent[-1][1].link
+    assert env.exits() == [("channel:fake", "public", "allow")]
 
 
 def test_actions_are_dropped_for_channels_without_buttons(env):
@@ -724,3 +734,107 @@ def test_held_answers_are_purged_when_expired_and_capped(env, monkeypatch):
     tokens = [env.hub._hold("fake", env.chat, "t1", str(i), Label.PRIVATE) for i in range(5)]
     assert len(env.hub._pending) == 3
     assert tokens[0] not in env.hub._pending and tokens[-1] in env.hub._pending
+
+
+# --- W12: la risposta privata che non rivela nulla (design della sensibilità 9.9) -----------------------
+
+FACT = "L'utente ha una visita dal dentista a Esempiopoli il 12 marzo"
+
+
+class FakeCheck:
+    """Il modello della verifica delle uscite: risponde `reveals` (o `answer`), registra i prompt."""
+
+    def __init__(self, reveals=False, answer="default"):
+        self.reveals, self.answer, self.prompts = reveals, answer, []
+
+    def __call__(self, prompt, system_prompt, schema_cls, **kw):
+        from app.security.memory_disclosure import MemoryDisclosure
+        self.prompts.append(prompt)
+        return MemoryDisclosure(reveals=self.reveals) if self.answer == "default" else self.answer
+
+
+@pytest.fixture
+def check(monkeypatch):
+    from app.agent import llm_calls
+    from app.security import memory_disclosure
+    fake = FakeCheck()
+    monkeypatch.setattr(llm_calls, "call_llm_structured", fake)
+    monkeypatch.setattr(memory_disclosure, "checker_provider", lambda: "locale-finto")
+    return fake
+
+
+def _recalled_turn(untrusted=False):
+    tag = flows.recalled_memory(flows.tag_of("private", "memoria:fatto"), "fatto", FACT)
+    if untrusted:
+        tag = flows.join(tag, flows.tag_of("public", "tool:web_search", untrusted=True))
+    return tag.to_dict()
+
+
+def test_a_private_answer_that_does_not_reveal_the_private_parts_is_delivered(env, check):
+    env.graph(answer="Il Castello di Barbablù dura circa un'ora.", extra={"tag": _recalled_turn()})
+    env.say("quanto dura il Castello di Barbablù?")
+    assert env.channel.texts() == ["Il Castello di Barbablù dura circa un'ora."]
+    assert env.exits() == [("channel:fake", "private", "memory_not_disclosed")]
+    (prompt,) = check.prompts
+    assert FACT in prompt and "quanto dura il Castello di Barbablù?" in prompt and "channel:fake" in prompt
+
+
+@pytest.mark.parametrize("fake", [FakeCheck(reveals=True), FakeCheck(answer=None)], ids=["rivelato", "nessuna-risposta"])
+def test_a_private_answer_that_reveals_or_is_not_checked_asks_as_before(env, monkeypatch, fake):
+    from app.agent import llm_calls
+    from app.security import memory_disclosure
+    monkeypatch.setattr(llm_calls, "call_llm_structured", fake)
+    monkeypatch.setattr(memory_disclosure, "checker_provider", lambda: "locale-finto")
+    env.graph(answer="Ricordati del dentista il 12 marzo.", extra={"tag": _recalled_turn()})
+    env.say("cosa ho in agenda?")
+    assert "dentista" not in " ".join(env.channel.texts())
+    assert env.exits() == [("channel:fake", "private", "ask")] and len(fake.prompts) == 1
+
+
+def test_an_untrusted_turn_is_not_checked_for_the_channel(env, check):
+    """Il hub non ha la provenienza del turno: con contenuto non attendibile la verifica non si fa (W8)."""
+    env.graph(answer="Il sito dice un'ora.", extra={"tag": _recalled_turn(untrusted=True)})
+    env.say("quanto dura?")
+    assert env.exits() == [("channel:fake", "private", "ask")] and check.prompts == []
+
+
+def test_a_denied_answer_says_where_to_find_it(env, check):
+    """Mai scartata in silenzio: senza conferma possibile arriva l'avviso con il link alla conversazione."""
+    env.channel._caps = Capabilities(max_message_length=200, buttons=True, clearance=Label.INTERNAL, confirm_up_to=Label.INTERNAL)
+    check.reveals = True
+    env.graph(answer="Il dentista è il 12 marzo.", extra={"tag": _recalled_turn()})
+    env.say("quando?")
+    message = env.channel.sent[-1][1]
+    assert message.chunks == ["La risposta contiene dati privati: la trovi nell'app."]
+    assert message.link == f"{LINK_BASE}/c/{env.thread()}" and [a.kind for a in message.actions] == ["open"]
+    assert env.exits() == [("channel:fake", "private", "deny")]
+
+
+def test_a_task_notice_is_checked_too_and_an_empty_one_is_never_denied(env, check):
+    chat = env.chat
+    thread = env.thread()
+    assert env.hub.notify("fake", chat, "Ho trovato tre teatri.", _recalled_turn(), thread_id=thread,
+                          request="cerca dei teatri")
+    assert env.channel.texts()[-1] == "Ho trovato tre teatri." and "cerca dei teatri" in check.prompts[-1]
+    check.reveals = True
+    env.hub.notify("fake", chat, "Il dentista è il 12 marzo.", _recalled_turn(), thread_id=thread)
+    assert env.channel.texts()[-1] == hub_module.TASK_DONE_NOTICE
+    env.hub.notify("fake", chat, "", flows.tag_of("secret", "segreto").to_dict(), thread_id=thread)
+    assert env.channel.texts()[-1] == hub_module.TASK_DONE_NOTICE
+    assert env.exits() == [("channel:fake", "public", "allow"), ("channel:fake", "private", "deny"),
+                           ("channel:fake", "private", "memory_not_disclosed")]
+
+
+def test_an_approval_preview_that_reveals_nothing_goes_with_its_buttons(env, check):
+    from app.security import approvals
+    req = approvals.create_approval_request("web_search", {"query": "teatri d'opera"}, thread_id=env.thread(),
+                                            mode="ask", risk_reason="ricerca")
+    assert env.hub.ask_approval("fake", env.chat, req.request_id, _recalled_turn(), thread_id=env.thread())
+    sent = env.channel.sent[-1][1]
+    assert "teatri d'opera" in sent.chunks[0] and [a.token for a in sent.actions][0] == f"approval:once:{req.request_id}"
+    check.reveals = True
+    env.hub.ask_approval("fake", env.chat, req.request_id, _recalled_turn(), thread_id=env.thread())
+    assert env.channel.sent[-1][1].chunks == [hub_module.APPROVAL_WITHHELD]
+    # La riga dell'audit dice quanto era lunga l'anteprima trattenuta, non 0 caratteri
+    row = audit_log.get_recent(limit=1, thread_id=env.thread())[0]
+    assert row["flow"] == "deny" and "(0 caratteri)" not in row["arguments_json"]

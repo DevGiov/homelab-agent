@@ -62,8 +62,10 @@ def log_tool_call(
 ) -> None:
     """Registra in modo persistente una chiamata a un tool. Mai bloccante.
 
-    `flow`: {"label", "destination", "flow"} del controllo di sensibilità (allow, clean, memory_not_disclosed, ask,
-    deny, approved)."""
+    `flow`: {"label", "destination", "flow"} del controllo di sensibilità: allow, clean (argomenti riscritti),
+    memory_not_disclosed (fermata solo da parti riservate che il modello locale dice non rivelate, design 9.8 e 9.9),
+    ask, approved (approvata rispondendo alla sua conferma), permitted (coperta da un permesso già dato per la chat),
+    deny."""
     try:
         if isinstance(result, (dict, list)):
             result_str = json.dumps(result, ensure_ascii=False, default=str)[:2000]
@@ -196,10 +198,19 @@ def log_label_lowered(target: str, previous: str, new: str, *, subject: Optional
     return True
 
 
+# Esiti di un'uscita contati per destinazione nella vista delle uscite di dati
+FLOW_OUTCOMES = ("allow", "clean", "memory_not_disclosed", "ask", "approved", "permitted", "deny", "lowered")
+
+
 def flow_summary(since: str, recent: int = 20) -> Dict[str, Any]:
-    """Uscite di dati dalla data `since` (app.security.flows): per destinazione quante consentite, chieste, autorizzate
-    dopo una conferma e negate; le ultime richieste di conferma e le etichette abbassate a mano (conversazioni,
-    fatti, documenti)."""
+    """Uscite di dati dalla data `since` (app.security.flows): per destinazione quante consentite, riscritte, verificate
+    dal modello locale, chieste, autorizzate rispondendo a una conferma, coperte da un permesso per la chat e negate;
+    le ultime richieste di conferma e le etichette abbassate a mano (conversazioni, fatti, documenti).
+
+    `approved_share` (design 9.9, metrica del rumore): la quota delle conferme chieste nel periodo che l'utente ha
+    approvato così com'erano (approved / ask, al massimo 1; None senza conferme). Le conferme non hanno modifiche
+    possibili: approvarne una vuol dire approvare il testo mostrato. Una quota vicina a 1 dice che le conferme sono
+    rumore. Un'approvazione può cadere nel periodo dopo una conferma chiesta prima: da qui il limite a 1."""
     conn = _get_conn()
     conn.row_factory = sqlite3.Row
     try:
@@ -213,10 +224,12 @@ def flow_summary(since: str, recent: int = 20) -> Dict[str, Any]:
         conn.close()
     by_destination: Dict[str, Dict[str, Any]] = {}
     for r in rows:
-        entry = by_destination.setdefault(r["destination"], {"destination": r["destination"], "allow": 0, "ask": 0,
-                                                              "approved": 0, "deny": 0, "lowered": 0, "labels": {}})
+        entry = by_destination.setdefault(r["destination"], {"destination": r["destination"],
+                                                              **{k: 0 for k in FLOW_OUTCOMES}, "labels": {}})
         entry[r["flow"]] = entry.get(r["flow"], 0) + r["n"]
         entry["labels"][r["label"]] = entry["labels"].get(r["label"], 0) + r["n"]
+    for entry in by_destination.values():
+        entry["approved_share"] = round(min(entry["approved"] / entry["ask"], 1.0), 3) if entry["ask"] else None
     events = []
     for r in latest:
         item = dict(r)

@@ -438,7 +438,8 @@ class TaskManager:
         from app.channels.hub import get_hub
         try:
             get_hub().notify(task["origin_channel"], task["origin_chat"], text, tag, thread_id=task["thread_id"],
-                             task_id=task["task_id"], **({"withheld": withheld} if withheld else {}))
+                             task_id=task["task_id"], request=task.get("request"),
+                             **({"withheld": withheld} if withheld else {}))
         except Exception as e:
             logger.error(f"Notifica del task '{task['task_id']}' al canale '{task['origin_channel']}' non riuscita: {e}")
 
@@ -450,7 +451,7 @@ class TaskManager:
         from app.channels.hub import get_hub
         try:
             get_hub().ask_approval(task["origin_channel"], task["origin_chat"], request_id, tag,
-                                   thread_id=task["thread_id"], task_id=task["task_id"])
+                                   thread_id=task["thread_id"], task_id=task["task_id"], request=task.get("request"))
         except Exception as e:
             logger.error(f"Approvazione del task '{task['task_id']}' al canale '{task['origin_channel']}' non inviata: {e}")
 

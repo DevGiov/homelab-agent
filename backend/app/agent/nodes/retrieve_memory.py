@@ -82,9 +82,14 @@ def _transcript(messages: List[Dict[str, Any]]) -> str:
 
 
 def _messages_tag(messages: List[Dict[str, Any]]) -> Tag:
-    """Il tag dei messaggi: una risposta scritta da un turno che aveva richiamato ricordi porta i loro riferimenti
-    (`thread_store.get_history`, campo `tag`), così la verifica dei ricordi vale anche per lei (design 9.8, C-3)."""
-    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"], m.get("tag")) for m in messages))
+    """Il tag dei messaggi. Una risposta dell'assistente con il tag intero salvato (`thread_store.get_history`, campo
+    `tag`) conta con il suo testo nella verifica delle uscite (design 9.9, `flows.verifiable_answer`); altrimenti porta
+    i riferimenti ai ricordi del turno che l'ha scritta (design 9.8, C-3) o l'etichetta intera. I messaggi dell'utente
+    valgono sempre per intero."""
+    # None (persone non lette): nessuna risposta diventa verificabile
+    names = _person_names() if any(m["role"] == "assistant" for m in messages) else []
+    return flows.join(*(flows.message_tag(m.get("sensitivity"), m["role"], m.get("tag"), m.get("content"), names)
+                        for m in messages))
 
 
 def _update_summary(previous: str, messages: List[Dict[str, Any]], model: Optional[str], tag: Tag) -> str:
@@ -215,9 +220,10 @@ def _recalled_facts(task: str, thread_id: str, policy: MemoryPolicy, destination
         return "", flows.PUBLIC_TAG
     others = [h for h in hits if h["thread_id"] != thread_id]
     # Un fatto nato da contenuto esterno non diventa un ricordo verificabile: il suo testo andrebbe al modello della
-    # verifica, e un'istruzione piantata lì potrebbe convincerlo (design 9.8). Conta con la sua etichetta intera
+    # verifica, e un'istruzione piantata lì potrebbe convincerlo (design 9.8). Nemmeno un fatto con un'etichetta scelta
+    # dall'utente: vince sempre (design 9.9). Contano con la loro etichetta intera
     admitted = _admit(others, policy.facts_k,
-                      lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted")
+                      lambda h: flows.memory_item_tag("fatto", h) if h.get("untrusted") or flows.user_labelled(h)
                       else _recalled("fatto", flows.memory_item_tag("fatto", h), h.get("content")),
                       destination, withheld)
     admitted = _judged(judge, admitted)
@@ -237,12 +243,14 @@ def _recalled(kind: str, tag: Tag, text: Optional[str]) -> Tag:
     return flows.recalled_memory(tag, kind, text or "")
 
 
-def _person_names() -> List[str]:
+def _person_names() -> Optional[List[str]]:
+    """Le persone della memoria per i rilevatori; None se non si leggono: chi rende verificabile una parte la tiene
+    allora per intero (un rilevatore che non vede le persone non può dire che il testo non ne nomina)."""
     try:
         return [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
     except Exception as e:
         logger.warning(f"Persone della memoria non lette (non bloccante): {e}")
-        return []
+        return None
 
 
 def _has_label(item: Dict[str, Any]) -> bool:
@@ -257,7 +265,8 @@ def episode_tag(episode: Dict[str, Any], person_names: Optional[List[str]] = Non
     if _has_label(episode):
         return flows.memory_item_tag("episodio", episode)
     found = detectors.tag_for(episode.get("content") or "", "memoria:episodio",
-                              person_names if person_names is not None else _person_names(), kinds=detectors.RESULT_KINDS)
+                              (person_names if person_names is not None else _person_names()) or [],
+                              kinds=detectors.RESULT_KINDS)
     return flows.join(flows.memory_item_tag("episodio", episode, flows.Label.INTERNAL), found)
 
 
@@ -275,8 +284,10 @@ def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Dest
     if not similar:
         return "", flows.PUBLIC_TAG
     names = _person_names() if not all(_has_label(e) for e in similar) else []
-    admitted = _admit(similar, policy.episodes_k, lambda e: _recalled("episodio", episode_tag(e, names), e.get("content")),
-                      destination, withheld)
+    # Persone non lette: l'etichetta dell'episodio non le ha viste, e l'episodio non diventa verificabile
+    admitted = _admit(similar, policy.episodes_k,
+                      lambda e: _recalled("episodio", episode_tag(e, names or []), e.get("content")) if names is not None
+                      else episode_tag(e, []), destination, withheld)
     admitted = _judged(judge, admitted)
     if not admitted:
         return "", flows.PUBLIC_TAG
