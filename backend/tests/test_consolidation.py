@@ -590,6 +590,16 @@ def test_personal_data_in_a_fact_makes_it_private(sandbox):
     assert labels["L'utente usa Proxmox VE 9 sul server di casa"] == "public"
 
 
+def test_with_the_persons_unreadable_no_fact_goes_below_private(sandbox):
+    """Senza l'elenco delle persone il rilevatore non vede i nomi: l'etichetta del modello non vale (revisione W12, M1)."""
+    _say_labeled("p6", "Uso Proxmox.", "public", "Ok.", "public")
+    with patch.object(mc, "propose_operations", return_value=_ops(
+            FactOperation(op="add", message=1, fact="L'utente usa Proxmox VE 9 sul server di casa"))), \
+            patch.object(mc.facts, "list_entities", side_effect=RuntimeError("db bloccato")):
+        mc.consolidate_messages()
+    assert _labels()["L'utente usa Proxmox VE 9 sul server di casa"] == "private"
+
+
 def test_an_identical_fact_keeps_the_label_of_the_existing_one(sandbox):
     """Lo stesso testo di un fatto già in memoria non ne crea uno nuovo: resta quello, con la sua etichetta."""
     facts.add_fact("Il codice cliente dell'utente presso il fornitore di energia è 4458812", entities=[],

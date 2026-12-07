@@ -380,8 +380,9 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
     try:
         person_names = [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
     except Exception as e:
-        logger.warning(f"Persone della memoria non lette (non bloccante): {e}")
-        person_names = []
+        # Senza l'elenco delle persone il rilevatore non vede i nomi: nessun fatto scende sotto privato (revisione W12, M1)
+        logger.warning(f"Persone della memoria non lette: i fatti di questa lettura restano privati ({e})")
+        person_names = None
     to_write: List[FactOperation] = []
     for op in operations:
         if op.op in ("update", "invalidate") and op.replaces not in known:
@@ -395,10 +396,13 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             continue
         if len(op.fact.strip()) > 5:
             to_write.append(op)
-    proposed = _labels_by_trust(to_write, messages, related, model)
+    if person_names is None:
+        proposed: List[Optional[flows.Label]] = [None] * len(to_write)
+    else:
+        proposed = _labels_by_trust(to_write, messages, related, model)
     for op, content in zip(to_write, proposed, strict=True):
         date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
-        label = fact_label(op, messages, related, person_names, content)
+        label = fact_label(op, messages, related, person_names or [], content)
         # Un segreto non va in memoria: verrebbe richiamato nel contesto di un modello
         op.fact, removed = detectors.redact_secrets(op.fact)
         if removed:
