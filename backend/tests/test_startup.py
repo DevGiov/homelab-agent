@@ -1,4 +1,6 @@
 import sqlite3
+import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -45,3 +47,38 @@ def test_start_refuses_unauthenticated_api(monkeypatch):
     monkeypatch.setattr(settings, "allow_insecure", False)
     with pytest.raises(RuntimeError, match="API_SECRET_KEY"):
         startup.start()
+
+
+def test_start_returns_without_waiting_for_the_embedding_warmup(monkeypatch):
+    """Il caricamento del modello è in un thread: `start` torna anche se `_get_embedder` è ancora fermo."""
+    from app.channels import hub as hub_module
+    from app.channels.hub import ChannelHub
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def block():
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr("app.memory.vector_store._get_embedder", block)
+    monkeypatch.setattr(hub_module, "_hub", ChannelHub())
+    monkeypatch.setattr(startup, "get_registry_manager", lambda: None)
+    monkeypatch.setattr(startup.health, "start_sampler", lambda: None)
+    monkeypatch.setattr(startup.health, "stop_sampler", lambda: None)
+    monkeypatch.setattr(startup.memory_consolidation, "start_scheduler", lambda: None)
+    monkeypatch.setattr(startup.memory_consolidation, "stop_scheduler", lambda: None)
+    monkeypatch.setattr(settings, "enable_automation_scheduler", False)
+    manager = startup.task_manager.get_manager()
+    monkeypatch.setattr(manager, "recover", lambda: None)
+    monkeypatch.setattr(manager, "watch_expiry", lambda *a, **k: None)
+    monkeypatch.setattr(manager, "stop_watching", lambda: None)
+
+    started = time.monotonic()
+    try:
+        startup.start(warm_embeddings=True)
+        assert time.monotonic() - started < 2
+        assert entered.wait(1)
+    finally:
+        release.set()
+        startup.stop()

@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, Field, field_validator
 
 from app.agent import llm_calls
+from app.agent.background_gate import run_when_idle
 from app.agent.fact_extraction import ENTITY_GUIDE, ExtractedEntity, entity_refs
 from app.llm import roles
 from app.llm.providers import LLMUnavailableError, get_provider, resolve_model, use_provider
@@ -494,10 +495,11 @@ def _run(model: Optional[str], trigger: str) -> Optional[Dict[str, Any]]:
 
 
 def run_in_background(model: Optional[str] = None, provider: Optional[str] = None) -> bool:
+    """Accoda consolidamento e deduplicazione. False se un'esecuzione è già in corso. Il lavoro parte quando nessun
+    turno sta streamando, uno alla volta con gli altri (`background_gate`)."""
     if _lock.locked():
         return False
-    threading.Thread(target=run, kwargs={"model": model, "provider": provider}, name="memory-consolidation",
-                     daemon=True).start()
+    run_when_idle(run, name="memory-consolidation", model=model, provider=provider)
     return True
 
 

@@ -5,7 +5,10 @@ lifespan FastAPI (app.api.main), dalla CLI e dal conftest dei test. Un errore di
 inizializzazione blocca l'avvio invece di lasciare un servizio a metà.
 """
 import logging
+import os
+import threading
 from pathlib import Path
+from typing import Optional
 
 from app.agent import memory_consolidation
 from app.agent.graph import get_checkpointer
@@ -71,9 +74,14 @@ def init_storage() -> None:
     logger.info(f"Dati in {settings.data_dir}: directory e schemi pronti")
 
 
-def start() -> None:
-    """Avvio completo del servizio API."""
+def start(warm_embeddings: Optional[bool] = None) -> None:
+    """Avvio completo del servizio API.
+
+    Il modello di embedding si carica in un thread daemon, in parallelo, senza bloccare l'avvio (`warm_embeddings`,
+    oppure `EMBEDDING_WARMUP=0` nell'ambiente per spegnerlo). Un errore di caricamento resta nel log.
+    """
     settings.validate_security()
+    _warm_embeddings_async(warm_embeddings)
     init_storage()
     get_registry_manager()
     if settings.enable_automation_scheduler:
@@ -88,6 +96,32 @@ def start() -> None:
     task_manager.get_manager().recover()
     # Un task fermo su un'approvazione che scade: nessuno clicca, lo vede il controllo periodico
     task_manager.get_manager().watch_expiry()
+
+
+# Valori di `EMBEDDING_WARMUP` che spengono il caricamento all'avvio
+_WARMUP_OFF = ("0", "false", "no", "off", "")
+
+
+def _warm_embeddings_enabled(flag: Optional[bool]) -> bool:
+    """None: vale `EMBEDDING_WARMUP` nell'ambiente del processo (default acceso)."""
+    if flag is not None:
+        return flag
+    return os.environ.get("EMBEDDING_WARMUP", "1").strip().lower() not in _WARMUP_OFF
+
+
+def _warm_embeddings_async(flag: Optional[bool]) -> None:
+    """Carica il modello di embedding senza bloccare l'avvio. Un errore non ferma il servizio."""
+    if not _warm_embeddings_enabled(flag):
+        return
+
+    def load() -> None:
+        try:
+            from app.memory import vector_store
+            vector_store._get_embedder()
+        except Exception as e:
+            logger.warning(f"Modello di embedding non caricato all'avvio (non bloccante): {e}")
+
+    threading.Thread(target=load, name="embedding-warmup", daemon=True).start()
 
 
 def stop() -> None:
