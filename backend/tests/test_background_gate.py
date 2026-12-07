@@ -15,7 +15,7 @@ def _fast_gate():
     yield
     assert background_gate.active_turns() == 0
     background_gate.set_poll_interval(0.05)
-    background_gate.set_max_wait(600.0)
+    background_gate.set_max_wait(180.0)
 
 
 def test_job_waits_while_a_turn_is_active_and_runs_after_turn_finished():
@@ -101,3 +101,27 @@ def _until(predicate, timeout: float) -> bool:
             return True
         time.sleep(0.01)
     return predicate()
+
+
+def test_stream_sessions_count_as_active_turns_once():
+    """Una sessione di streaming conta come turno attivo dalla creazione alla prima chiusura (final o sentinella, stop,
+    sostituzione, rimozione), una volta sola; la sessione che ne sostituisce un'altra tiene il contatore sopra zero."""
+    from app.agent.stream_session import create_session, remove_session
+
+    first = create_session("gate-thread-a")
+    assert background_gate.active_turns() == 1
+    first.put({"type": "final", "response": {}})
+    first.put(None)
+    assert background_gate.active_turns() == 0
+    remove_session("gate-thread-a")
+    assert background_gate.active_turns() == 0
+
+    old = create_session("gate-thread-b")
+    new = create_session("gate-thread-b")
+    assert background_gate.active_turns() == 1
+    old.stop()
+    assert background_gate.active_turns() == 1
+    remove_session("gate-thread-b")
+    assert background_gate.active_turns() == 0
+    new.stop()
+    assert background_gate.active_turns() == 0
