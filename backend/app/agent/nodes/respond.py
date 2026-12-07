@@ -3,6 +3,7 @@ import logging
 import threading
 from typing import Any
 
+from app.agent import background_gate
 from app.agent.procedure_distillation import distill
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
@@ -97,7 +98,8 @@ def remember_turn(state: AgentState, task: str, thread_id: str) -> None:
 def _remember_after_delivery(state: AgentState, task: str, thread_id: str) -> None:
     """L'episodio e la procedura (una chiamata al modello, `distill`) si salvano in un thread a parte, come il titolo, dopo
     che la risposta è stata consegnata: il turno non aspetta la memoria (ISS-47). Il thread parte appena la sessione ha
-    consegnato `final`, `error` o la sentinella; senza sessione (turno sincrono nei test) parte subito."""
+    consegnato `final`, `error` o la sentinella; senza sessione (turno sincrono nei test) parte subito. Il salvataggio
+    vero aspetta poi che nessun turno stia streamando (`background_gate`)."""
     sess = current_session_var.get()
     provider = providers.turn_provider_var.get()
     snapshot = dict(state)
@@ -105,10 +107,21 @@ def _remember_after_delivery(state: AgentState, task: str, thread_id: str) -> No
     def work():
         if sess is not None:
             sess.delivered.wait(DELIVERY_WAIT_SECONDS)
-        # Un thread nuovo non eredita il contesto del turno: il provider va rimesso, la sessione no (le chiamate della
-        # memoria non devono scrivere sullo stream di un turno già finito)
-        providers.turn_provider_var.set(provider)
-        remember_turn(snapshot, task, thread_id)
+        # Dopo la consegna il salvataggio passa dal gate: parte quando nessun turno sta streamando, uno alla volta.
+        # Il thread del gate non è quello del turno: il provider va rimesso nel lavoro, la sessione no (le chiamate della
+        # memoria non devono scrivere sullo stream di un turno già finito). Il thread resta vivo fino alla fine del
+        # lavoro: chi lo aspetta (`remember-turn`) vede l'episodio già salvato.
+        done = threading.Event()
+
+        def remember():
+            try:
+                providers.turn_provider_var.set(provider)
+                remember_turn(snapshot, task, thread_id)
+            finally:
+                done.set()
+
+        background_gate.run_when_idle(remember, name="remember-turn")
+        done.wait()
 
     threading.Thread(target=work, name="remember-turn", daemon=True).start()
 

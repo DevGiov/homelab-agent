@@ -16,6 +16,8 @@ import threading
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
+from app.agent import background_gate
+
 logger = logging.getLogger(__name__)
 
 # Dopo tanti secondi senza eventi lo stream manda un commento `: ping`: tiene vivo il collegamento dietro un proxy e dice
@@ -71,6 +73,10 @@ class StreamSession:
         # Scatta quando il turno ha consegnato `final`, `error` o la sentinella, o è stato fermato: chi deve lavorare
         # "dopo la risposta" (memoria del turno) aspetta questo
         self.delivered = threading.Event()
+        # Solo `create_session` conta il turno per il lavoro in background; la chiusura è una sola (final, errore, stop,
+        # sentinella, sessione sostituita o tolta)
+        self._turn_accounted = False
+        self._turn_closed = False
 
     def is_active(self) -> bool:
         """Indica se il processo di elaborazione è attualmente in corso (running o paused)."""
@@ -85,6 +91,22 @@ class StreamSession:
     def is_finished(self) -> bool:
         return self.status in ("completed", "stopped", "error")
 
+    def _account_turn(self) -> None:
+        """Il turno stream conta per il lavoro in background. Chiamato da `create_session`, una volta sola."""
+        with self._lock:
+            if self._turn_accounted:
+                return
+            self._turn_accounted = True
+        background_gate.turn_started()
+
+    def _close_turn(self) -> None:
+        """Il turno non è più in streaming. Una volta sola, così final e sentinella non chiudono due volte."""
+        with self._lock:
+            if not self._turn_accounted or self._turn_closed:
+                return
+            self._turn_closed = True
+        background_gate.turn_finished()
+
     def stop(self) -> None:
         with self._lock:
             self.status = "stopped"
@@ -92,6 +114,7 @@ class StreamSession:
             self.stop_event.set()
             self.pause_event.set()  # Sblocca se era in attesa su pausa
             self.broadcast({"type": "status", "status": "stopped"})
+        self._close_turn()
         self.delivered.set()
         logger.info(f"StreamSession[{self.thread_id}]: stop impostato")
 
@@ -155,6 +178,7 @@ class StreamSession:
                     self.status = "completed"
                     self.completed_time = time.time()
                 self.broadcast(None)
+            self._close_turn()
             self.delivered.set()
             return
 
@@ -163,6 +187,7 @@ class StreamSession:
             with self._lock:
                 self._apply_terminal(event)
                 self.broadcast(event)
+            self._close_turn()
             self.delivered.set()
             return
 
@@ -314,11 +339,17 @@ current_session_var: contextvars.ContextVar[Optional[StreamSession]] = contextva
 
 
 def create_session(thread_id: str, task: str = "", mode: Optional[str] = None) -> StreamSession:
+    """Registra lo stream di un turno e lo segna attivo per il lavoro in background."""
     with _sessions_lock:
+        previous = _active_sessions.get(thread_id)
         sess = StreamSession(thread_id, task=task, mode=mode)
         _active_sessions[thread_id] = sess
         current_session_var.set(sess)
-        return sess
+    # Prima il nuovo, poi la chiusura del vecchio: il contatore non passa da zero mentre si sostituisce la sessione
+    sess._account_turn()
+    if previous is not None:
+        previous._close_turn()
+    return sess
 
 
 def get_session(thread_id: str) -> Optional[StreamSession]:
@@ -328,4 +359,6 @@ def get_session(thread_id: str) -> Optional[StreamSession]:
 
 def remove_session(thread_id: str) -> None:
     with _sessions_lock:
-        _active_sessions.pop(thread_id, None)
+        sess = _active_sessions.pop(thread_id, None)
+    if sess is not None:
+        sess._close_turn()

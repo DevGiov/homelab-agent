@@ -14,15 +14,22 @@ from app.agent.stream_session import (
 from app.api.main import api as app
 
 
+def _discard_sessions():
+    """Togliere la sessione senza un evento terminale deve comunque chiudere il turno sul gate."""
+    with _sessions_lock:
+        sessions = list(_active_sessions.values())
+        _active_sessions.clear()
+    for sess in sessions:
+        sess._close_turn()
+
+
 class TestStreamControls(unittest.TestCase):
 
     def setUp(self):
-        with _sessions_lock:
-            _active_sessions.clear()
+        _discard_sessions()
 
     def tearDown(self):
-        with _sessions_lock:
-            _active_sessions.clear()
+        _discard_sessions()
 
     def test_session_lifecycle_and_metrics(self):
         sess = create_session("thread_test_1")
