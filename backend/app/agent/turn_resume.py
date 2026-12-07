@@ -14,6 +14,15 @@ def clean_sources(state: AgentState) -> Dict[str, Any]:
     }
 
 
+def tool_scope(state: AgentState) -> Dict[str, Any]:
+    """I tool del turno scelti dal router (`tool_groups`, None = tutti) e quelli dei passi recenti del thread, per
+    `run_agent_loop` (app.agent.tool_groups)."""
+    return {
+        "tool_groups": (state.get("route_decision") or {}).get("tool_groups"),
+        "recent_tools": state.get("recent_tools") or [],
+    }
+
+
 def turn_meta(state: AgentState) -> Dict[str, Any]:
     """Quello che serve per riprendere il turno, oltre allo stato del loop o del piano."""
     return {

@@ -43,19 +43,23 @@ class ToolRegistryManager:
         self._registries[registry.name] = registry
         logger.info(f"Tool registry registrato: '{registry.name}'")
 
-    def get_tools_for_mode(self, allowed_registries: List[str]) -> List[Dict[str, Any]]:
-        """Restituisce la lista di tool aggregati per i soli registry consentiti."""
-        tools = []
+    def get_tools_by_registry(self, allowed_registries: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+        """I tool di ogni registry consentito, per nome del registry (solo quelli che hanno tool)."""
+        by_registry: Dict[str, List[Dict[str, Any]]] = {}
         for reg_name in allowed_registries:
             reg = self._registries.get(reg_name)
             if reg:
                 try:
                     tlist = reg.get_tools()
                     if tlist:
-                        tools.extend(tlist)
+                        by_registry[reg_name] = list(tlist)
                 except Exception as e:
                     logger.warning(f"Errore nel recupero tool per registry '{reg_name}': {e}")
-        return tools
+        return by_registry
+
+    def get_tools_for_mode(self, allowed_registries: List[str]) -> List[Dict[str, Any]]:
+        """Restituisce la lista di tool aggregati per i soli registry consentiti."""
+        return [t for tools in self.get_tools_by_registry(allowed_registries).values() for t in tools]
 
     def execute_tool(self, tool_name: str, args: Dict[str, Any], allowed_registries: List[str],
                      thread_id: Optional[str] = None, mode: Optional[str] = None,

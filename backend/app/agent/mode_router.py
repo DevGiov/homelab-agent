@@ -3,8 +3,9 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+from app.agent import tool_groups
 from app.llm import roles
 from app.llm.providers import get_provider
 from app.security.flows import Tag
@@ -27,6 +28,9 @@ class RouteDecision:
     # Deciso dal modello per un turno con immagini: True = la richiesta si risolve guardando l'immagine (descrivere,
     # leggere il testo), senza strumenti né informazioni esterne. None = non deciso
     image_only: Optional[bool] = None
+    # Deciso dal modello: i gruppi di tool utili alla richiesta (app.agent.tool_groups), [] = nessuno. None = non deciso
+    # (scorciatoia, chiamata fallita, risposta senza gruppi validi): il loop invia tutti i tool
+    tool_groups: Optional[List[str]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -36,6 +40,7 @@ class RouteDecision:
             "reasoning": self.reasoning,
             "intent": self.intent,
             "image_only": self.image_only,
+            "tool_groups": self.tool_groups,
         }
 
 
@@ -139,6 +144,19 @@ def route_turn(
     elif web_search_override is False or web_search_override == "off":
         extra_instructions.append("- NOTE: Web Search is disabled by user. Set 'web_search_needed': false and 'web_search_query': null.")
 
+    groups = tool_groups.router_groups()
+    group_names = [g.name for g in groups]
+    groups_section = ""
+    groups_schema = ""
+    if groups:
+        groups_section = (
+            "\nTool Groups (the assistant's tools, by group):\n" + "\n".join(g.line() for g in groups) + "\n"
+            "Tool group policy: tool_groups lists the groups whose tools may be needed for this request (decide from its "
+            "meaning, whatever the language), written exactly as above. Use [] when no tool is needed (greetings, general "
+            "knowledge, chat). Include a group when in doubt: a missing group costs an extra step, an unneeded one only "
+            "some prompt tokens.\n")
+        groups_schema = '  "tool_groups": ["group name", ...],\n'
+
     user_directives = ("\nUser Directives:\n" + "\n".join(extra_instructions) + "\n") if extra_instructions else ""
 
     system_prompt = f"""You are the intelligent Router for the Homelab AI Management Assistant.
@@ -168,7 +186,7 @@ Intent (in whatever language the user writes):
 Image Policy (only when the user message says that images are attached; otherwise image_only is false):
 - image_only = true when the request can be answered by looking at the image alone (describe it, read or transcribe its text, say what it shows, colours, positions). Then use mode 'chat' and web_search_needed = false, unless the user asks for something else.
 - image_only = false when the user also wants external information about what the image shows (prices, reviews, specifications, manuals, compatibility, where to buy, news) or wants an action performed.
-{user_directives}
+{groups_section}{user_directives}
 Reply EXCLUSIVELY with a JSON object matching this schema:
 {{
   "mode": "chat" | "ask" | "act" | "plan",
@@ -176,7 +194,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
   "web_search_query": "concise query" | null,
   "intent": "automation" | "plan",
   "image_only": true | false,
-  "reasoning": "one short sentence, at most 15 words"
+{groups_schema}  "reasoning": "one short sentence, at most 15 words"
 }}"""
 
     context_parts = []
@@ -222,6 +240,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             reasoning=parsed.get("reasoning"),
             intent=_valid_intent(parsed.get("intent")),
             image_only=parsed.get("image_only") if isinstance(parsed.get("image_only"), bool) and has_images else None,
+            tool_groups=tool_groups.valid_groups(parsed.get("tool_groups"), group_names) if group_names else None,
         )
         logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
         return decision
@@ -297,7 +316,7 @@ def _ask_router_model(system_prompt: str, user_prompt: str, model: Optional[str]
         role=roles.ROUTE,
         model=choice.model,
         **({"fallback": choice.fallback} if choice.fallback else {}),
-        max_tokens=256,
+        max_tokens=384,
         temperature=0.0,
         json_mode=True,
     )
@@ -333,6 +352,13 @@ def _salvage_router_fields(text: str) -> Dict[str, Any]:
         intent_key = re.search(r'"intent"\s*:\s*"(automation|plan)"', lower)
         if intent_key:
             salvaged["intent"] = intent_key.group(1)
+        # Solo una lista chiusa: un elenco troncato non è una scelta (nessuna decisione = tutti i tool)
+        groups_key = re.search(r'"tool_groups"\s*:\s*(\[[^\]]*\])', text)
+        if groups_key:
+            try:
+                salvaged["tool_groups"] = json.loads(groups_key.group(1))
+            except ValueError:
+                pass
         return salvaged
     mode_word = re.search(r'\b(chat|ask|act|plan)\b', lower)
     if mode_word:

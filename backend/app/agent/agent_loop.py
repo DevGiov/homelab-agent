@@ -44,6 +44,7 @@ import re
 from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from app.agent import agent_prompts as prompts
+from app.agent import tool_groups as groups
 from app.agent import turn_checkpoints
 from app.agent.llm_calls import LLMCallFailed, stream_queue
 from app.agent.mode_policy import get_mode_policy
@@ -180,7 +181,7 @@ def _llm_error_kind(res: Any) -> Optional[str]:
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
 _PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
                     "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
-                    "untrusted_texts", "native")
+                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names")
 
 # La chiamata che riscrive gli argomenti di un'uscita: un oggetto JSON piccolo, senza ragionamento
 CLEAN_MAX_TOKENS = 1024
@@ -218,9 +219,13 @@ class AgentLoop:
         recent_turns: Optional[str] = None,
         recent_tag: Optional[Any] = None,
         call_llm_native_fn: Optional[Callable[..., Any]] = None,
+        tool_groups: Optional[List[str]] = None,
+        recent_tools: Collection[str] = (),
     ):
         """`call_llm_native_fn`: il passo con il tool calling nativo; senza, o se il provider lo rifiuta, il passo è la
         selezione strutturata (`call_llm_structured_fn`).
+        `tool_groups`: i gruppi di tool che il router ha giudicato utili (app.agent.tool_groups); None = nessuna decisione,
+        il passo nativo invia tutti i tool. `recent_tools`: i tool usati nei passi recenti del thread, sempre inviati.
         `allowed_tools`, `allowed_registries` e `max_tool_calls` restringono il catalogo e i passi della modalità (step
         delle automazioni). `audit` finisce nelle chiamate ai tool; `meta` serve a chi riprende il loop dopo un'approvazione.
         `tag`: sensibilità di ciò che il turno ha già in contesto (richiesta, memoria, prefetch); sale con ogni risultato
@@ -293,6 +298,14 @@ class AgentLoop:
         self.search_queries: List[str] = []
         self.pseudo_call_retried = False
         self.pending: Optional[Dict[str, Any]] = None
+        # I tool del passo nativo (W14): scelti una volta al primo passo (`tools_chosen`), poi invariati finché il turno
+        # non li amplia. `sent_tool_names`: i nomi inviati, None = tutti. Si salvano nel checkpoint
+        self.tool_groups = tool_groups
+        self.recent_tools = list(recent_tools)
+        self.tools_chosen = False
+        self.sent_tool_names: Optional[List[str]] = None
+        self._tool_defs: Optional[List[Dict[str, Any]]] = None
+        self._context_measured = False
 
     def _tool_allowed(self, tool_name: str) -> bool:
         return self.allowed_tools is None or tool_name in self.allowed_tools
@@ -537,16 +550,16 @@ class AgentLoop:
 
     def _react(self, first_step: int = 1) -> Dict[str, Any]:
         system_prompt = None
-        native_context = None
+        native_prompt = None
         for step_id in range(first_step, self.max_tool_calls + 1):
             if self._session_stopped():
                 break
             self._read_notes()
 
             if self.native:
-                if native_context is None:
-                    native_context = (prompts.native_system_prompt(self.mode), native_tool_definitions(self.available_tools))
-                kind, result = self._native_step(step_id, *native_context)
+                if native_prompt is None:
+                    native_prompt = prompts.native_system_prompt(self.mode)
+                kind, result = self._native_step(step_id, native_prompt, self._native_tool_defs())
                 if kind in ("answer", "approval"):
                     return result
                 if kind == "stop":
@@ -617,9 +630,10 @@ class AgentLoop:
         `answer` il testo è la risposta (già trasmesso), `approval` una chiamata aspetta l'utente (risultato del turno),
         `next` si passa al passo dopo, `stop` il loop si chiude, `fallback` il provider non fa tool calling nativo."""
         phase = f"Step {step_id}: Analisi e Selezione Tool" if step_id > 1 else "Analisi e Selezione Tool"
+        user_prompt = prompts.native_user_prompt(self.task, self.now, self.memory_context, self.prefetch_block, len(self.images or []))
+        self._log_context_size(step_id, system_prompt, user_prompt, tools)
         res = self.call_llm_native_fn(
-            prompts.native_user_prompt(self.task, self.now, self.memory_context, self.prefetch_block, len(self.images or [])),
-            system_prompt, tools,
+            user_prompt, system_prompt, tools,
             history=list(self.turn_messages),
             thinking=self.policy.thinking.select,
             reasoning_phase=phase,
@@ -655,7 +669,66 @@ class AgentLoop:
         if reasoning and self.interleaved:
             message["reasoning_content"] = reasoning
         self.turn_messages.append(message)
+        parsed = self._tool_requests(step_id, parsed)
+        if not parsed:
+            return "next", None
         return self._run_native_calls(step_id, parsed, reasoning[:TRACE_REASONING_MAX])
+
+    # --- i tool inviati al modello (W14) -----------------------------------------
+
+    def _native_tool_defs(self) -> List[Dict[str, Any]]:
+        """Le definizioni dei tool del passo nativo. La scelta si fa una volta: dentro il turno l'elenco (e quindi il
+        prefisso del prompt) resta identico tra un passo e l'altro, finché `_widen_tools` non li invia tutti."""
+        if not self.tools_chosen:
+            self.sent_tool_names = groups.narrowed_names(
+                self.available_tools, self.tool_groups, manager=self.manager, allowed_registries=self.allowed_registries,
+                recent_tools=self.recent_tools, task=self.task)
+            self.tools_chosen = True
+        if self._tool_defs is None:
+            names = self.sent_tool_names
+            tools = self.available_tools if names is None else [t for t in self.available_tools if t["name"] in set(names)]
+            self._tool_defs = native_tool_definitions(tools)
+            if names is not None:
+                self._tool_defs.append(groups.REQUEST_MORE_TOOLS_DEFINITION)
+        return self._tool_defs
+
+    def _widen_tools(self, reason: str) -> None:
+        """Da questo passo in poi il turno invia tutti i tool (una sola volta: la cache del prefisso si perde qui)."""
+        if self.sent_tool_names is None:
+            return
+        logger.info(f"Tool del turno ampliati a tutti ({reason}): {len(self.sent_tool_names)} -> {len(self.available_tools)}")
+        self.sent_tool_names = None
+        self._tool_defs = None
+
+    def _tool_requests(self, step_id: int, calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Le chiamate del passo che riguardano l'elenco dei tool. `request_more_tools` amplia l'elenco e risponde da sé;
+        un tool che esiste ma non è stato inviato amplia l'elenco e si esegue lo stesso. Restano le chiamate da eseguire."""
+        sent = None if self.sent_tool_names is None else set(self.sent_tool_names)
+        known = {t["name"] for t in self.available_tools}
+        remaining = []
+        for call in calls:
+            name = call["tool_name"]
+            if name == groups.REQUEST_MORE_TOOLS:
+                answer = ("All the assistant's tools are available now." if sent is not None
+                          else "You already have all the assistant's tools.")
+                self._widen_tools("request_more_tools")
+                self.turn_messages.append({"role": "tool", "tool_call_id": call["id"], "content": f"Step {step_id}: {answer}"})
+                continue
+            if sent is not None and name in known and name not in sent:
+                self._widen_tools(f"'{name}' non era tra quelli inviati")
+            remaining.append(call)
+        return remaining
+
+    def _log_context_size(self, step_id: int, system_prompt: str, user_prompt: str, tools: List[Dict[str, Any]]) -> None:
+        """Una riga per turno con quanti tool e quanto prompt (~4 caratteri per token) ha il primo passo: serve a misurare
+        quanto contesto risparmia la scelta dei tool (W14)."""
+        if self._context_measured:
+            return
+        self._context_measured = True
+        chars = (len(system_prompt) + len(user_prompt) + len(json.dumps(tools, ensure_ascii=False))
+                 + sum(len(json.dumps(m, ensure_ascii=False)) for m in self.turn_messages))
+        logger.info(f"Contesto del primo passo ({self.mode}, step {step_id}): {len(tools)} tool "
+                    f"({len(self.available_tools)} nel catalogo), ~{chars // 4} token di prompt")
 
     def _leave_native(self) -> None:
         """Da qui il turno usa la selezione strutturata. Se aveva già dei passi nativi, esistono solo nello storico in

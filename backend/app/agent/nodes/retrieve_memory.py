@@ -325,6 +325,7 @@ def recent_turns_node(state: AgentState) -> AgentState:
         "request_tag": input_tag.to_dict(),
         "previous_mode": last_assistant["mode"] if last_assistant else None,
         "last_tool_used": last_assistant["tool_used"] if last_assistant else None,
+        "recent_tools": thread_store.recent_tool_names(context_thread(state)),
     }
 
 
