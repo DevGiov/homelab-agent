@@ -60,6 +60,23 @@ class LLMUnavailableError(RuntimeError):
     """Il server LLM non ha completato la richiesta (timeout, errore HTTP, connessione)."""
 
 
+def _reused_tokens(timings: Optional[Dict[str, Any]], usage: Optional[Dict[str, Any]]) -> int:
+    """Token del prompt riusati dalla cache. llama.cpp li dava in `timings.cache_n`; alcune build non lo mandano più
+    (`timings.prompt_n` sono allora i soli token elaborati) e li dicono in `usage`: `prompt_tokens_details.cached_tokens`
+    o, in mancanza, la differenza tra il prompt intero e quelli elaborati."""
+    timings, usage = timings or {}, usage or {}
+    cache_n = timings.get("cache_n")
+    if isinstance(cache_n, int) and not isinstance(cache_n, bool):
+        return max(cache_n, 0)
+    cached = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+    if isinstance(cached, int) and not isinstance(cached, bool):
+        return max(cached, 0)
+    total, processed = usage.get("prompt_tokens"), timings.get("prompt_n")
+    if isinstance(total, int) and isinstance(processed, int) and total > processed:
+        return total - processed
+    return 0
+
+
 def _failed(reason: str, kind: Optional[str] = None, **extra: Any) -> Dict[str, Any]:
     """Il risultato di una chiamata fallita. `error_kind`: la classe dell'errore (app.llm.llm_errors), per la frase
     che vede l'utente."""
@@ -668,12 +685,13 @@ class OpenAICompatProvider(LLMProvider):
                 reasoning_acc = f"{reasoning_acc}\n\n{extracted}".strip()
 
         duration_s = round(time.time() - start_t, 2)
+        reused = _reused_tokens(timings, raw_usage)
         if timings and timings.get("predicted_per_second"):
             tok_per_s = round(float(timings["predicted_per_second"]), 1)
             c_tok = timings.get("predicted_n", 0)
-            p_tok = timings.get("prompt_n", 0) + timings.get("cache_n", 0)
+            p_tok = timings.get("prompt_n", 0) + reused
             tot_tok = p_tok + c_tok
-            logger.info(f"[{self.name}] prompt {timings.get('prompt_n', 0)} token elaborati + {timings.get('cache_n', 0)} "
+            logger.info(f"[{self.name}] prompt {timings.get('prompt_n', 0)} token elaborati + {reused} "
                         f"dalla cache ({round(timings.get('prompt_ms', 0) / 1000, 1)} s), {c_tok} generati in {duration_s} s")
         else:
             if raw_usage:
@@ -696,7 +714,7 @@ class OpenAICompatProvider(LLMProvider):
         }
         if timings:
             # Token del prompt riusati dalla cache e tempo di elaborazione dei soli token nuovi
-            metrics["cached_tokens"] = timings.get("cache_n", 0)
+            metrics["cached_tokens"] = reused
             metrics["prompt_ms"] = int(timings.get("prompt_ms", 0))
             metrics["completion_ms"] = int(timings.get("predicted_ms", 0))
         elif raw_usage:

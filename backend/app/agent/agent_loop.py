@@ -712,10 +712,11 @@ class AgentLoop:
         self._tool_defs = None
 
     def _tool_requests(self, step_id: int, calls: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Le chiamate del passo che riguardano l'elenco dei tool. `request_more_tools` amplia l'elenco e risponde da sé;
-        un tool che esiste ma non è stato inviato amplia l'elenco e si esegue lo stesso. Restano le chiamate da eseguire."""
+        """Le chiamate del passo che riguardano l'elenco dei tool. `request_more_tools` amplia l'elenco e risponde da sé.
+        Un tool che esiste ma non è stato inviato si esegue senza cambiare l'elenco: i tool stanno nel prompt di sistema,
+        e cambiarli fa rileggere al server tutto il prompt (8/12/2026: 9.865 token, 12,9 s, in un turno vero). Il modello
+        ne conosce già il nome; se sbaglia gli argomenti, il tool lo dice. Restano le chiamate da eseguire."""
         sent = None if self.sent_tool_names is None else set(self.sent_tool_names)
-        known = {t["name"] for t in self.available_tools}
         remaining = []
         for call in calls:
             name = call["tool_name"]
@@ -725,8 +726,8 @@ class AgentLoop:
                 self._widen_tools("request_more_tools")
                 self.turn_messages.append({"role": "tool", "tool_call_id": call["id"], "content": f"Step {step_id}: {answer}"})
                 continue
-            if sent is not None and name in known and name not in sent:
-                self._widen_tools(f"'{name}' non era tra quelli inviati")
+            if sent is not None and name not in sent:
+                logger.info(f"Step {step_id}: '{name}' non era tra i tool inviati, eseguito senza ampliare l'elenco")
             remaining.append(call)
         return remaining
 

@@ -17,10 +17,11 @@ descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal ca
 Senza risposta del router (chiamata fallita, scorciatoia, campo mancante o senza nomi validi) la scelta è `None`: tutti
 i tool, come prima. Una lista vuota è una risposta valida ("nessun gruppo"): restano il nucleo e i tool recenti.
 
-**Ampliare.** Con l'elenco ridotto il modello riceve in coda un tool in più, `request_more_tools`, e se chiama un tool
-che esiste ma non gli è stato inviato il passo lo esegue lo stesso. In entrambi i casi da lì il turno invia tutti i tool
-(`AgentLoop._widen_tools`). Dentro il turno l'elenco non cambia tra un passo e l'altro, salvo questo ampliamento: il
-prefisso del prompt resta identico e la cache del server lo riusa.
+**Ampliare.** Con l'elenco ridotto il modello riceve in coda un tool in più, `request_more_tools`: se lo chiama, da lì
+il turno invia tutti i tool (`AgentLoop._widen_tools`). Un tool che esiste ma non gli è stato inviato il passo lo esegue
+senza ampliare: i tool stanno nel prompt di sistema e cambiarli fa rileggere al server tutto il prompt. Dentro il turno
+l'elenco non cambia tra un passo e l'altro, salvo `request_more_tools`: il prefisso del prompt resta identico e la cache
+del server lo riusa.
 """
 import logging
 import re

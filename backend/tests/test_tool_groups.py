@@ -200,13 +200,14 @@ def test_request_more_tools_widens_from_the_next_step(manager):
     assert [t["tool_name"] for t in res["execution_trace"]] == ["calendar_list_events"]
 
 
-def test_calling_a_tool_that_was_not_sent_runs_it_and_widens(manager):
+def test_calling_a_tool_that_was_not_sent_runs_it_and_keeps_the_list(manager):
+    """L'elenco resta quello del primo passo: cambiarlo farebbe rileggere al server tutto il prompt."""
     native = model({"tool_calls": [call("c1", "proxmox-mcp__list_containers")]}, {"content": "fatto"})
 
     run(native, tool_groups=["web"])
 
     assert manager.execute_tool.call_args.args[0] == "proxmox-mcp__list_containers"
-    assert sent(native, 1) == ALL_NAMES
+    assert sent(native, 1) == sent(native, 0) != ALL_NAMES
 
 
 def test_a_tool_that_does_not_exist_does_not_widen(manager):
