@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Wrench } from 'lucide-react';
+import { Bot, Ban, ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Wrench } from 'lucide-react';
 import type { ExecutionTraceItem, RollbackAction } from '../api/chat';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -134,15 +134,39 @@ export const ExecutionTraceViewer: React.FC<ExecutionTraceViewerProps> = ({
                           </span>
                         )}
 
+                        {tr.auto_approved && (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border bg-sky-500/10 border-sky-500/30 text-sky-300"
+                            title={tr.auto_approved.reason}
+                            data-testid="auto-approved"
+                          >
+                            <Bot size={10} aria-hidden="true" />
+                            Approvato in automatico
+                          </span>
+                        )}
+
+                        {tr.auto_denied && (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border bg-rose-500/10 border-rose-500/30 text-rose-300"
+                            title={tr.auto_denied.reason}
+                            data-testid="auto-denied"
+                          >
+                            <Ban size={10} aria-hidden="true" />
+                            Rifiutato dal revisore
+                          </span>
+                        )}
+
                         {/* Status indicator */}
                         <span
                           className={`text-xs font-bold px-1.5 py-0.5 rounded-sm ${
                             tr.error
                               ? 'bg-rose-500/10 border border-rose-500/30 text-rose-300'
-                              : 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+                              : tr.auto_denied
+                                ? 'bg-amber-500/10 border border-amber-500/30 text-amber-300'
+                                : 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
                           }`}
                         >
-                          {tr.error ? 'ERRORE' : 'OK'}
+                          {tr.error ? 'ERRORE' : tr.auto_denied ? 'NON ESEGUITO' : 'OK'}
                         </span>
 
                         {/* Step details expand toggle */}
@@ -159,6 +183,18 @@ export const ExecutionTraceViewer: React.FC<ExecutionTraceViewerProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {/* Il motivo del revisore: visibile senza aprire lo step */}
+                    {tr.auto_approved?.reason && (
+                      <p className="text-xs text-fg-muted" data-testid="auto-approved-reason">
+                        <span className="font-semibold text-sky-300">Motivo dell'approvazione:</span> {tr.auto_approved.reason}
+                      </p>
+                    )}
+                    {tr.auto_denied?.reason && (
+                      <p className="text-xs text-fg-muted" data-testid="auto-denied-reason">
+                        <span className="font-semibold text-rose-300">Motivo del rifiuto:</span> {tr.auto_denied.reason}
+                      </p>
+                    )}
 
                     {/* Step-level Reasoning if present */}
                     {tr.reasoning && (

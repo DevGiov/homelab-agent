@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Brain, ChevronDown, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
+import { Bot, Brain, ChevronDown, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
 import type { SecurityMode, WebSearchMode } from '../../api/chat';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
@@ -28,6 +28,12 @@ const SECURITY_MODES: Choice<SecurityMode>[] = [
     label: 'Normal',
     icon: ShieldCheck,
     hint: 'I tool di sola lettura partono da soli; scritture e comandi chiedono conferma.',
+  },
+  {
+    value: 'auto',
+    label: 'Auto',
+    icon: Bot,
+    hint: 'Un revisore (lo stesso modello della chat) decide le conferme: approva, rifiuta o chiede a te.',
   },
   {
     value: 'dangerous',
@@ -116,7 +122,7 @@ interface Change {
 function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
   const changes: Change[] = [];
   const security = SECURITY_MODES.find((m) => m.value === options.securityMode);
-  if (security && options.securityMode !== 'normal') {
+  if (security && options.securityMode !== 'auto') {
     changes.push({ key: 'security', text: security.label, icon: security.icon ?? Shield, tone: security.tone ?? NEUTRAL_CHIP });
   }
   if (level && level !== 'public') {

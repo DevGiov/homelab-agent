@@ -90,3 +90,21 @@ describe('AssistantDetails — approvazione', () => {
     expect(screen.getByText(/Tool autorizzato ed eseguito/)).toBeTruthy();
   });
 });
+
+describe('AssistantDetails: parere del revisore', () => {
+  const review = { decision: 'ask' as const, reason: 'Comando che modifica il container.', phase: 'on' as const, class: 'shell_write' };
+
+  it('la scheda di approvazione mostra il parere del messaggio', () => {
+    renderDetails(message({ approval_required: true, request_id: 'apr_9', tool_used: 'exec_lxc_command', auto_review: review }));
+    expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore chiede a te: Comando che modifica il container.');
+  });
+
+  it('o quello del passo della trace che chiede la conferma', () => {
+    renderDetails(
+      message({
+        execution_trace: [{ step_id: 1, tool_name: 'exec_lxc_command', approval_required: true, request_id: 'apr_10', auto_review: { ...review, phase: 'shadow', decision: 'deny' } }],
+      })
+    );
+    expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore avrebbe: rifiutato — Comando che modifica il container.');
+  });
+});

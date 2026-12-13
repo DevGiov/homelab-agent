@@ -15,6 +15,8 @@ import { resolveApproval, type ApprovalAction, type ResolveApprovalResponse } fr
 import { closedFromError, closedMessage, formatApprovalDeadline, type ClosedApproval } from '../utils/approvalCard';
 import { formatApiError } from '../utils/error';
 import { describeDestination, parseFlowCapability } from '../utils/sensitivity';
+import type { AutoReview } from '../api/security';
+import { AutoReviewNote } from './security/AutoReviewNote';
 import { SensitivityChip } from './sensitivity/SensitivityChip';
 
 /** Il motivo dell'uscita di dati in una scheda unica (tool e uscita di dati insieme): una riga che comincia così. */
@@ -40,6 +42,8 @@ export interface InlineApprovalCardProps {
   commandPreview?: string;
   commandPrefix?: string;
   riskReason?: string;
+  /** Parere del revisore della modalità Auto, se la richiesta ne ha uno. */
+  autoReview?: AutoReview | null;
   /** Scadenza ISO della richiesta: la scheda la mostra e, passata, si chiude da sola. */
   expiresAt?: string | null;
   threadId?: string | null;
@@ -55,6 +59,7 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
   commandPreview,
   commandPrefix,
   riskReason,
+  autoReview,
   expiresAt,
   threadId: _threadId,
   isResolvedInitially = false,
@@ -180,6 +185,8 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
             <span>{reason}</span>
           </div>
         ))}
+
+        <AutoReviewNote review={autoReview} />
 
         {/* Scheda unica: il secondo motivo, l'uscita di dati */}
         {combined && (

@@ -1,3 +1,4 @@
+import type { AutoApproved, AutoDenied, AutoReview } from './security';
 import { apiUrl, authHeaders, errorFromResponse, http } from './http';
 import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
@@ -5,7 +6,7 @@ import type { TaskRef } from './tasks';
 
 export type AgentMode = 'chat' | 'ask' | 'act' | 'plan';
 
-export type SecurityMode = 'safest' | 'normal' | 'dangerous';
+export type SecurityMode = 'safest' | 'normal' | 'auto' | 'dangerous';
 
 export type WebSearchMode = 'auto' | 'on' | 'off';
 
@@ -67,6 +68,12 @@ export interface ExecutionTraceItem {
   risk_reason?: string;
   /** Scadenza ISO della richiesta di approvazione. */
   expires_at?: string;
+  /** Parere del revisore della modalità Auto su questa richiesta. */
+  auto_review?: AutoReview | null;
+  /** Il passo è stato eseguito perché il revisore ha approvato. */
+  auto_approved?: AutoApproved | null;
+  /** Il revisore ha rifiutato la chiamata: il passo non è stato eseguito. */
+  auto_denied?: AutoDenied | null;
   /** Argomenti riscritti senza i dati riservati del turno (backend: AgentLoop._clean_call). */
   clean_rewrite?: { original_args: Record<string, any>; label: string; turn_label: string };
 }
@@ -137,6 +144,7 @@ export interface ChatResponse {
   risk_reason?: string;
   /** Scadenza ISO della richiesta di approvazione, mostrata sulla scheda. */
   expires_at?: string;
+  auto_review?: AutoReview | null;
   security_mode?: SecurityMode;
   /** Sensibilità del turno: etichetta, non attendibilità e motivi. */
   sensitivity?: SensitivityTag;
@@ -176,6 +184,7 @@ export interface MessageVersion {
   command_prefix?: string;
   risk_reason?: string;
   expires_at?: string;
+  auto_review?: AutoReview | null;
   approval_resolved?: boolean;
   approval_action?: string;
   security_mode?: SecurityMode;

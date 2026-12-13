@@ -4,7 +4,7 @@ import type { SecurityMode } from '../api/chat';
 const STORAGE_KEY = 'homelab_security_mode';
 const listeners = new Set<() => void>();
 
-const read = (): SecurityMode => (localStorage.getItem(STORAGE_KEY) as SecurityMode) || 'normal';
+const read = (): SecurityMode => (localStorage.getItem(STORAGE_KEY) as SecurityMode) || 'auto';
 
 const subscribe = (listener: () => void) => {
   listeners.add(listener);

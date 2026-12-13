@@ -78,7 +78,7 @@ export function testTelegramBot(draftToken?: string): Promise<TelegramTestResult
   return http.post('/settings/channels/telegram/test', draftToken ? { secrets: { bot_token: draftToken } } : undefined);
 }
 
-// --- Sezioni generiche: `tasks`, `executors` e `search` (stesse route `/settings/{section}`) ---
+// --- Sezioni generiche: `tasks`, `executors`, `search` e `auto_mode` (stesse route `/settings/{section}`) ---
 
 /** Le impostazioni dei task del nostro ciclo. */
 export interface TaskSettings {
@@ -155,7 +155,7 @@ export interface SearchSettingsPatch {
   secrets?: { brave_api_key?: string | null };
 }
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search';
+export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);

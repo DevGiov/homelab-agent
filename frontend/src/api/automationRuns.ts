@@ -1,5 +1,6 @@
 import type { AutomationArtifact } from './artifacts';
 import { http } from './http';
+import type { AutoReview } from './security';
 
 export interface AutomationRunSummary {
   run_id: string;
@@ -48,6 +49,7 @@ export interface AutomationApprovalItem {
   arguments?: any;
   command_preview?: string;
   risk_reason?: string;
+  auto_review?: AutoReview | null;
   status: string;
   created_at: string;
   expires_at?: string | null;

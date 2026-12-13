@@ -11,6 +11,7 @@ import type { Notify } from '../../hooks/useFeedback';
 import { formatApiError } from '../../utils/error';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 import { ConfirmDialog } from '../ConfirmDialog';
+import { AutoReviewNote } from '../security/AutoReviewNote';
 
 interface ApprovalsTabProps {
   approvals: AutomationApprovalItem[];
@@ -127,6 +128,7 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, r
                   <div className="text-fg-muted">
                     <span className="font-semibold text-fg">Motivo Guardrail:</span> {apr.risk_reason || 'Conferma richiesta da policy.'}
                   </div>
+                  <AutoReviewNote review={apr.auto_review} compact />
                   {apr.command_preview && <div className="font-mono text-xs text-amber-300">anteprima: {apr.command_preview}</div>}
                   {apr.arguments && (
                     <pre className="text-xs text-fg-muted overflow-x-auto max-h-32 mt-1">
