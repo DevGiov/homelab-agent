@@ -228,11 +228,31 @@ class ToolRegistryManager:
         """La richiesta appena nata in revisione (`response`) passa dal revisore. Fase `on`: `approve` esegue la chiamata
         con la richiesta approvata (come dopo il "Sì" dell'utente), `deny` restituisce il rifiuto come risultato del tool,
         `ask` restituisce la richiesta con `auto_review`. Fase `shadow`: sempre la richiesta, con `auto_review`.
-        Qualunque errore del revisore: `ask` (fail safe). Ogni decisione finisce nell'audit (`registry` auto_review)."""
+
+        Fail safe (revisione di W15, S4): qualunque errore, anche fuori dalla chiamata al revisore, consegna la richiesta
+        all'utente (o, se era già decisa, non esegue nulla) e resta nell'audit. Ogni decisione finisce nell'audit
+        (`registry` auto_review)."""
         request_id = response.get("request_id")
         req = approvals.get_approval_request(request_id) if request_id else None
         if req is None or req.status != approvals.REVIEWING:
             return response  # nata fuori revisione (un piano, che il revisore non vede): decide l'utente
+        try:
+            return self._auto_decide_reviewing(response, request_id, tool_name, args, kinds, call,
+                                               capability=capability, label=label)
+        except Exception as e:
+            logger.error(f"Modalità auto: errore su '{tool_name}' ({request_id}), decide l'utente: {e}", exc_info=True)
+            decision = auto_review.ask_result("Il revisore non è disponibile: decidi tu.")
+            if approvals.conclude_review(request_id, decision, "ask") is None:
+                # Già uscita dalla revisione (decisa o scaduta) prima dell'errore: nessuna esecuzione a nome del revisore
+                self._audit_review(tool_name, args, call, request_id, "auto_error", decision)
+                return {"error": f"Non eseguito: errore della modalità auto dopo la decisione ({type(e).__name__}).",
+                        "blocked_by_guardrail": True}
+            self._audit_review(tool_name, args, call, request_id, "auto_asked", decision)
+            return {**response, "auto_review": decision}
+
+    def _auto_decide_reviewing(self, response: Dict[str, Any], request_id: str, tool_name: str, args: Dict[str, Any],
+                               kinds: List[str], call: Dict[str, Any], *, capability: Optional[str],
+                               label: Optional[str]) -> Any:
         thread_id = call["thread_id"]
         cfg = auto_mode_config()
         context = call["review"] or self._default_review_context(call)
@@ -245,21 +265,22 @@ class ToolRegistryManager:
         except Exception as e:
             logger.error(f"Revisore della modalità auto non riuscito su '{tool_name}': decide l'utente ({e})", exc_info=True)
             decision = auto_review.ask_result("Il revisore non è disponibile: decidi tu.", cfg=cfg)
+        if self._turn_stopped():
+            # Fermato mentre il revisore decideva (revisione di W15, S3): né esecuzione né scheda; la richiesta scade
+            approvals.conclude_review(request_id, decision, "stop")
+            self._audit_review(tool_name, args, call, request_id, "auto_stopped", decision)
+            return {"error": "Not executed: the turn was stopped while the auto reviewer was deciding.",
+                    "blocked_by_guardrail": True}
         outcome = decision["decision"] if decision["phase"] == "on" else "ask"
         concluded = approvals.conclude_review(request_id, decision, outcome)
         if concluded is None:
-            # Non più in revisione (non dovrebbe accadere): nessuna esecuzione a nome del revisore
-            logger.warning(f"Richiesta '{request_id}' uscita dalla revisione prima della decisione: decide l'utente")
-            return {**response, "auto_review": decision}
+            # Non più in revisione (scaduta nel frattempo): nessuna esecuzione a nome del revisore
+            logger.warning(f"Richiesta '{request_id}' uscita dalla revisione prima della decisione: non eseguita")
+            self._audit_review(tool_name, args, call, request_id, "auto_error", decision)
+            return {"error": "Not executed: the approval request is no longer open.", "blocked_by_guardrail": True}
         key = "auto_shadow" if decision["phase"] == "shadow" else {
             "approve": "auto_approved", "deny": "auto_denied", "ask": "auto_asked"}[outcome]
-        audit_log.log_tool_call(
-            tool_name, args, thread_id=thread_id, mode=call["mode"], registry=audit_log.AUTO_REVIEW_REGISTRY,
-            result={key: request_id, "decision": decision["decision"], "reason": decision["reason"],
-                    "rule": decision["rule"], "model": decision["model"], "class": decision["class"],
-                    "phase": decision["phase"]},
-            is_error=False, duration_ms=0, automation_id=call["automation_id"], run_id=call["run_id"],
-            step_run_id=call["step_run_id"])
+        self._audit_review(tool_name, args, call, request_id, key, decision)
         if outcome == "deny":
             return auto_review.refusal(decision)
         if outcome == "approve":
@@ -271,6 +292,24 @@ class ToolRegistryManager:
         note = (f" Il revisore automatico {verb}: {decision['reason']}" if decision["phase"] == "shadow"
                 else f" Il revisore automatico chiede a te: {decision['reason']}")
         return {**response, "auto_review": decision, "message": f"{response.get('message', '')}{note}".strip()}
+
+    @staticmethod
+    def _audit_review(tool_name: str, args: Dict[str, Any], call: Dict[str, Any], request_id: str, key: str,
+                      decision: Dict[str, Any]) -> None:
+        audit_log.log_tool_call(
+            tool_name, args, thread_id=call["thread_id"], mode=call["mode"], registry=audit_log.AUTO_REVIEW_REGISTRY,
+            result={key: request_id, "decision": decision["decision"], "reason": decision["reason"],
+                    "rule": decision["rule"], "model": decision["model"], "class": decision["class"],
+                    "phase": decision["phase"]},
+            is_error=key in ("auto_error",), duration_ms=0, automation_id=call["automation_id"], run_id=call["run_id"],
+            step_run_id=call["step_run_id"])
+
+    @staticmethod
+    def _turn_stopped() -> bool:
+        """La sessione del turno (o del task) è stata fermata."""
+        from app.agent.stream_session import current_session_var
+        sess = current_session_var.get()
+        return bool(sess is not None and sess.is_stopped())
 
     @staticmethod
     def _default_review_context(call: Dict[str, Any]) -> auto_review.ReviewContext:

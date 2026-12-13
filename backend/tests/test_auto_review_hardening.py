@@ -342,3 +342,75 @@ def test_an_approved_call_is_executed_with_the_provenance(registry):
         loop = AgentLoop("x", "act", None, MagicMock(), MagicMock(), None, None, None, "auto")
     loop._execute_approved(1, "apr_x", "stop_container", {"vmid": 1}, flows.PUBLIC_TAG)
     assert manager.execute_tool.call_args.kwargs["provenance"] is not None
+
+
+# --- S3: stop durante la revisione --------------------------------------------------------------------------
+
+def test_a_turn_stopped_while_the_reviewer_decides_executes_nothing(cfg, reviewer, registry):
+    from unittest.mock import MagicMock
+
+    from app.agent.stream_session import current_session_var
+    from app.automations.db import approvals as approvals_db
+    sess = MagicMock()
+    sess.is_stopped.return_value = False
+    original = reviewer.__call__
+
+    class StopWhileReviewing(FakeReviewer):
+        def __call__(self, *a, **kw):
+            sess.is_stopped.return_value = True  # l'utente preme stop mentre il revisore pensa
+            return original(*a, **kw)
+
+    stopper = StopWhileReviewing()
+    import app.agent.llm_calls as llm_calls
+    token = current_session_var.set(sess)
+    try:
+        llm_calls.call_llm_structured = stopper
+        res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, thread="t-s3")
+    finally:
+        current_session_var.reset(token)
+        llm_calls.call_llm_structured = reviewer
+    assert registry.calls == [] and "stopped" in res["error"] and "approval_required" not in res
+    [req] = approvals._APPROVALS.values()
+    assert req.status == "expired"
+    assert approvals_db.get_automation_approval(req.request_id)["status"] == "expired"
+    assert approvals.get_pending_approvals(thread_id="t-s3") == []
+
+
+# --- S4: nessuna richiesta resta in revisione --------------------------------------------------------------
+
+def test_an_error_outside_the_reviewer_call_still_hands_the_request_to_the_user(cfg, reviewer, registry, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.security import audit_log
+    monkeypatch.setattr("app.registry.manager.auto_mode_config", MagicMock(side_effect=RuntimeError("impostazioni")))
+    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, thread="t-s4")
+    assert res["approval_required"] and res["auto_review"]["decision"] == "ask" and registry.calls == []
+    [req] = approvals._APPROVALS.values()
+    assert req.status == "pending"
+    rows = [r for r in audit_log.get_recent(thread_id="t-s4") if r["registry"] == audit_log.AUTO_REVIEW_REGISTRY]
+    assert rows and '"auto_asked"' in rows[0]["result_summary"]
+
+
+def test_a_request_that_left_review_meanwhile_is_not_executed_and_is_audited(cfg, reviewer, registry, monkeypatch):
+    from app.security import audit_log
+    real_review = auto_review.review
+
+    def review_then_expire(proposal, ctx, **kw):
+        out = real_review(proposal, ctx, **kw)
+        for r in approvals._APPROVALS.values():
+            r.status = "expired"  # la pulizia delle scadute l'ha chiusa mentre il revisore decideva
+        return out
+    monkeypatch.setattr(auto_review, "review", review_then_expire)
+    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, thread="t-s4-gone")
+    assert registry.calls == [] and "no longer open" in res["error"]
+    rows = [r for r in audit_log.get_recent(thread_id="t-s4-gone") if r["registry"] == audit_log.AUTO_REVIEW_REGISTRY]
+    assert rows and '"auto_error"' in rows[0]["result_summary"]
+
+
+def test_requests_left_in_review_past_their_deadline_expire():
+    from app.automations.db import approvals as approvals_db
+    stuck = approvals.create_approval_request("stop_container", {"vmid": 1}, thread_id="t-s4-sweep", reviewing=True)
+    stuck.created_at -= approvals.APPROVAL_TTL_SECONDS + 10
+    approvals.create_approval_request("stop_container", {"vmid": 2}, thread_id="t-s4-sweep")
+    assert approvals.get_approval_request(stuck.request_id).status == "expired"
+    assert approvals_db.get_automation_approval(stuck.request_id)["status"] == "expired"
