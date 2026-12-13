@@ -286,9 +286,9 @@ def test_a_forwarded_message_enters_as_untrusted_and_is_never_a_command(env):
     assert env.current_graph.states[2]["tag"]["untrusted"] is False
 
 
-def test_the_security_mode_of_a_channel_turn_is_normal(env):
+def test_the_security_mode_of_a_channel_turn_is_auto(env):
     env.say("ciao")
-    assert env.current_graph.states[0]["security_mode"] == "normal"
+    assert env.current_graph.states[0]["security_mode"] == "auto"
 
 
 def test_the_style_hint_of_the_channel_reaches_the_answer_prompt(env, monkeypatch):

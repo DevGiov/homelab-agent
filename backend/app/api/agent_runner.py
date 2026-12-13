@@ -445,7 +445,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     (chi vuole accodare il messaggio usa `submit_turn`, che con la coda svuotata chiama questa funzione).
 
     `channel`: id del canale da cui arriva il messaggio (finisce nello stato del grafo). La modalità di sicurezza di un
-    turno da canale è sempre `normal`: un account di messaggistica compromesso non deve poter chiedere `dangerous`.
+    turno da canale è sempre `auto` (la predefinita): un account di messaggistica compromesso non deve poter chiedere `dangerous`.
     `extra_tag`: etichetta aggiunta a quella della richiesta, per contenuto scritto da altri (un messaggio inoltrato:
     pubblico e non attendibile). `style_hint`: una riga di stile che le risposte del modello ricevono (capacità del canale).
     `provider`: il provider della richiesta (turn_selection). Il lavoratore lo imposta come provider del turno:

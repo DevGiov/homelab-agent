@@ -150,12 +150,12 @@ def test_start_turn_returns_the_session_of_the_thread():
     remove_session(thread)
 
 
-def test_start_turn_with_a_channel_puts_it_in_the_state_and_forces_normal_mode():
+def test_start_turn_with_a_channel_puts_it_in_the_state_and_forces_auto_mode():
     thread = f"t-start-ch-{time.time_ns()}"
     graph = _Graph()
     _start(graph, thread, channel="fake", security_mode="dangerous")
     assert graph.states[0]["channel"] == "fake"
-    assert graph.states[0]["security_mode"] == "normal"
+    assert graph.states[0]["security_mode"] == "auto"
     remove_session(thread)
 
 

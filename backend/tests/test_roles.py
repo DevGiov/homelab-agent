@@ -159,6 +159,8 @@ EXPECTED_ROLES = {
     "registry/vision.py": {"roles.VISION"},
     # La verifica dei ricordi che non escono (design della sensibilità 9.8) è una decisione su un'uscita
     "security/memory_disclosure.py": {"roles.REWRITE_EXIT"},
+    # Il revisore della modalità auto (W15)
+    "security/auto_review.py": {"roles.AUTO_REVIEW"},
 }
 
 

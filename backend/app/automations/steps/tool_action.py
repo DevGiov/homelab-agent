@@ -70,8 +70,7 @@ def run(ctx: StepContext) -> Outcome:
         step_run_id=ctx.step_run_id,
         approved_request=approved_request,
         tag=ctx.data.get("tag"),
-        review=auto_review.ReviewContext(turn_id=ctx.step_run_id, run_id=run_.run_id,
-                                         request=review_request(automation, step),
+        review=auto_review.ReviewContext(run_id=run_.run_id, request=review_request(automation, step),
                                          provider=automation.provider, model=automation.model),
     )
     tool_calls = [{"tool_name": tool_name, "args": params, "result": res}]

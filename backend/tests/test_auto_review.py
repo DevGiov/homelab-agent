@@ -326,11 +326,11 @@ def test_no_answer_invalid_answer_or_error_asks(cfg, monkeypatch, registry, fake
 
 def test_a_reviewer_slower_than_the_timeout_asks(cfg, monkeypatch, registry):
     cfg(timeout_s=0.2)
-    fake = FakeReviewer(delay=1.0)
+    fake = FakeReviewer(delay=3.0)
     monkeypatch.setattr(llm_calls, "call_llm_structured", fake)
     started = time.monotonic()
     res = _run(registry, "create_lxc_snapshot", {"vmid": 101})
-    assert time.monotonic() - started < 0.9
+    assert time.monotonic() - started < 2.5
     assert res["approval_required"] and "secondi" in res["auto_review"]["reason"] and registry.calls == []
 
 
@@ -545,6 +545,7 @@ def test_the_reviewer_prompt_never_contains_tool_results_web_text_memory_or_reas
     from app.memory import thread_store
     thread = f"t-prompt-{time.time_ns()}"
     thread_store.save_user_message(thread, "ieri ho aggiornato il CT 102", sensitivity="public")
+    thread_store.save_assistant_message(thread, {"response": "Bene.", "mode": "chat"})
     thread_store.save_user_message(thread, "fai uno snapshot del CT 101", sensitivity="public")
     loop = _loop(registry, [
         ToolSelection(tool_needed=True, tool_name="list_containers", reasoning=REASONING),

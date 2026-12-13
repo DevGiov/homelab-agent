@@ -725,10 +725,10 @@ def test_the_local_task_is_made_like_a_delegated_one_with_the_footer_and_the_def
                               "progetto (project_read)."
     assert (task["mode"], ask["mode"]) == ("act", "ask")
     assert task["thread_id"] == thread_of() and task["executor"] is None and task["repo"] is None
-    assert task["options"]["security_mode"] == "normal" and task["options"]["web_search"] == "auto"
+    assert task["options"]["security_mode"] == "auto" and task["options"]["web_search"] == "auto"
     assert task["options"]["provider"] == CLOUD and task["provider"] == CLOUD and "model" in task["options"]
     assert task["tag"] == item_row("aa")["tag"]
-    assert env.node_states[0]["task"] == task["request"] and env.node_states[0]["security_mode"] == "normal"
+    assert env.node_states[0]["task"] == task["request"] and env.node_states[0]["security_mode"] == "auto"
 
 
 def test_a_finished_task_starts_the_jobs_that_depended_on_it(client, env):
