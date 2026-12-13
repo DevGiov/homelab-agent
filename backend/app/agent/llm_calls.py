@@ -55,7 +55,8 @@ class ProviderChoice:
     origin: Optional[str] = None  # il nome del provider da cui si è ripiegato
 
 
-def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvider] = None) -> ProviderChoice:
+def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvider] = None, *,
+                    allow_fallback: bool = True) -> ProviderChoice:
     """Il provider di una chiamata (docs/providers/PROVIDERS_DESIGN.md, 5.5 e 5.8). Si parte dal provider del turno e
     dal modello scelti dall'utente; si passa al provider di ripiego (impostazione, di base `llamacpp`), col suo modello
     predefinito, se:
@@ -88,6 +89,9 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
             reason = FALLBACK_BUDGET
     if reason is None:
         return ProviderChoice(provider, model)
+    if not allow_fallback:
+        # Una chiamata che deve usare quel modello (il revisore della modalità auto): niente ripiego, fallisce
+        raise LLMUnavailableError(f"Chiamata a '{provider.name}' non possibile ({reason}) e ripiego non ammesso")
     try:
         local = get_provider(fallback_name)
     except ProviderUnavailableError as e:
@@ -131,6 +135,7 @@ def call_llm(
     *,
     tag: Tag,
     role: str,
+    fallback: bool = True,
 ) -> dict:
     """`history`: messaggi dei passi precedenti del turno (assistente con `reasoning_content` e `tool_calls`, risultati
     dei tool), dopo il messaggio utente: il template li rende nel formato del modello e ne conserva il pensiero.
@@ -141,12 +146,15 @@ def call_llm(
 
     `tag`: sensibilità di tutto ciò che va nel prompt (app.security.flows), obbligatoria come in LLMProvider.chat.
 
-    `role`: scopo della chiamata (app.llm.roles), obbligatorio e passato al provider."""
+    `role`: scopo della chiamata (app.llm.roles), obbligatorio e passato al provider.
+
+    `fallback`: False per una chiamata che non deve passare al provider di ripiego (etichetta o tetto di spesa): in
+    quel caso fallisce con LLMUnavailableError."""
     messages = []
 
     # `thinking` è il livello della fase, tradotto dal profilo del modello (app.llm.reasoning); `thinking_budget` è il
     # budget in token scelto dall'utente per il turno, se c'è
-    choice = choose_provider(model, tag)
+    choice = choose_provider(model, tag, allow_fallback=fallback)
     provider = choice.provider
     effective_model = provider.effective_model(choice.model)
     if not getattr(provider, "reasoning_controls", True):
@@ -291,6 +299,7 @@ def call_llm_structured(
     *,
     tag: Tag,
     role: str,
+    fallback: bool = True,
 ) -> Optional[Any]:
     """
     Chiama l'LLM richiedendo output conforme allo schema Pydantic.
@@ -338,6 +347,7 @@ def call_llm_structured(
             history=history,
             tag=tag,
             role=role,
+            fallback=fallback,
         )
         if not raw_res:
             last_error = "Nessuna risposta dal modello LLM"

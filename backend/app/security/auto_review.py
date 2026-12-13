@@ -481,7 +481,7 @@ def _ask_model(provider_name: str, model: Optional[str], prompt: str, tag: Tag) 
         return llm_calls.call_llm_structured(
             prompt, SYSTEM_PROMPT, ReviewerAnswer, max_tokens=REVIEW_MAX_TOKENS, temperature=0.0, max_retries=1,
             thinking="off", model=providers.resolve_model(model), reasoning_phase=None, images=[], tag=tag,
-            role=roles.AUTO_REVIEW)
+            role=roles.AUTO_REVIEW, fallback=False)
 
 
 def _call(provider_name: str, model: Optional[str], prompt: str, tag: Tag, timeout: float

@@ -414,3 +414,39 @@ def test_requests_left_in_review_past_their_deadline_expire():
     approvals.create_approval_request("stop_container", {"vmid": 2}, thread_id="t-s4-sweep")
     assert approvals.get_approval_request(stuck.request_id).status == "expired"
     assert approvals_db.get_automation_approval(stuck.request_id)["status"] == "expired"
+
+
+# --- S5: niente ripiego per il revisore ----------------------------------------------------------------------
+
+def test_the_reviewer_call_never_falls_back_to_another_model(cfg, reviewer, registry):
+    _run(registry, "create_lxc_snapshot", {"vmid": 101})
+    assert reviewer.calls[-1]["fallback"] is False
+
+
+def test_a_call_without_fallback_fails_instead_of_switching_model(monkeypatch):
+    import threading
+
+    from test_provider_per_request import FakeProvider
+
+    from app.agent import llm_calls
+    from app.llm import costs
+    from app.llm.providers import LLMUnavailableError
+    calls, lock = [], threading.Lock()
+    local = FakeProvider("s5-locale", Label.PRIVATE, "m-locale", calls, lock)
+    cloud = FakeProvider("s5-cloud", Label.PRIVATE, "m-cloud", calls, lock)
+    providers.register_provider(local)
+    providers.register_provider(cloud)
+    before = (providers.default_provider_name(), providers.fallback_provider_name())
+    providers.set_provider_settings(before[0], "s5-locale")
+    monkeypatch.setattr(costs, "ceiling_reached", lambda name: True)
+    try:
+        assert llm_calls.choose_provider(None, flows.PUBLIC_TAG, cloud).provider is local
+        with pytest.raises(LLMUnavailableError):
+            llm_calls.choose_provider(None, flows.PUBLIC_TAG, cloud, allow_fallback=False)
+        with providers.use_provider("s5-cloud"), pytest.raises(LLMUnavailableError):
+            llm_calls.call_llm("x", tag=flows.PUBLIC_TAG, role="auto_review", fallback=False)
+        assert calls == []
+    finally:
+        providers.set_provider_settings(*before)
+        providers.forget_provider("s5-locale")
+        providers.forget_provider("s5-cloud")
