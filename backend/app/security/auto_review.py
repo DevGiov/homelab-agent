@@ -80,8 +80,20 @@ TOOL_CLASSES: Dict[str, str] = {
 }
 # Server MCP le cui azioni sono modifiche leggere (richieste di download, sessioni delle app, il bot di gioco); le loro
 # azioni con una parola distruttiva nel nome (cancel_download, unfollow_series, session_stop...) restano distruttive
-NAMESPACE_CLASSES: Dict[str, str] = {"sc-downloader": "light_write", "creative-suite": "light_write",
-                                     "minecraft-bot": "light_write"}
+# Solo i tool di oggi di quei server (revisione di W15, M3): un tool nuovo dello stesso server resta `unknown`, e uno
+# che il server dichiara distruttivo, o con una parola distruttiva nel nome, resta `destructive`
+NAMESPACE_TOOLS: Dict[str, Dict[str, str]] = {
+    "sc-downloader": {t: "light_write" for t in (
+        "approve_request", "check_series_now", "download_anime_episode", "download_episode", "download_film",
+        "download_season", "follow_series", "retry_download", "submit_request")},
+    "creative-suite": {t: "light_write" for t in ("session_launch", "app_command", "app_control")},
+    "minecraft-bot": {t: "light_write" for t in (
+        "bot_chat", "bot_connect", "bot_disconnect", "bot_look_around", "bot_mine_block", "bot_move_to",
+        "bot_navigate_to_player", "bot_place_block")},
+}
+# I nomi dei tool con le classi e le categorie di questo codice: senza prefisso (i registry interni) o con il solo
+# prefisso del server Proxmox del server MCP predefinito. Lo stesso nome esposto da un altro server non le eredita
+BUILTIN_NAMESPACES = (None, "proxmox-mcp")
 # Categoria (`policy.TOOL_CATEGORIES`) -> classe, per i tool che i nomi sopra non coprono
 CATEGORY_CLASSES: Dict[str, str] = {
     "executors.exec": "external_agent", "provisioning": "host", "host.exec.dangerous": "host",
@@ -188,11 +200,6 @@ class Assessment:
 
 # --- Classificazione (12.2) ---------------------------------------------------------------------------
 
-def _namespace(tool_name: str) -> Optional[str]:
-    parts = (tool_name or "").split("__")
-    return parts[-2] if len(parts) >= 2 else None
-
-
 def _name_words(clean_name: str) -> set:
     return {w for w in clean_name.lower().replace("-", "_").split("_") if w}
 
@@ -212,16 +219,18 @@ def tool_class(tool_name: str) -> str:
     from app.security import policy
 
     clean = policy.normalize_tool_name(tool_name)
+    parts = (tool_name or "").split("__")
+    ns = parts[0] if len(parts) == 2 else None
+    builtin = len(parts) == 1 or (len(parts) == 2 and ns in BUILTIN_NAMESPACES)
     if _annotations(tool_name).get("destructiveHint") is True:
         return "destructive"
-    if clean in TOOL_CLASSES:
+    if builtin and clean in TOOL_CLASSES:
         return TOOL_CLASSES[clean]
     if _name_words(clean) & DESTRUCTIVE_WORDS:
         return "destructive"
-    ns = _namespace(tool_name)
-    if ns in NAMESPACE_CLASSES:
-        return NAMESPACE_CLASSES[ns]
-    category = policy.TOOL_CATEGORIES.get(clean, "")
+    if len(parts) == 2 and clean in NAMESPACE_TOOLS.get(ns, {}):
+        return NAMESPACE_TOOLS[ns][clean]
+    category = policy.TOOL_CATEGORIES.get(clean, "") if builtin else ""
     if category.endswith(".destructive"):
         return "destructive"
     return CATEGORY_CLASSES.get(category, "unknown")
@@ -343,10 +352,22 @@ def _denials_reached(ctx: ReviewContext, cfg: AutoModeConfig) -> bool:
     return any(_count(key, "denied") >= cfg.denials_before_asking for key in _budget_keys(ctx))
 
 
-def _approvals_reached(ctx: ReviewContext, cfg: AutoModeConfig) -> bool:
-    if _count(f"turn:{ctx.turn_id}", "approved") >= cfg.max_auto_per_turn:
-        return True
-    return bool(ctx.run_id) and _count(f"run:{ctx.run_id}", "approved") >= cfg.max_auto_per_run
+def _reserve_approval(ctx: ReviewContext, cfg: AutoModeConfig) -> bool:
+    """Conta un'approvazione nel turno e nella run se c'è ancora posto, in un solo passo sotto il lock (revisione di W15,
+    M1: due richieste in parallelo non superano il limite). False: limite raggiunto, nulla contato."""
+    turn_key, run_key = f"turn:{ctx.turn_id}", f"run:{ctx.run_id}" if ctx.run_id else None
+    with _COUNTS_LOCK:
+        if _COUNTS.get(turn_key, {}).get("approved", 0) >= cfg.max_auto_per_turn:
+            return False
+        if run_key and _COUNTS.get(run_key, {}).get("approved", 0) >= cfg.max_auto_per_run:
+            return False
+        for key in (k for k in (turn_key, run_key) if k):
+            entry = _COUNTS.setdefault(key, {})
+            entry["approved"] = entry.get("approved", 0) + 1
+            _COUNTS.move_to_end(key)
+        while len(_COUNTS) > MAX_BUDGET_KEYS:
+            _COUNTS.popitem(last=False)
+    return True
 
 
 # --- Il contesto del revisore (sezione 4) ----------------------------------------------------------------
@@ -428,8 +449,8 @@ def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, us
     if len(preview) > MAX_PREVIEW_CHARS:
         preview = preview[:MAX_PREVIEW_CHARS] + " […]"
     if a.carried is not None:
-        untrusted = (f"YES. These words of the arguments appear in untrusted content the agent read and not in the "
-                     f"user's messages: {a.carried.describe()}")
+        untrusted = ("YES: the words in the UNTRUSTED WORDS block appear in untrusted content the agent read and not in "
+                     "the user's messages")
     else:
         untrusted = "no"
     call = [f"tool: {proposal.tool_name}", f"arguments (JSON): {args_json}"]
@@ -449,6 +470,9 @@ def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, us
     if plan:
         sections.append(_block("PLAN APPROVED BY THE USER", nonce, plan))
     sections.append(_block("PROPOSED CALL", nonce, "\n".join(call)))
+    if a.carried is not None:
+        # Le parole vengono da fuori: dentro un blocco, come ogni altro dato (revisione di W15, M4)
+        sections.append(_block("UNTRUSTED WORDS", nonce, a.carried.describe()))
     facts = [
         f"Action class: {a.class_id} ({cls.label if cls else 'sconosciuta'}): "
         f"{'the reviewer may approve, deny or ask' if may_approve else 'the reviewer may NOT approve: answer deny or ask'}.",
@@ -575,11 +599,11 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
     if decision == "approve" and not ctx.request_trusted and class_id not in UNTRUSTED_REQUEST_CLASSES:
         decision = "ask"
         reason = f"{reason} (La richiesta non l'hai scritta tu: una modifica la decidi tu.)"
-    if decision == "approve" and cfg.phase == "on" and _approvals_reached(ctx, cfg):
+    if decision == "approve" and cfg.phase == "on" and not _reserve_approval(ctx, cfg):
         decision = "ask"
         reason = f"{reason} (Raggiunto il limite di approvazioni automatiche: decidi tu.)"
-    if cfg.phase == "on" and decision in ("approve", "deny"):
-        _bump(ctx, "approved" if decision == "approve" else "denied")
+    if cfg.phase == "on" and decision == "deny":
+        _bump(ctx, "denied")
     logger.info(f"Revisore [{cfg.phase}] su '{proposal.tool_name}' ({class_id}): {answer.decision} -> {decision}")
     return _result(decision, reason, cfg, class_id, rule=rule, model=model_label, provider=provider_name,
                    model_decision=answer.decision)

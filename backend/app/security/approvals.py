@@ -54,7 +54,7 @@ class ApprovalRequest:
 
 
 # Chi ha risolto una richiesta decisa dal revisore della modalità auto (resolved_by)
-AUTO_REVIEWER = "auto_reviewer"
+AUTO_REVIEWER = approvals_db.AUTO_REVIEWER
 REVIEWING = "reviewing"
 # Stati in cui la richiesta non è ancora decisa: la scheda unica e la verifica dei ricordi si possono ancora aggiungere
 _OPEN = ("pending", REVIEWING)
@@ -453,6 +453,7 @@ def resolve_approval(
     - 'approve_thread': approva per tutta la chat corrente (session-scope)
     - 'approve_always': approva in modo persistente nel database (global-scope)
     """
+    resolved_by = approvals_db.user_resolver(resolved_by)
     if action is None:
         if approved is False:
             action = "deny"

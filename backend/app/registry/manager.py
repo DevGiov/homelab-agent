@@ -315,10 +315,13 @@ class ToolRegistryManager:
     def _default_review_context(call: Dict[str, Any]) -> auto_review.ReviewContext:
         """Il contesto del revisore per un chiamante che non ne dà uno: la richiesta è `task`, i messaggi dell'utente
         sono quelli della chat (non per un'automazione, il cui thread non è una conversazione dell'utente), il budget
-        della run è il task o la run dell'automazione; ogni chiamata è un turno a sé."""
+        della run è il task o la run dell'automazione. Il budget del turno ha la chiave della run o del task, se c'è
+        (revisione di W15, M2: non un turno nuovo a ogni chiamata); altrimenti ogni chiamata è un turno a sé."""
+        run_id = call["run_id"] or gate.task_id_var.get()
+        kwargs = {"turn_id": f"run:{run_id}"} if run_id else {}
         return auto_review.ReviewContext(
-            run_id=call["run_id"] or gate.task_id_var.get(), request=call["task"] or "",
-            conversation_id=None if call["automation_id"] else call["thread_id"])
+            run_id=run_id, request=call["task"] or "",
+            conversation_id=None if call["automation_id"] else call["thread_id"], **kwargs)
 
     @staticmethod
     def _records_effects(tool_name: str, args: Dict[str, Any]) -> bool:

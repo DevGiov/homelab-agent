@@ -179,7 +179,18 @@ def delete_automation_approval(request_id: str, db_path: Optional[str] = None) -
         conn.close()
 
 
+# Il nome con cui risolve il revisore della modalità auto (app.security.approvals.AUTO_REVIEWER): solo
+# `conclude_auto_review` lo scrive; una risoluzione dell'utente che lo dichiarasse conta come dell'utente
+AUTO_REVIEWER = "auto_reviewer"
+
+
+def user_resolver(resolved_by: Optional[str]) -> str:
+    """Chi ha risolto una richiesta dalle API o da un canale: mai il revisore automatico (revisione di W15, M5)."""
+    return "user" if not resolved_by or resolved_by == AUTO_REVIEWER else resolved_by
+
+
 def resolve_automation_approval(request_id: str, action: str, resolved_by: str = "user", db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    resolved_by = user_resolver(resolved_by)
     conn = get_db_connection(db_path)
     now = datetime.now(timezone.utc).isoformat()
     norm_action = "approved" if action.lower() in ("approve", "approved", "true") else "denied"
