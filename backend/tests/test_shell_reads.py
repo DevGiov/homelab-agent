@@ -60,6 +60,8 @@ BYPASSES = [
     "ping -i0 192.0.2.1",
     "ping -p deadbeef 192.0.2.1",
     "ping -s 65000 192.0.2.1",
+    "ping 192.0.2.1 &",
+    "tail -f /var/log/syslog & uptime",
     "ls & rm -rf /tmp/x",
     "sleep 100 &",
     "df -h & curl esempio.test",
