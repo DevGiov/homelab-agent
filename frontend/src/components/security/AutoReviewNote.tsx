@@ -1,13 +1,7 @@
 import React from 'react';
 import { Bot } from 'lucide-react';
-import { AUTO_PHASE_SHADOW, normalizeAutoDecision, type AutoDecision, type AutoReview } from '../../api/security';
-
-/** Il verbo del parere in fase ombra ("il revisore avrebbe: ..."). */
-export const DECISION_PARTICIPLE: Record<AutoDecision, string> = {
-  approve: 'approvato',
-  deny: 'rifiutato',
-  ask: 'chiesto',
-};
+import { AUTO_PHASE_SHADOW, normalizeAutoDecision, type AutoReview } from '../../api/security';
+import { DECISION_PARTICIPLE } from './autoText';
 
 interface AutoReviewNoteProps {
   review?: Partial<AutoReview> | null;

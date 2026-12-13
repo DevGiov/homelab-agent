@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, Loader2, Lock, RefreshCw, Shield, ShieldAlert, ShieldCheck, Trash2, Zap, type LucideIcon } from 'lucide-react';
+import { Bot, CheckCircle2, Loader2, Lock, RefreshCw, Shield, ShieldAlert, ShieldCheck, Trash2, Zap, type LucideIcon } from 'lucide-react';
 import {
   listGrantedPermissions,
   revokePermission,
@@ -9,6 +9,7 @@ import {
 import type { SecurityMode } from '../../api/chat';
 import { useSecurityMode } from '../../hooks/useSecurityMode';
 import { AllowedHostsSection } from './AllowedHostsSection';
+import { AutoModeSection } from './auto/AutoModeSection';
 import { DataExitsSection } from './DataExitsSection';
 
 const MODES: Array<{
@@ -42,7 +43,7 @@ const MODES: Array<{
     mode: 'normal',
     label: 'Normal',
     icon: ShieldCheck,
-    tagline: 'Bilanciata (predefinita)',
+    tagline: 'Bilanciata',
     description: (
       <>
         I tool <strong>VIEW</strong> (lettura) sono automatici. Tool di scrittura e comandi shell richiedono conferma (con allow-list
@@ -53,6 +54,17 @@ const MODES: Array<{
     selected: 'bg-accent/15 border-accent ring-1 ring-accent/40',
     idle: 'hover:border-accent/30',
     dot: 'bg-accent',
+  },
+  {
+    mode: 'auto',
+    label: 'Auto',
+    icon: Bot,
+    tagline: 'Revisore automatico (predefinita)',
+    description: <>Un revisore (lo stesso modello della chat) decide le conferme: approva, rifiuta o chiede a te.</>,
+    color: 'text-sky-400',
+    selected: 'bg-sky-500/15 border-sky-500/60 ring-1 ring-sky-500/40',
+    idle: 'hover:border-sky-500/30',
+    dot: 'bg-sky-400',
   },
   {
     mode: 'dangerous',
@@ -148,7 +160,7 @@ export const SecurityTab: React.FC = () => {
           selettore nella barra messaggi.
         </p>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
           {MODES.map(({ mode, label, icon: Icon, tagline, description, color, selected, idle, dot }) => (
             <div
               key={mode}
@@ -196,6 +208,8 @@ export const SecurityTab: React.FC = () => {
           ))}
         </div>
       </div>
+
+      <AutoModeSection />
 
       <AllowedHostsSection />
 
