@@ -285,17 +285,23 @@ class _PlanRun:
 
     def _review_context(self) -> auto_review.ReviewContext:
         """Per il revisore della modalità auto: la richiesta, la conversazione e il piano che l'utente ha approvato.
-        L'etichetta della richiesta e del piano è quella del turno (il piano l'ha scritto il modello con quel contesto)."""
+        L'etichetta della richiesta e del piano è quella del turno (il piano l'ha scritto il modello con quel contesto).
+        Una richiesta inoltrata da un canale non è dell'utente (`request_trusted`)."""
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.meta.get("task_id"), request=self.task,
             conversation_id=self.meta.get("context_thread_id") or self.thread_id, plan=self._plan_text(),
-            provider=self.meta.get("provider"), model=self.model, request_tag=self.tag)
+            provider=self.meta.get("provider"), model=self.model, request_tag=self.tag,
+            request_trusted=not self.meta.get("request_forwarded"))
 
     def _provenance(self) -> Provenance:
         """La provenienza degli argomenti di un passo (revisione di W15, S1): i segnaposto si riempiono con i risultati
-        dei passi già eseguiti, che non sono dell'utente; sono dell'utente la richiesta e il piano che ha approvato."""
+        dei passi già eseguiti, che non sono dell'utente; sono dell'utente la richiesta e il piano che ha approvato.
+        Una richiesta inoltrata da un canale l'ha scritta qualcun altro: è non attendibile, e con lei il piano che esegue
+        (l'ha fatto partire quel messaggio, non l'utente)."""
         results = tuple((e.tool_name, json.dumps(e.result, ensure_ascii=False, default=str))
                         for e in self.execution_log if e.result is not None)
+        if self.meta.get("request_forwarded"):
+            return Provenance(untrusted=(*results, (flows.FORWARDED_REASON, self.task)), trusted=())
         return Provenance(untrusted=results, trusted=(self.task, self._plan_text()))
 
     def _record_notes(self) -> None:

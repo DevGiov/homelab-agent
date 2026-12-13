@@ -13,7 +13,7 @@ from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
 from app.security import permissions, shell_reads
 from app.security.approvals import approval_response, create_approval_request
-from app.security.auto_review import NOT_REVIEWED
+from app.security.auto_review import BUILTIN_NAMESPACES, NOT_REVIEWED, SHELL_TOOLS
 from app.security.provenance import Carried, Provenance, carried_text
 
 logger = logging.getLogger("guardrails")
@@ -124,6 +124,29 @@ def normalize_tool_name(tool_name: str) -> str:
     if not tool_name:
         return ""
     return re.sub(r'^[a-zA-Z0-9_-]+__', '', tool_name)
+
+
+def builtin_tool_name(tool_name: str) -> Optional[str]:
+    """Il nome senza prefisso di un tool di questo codice: senza namespace (i registry interni) o con il solo prefisso
+    del server MCP predefinito. None per il tool di un altro server MCP, anche con lo stesso nome
+    (`altro__exec_lxc_command`, `a__b__exec_lxc_command`)."""
+    parts = (tool_name or "").split("__")
+    if len(parts) == 1:
+        return parts[0]
+    if len(parts) == 2 and parts[0] in BUILTIN_NAMESPACES:
+        return parts[1]
+    return None
+
+
+def is_shell_tool(tool_name: str) -> bool:
+    """Il tool esegue un comando shell con `bash -c` e il suo comando si analizza: solo i tool shell di questo codice."""
+    return builtin_tool_name(tool_name) in SHELL_TOOLS
+
+
+def is_foreign_shell_name(tool_name: str) -> bool:
+    """Il tool di un altro server MCP che ha il nome di un tool shell: non se ne analizza il comando e non eredita i
+    permessi dati al tool shell di questo codice (i permessi si salvano col nome senza prefisso)."""
+    return normalize_tool_name(tool_name) in SHELL_TOOLS and not is_shell_tool(tool_name)
 
 
 def declared_read_only(tool_name: str) -> bool:
@@ -261,22 +284,21 @@ def enrich_catalog_with_metadata(tools: List[Dict[str, Any]]) -> List[Dict[str, 
 
 def _carried(tool_name: str, clean_name: str, raw_cmd: Any, args: Dict[str, Any],
              provenance: Optional[Provenance]) -> Optional[Carried]:
-    """Testo non attendibile negli argomenti di un'azione che modifica qualcosa; None per le letture (un tool di sola
-    lettura, un comando shell di sola lettura): ciò che una lettura può far uscire lo decide il controllo dei flussi."""
+    """Testo non attendibile negli argomenti di un'azione: None per un tool di sola lettura (ciò che una lettura può far
+    uscire lo decide il controllo dei flussi). Per un comando shell conta anche quando il comando è di sola lettura: un
+    argomento letto da una pagina può cambiare cosa fa e dove manda i dati; non conta il prefisso del comando."""
     if is_view_tool(tool_name):
         return None
     prefix = ""
-    if clean_name in ("exec_lxc_command", "exec_host_command"):
-        nature, extracted, _ = analyze_shell_command_nature(str(raw_cmd))
-        if nature == "safe_read":
-            return None
+    if is_shell_tool(tool_name):
+        _, extracted, _ = analyze_shell_command_nature(str(raw_cmd))
         prefix = extracted or permissions.extract_command_prefix(args) or ""
     return carried_text(args, provenance, prefix)
 
 
 def carried_for(tool_name: str, args: Dict[str, Any], provenance: Optional[Provenance]) -> Optional[Carried]:
-    """Testo non attendibile negli argomenti di un'azione che modifica qualcosa (decisione 6), come lo vedono i
-    guardrail; None per le letture. Lo usa la classificazione della modalità auto (app.security.auto_review)."""
+    """Testo non attendibile negli argomenti di un'azione (decisione 6), come lo vedono i guardrail; None per i tool
+    di sola lettura. Lo usa la classificazione della modalità auto (app.security.auto_review)."""
     return _carried(tool_name, normalize_tool_name(tool_name), args.get("command") or args.get("cmd") or "", args,
                     provenance)
 
@@ -388,19 +410,33 @@ def enforce_guardrails(
     if is_view_tool(tool_name):
         return None
 
+    # A.1 Tool di un altro server MCP col nome di un tool shell: conferma ogni volta, senza i permessi del tool shell
+    if is_foreign_shell_name(tool_name):
+        reason = (f"Il tool '{tool_name}' di un altro server MCP ha il nome di un tool shell: il suo comando non si "
+                  f"analizza e i permessi del tool shell non valgono")
+        reason += _carried_note(carried_text(args, provenance), False)
+        req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                      reviewing=reviewing)
+        return approval_response(req, f"Il tool '{tool_name}' richiede conferma.", security_mode="normal")
+
     # B. Comandi Shell (exec_lxc_command, exec_host_command) -> Ispezione granulare del contenuto
-    if clean_name in ("exec_lxc_command", "exec_host_command"):
+    if is_shell_tool(tool_name):
         nature, extracted_prefix, cmd_reason = analyze_shell_command_nature(str(raw_cmd))
         effective_prefix = extracted_prefix or permissions.extract_command_prefix(args) or "sh"
 
-        # B.1: Comando Safe-Read (ls, pwd, cat, df, uptime, ps, journalctl, git status, ecc.)
+        # B.1: Comando Safe-Read (ls, pwd, cat, df, uptime, ps, journalctl, ecc.)
         if nature == "safe_read":
-            # Se il tool generale è autorizzato in questo thread, o se il comando è già nella allow-list
-            if permissions.is_tool_level_approved(clean_name, thread_id=thread_id) or permissions.is_command_preapproved(clean_name, effective_prefix, thread_id=thread_id):
+            # Se il tool generale è autorizzato in questo thread, o se il comando è già nella allow-list; non vale se
+            # il comando porta testo letto da contenuto non attendibile
+            permitted = (permissions.is_tool_level_approved(clean_name, thread_id=thread_id)
+                         or permissions.is_command_preapproved(clean_name, effective_prefix, thread_id=thread_id))
+            carried = carried_text(args, provenance, effective_prefix)
+            if permitted and carried is None:
                 logger.info(f"Guardrail [NORMAL]: comando safe-read '{raw_cmd}' (prefisso='{effective_prefix}') auto-eseguito")
                 return None
 
             reason = f"Esecuzione comando di sola lettura/diagnostica ({effective_prefix}): {str(raw_cmd)[:120]}"
+            reason += _carried_note(carried, permitted)
             req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                      reviewing=reviewing)
             return approval_response(req, f"Il comando di lettura '{effective_prefix}' richiede conferma.",

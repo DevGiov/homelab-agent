@@ -247,14 +247,14 @@ def inverse_calls(tool_name: str, args: Dict[str, Any], result: Any, before: Any
 def is_modifying(tool_name: str, args: Optional[Dict[str, Any]] = None) -> bool:
     """La chiamata modifica qualcosa: dichiarata reversibile, oppure un tool che non è di sola lettura (un comando shell
     di sola lettura non modifica)."""
-    from app.security.policy import analyze_shell_command_nature, is_view_tool, normalize_tool_name
+    from app.security.policy import analyze_shell_command_nature, is_shell_tool, is_view_tool
 
     reversal = get_reversal(tool_name)
     if reversal is not None and reversal.reversible:
         return True
     if is_view_tool(tool_name):
         return False
-    if normalize_tool_name(tool_name) in ("exec_lxc_command", "exec_host_command"):
+    if is_shell_tool(tool_name):
         command = (args or {}).get("command") or (args or {}).get("cmd") or ""
         return analyze_shell_command_nature(str(command))[0] != "safe_read"
     return True

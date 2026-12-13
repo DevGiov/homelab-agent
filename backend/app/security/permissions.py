@@ -180,6 +180,9 @@ def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optiona
     cmd_prefix = extract_command_prefix(args)
 
     if clean_name in ("exec_lxc_command", "exec_host_command"):
+        from app.security.policy import is_shell_tool
+        if not is_shell_tool(tool_name):
+            return False  # un tool di un altro server MCP con lo stesso nome non eredita i permessi del tool shell
         if cmd_prefix and is_command_preapproved(tool_name, cmd_prefix, thread_id):
             return True
         if is_tool_level_approved(tool_name, thread_id):

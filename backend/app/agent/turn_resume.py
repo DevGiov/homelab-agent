@@ -2,6 +2,7 @@
 from typing import Any, Dict
 
 from app.agent.state import AgentState
+from app.security import flows
 
 
 def clean_sources(state: AgentState) -> Dict[str, Any]:
@@ -37,6 +38,8 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         "thinking_budget": state.get("reasoning_budget"),
         "incognito": bool(state.get("incognito")),
         "security_mode": state.get("security_mode") or "auto",
+        # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
+        "request_forwarded": flows.is_forwarded(state.get("request_tag")),
     }
 
 
