@@ -7,11 +7,11 @@ secondo la modalità di sicurezza; le richieste di approvazione sono gestite da 
 import logging
 import re
 import shlex
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
-from app.security import permissions
+from app.security import permissions, shell_reads
 from app.security.approvals import approval_response, create_approval_request
 from app.security.auto_review import NOT_REVIEWED
 from app.security.provenance import Carried, Provenance, carried_text
@@ -86,159 +86,7 @@ VIEW_TOOLS = {
     "project_list", "project_read",
 }
 
-# --- Comandi shell di sola lettura (Safe-Read) ---------------------------------------------------------
-# I comandi di `exec_lxc_command` / `exec_host_command` girano con `bash -c`. Un comando è di sola lettura solo se ogni
-# sotto-comando (separato da ; & |) è un comando di questa lista con argomenti che non scrivono, non cancellano e non
-# eseguono altro. Controllo deterministico (sicurezza): nel dubbio il comando è una modifica e si chiede.
-
-# Sintassi con cui un comando ne esegue un altro dentro gli argomenti o su più righe: sostituzione di comando $( ) e
-# `...`, sostituzione di processo <( ) >( ), here-doc / here-string, a capo, barra finale (continuazione di riga)
-_SHELL_EXECUTION_SYNTAX = re.compile(r"\$\(|`|<\(|>\(|<<|[\r\n]|\\$")
-
-# Comandi che leggono soltanto, con qualunque argomento
-SAFE_READ_COMMAND_ROOTS = {
-    "ls", "dir", "pwd", "cat", "head", "tail", "more",
-    "grep", "egrep", "fgrep", "wc", "diff", "cmp",
-    "df", "du", "free", "uptime", "vmstat", "iostat",
-    "ps", "pstree", "pgrep",
-    "uname", "id", "whoami", "w", "who", "last",
-    "netstat", "ping", "traceroute", "tracepath", "dig", "nslookup", "host",
-    "lscpu", "lspci", "lsusb", "lsblk", "arch", "which", "whereis", "type", "stat", "pveversion", "lsmod",
-}
-
-# Comandi di sola lettura salvo alcune opzioni: (opzioni lunghe vietate, come prefissi; lettere vietate nelle opzioni
-# corte, anche raggruppate come `-Tc`)
-SAFE_READ_UNLESS = {
-    "journalctl": (("--vacuum", "--rotate", "--flush", "--sync", "--relinquish-var", "--smart-relinquish-var",
-                    "--setup-keys", "--update-catalog"), ""),
-    "dmesg": (("--clear", "--read-clear", "--console-off", "--console-on", "--console-level"), "cCDEn"),
-    "ss": (("--kill",), "K"),
-    "sensors": (("--set",), "s"),
-    "file": (("--compile",), "C"),
-    "lshw": (("-dump",), ""),
-    "dmidecode": (("--dump-bin",), ""),
-}
-
-_IP_OPTIONS = {"-br", "-brief", "-4", "-6", "-s", "-stats", "-statistics", "-d", "-details", "-c", "-color", "-j",
-               "-json", "-p", "-pretty", "-o", "-oneline", "-h", "-human"}
-_IP_OBJECTS = {"addr", "a", "address", "link", "l", "route", "r", "ro", "neigh", "n", "neighbor", "neighbour", "rule",
-               "ru"}
-_IP_READ_VERBS = {"show", "list", "ls", "lst", "get"}
-_IP_WRITE_VERBS = {"add", "del", "delete", "flush", "set", "change", "replace", "append", "prepend", "save", "restore",
-                   "up", "down"}
-
-
-def _ip_reads(args: List[str]) -> bool:
-    """`ip [opzioni] <oggetto> [show|list|get ...]`: le opzioni note (niente `-batch`, `-force`, `-netns`), un oggetto
-    da leggere e, se c'è, un verbo di lettura; nessun verbo che modifica in tutto il comando."""
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        if args[i] not in _IP_OPTIONS:
-            return False
-        i += 1
-    if i >= len(args) or args[i] not in _IP_OBJECTS:
-        return False
-    rest = args[i + 1:]
-    if rest and rest[0] not in _IP_READ_VERBS:
-        return False
-    return not any(t.lower() in _IP_WRITE_VERBS for t in rest)
-
-
-def _route_reads(args: List[str]) -> bool:
-    """`route` che stampa la tabella: solo opzioni (`-n`, `-e`...), nessun `add` / `del`."""
-    return all(t.startswith("-") for t in args)
-
-
-def _ifconfig_reads(args: List[str]) -> bool:
-    """`ifconfig`, `ifconfig -a`, `ifconfig eth0`: al più un'interfaccia, nessun indirizzo né `up` / `down`."""
-    positional = [t for t in args if not t.startswith("-")]
-    return all(t in ("-a", "-s", "-v") for t in args if t.startswith("-")) and len(positional) <= 1
-
-
-def _hostname_reads(args: List[str]) -> bool:
-    """`hostname` e le sue opzioni di lettura; un argomento lo cambierebbe, `-F` / `-b` lo impostano."""
-    return all(t.startswith("-") and t not in ("-F", "--file", "-b", "--boot") for t in args)
-
-
-def _date_reads(args: List[str]) -> bool:
-    """`date`, `date +%F`, `date -u -I`: nessun `-s` / `--set`, nessun argomento che non sia un formato `+...`."""
-    allowed = ("-u", "--utc", "--universal", "-R", "--rfc-email", "-I", "--iso-8601")
-    return all(t.startswith("+") or t in allowed or t.startswith(("--iso-8601=", "--rfc-3339=")) for t in args)
-
-
-def _timedatectl_reads(args: List[str]) -> bool:
-    verbs = [t for t in args if not t.startswith("-")]
-    return not verbs or verbs[0] in ("status", "show", "list-timezones", "timesync-status", "show-timesync")
-
-
-_GIT_READ = {"status", "log", "diff", "show", "rev-parse"}
-_GIT_BRANCH_LIST = {"-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current", "--verbose"}
-
-
-def _git_reads(args: List[str]) -> bool:
-    """`git [-C dir] [--no-pager] status|log|diff|show|rev-parse` senza `--output` / `--ext-diff`, o `git branch` che
-    elenca. Niente `-c chiave=valore`: può impostare un pager o un comando da eseguire."""
-    i = 0
-    while i < len(args) and args[i].startswith("-"):
-        if args[i] == "-C" and i + 1 < len(args):
-            i += 2
-        elif args[i] == "--no-pager":
-            i += 1
-        else:
-            return False
-    if i >= len(args):
-        return False
-    sub, rest = args[i], args[i + 1:]
-    if sub == "branch":
-        return all(t in _GIT_BRANCH_LIST for t in rest)
-    if sub not in _GIT_READ:
-        return False
-    return not any(t.startswith(("--output", "--ext-diff")) for t in rest)
-
-
-_NVIDIA_READ = re.compile(r"^(-q|--query|-x|--xml-format|-L|--list-gpus|-i|--id=[\w:.-]+|-d|--display=[\w,]+|"
-                          r"--query-[\w-]+=[\w.,]+|--format=[\w,-]+|[A-Z_,]+|\d+)$")
-
-
-def _nvidia_reads(args: List[str]) -> bool:
-    """`nvidia-smi` che legge (`-q`, `-L`, `--query-gpu=...`): niente reset, limiti di potenza, modalità."""
-    return all(_NVIDIA_READ.match(t) for t in args)
-
-
-SAFE_READ_CHECKS: Dict[str, Callable[[List[str]], bool]] = {
-    "ip": _ip_reads, "route": _route_reads, "ifconfig": _ifconfig_reads, "hostname": _hostname_reads,
-    "date": _date_reads, "timedatectl": _timedatectl_reads, "git": _git_reads, "nvidia-smi": _nvidia_reads,
-    "zpool": lambda a: bool(a) and a[0] in ("status", "list", "iostat"),
-    "zfs": lambda a: bool(a) and a[0] in ("list", "get"),
-}
-
-SAFE_SUBCOMMAND_PREFIXES = [
-    (r"^systemctl\s+(status|is-active|is-enabled|is-failed|cat)\b", "systemctl status"),
-    (r"^service\s+\S+\s+status\b", "service status"),
-    (r"^pct\s+(list|status|config)\b", "pct status"),
-    (r"^qm\s+(list|status|config)\b", "qm status"),
-    (r"^docker\s+(ps|logs|inspect|version|info)\b", "docker inspect/logs"),
-]
-
-
-def _forbidden_option(args: List[str], long_prefixes: Tuple[str, ...], short_letters: str) -> bool:
-    for t in args:
-        if long_prefixes and t.startswith(long_prefixes):
-            return True
-        if short_letters and t.startswith("-") and not t.startswith("--") and set(t[1:]) & set(short_letters):
-            return True
-    return False
-
-
-def _reads_only(tokens: List[str]) -> bool:
-    """Un sotto-comando già diviso in parole (senza `sudo` / `nohup` davanti) che legge soltanto."""
-    first, args = tokens[0].lower(), tokens[1:]
-    if first in SAFE_READ_COMMAND_ROOTS:
-        return True
-    if first in SAFE_READ_UNLESS:
-        return not _forbidden_option(args, *SAFE_READ_UNLESS[first])
-    check = SAFE_READ_CHECKS.get(first)
-    return bool(check and check(args))
+# --- Comandi shell di sola lettura (Safe-Read): le regole sono in app.security.shell_reads ---------------------------
 
 
 TOOL_CATEGORIES = {
@@ -348,33 +196,31 @@ def analyze_shell_command_nature(command: str) -> Tuple[str, str, Optional[str]]
     if tier1_level == "blocked":
         return "blocked", prefix, tier1_reason
 
-    # 2. Sintassi che esegue altri comandi dentro gli argomenti o su più righe: sempre una modifica
-    if _SHELL_EXECUTION_SYNTAX.search(cmd_str):
-        return "mutating_write", prefix, "Sostituzione di comando, here-doc o comando su più righe"
+    # 2. Sintassi che il controllo non modella (espansioni, redirezioni, background): sempre una modifica
+    reason = shell_reads.has_shell_syntax(cmd_str)
+    if reason:
+        return "mutating_write", prefix, reason
+    if re.search(r"\|\s*tee\b", cmd_str):
+        return "mutating_write", prefix, "Scrittura diretta su file (tee)"
 
-    # 3. Rileva redirezioni a file (output write): >, >>, | tee
-    if re.search(r"(?:>{1,2}\s*\S+|\|\s*tee\b)", cmd_str):
-        return "mutating_write", prefix, "Redirezione di output o scrittura diretta su file"
-
-    # 4. Suddivisione in sub-comandi (chained pipe, &&, ||, ;): ognuno deve leggere soltanto
+    # 3. Sotto-comandi (pipe, &&, ||, ;): ognuno deve leggere soltanto
     for sub in re.split(r"[;&|]+", cmd_str):
         sub = sub.strip()
         if not sub:
             continue
-        if any(re.search(pat, sub, re.IGNORECASE) for pat, _ in SAFE_SUBCOMMAND_PREFIXES):
-            continue
         try:
             sub_tokens = shlex.split(sub)
-        except Exception:
-            sub_tokens = sub.split()
+        except ValueError:
+            return "mutating_write", prefix, "Comando non analizzabile (virgolette non chiuse)"
         s_idx = 0
-        while s_idx < len(sub_tokens) and sub_tokens[s_idx].lower() in ("sudo", "nohup"):
+        while s_idx < len(sub_tokens) and sub_tokens[s_idx] in ("sudo", "nohup"):
             s_idx += 1
         if s_idx >= len(sub_tokens):
             continue
-        if _reads_only(sub_tokens[s_idx:]):
+        rest = sub_tokens[s_idx:]
+        if shell_reads.reads_only(" ".join(rest), rest):
             continue
-        return "mutating_write", prefix, f"Comando di scrittura/modifica: {sub_tokens[s_idx].lower()}"
+        return "mutating_write", prefix, f"Comando di scrittura/modifica: {rest[0]}"
 
     return "safe_read", prefix, None
 

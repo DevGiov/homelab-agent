@@ -15,6 +15,7 @@ from typing import Any, Iterable, Iterator, List, Optional, Set, Tuple
 # Separatori di parole in un comando e in un testo; un secondo taglio apre URL e percorsi nelle loro parti
 _SEPARATORS = re.compile(r"""[\s;|&<>()\[\]{}"'`$=,*]+""")
 _INNER = re.compile(r"[/:@?#]+")
+_SHORT_OPTIONS = re.compile(r"^-[a-z0-9]+$")
 _EDGES = ".,:;!?…-_"
 # Una parola corta è una prova debole: 4 caratteri, 3 se contiene una cifra (id di container, porte)
 MIN_LEN = 4
@@ -75,11 +76,12 @@ def _significant(word: str) -> bool:
 
 
 def words(text: str) -> Set[str]:
-    """Le parole significative di un testo, in minuscolo: intere e nelle parti di URL e percorsi. Le opzioni di un
-    comando (`-y`, `--now`) non contano."""
+    """Le parole significative di un testo, in minuscolo: intere e nelle parti di URL e percorsi. Le opzioni lunghe
+    contano senza i trattini (`--cursor-file`), e così i valori attaccati a un'opzione corta (`-F/etc/issue`): un'opzione
+    che arriva da fuori si vede come il resto. Non contano i gruppi di lettere di un'opzione corta (`-y`, `-fsSL`)."""
     found: Set[str] = set()
     for raw in _SEPARATORS.split(text.lower()):
-        if not raw or raw.startswith("-"):
+        if not raw or _SHORT_OPTIONS.match(raw):
             continue
         for part in (raw, *_INNER.split(raw)):
             part = part.strip(_EDGES)
