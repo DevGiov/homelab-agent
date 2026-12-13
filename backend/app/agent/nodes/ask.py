@@ -18,7 +18,7 @@ def ask_graph_node(state: AgentState) -> AgentState:
         thread_id=state.get("thread_id"),
         web_prefetch_data=state.get("web_prefetch_data"),
         images=state.get("images"),
-        security_mode=state.get("security_mode") or "normal",
+        security_mode=state.get("security_mode") or "auto",
         meta=turn_meta(state),
         tag=state.get("tag"),
         **clean_sources(state),

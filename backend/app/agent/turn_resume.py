@@ -36,7 +36,7 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         "model": state.get("model"),
         "thinking_budget": state.get("reasoning_budget"),
         "incognito": bool(state.get("incognito")),
-        "security_mode": state.get("security_mode") or "normal",
+        "security_mode": state.get("security_mode") or "auto",
     }
 
 

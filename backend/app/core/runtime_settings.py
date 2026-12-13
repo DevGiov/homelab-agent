@@ -31,7 +31,8 @@ from app.security import secret_box
 logger = logging.getLogger("runtime_settings")
 
 # I moduli che dichiarano le sezioni (ognuno ha `SECTIONS`). R2 e R3 aggiungono qui i loro
-SECTION_MODULES = ("app.channels.config", "app.tasks.config", "app.executors.config", "app.registry.search_config")
+SECTION_MODULES = ("app.channels.config", "app.tasks.config", "app.executors.config", "app.registry.search_config",
+                   "app.security.auto_mode_config")
 
 SECRETS_KEY = "__secrets__"
 

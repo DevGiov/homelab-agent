@@ -61,7 +61,7 @@ def test_stream_saves_the_message_and_ends_with_final_and_done():
     assert [m["sender"] for m in messages] == ["user", "assistant"]
     assert messages[0]["content"] == "ciao"
     assert graph.states[0]["thread_id"] == thread
-    assert graph.states[0]["security_mode"] == "normal"
+    assert graph.states[0]["security_mode"] == "auto"
     assert "channel" not in graph.states[0] or graph.states[0]["channel"] is None
     remove_session(thread)
 

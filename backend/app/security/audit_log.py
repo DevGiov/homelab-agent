@@ -10,6 +10,10 @@ from app.core.sqlite_utils import ensure_columns
 
 logger = logging.getLogger("audit_log")
 
+# Le righe delle decisioni del revisore della modalità auto (auto_approved, auto_denied, auto_asked, auto_shadow): non
+# sono chiamate a tool, e i conteggi delle chiamate le escludono
+AUTO_REVIEW_REGISTRY = "auto_review"
+
 
 def _get_conn():
     return sqlite3.connect(settings.checkpoint_db_path)
@@ -143,8 +147,9 @@ def count_calls(key: str, since: str) -> Tuple[int, int]:
     conn = _get_conn()
     try:
         calls, errors = conn.execute(
-            "SELECT COUNT(*), COALESCE(SUM(is_error), 0) FROM audit_log WHERE (thread_id = ? OR run_id = ?) AND timestamp >= ?",
-            (key, key, since),
+            "SELECT COUNT(*), COALESCE(SUM(is_error), 0) FROM audit_log WHERE (thread_id = ? OR run_id = ?) AND timestamp >= ? "
+            "AND COALESCE(registry, '') != ?",
+            (key, key, since, AUTO_REVIEW_REGISTRY),
         ).fetchone()
         return int(calls), int(errors)
     finally:
@@ -156,8 +161,9 @@ def tool_stats(since: str) -> List[Dict[str, Any]]:
     conn = _get_conn()
     try:
         rows = conn.execute(
-            "SELECT tool_name, is_error, duration_ms FROM audit_log WHERE timestamp >= ? AND result_summary NOT LIKE '{\"approval_pending\"%'",
-            (since,),
+            "SELECT tool_name, is_error, duration_ms FROM audit_log WHERE timestamp >= ? AND result_summary NOT LIKE '{\"approval_pending\"%' "
+            "AND COALESCE(registry, '') != ?",
+            (since, AUTO_REVIEW_REGISTRY),
         ).fetchall()
     finally:
         conn.close()

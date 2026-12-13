@@ -13,6 +13,7 @@ from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
 from app.security import permissions
 from app.security.approvals import approval_response, create_approval_request
+from app.security.auto_review import NOT_REVIEWED
 from app.security.provenance import Carried, Provenance, carried_text
 
 logger = logging.getLogger("guardrails")
@@ -319,6 +320,13 @@ def _carried(tool_name: str, clean_name: str, raw_cmd: Any, args: Dict[str, Any]
     return carried_text(args, provenance, prefix)
 
 
+def carried_for(tool_name: str, args: Dict[str, Any], provenance: Optional[Provenance]) -> Optional[Carried]:
+    """Testo non attendibile negli argomenti di un'azione che modifica qualcosa (decisione 6), come lo vedono i
+    guardrail; None per le letture. Lo usa la classificazione della modalità auto (app.security.auto_review)."""
+    return _carried(tool_name, normalize_tool_name(tool_name), args.get("command") or args.get("cmd") or "", args,
+                    provenance)
+
+
 def _carried_note(carried: Optional[Carried], permitted: bool) -> str:
     """Cosa aggiungere al motivo di una richiesta di conferma quando gli argomenti portano testo venuto da fuori."""
     if carried is None:
@@ -349,7 +357,8 @@ def enforce_guardrails(
     2. MODALITÀ DANGEROUS: Esecuzione autonoma di tutti i tool non bloccati da Tier 1.
     3. MODALITÀ SAFEST: Qualsiasi tool esterno Homelab/Proxmox (anche read-only) richiede conferma esplicita
        dell'utente (eccetto web_search e memoria interna).
-    4. MODALITÀ NORMAL (Default):
+    4. MODALITÀ NORMAL e AUTO (AUTO è la predefinita): in AUTO le stesse regole, ma la richiesta nasce `reviewing`
+       e la decide prima il revisore (app.security.auto_review):
        - Tool VIEW (sola lettura): esecuzione immediata automatica.
        - Comandi shell (exec_lxc_command, exec_host_command):
          - Safe-Read (ls, pwd, cat, df, ps, ecc.): autorizzati se il tool è stato sbloccato per la chat.
@@ -368,6 +377,9 @@ def enforce_guardrails(
     raw_cmd = args.get("command") or args.get("cmd") or ""
     clean_name = normalize_tool_name(tool_name)
     sec_mode = (security_mode or "normal").lower().strip()
+    # Modalità AUTO (W15): le regole di NORMAL, ma una richiesta nasce in revisione e la decide prima il revisore
+    # (app.security.auto_review, chiamato da app.registry.manager)
+    reviewing = sec_mode == "auto" and clean_name not in NOT_REVIEWED
 
     # 1. TIER 1 DETERMINISTICO: Verifica pattern critici (INVIOLABILE IN TUTTE LE MODALITÀ)
     if raw_cmd and isinstance(raw_cmd, str):
@@ -412,7 +424,8 @@ def enforce_guardrails(
 
         reason = f"Modalità Massima Sicurezza (Safest): conferma esplicita richiesta per '{tool_name}'"
         reason += _carried_note(carried, permitted)
-        req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+        req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                     reviewing=reviewing)
         return approval_response(req, f"Modalità Safest attiva: il tool '{tool_name}' richiede la tua autorizzazione esplicita.",
                                  security_mode="safest")
 
@@ -434,7 +447,8 @@ def enforce_guardrails(
                 return None
 
             reason = f"Esecuzione comando di sola lettura/diagnostica ({effective_prefix}): {str(raw_cmd)[:120]}"
-            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                     reviewing=reviewing)
             return approval_response(req, f"Il comando di lettura '{effective_prefix}' richiede conferma.",
                                      security_mode="normal", command_prefix=effective_prefix)
 
@@ -450,7 +464,8 @@ def enforce_guardrails(
 
             reason = f"Esecuzione comando shell modificante ({effective_prefix}): {str(raw_cmd)[:120]}"
             reason += _carried_note(carried, permitted)
-            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                     reviewing=reviewing)
             return approval_response(req, f"Il comando shell modificante '{effective_prefix}' richiede autorizzazione esplicita.",
                                      security_mode="normal", command_prefix=effective_prefix)
 
@@ -492,6 +507,7 @@ def enforce_guardrails(
         reason = f"Modifica dello stato dell'infrastruttura tramite {clean_name}"
     reason += _carried_note(carried, permitted)
 
-    req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+    req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                     reviewing=reviewing)
     return approval_response(req, f"Il tool '{tool_name}' richiede conferma esplicita per ragioni di sicurezza ({reason}).",
                              security_mode="normal")

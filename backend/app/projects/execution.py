@@ -148,7 +148,7 @@ def _create_task(slug: str, item: Dict[str, Any], thread_id: str) -> Dict[str, A
     if item["executor"] == plan.LOCAL:
         from app.api import agent_runner
         provider, model = agent_runner.turn_selection(thread_id, None, None)
-        options = {"provider": provider, "model": model, "web_search": "auto", "security_mode": "normal", "execute": False}
+        options = {"provider": provider, "model": model, "web_search": "auto", "security_mode": "auto", "execute": False}
         request = f"{item['request']}\n\n{ITEM_FOOTER.format(key=item['key'], slug=slug)}"
         return manager.create_task(thread_id, request, item["mode"] or plan.DEFAULT_MODE, options, item["tag"], project=slug,
                                    project_item=item["id"])

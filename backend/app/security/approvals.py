@@ -36,7 +36,9 @@ class ApprovalRequest:
     command_prefix: Optional[str] = None
     task: Optional[str] = None
     created_at: float = field(default_factory=time.time)
-    status: str = "pending"  # pending | approved | denied | expired
+    # pending | approved | denied | expired; `reviewing` mentre la modalità auto la sottopone al revisore (W15): non è
+    # nell'elenco delle pendenti e non si può risolvere finché il revisore non la passa all'utente o la decide lui
+    status: str = "pending"
     resolved_by: Optional[str] = None
     # La scadenza è created_at + ttl_seconds, la stessa di expires_at sul database (il ripristino la ricava da lì)
     ttl_seconds: int = APPROVAL_TTL_SECONDS
@@ -46,7 +48,16 @@ class ApprovalRequest:
     # Impronta di una verifica dei ricordi già passata per questa uscita (memory_disclosure.check_key): l'esecuzione
     # dopo il "Sì" non la ripete. Solo in memoria: dopo un riavvio la verifica si rifà
     flow_verified: Optional[str] = None
+    # La decisione del revisore della modalità auto (app.security.auto_review): {decision, reason, rule, phase, model,
+    # class, model_decision}. None se la richiesta non è passata dal revisore
+    auto_review: Optional[Dict[str, Any]] = None
 
+
+# Chi ha risolto una richiesta decisa dal revisore della modalità auto (resolved_by)
+AUTO_REVIEWER = "auto_reviewer"
+REVIEWING = "reviewing"
+# Stati in cui la richiesta non è ancora decisa: la scheda unica e la verifica dei ricordi si possono ancora aggiungere
+_OPEN = ("pending", REVIEWING)
 
 _APPROVALS: Dict[str, ApprovalRequest] = {}
 _approval_lock = threading.Lock()
@@ -61,8 +72,12 @@ def create_approval_request(
     task: Optional[str] = None,
     command_preview: Optional[str] = None,
     command_prefix: Optional[str] = None,
+    reviewing: bool = False,
 ) -> ApprovalRequest:
-    """Crea e registra una nuova richiesta di approvazione interattiva."""
+    """Crea e registra una nuova richiesta di approvazione interattiva.
+
+    `reviewing`: la modalità auto la passa prima al revisore (stato `reviewing`, fuori dall'elenco delle pendenti):
+    `conclude_review` la consegna all'utente o la decide."""
     cmd_preview = command_preview or arguments.get("command") or arguments.get("cmd") or None
 
     req = ApprovalRequest(
@@ -75,6 +90,7 @@ def create_approval_request(
         risk_reason=risk_reason,
         command_prefix=command_prefix or permissions.extract_command_prefix(arguments),
         task=task,
+        status=REVIEWING if reviewing else "pending",
     )
 
     with _approval_lock:
@@ -96,7 +112,7 @@ def create_approval_request(
             "command_preview": req.command_preview,
             "command_prefix": req.command_prefix,
             "risk_reason": risk_reason,
-            "status": "pending",
+            "status": req.status,
             "created_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
             "expires_at": datetime.fromtimestamp(_deadline(req), tz=timezone.utc).isoformat()
         })
@@ -148,6 +164,8 @@ def approval_response(req: ApprovalRequest, message: str, *, security_mode: Opti
     }
     if security_mode:
         response["security_mode"] = security_mode
+    if req.auto_review is not None:
+        response["auto_review"] = req.auto_review
     return response
 
 
@@ -161,14 +179,14 @@ def attach_flow(response: Dict[str, Any], capability: str, reason: str) -> Dict[
     request_id = response["request_id"]
     with _approval_lock:
         req = _APPROVALS.get(request_id)
-        if req is None or req.status != "pending":
+        if req is None or req.status not in _OPEN:
             return response
         req.flow_capability = capability
         req.risk_reason = f"{req.risk_reason or ''}\n{FLOW_REASON_PREFIX}{reason}".strip()
         risk_reason, deadline = req.risk_reason, _deadline(req)
         row = {"request_id": req.request_id, "run_id": req.thread_id or "chat_session", "tool_name": req.tool_name,
                "arguments": req.arguments, "command_preview": req.command_preview, "command_prefix": req.command_prefix,
-               "risk_reason": risk_reason, "status": "pending",
+               "risk_reason": risk_reason, "status": req.status,
                "created_at": datetime.fromtimestamp(req.created_at, tz=timezone.utc).isoformat(),
                "expires_at": datetime.fromtimestamp(deadline, tz=timezone.utc).isoformat()}
     try:
@@ -185,8 +203,31 @@ def mark_flow_verified(request_id: str, key: str) -> None:
     """La verifica dei ricordi ha già detto "non rivelati" per l'uscita di questa richiesta (vedi `flow_verified`)."""
     with _approval_lock:
         req = _APPROVALS.get(request_id)
-        if req is not None and req.status == "pending":
+        if req is not None and req.status in _OPEN:
             req.flow_verified = key
+
+
+def conclude_review(request_id: str, auto_review: Dict[str, Any], outcome: str) -> Optional[ApprovalRequest]:
+    """La richiesta esce dalla revisione della modalità auto con la decisione del revisore accanto: `ask` la consegna
+    all'utente (pendente, con la scadenza di sempre), `approve` e `deny` la risolvono a nome del revisore
+    (`AUTO_REVIEWER`). Un'approvazione del revisore vale per questa sola esecuzione: nessun permesso per la chat né per
+    sempre. None se la richiesta non è in revisione (sconosciuta o già uscita)."""
+    status = {"approve": "approved", "deny": "denied", "ask": "pending"}[outcome]
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+        if req is None or req.status != REVIEWING:
+            return None
+        req.auto_review = dict(auto_review)
+        req.status = status
+        if status != "pending":
+            req.resolved_by = AUTO_REVIEWER
+    try:
+        approvals_db.conclude_auto_review(request_id, status, auto_review,
+                                          resolved_by=AUTO_REVIEWER if status != "pending" else None)
+    except Exception as e:
+        logger.debug(f"Decisione del revisore non scritta sul database per '{request_id}': {e}")
+    logger.info(f"Approval {request_id}: revisore auto -> {outcome} ({auto_review.get('class')}, fase {auto_review.get('phase')})")
+    return req
 
 
 # --- Approvazioni emerse a runtime (il bisogno di conferma si scopre durante l'esecuzione) ---
@@ -232,10 +273,11 @@ def request_runtime_approval(
     thread_id: Optional[str] = None,
     mode: Optional[str] = None,
     task: Optional[str] = None,
+    reviewing: bool = False,
 ) -> Dict[str, Any]:
     req = create_approval_request(
         tool_name, args, thread_id=thread_id, mode=mode, risk_reason=exc.reason, task=task,
-        command_preview=exc.preview, command_prefix=exc.capability,
+        command_preview=exc.preview, command_prefix=exc.capability, reviewing=reviewing,
     )
     return approval_response(req, f"{exc.reason}. Serve la tua autorizzazione esplicita.")
 
@@ -310,6 +352,7 @@ def _restore_approval(request_id: str) -> Optional[ApprovalRequest]:
         ttl_seconds=max(0, int(round(expires - created))),
         status=row.get("status") or "pending",
         resolved_by=row.get("resolved_by"),
+        auto_review=row.get("auto_review"),
     )
     _APPROVALS[request_id] = req
     return req
@@ -511,6 +554,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                 "risk_reason": req.risk_reason,
                 "command_prefix": req.command_prefix,
                 "age_seconds": int(now - req.created_at),
+                "auto_review": req.auto_review,
             })
         _mark_expired(expired_ids)
 
@@ -534,6 +578,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                         "risk_reason": d.get("risk_reason"),
                         "command_prefix": d.get("command_prefix"),
                         "age_seconds": 0,
+                        "auto_review": d.get("auto_review"),
                     })
         except Exception:
             pass

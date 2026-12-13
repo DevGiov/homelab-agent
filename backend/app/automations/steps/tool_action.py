@@ -1,7 +1,10 @@
 """Step deterministico: un tool del registry con parametri risolti, sotto guardrail e audit."""
+import json
+from typing import Any
+
 from app.automations.steps.base import Outcome, StepContext, completed, failed, waiting_approval
 from app.automations.templating import resolve_parameters
-from app.security import approvals
+from app.security import approvals, auto_review
 
 # Nomi con cui i template e gli LLM chiedono il salvataggio di un report: tutti equivalgono a save_artifact
 ARTIFACT_TOOL_ALIASES = {"file_write", "write_file", "save_file", "save_report", "save_briefing_artifact"}
@@ -12,6 +15,21 @@ def allowed_tools(policy_tools) -> set:
     if allowed & (ARTIFACT_TOOL_ALIASES | {"save_artifact"}):
         allowed |= ARTIFACT_TOOL_ALIASES | {"save_artifact"}
     return allowed
+
+
+def review_request(automation: Any, step: Any) -> str:
+    """La richiesta per il revisore della modalità auto (W15): la definizione dell'automazione e dello step come è
+    salvata, mai i dati letti dagli step precedenti (pagine, email, risultati), che il revisore non deve vedere."""
+    parts = [f"Automazione '{automation.name}'"]
+    if automation.description:
+        parts.append(f"Descrizione: {automation.description}")
+    parts.append(f"Step '{step.name}'")
+    if step.prompt_template:
+        parts.append(f"Istruzioni dello step: {step.prompt_template}")
+    elif step.action_or_tool:
+        params = json.dumps(step.parameters or {}, ensure_ascii=False, default=str)
+        parts.append(f"Tool dello step: {step.action_or_tool} con parametri {params}")
+    return "\n".join(parts)
 
 
 def run(ctx: StepContext) -> Outcome:
@@ -52,6 +70,9 @@ def run(ctx: StepContext) -> Outcome:
         step_run_id=ctx.step_run_id,
         approved_request=approved_request,
         tag=ctx.data.get("tag"),
+        review=auto_review.ReviewContext(turn_id=ctx.step_run_id, run_id=run_.run_id,
+                                         request=review_request(automation, step),
+                                         provider=automation.provider, model=automation.model),
     )
     tool_calls = [{"tool_name": tool_name, "args": params, "result": res}]
 

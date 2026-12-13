@@ -167,7 +167,7 @@ def web_prefetch_node(state: AgentState) -> AgentState:
             ["web"],
             thread_id=state.get("thread_id"),
             mode=state.get("mode"),
-            security_mode=state.get("security_mode") or "normal",
+            security_mode=state.get("security_mode") or "auto",
             task=task,
             tag=query_tag,
         )

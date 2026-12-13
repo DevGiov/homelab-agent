@@ -17,7 +17,8 @@ from app.registry.memory import MemoryRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
-from app.security import approvals, audit_log, flows, memory_disclosure, network, permissions, policy
+from app.security import approvals, audit_log, auto_review, flows, memory_disclosure, network, permissions, policy
+from app.security.auto_mode_config import config as auto_mode_config
 from app.tasks import gate
 from app.tasks import store as task_store
 
@@ -67,7 +68,7 @@ class ToolRegistryManager:
                      automation_id: Optional[str] = None, run_id: Optional[str] = None,
                      step_run_id: Optional[str] = None, approved_request: Optional[approvals.ApprovalRequest] = None,
                      tag: Optional[Any] = None, clean: bool = False, provenance: Optional[Any] = None,
-                     compensation: bool = False) -> Any:
+                     compensation: bool = False, review: Optional[auto_review.ReviewContext] = None) -> Any:
         """Individua il registry che possiede il tool, applica i guardrail/approval, esegue e registra l'audit.
 
         `approved_request`: richiesta già approvata dall'utente. Salta la conferma preventiva (resta il
@@ -91,8 +92,19 @@ class ToolRegistryManager:
         (`gate.task_id_var`) o in un contesto che raccoglie gli effetti (`tool_catalog.collect_effects`), diventa uno o
         più eventi `effect` del task: lo stato di prima (`snapshot`) si legge qui, subito prima di eseguire, e l'inversa
         si calcola subito dopo.
+
+        **Modalità auto** (W15, docs/security/AUTO_MODE_DESIGN.md 12): dove nascerebbe una richiesta di approvazione
+        (guardrail e comandi shell, uscita di dati, capability a runtime) la richiesta nasce `reviewing` e la decide prima
+        il revisore (`_auto_decide`). `review`: ciò che il chiamante sa del turno per il revisore (richiesta, conversazione,
+        modello, budget); senza, `_default_review_context`.
         """
         start_ms = time.monotonic() * 1000
+        auto = (security_mode or "").lower().strip() == "auto"
+        # Gli argomenti con cui la chiamata riparte se il revisore la approva (la stessa strada di un "Sì" dell'utente)
+        call = {"allowed_registries": allowed_registries, "thread_id": thread_id, "mode": mode,
+                "security_mode": security_mode, "task": task, "automation_id": automation_id, "run_id": run_id,
+                "step_run_id": step_run_id, "tag": tag, "clean": clean, "provenance": provenance,
+                "compensation": compensation, "review": review}
 
         for reg_name in allowed_registries:
             reg = self._registries.get(reg_name)
@@ -125,6 +137,9 @@ class ToolRegistryManager:
                         # La stessa chiamata può chiedere anche l'uscita di dati: una scheda sola, con i due motivi
                         flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
                                                  approved_request=approved_request, provenance=provenance)
+                        kinds = [auto_review.SHELL if policy.normalize_tool_name(tool_name) in auto_review.SHELL_TOOLS
+                                 else auto_review.TOOL]
+                        label = None
                         if flow is not None and flow["outcome"] == "ask":
                             guard = approvals.attach_flow(guard, flow["capability"], flow["reason"])
                             audit_log.log_tool_call(
@@ -132,13 +147,17 @@ class ToolRegistryManager:
                                 result={"approval_pending": guard["request_id"]}, is_error=False, duration_ms=0,
                                 automation_id=automation_id, run_id=run_id, step_run_id=step_run_id, flow=flow["record"],
                             )
+                            kinds.append(auto_review.DATA_EXIT)
+                            label = flow["tag"].label.key
                         elif flow is not None and flow["outcome"] == "memory_not_disclosed":
                             approvals.mark_flow_verified(guard["request_id"], flow["check_key"])
+                        if auto:
+                            return self._auto_decide(guard, tool_name, args, kinds, call, label=label)
                         return guard
 
                 flow_record, flow_stop, flow_capability = self._flow_check(
                     tool_name, args, tag, thread_id=thread_id, mode=mode, task=task, approved_request=approved_request,
-                    provenance=provenance)
+                    provenance=provenance, reviewing=auto)
                 if clean and flow_record and flow_record["flow"] == "allow":
                     flow_record["flow"] = "clean"
                 if flow_stop is not None:
@@ -148,6 +167,9 @@ class ToolRegistryManager:
                         is_error=not flow_stop.get("request_id"), duration_ms=0,
                         automation_id=automation_id, run_id=run_id, step_run_id=step_run_id, flow=flow_record,
                     )
+                    if auto and flow_stop.get("request_id"):
+                        return self._auto_decide(flow_stop, tool_name, args, [auto_review.DATA_EXIT], call,
+                                                 label=(flow_record or {}).get("label"))
                     return flow_stop
 
                 logger.info(f"Esecuzione tool '{tool_name}' tramite registry '{reg_name}'")
@@ -168,7 +190,7 @@ class ToolRegistryManager:
                         result = self._run(reg, tool_name, args, needed.capability, scope_hosts, call_tag, thread_id)
                     else:
                         guard = approvals.request_runtime_approval(
-                            tool_name, args, needed, thread_id=thread_id, mode=mode, task=task
+                            tool_name, args, needed, thread_id=thread_id, mode=mode, task=task, reviewing=auto
                         )
                         audit_log.log_tool_call(
                             tool_name, args, thread_id=thread_id, mode=mode,
@@ -176,6 +198,9 @@ class ToolRegistryManager:
                             is_error=False, duration_ms=0,
                             automation_id=automation_id, run_id=run_id, step_run_id=step_run_id,
                         )
+                        if auto:
+                            return self._auto_decide(guard, tool_name, args, [auto_review.CAPABILITY], call,
+                                                     capability=needed.capability)
                         return guard
                 except Exception as e:
                     result = {"error": str(e)}
@@ -195,6 +220,66 @@ class ToolRegistryManager:
 
         return {"error": f"Tool '{tool_name}' non trovato o non consentito nei registry: {allowed_registries}",
                 "tool_not_found": True}
+
+    # --- Modalità auto (W15) ------------------------------------------------------------------------
+
+    def _auto_decide(self, response: Dict[str, Any], tool_name: str, args: Dict[str, Any], kinds: List[str],
+                     call: Dict[str, Any], *, capability: Optional[str] = None, label: Optional[str] = None) -> Any:
+        """La richiesta appena nata in revisione (`response`) passa dal revisore. Fase `on`: `approve` esegue la chiamata
+        con la richiesta approvata (come dopo il "Sì" dell'utente), `deny` restituisce il rifiuto come risultato del tool,
+        `ask` restituisce la richiesta con `auto_review`. Fase `shadow`: sempre la richiesta, con `auto_review`.
+        Qualunque errore del revisore: `ask` (fail safe). Ogni decisione finisce nell'audit (`registry` auto_review)."""
+        request_id = response.get("request_id")
+        req = approvals.get_approval_request(request_id) if request_id else None
+        if req is None or req.status != approvals.REVIEWING:
+            return response  # nata fuori revisione (un piano, che il revisore non vede): decide l'utente
+        thread_id = call["thread_id"]
+        cfg = auto_mode_config()
+        context = call["review"] or self._default_review_context(call)
+        try:
+            assessment = auto_review.assess(tool_name, args, kinds, provenance=call["provenance"],
+                                            capability=capability, cfg=cfg)
+            proposal = auto_review.Proposal(tool_name, args, response.get("risk_reason") or "",
+                                            response.get("command_preview"), assessment, label)
+            decision = auto_review.review(proposal, context, call_tag=call["tag"], thread_id=thread_id, cfg=cfg)
+        except Exception as e:
+            logger.error(f"Revisore della modalità auto non riuscito su '{tool_name}': decide l'utente ({e})", exc_info=True)
+            decision = auto_review.ask_result("Il revisore non è disponibile: decidi tu.", cfg=cfg)
+        outcome = decision["decision"] if decision["phase"] == "on" else "ask"
+        concluded = approvals.conclude_review(request_id, decision, outcome)
+        if concluded is None:
+            # Non più in revisione (non dovrebbe accadere): nessuna esecuzione a nome del revisore
+            logger.warning(f"Richiesta '{request_id}' uscita dalla revisione prima della decisione: decide l'utente")
+            return {**response, "auto_review": decision}
+        key = "auto_shadow" if decision["phase"] == "shadow" else {
+            "approve": "auto_approved", "deny": "auto_denied", "ask": "auto_asked"}[outcome]
+        audit_log.log_tool_call(
+            tool_name, args, thread_id=thread_id, mode=call["mode"], registry=audit_log.AUTO_REVIEW_REGISTRY,
+            result={key: request_id, "decision": decision["decision"], "reason": decision["reason"],
+                    "rule": decision["rule"], "model": decision["model"], "class": decision["class"],
+                    "phase": decision["phase"]},
+            is_error=False, duration_ms=0, automation_id=call["automation_id"], run_id=call["run_id"],
+            step_run_id=call["step_run_id"])
+        if outcome == "deny":
+            return auto_review.refusal(decision)
+        if outcome == "approve":
+            auto_review.note_auto_approved(decision)
+            registries = call["allowed_registries"]
+            rest = {k: v for k, v in call.items() if k != "allowed_registries"}
+            return self.execute_tool(tool_name, args, registries, approved_request=concluded, **rest)
+        verb = {"approve": "approverebbe", "deny": "rifiuterebbe", "ask": "chiede a te"}[decision["decision"]]
+        note = (f" Il revisore automatico {verb}: {decision['reason']}" if decision["phase"] == "shadow"
+                else f" Il revisore automatico chiede a te: {decision['reason']}")
+        return {**response, "auto_review": decision, "message": f"{response.get('message', '')}{note}".strip()}
+
+    @staticmethod
+    def _default_review_context(call: Dict[str, Any]) -> auto_review.ReviewContext:
+        """Il contesto del revisore per un chiamante che non ne dà uno: la richiesta è `task`, i messaggi dell'utente
+        sono quelli della chat (non per un'automazione, il cui thread non è una conversazione dell'utente), il budget
+        della run è il task o la run dell'automazione; ogni chiamata è un turno a sé."""
+        return auto_review.ReviewContext(
+            run_id=call["run_id"] or gate.task_id_var.get(), request=call["task"] or "",
+            conversation_id=None if call["automation_id"] else call["thread_id"])
 
     @staticmethod
     def _records_effects(tool_name: str, args: Dict[str, Any]) -> bool:
@@ -289,7 +374,7 @@ class ToolRegistryManager:
 
     def _flow_check(self, tool_name: str, args: Dict[str, Any], tag: Optional[Any], *, thread_id: Optional[str],
                     mode: Optional[str], task: Optional[str], approved_request: Optional[approvals.ApprovalRequest],
-                    provenance: Optional[Any] = None,
+                    provenance: Optional[Any] = None, reviewing: bool = False,
                     ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], Optional[str]]:
         """(riga per l'audit, risposta che sostituisce l'esecuzione, capability di rete concessa dall'approvazione).
 
@@ -310,6 +395,7 @@ class ToolRegistryManager:
         req = approvals.create_approval_request(
             tool_name, args, thread_id=thread_id, mode=mode, risk_reason=flow["reason"], task=task,
             command_preview=flows.outgoing_preview(tool_name, args, dest), command_prefix=flow["capability"],
+            reviewing=reviewing,
         )
         return record, approvals.approval_response(
             req, f"Uscita di dati: '{tool_name}' invierebbe a {dest.id} dati {label.key}. Controlla il testo e decidi."), None

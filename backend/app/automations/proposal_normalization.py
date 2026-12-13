@@ -321,12 +321,12 @@ def normalize_budget(budget: Any, defaults: dict) -> dict:
 
 
 def _policy_dict(policy: Any) -> dict:
-    """Permission policy come dict: una stringa dà solo la security_mode ("normal" se non è una modalità nota)."""
+    """Permission policy come dict: una stringa dà solo la security_mode ("auto" se non è una modalità nota)."""
     if isinstance(policy, dict):
         return dict(policy)
     if isinstance(policy, str):
         p_lower = policy.lower()
-        return {"security_mode": p_lower if p_lower in ("safest", "normal", "dangerous") else "normal"}
+        return {"security_mode": p_lower if p_lower in ("safest", "normal", "auto", "dangerous") else "auto"}
     return {}
 
 

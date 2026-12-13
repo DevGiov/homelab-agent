@@ -257,7 +257,7 @@ class TaskManager:
             "tool_result": None,
             "final_response": "",
             "incognito": False,
-            "security_mode": options.get("security_mode") or "normal",
+            "security_mode": options.get("security_mode") or "auto",
             "tag": tag.to_dict(),
         }
         if task["origin_channel"]:
@@ -273,7 +273,7 @@ class TaskManager:
         state = {"task": meta.get("task", task["request"]), "thread_id": task_key(task["task_id"]),
                  "context_thread_id": task["thread_id"], "task_id": task["task_id"], "mode": meta.get("mode") or task["mode"],
                  "provider": task["provider"], "model": meta.get("model"), "incognito": False,
-                 "security_mode": meta.get("security_mode", "normal"), **result}
+                 "security_mode": meta.get("security_mode", "auto"), **result}
         state.update(respond_node(state))
         return state
 
@@ -327,7 +327,7 @@ class TaskManager:
 
         options = task["options"]
         resp = agent_runner._chat_response(state, task["thread_id"], task["mode"], task["provider"], options.get("model"),
-                                           options.get("security_mode") or "normal", sess).model_dump()
+                                           options.get("security_mode") or "auto", sess).model_dump()
         resp["task_id"] = task["task_id"]
         return resp
 

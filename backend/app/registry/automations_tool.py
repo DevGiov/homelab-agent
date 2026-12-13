@@ -215,7 +215,7 @@ class AutomationRegistry(BaseToolRegistry):
                                     "description": "Policy di sicurezza e tool consentiti",
                                     "properties": {
                                         "allowed_tools": {"type": "array", "items": {"type": "string"}},
-                                        "security_mode": {"type": "string", "enum": ["safest", "normal", "dangerous"], "default": "normal"}
+                                        "security_mode": {"type": "string", "enum": ["safest", "normal", "auto", "dangerous"], "default": "auto"}
                                     }
                                 },
                                 "budget": {

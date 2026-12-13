@@ -3,6 +3,7 @@ import logging
 from typing import Optional
 
 from app.automations.db.connection import get_db_connection, get_db_path
+from app.core.sqlite_utils import ensure_columns
 
 logger = logging.getLogger("automations.db")
 
@@ -92,7 +93,8 @@ def init_automations_db(db_path: Optional[str] = None):
                 expires_at DATETIME NOT NULL,
                 resolved_at DATETIME,
                 resolved_by TEXT,
-                resolution_action TEXT
+                resolution_action TEXT,
+                auto_review_json TEXT
             )
         """)
 
@@ -146,6 +148,8 @@ def init_automations_db(db_path: Optional[str] = None):
         """)
 
         # Allinea colonne su eventuali database esistenti PRIMA di creare gli indici
+        # Decisione del revisore della modalità auto (W15, docs/security/AUTO_MODE_DESIGN.md 12.6)
+        ensure_columns(conn, "automation_approvals", {"auto_review_json": "TEXT"})
 
         # Creazione indici (sicuri ora che le colonne esistono)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_auto_enabled ON automation_definitions(enabled)")
