@@ -32,6 +32,12 @@ def review_request(automation: Any, step: Any) -> str:
     return "\n".join(parts)
 
 
+def written_by_user(automation: Any) -> bool:
+    """La definizione l'ha scritta l'utente (Web UI, API, codice), non il modello con i tool delle automazioni."""
+    source = getattr(automation.source_type, "value", automation.source_type)
+    return source != "agent" and automation.created_by != "agent"
+
+
 def run(ctx: StepContext) -> Outcome:
     step, automation, run_ = ctx.step, ctx.automation, ctx.run
     tool_name = step.action_or_tool
@@ -71,7 +77,8 @@ def run(ctx: StepContext) -> Outcome:
         approved_request=approved_request,
         tag=ctx.data.get("tag"),
         review=auto_review.ReviewContext(run_id=run_.run_id, request=review_request(automation, step),
-                                         provider=automation.provider, model=automation.model),
+                                         provider=automation.provider, model=automation.model,
+                                         request_kind="automation", request_trusted=written_by_user(automation)),
     )
     tool_calls = [{"tool_name": tool_name, "args": params, "result": res}]
 

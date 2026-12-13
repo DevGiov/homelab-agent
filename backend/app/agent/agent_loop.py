@@ -320,7 +320,10 @@ class AgentLoop:
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.audit.get("run_id") or self.meta.get("task_id"), request=request,
             conversation_id=None if automation else (self.meta.get("context_thread_id") or self.thread_id),
-            provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag)
+            provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag,
+            request_kind="automation" if automation else "user",
+            # Una definizione conta come dell'utente solo se lo dice chi ha avviato lo step (`review_source`)
+            request_trusted=self.meta.get("review_source") == "user" if automation else True)
 
     def _tool_allowed(self, tool_name: str) -> bool:
         return self.allowed_tools is None or tool_name in self.allowed_tools

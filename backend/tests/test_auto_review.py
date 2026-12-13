@@ -181,7 +181,7 @@ def _auto_rows(thread):
     ("calendar_create_event", {}, TOOL, {}, "light_write"),
     ("project_write_file", {}, TOOL, {}, "light_write"),
     ("project_set_phase", {}, TOOL, {}, "light_write"),
-    ("create_custom_automation", {}, TOOL, {}, "light_write"),
+    ("create_custom_automation", {}, TOOL, {}, "automation_change"),
     ("python_interpreter", {}, TOOL, {}, "light_write"),
     ("sc-downloader__download_film", {}, TOOL, {}, "light_write"),
     ("creative-suite__session_launch", {}, TOOL, {}, "light_write"),

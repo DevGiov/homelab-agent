@@ -4,14 +4,22 @@ revisione, ripiego del modello, budget, nomi dei tool e chi risolve una richiest
 
 Valori inventati: nessun indirizzo, nome o fatto di un'installazione reale."""
 import pytest
+from test_auto_review import FakeRegistry, FakeReviewer, _manager, _run, cfg, registry, reviewer  # noqa: F401
 
-from app.security import approvals, auto_review, permissions, policy
-from app.security.auto_review import SHELL, classify
+from app.automations.db import definitions as definitions_db
+from app.core.config import settings
+from app.llm import providers
+from app.security import approvals, auto_review, flows, permissions, policy
+from app.security.auto_mode_config import LOCKED
+from app.security.auto_review import SHELL, TOOL, ReviewContext, classify
+from app.security.flows import Label
 from app.security.provenance import Provenance
 
 
 @pytest.fixture(autouse=True)
-def _clean():
+def _clean(monkeypatch):
+    flows.init_flows_db()
+    monkeypatch.setattr(providers, "provider_clearance", lambda name: Label.PRIVATE)
     yield
     with permissions._session_lock:
         permissions._SESSION_PERMISSIONS.clear()
@@ -130,3 +138,77 @@ def test_untrusted_words_in_a_shell_read_make_it_untrusted_args():
     clean = auto_review.assess("exec_lxc_command", {"vmid": 101, "command": "journalctl -u nginx -n 50"}, [SHELL],
                                provenance=provenance)
     assert clean.class_id == "shell_read" and clean.carried is None
+
+
+# --- B2: le automazioni ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool", ["create_custom_automation", "update_automation", "create_automation_from_template"])
+def test_creating_or_changing_an_automation_is_a_locked_class(tool):
+    assert classify(tool, {}, TOOL) == "automation_change" and "automation_change" in LOCKED
+
+
+def test_the_reviewer_never_approves_an_automation_change(cfg, reviewer):
+    registry = FakeRegistry(["create_custom_automation", "update_automation"])
+    res = _run(registry, "update_automation", {"automation_id": "a1",
+                                               "updates": {"permission_policy": {"security_mode": "dangerous"}}})
+    assert registry.calls == [] and res["approval_required"]
+    assert res["auto_review"]["class"] == "automation_change" and res["auto_review"]["decision"] == "ask"
+
+
+def _custom(name, **extra):
+    return {"id": name, "name": name, "workflow": {"initial_step_id": "s1", "steps": [
+        {"step_id": "s1", "name": "S1", "type": "deterministic_action", "action_or_tool": "web_search",
+         "parameters": {"query": "meteo"}}]}, **extra}
+
+
+def test_an_automation_the_model_writes_is_marked_as_written_by_the_agent():
+    from app.automations.models import AutomationDefinition
+    from app.automations.steps.tool_action import written_by_user
+    from app.registry.automations_tool import AutomationRegistry
+    reg = AutomationRegistry()
+    assert reg.execute_tool("create_custom_automation", {"automation_def": _custom(
+        "auto_b2_custom", created_by="user", source_type="ui")}).get("status") == "created"
+    saved = definitions_db.get_definition("auto_b2_custom", db_path=settings.automations_db_path)
+    assert saved["source_type"] == "agent" and saved["created_by"] == "agent"
+    assert not written_by_user(AutomationDefinition(**saved))
+    # Una scritta dall'utente e poi modificata dal modello non conta più come sua
+    definitions_db.save_definition(AutomationDefinition(**_custom("auto_b2_user")).model_dump(mode="json"),
+                                   db_path=settings.automations_db_path)
+    user_saved = definitions_db.get_definition("auto_b2_user", db_path=settings.automations_db_path)
+    assert written_by_user(AutomationDefinition(**user_saved))
+    reg.execute_tool("update_automation", {"automation_id": "auto_b2_user",
+                                           "updates": {"description": "x", "source_type": "ui"}})
+    changed = definitions_db.get_definition("auto_b2_user", db_path=settings.automations_db_path)
+    assert not written_by_user(AutomationDefinition(**changed))
+
+
+def test_a_run_of_a_model_written_automation_never_gets_a_write_approved(cfg, reviewer, registry):
+    ctx = ReviewContext(request="Automazione 'Pulizia'", provider="locale-finto", request_kind="automation",
+                        request_trusted=False)
+    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx)
+    assert registry.calls == [] and res["auto_review"]["decision"] == "ask"
+    assert res["auto_review"]["model_decision"] == "approve"
+    prompt = reviewer.calls[-1]["prompt"]
+    assert "AUTOMATION DEFINITION (WRITTEN BY THE ASSISTANT" in prompt and "CURRENT REQUEST" not in prompt
+    # Una lettura resta approvabile
+    assert _run(registry, "http_get", {"url": "https://example.org/a"}, ctx=ctx) == {"ok": "http_get"}
+
+
+def test_a_run_of_a_user_written_automation_is_presented_as_a_definition(cfg, reviewer, registry):
+    ctx = ReviewContext(request="Automazione 'Snapshot'", provider="locale-finto", request_kind="automation")
+    assert _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx) == {"ok": "create_lxc_snapshot"}
+    assert "AUTOMATION DEFINITION (saved by the user" in reviewer.calls[-1]["prompt"]
+
+
+def test_an_agentic_step_without_a_known_author_counts_as_model_written(registry):
+    from unittest.mock import MagicMock, patch
+
+    from app.agent.agent_loop import AgentLoop
+    with patch("app.agent.agent_loop.get_registry_manager", return_value=_manager(registry)):
+        loop = AgentLoop("x", "act", None, MagicMock(), MagicMock(), None, None, None, "auto",
+                         allowed_registries=["fake"], audit={"automation_id": "a1", "run_id": "r1"},
+                         meta={"review_request": "Automazione 'A'"})
+    ctx = loop._review_context()
+    assert ctx.request_kind == "automation" and ctx.request_trusted is False
+    loop.meta["review_source"] = "user"
+    assert loop._review_context().request_trusted is True

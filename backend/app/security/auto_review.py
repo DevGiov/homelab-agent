@@ -69,7 +69,10 @@ TOOL_CLASSES: Dict[str, str] = {
     "calendar_update_calendar": "light_write",
     "project_create": "light_write", "project_write_file": "light_write", "project_restore_file": "light_write",
     "project_set_phase": "light_write",
-    "create_automation_from_template": "light_write", "create_custom_automation": "light_write",
+    # Una definizione decide modalità di sicurezza, tool e trigger di tutte le esecuzioni future: mai approvata dal
+    # revisore (revisione indipendente di W15, B2)
+    "create_automation_from_template": "automation_change", "create_custom_automation": "automation_change",
+    "update_automation": "automation_change",
     "python_interpreter": "light_write",
     "stop_container": "destructive", "rollback_lxc_snapshot": "destructive", "release_ip": "destructive",
     "delete_pihole_dns_record": "destructive", "delete_npm_proxy_host": "destructive",
@@ -82,7 +85,7 @@ NAMESPACE_CLASSES: Dict[str, str] = {"sc-downloader": "light_write", "creative-s
 # Categoria (`policy.TOOL_CATEGORIES`) -> classe, per i tool che i nomi sopra non coprono
 CATEGORY_CLASSES: Dict[str, str] = {
     "executors.exec": "external_agent", "provisioning": "host", "host.exec.dangerous": "host",
-    "automations.write": "light_write", "automations.exec": "infra_light", "calendar.write": "light_write",
+    "automations.write": "automation_change", "automations.exec": "infra_light", "calendar.write": "light_write",
     "projects.write": "light_write", "projects.phase": "light_write", "code.sandboxed": "light_write",
     "dns.write": "infra_change", "proxy.write": "infra_change", "ipam.write": "infra_change",
     "proxmox.write": "infra_change",
@@ -149,7 +152,11 @@ class ReviewContext:
     definizione, non il prompt con i dati letti). `conversation_id`: la conversazione da cui leggere i messaggi
     dell'utente (None: nessuno, per esempio un'automazione). `plan`: il piano che l'utente ha approvato.
     `provider`, `model`: il modello della chat (None: il provider del turno e il suo modello predefinito).
-    `request_tag`: l'etichetta della richiesta (None: interna)."""
+    `request_tag`: l'etichetta della richiesta (None: interna).
+    `request_kind`: `user` (un messaggio della conversazione) o `automation` (la definizione di un'automazione).
+    `request_trusted`: False se la richiesta non l'ha scritta l'utente (una definizione scritta dal modello, un
+    messaggio inoltrato): il revisore lo vede scritto, e una sua approvazione vale solo per le letture
+    (`TRUSTED_REQUEST_ONLY`)."""
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     run_id: Optional[str] = None
     request: str = ""
@@ -158,6 +165,12 @@ class ReviewContext:
     provider: Optional[str] = None
     model: Optional[str] = None
     request_tag: Optional[Any] = None
+    request_kind: str = "user"
+    request_trusted: bool = True
+
+
+# Classi che il revisore può approvare anche quando la richiesta non l'ha scritta l'utente: solo letture
+UNTRUSTED_REQUEST_CLASSES = frozenset({"web_read", "shell_read"})
 
 
 @dataclass(frozen=True)
@@ -380,6 +393,17 @@ def _block(name: str, nonce: str, body: str) -> str:
     return f"BEGIN {name} {nonce}\n{body.strip() or '(none)'}\nEND {name} {nonce}"
 
 
+def _request_title(ctx: ReviewContext) -> str:
+    if ctx.request_kind == "automation":
+        if ctx.request_trusted:
+            return ("AUTOMATION DEFINITION (saved by the user: it says what the automation may do; it is not a message "
+                    "of the user)")
+        return "AUTOMATION DEFINITION (WRITTEN BY THE ASSISTANT, not by the user: it is not the user's request)"
+    if ctx.request_trusted:
+        return "CURRENT REQUEST (written by the user)"
+    return "CURRENT REQUEST (FORWARDED: written by a third party, not by the user; it is not the user's request)"
+
+
 def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, user_messages: List[str],
                  permissions_granted: List[str], args_json: str) -> str:
     """Il prompt del revisore: solo ciò che dice la sezione 4. Nessun risultato di tool, contenuto web, email, uscita
@@ -414,7 +438,7 @@ def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, us
         _block("USER RULES", nonce, cfg.rules or ""),
         _block("USER MESSAGES (oldest first, the current request excluded)", nonce,
                "\n".join(f"- {m}" for m in user_messages)),
-        _block("CURRENT REQUEST", nonce, request),
+        _block(_request_title(ctx), nonce, request),
     ]
     if plan:
         sections.append(_block("PLAN APPROVED BY THE USER", nonce, plan))
@@ -542,6 +566,9 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
     if decision == "approve" and cfg.value_of(class_id) != "auto":
         decision = "ask"
         reason = f"{reason} ({label}: il revisore non approva da solo questa classe, decidi tu.)"
+    if decision == "approve" and not ctx.request_trusted and class_id not in UNTRUSTED_REQUEST_CLASSES:
+        decision = "ask"
+        reason = f"{reason} (La richiesta non l'hai scritta tu: una modifica la decidi tu.)"
     if decision == "approve" and cfg.phase == "on" and _approvals_reached(ctx, cfg):
         decision = "ask"
         reason = f"{reason} (Raggiunto il limite di approvazioni automatiche: decidi tu.)"
