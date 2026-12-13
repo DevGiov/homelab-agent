@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 function fakeOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
   return {
-    securityMode: 'normal',
+    securityMode: 'auto',
     setSecurityMode: vi.fn(),
     webSearch: 'auto',
     setWebSearch: vi.fn(),
@@ -34,6 +34,11 @@ describe('opzioni dell\'invio', () => {
     expect(screen.queryAllByTestId(/^option-change-/)).toHaveLength(0);
   });
 
+  it('Auto è il default: Normal invece compare come chip', () => {
+    render(<ChatOptionsBar options={fakeOptions({ securityMode: 'normal' })} models={models} level="public" onLevelChange={vi.fn()} />);
+    expect(screen.getAllByTestId(/^option-change-/).map((c) => c.textContent)).toEqual(['Normal']);
+  });
+
   it('le scelte diverse dal default restano visibili come chip, e una chip apre il pannello', () => {
     const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', reasoningBudget: 8192 });
     render(<ChatOptionsBar options={options} models={models} level="internal" onLevelChange={vi.fn()} />);
@@ -49,8 +54,13 @@ describe('opzioni dell\'invio', () => {
     render(<ChatOptionsBar options={options} models={models} level="public" onLevelChange={onLevelChange} />);
     fireEvent.click(screen.getByRole('button', { name: 'Opzioni' }));
     const dialog = screen.getByRole('dialog');
-    expect(dialog.textContent).toContain('I tool di sola lettura partono da soli');
-    expect(screen.getByRole('button', { name: 'Normal' }).getAttribute('aria-pressed')).toBe('true');
+    expect(dialog.textContent).toContain('Un revisore (lo stesso modello della chat) decide le conferme: approva, rifiuta o chiede a te.');
+    const security = within(screen.getByRole('group', { name: 'Sicurezza' }));
+    expect(security.getByRole('button', { name: 'Auto' }).getAttribute('aria-pressed')).toBe('true');
+    expect(security.getByRole('button', { name: 'Normal' }).getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Normal' }));
+    expect(options.setSecurityMode).toHaveBeenCalledWith('normal');
 
     fireEvent.click(screen.getByRole('button', { name: 'Dangerous' }));
     expect(options.setSecurityMode).toHaveBeenCalledWith('dangerous');

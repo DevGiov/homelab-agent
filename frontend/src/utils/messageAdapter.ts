@@ -46,6 +46,7 @@ export function adaptChatResponseToMessage(
     command_prefix: response.command_prefix,
     risk_reason: response.risk_reason,
     expires_at: response.expires_at,
+    auto_review: response.auto_review,
     security_mode: response.security_mode,
     sensitivity: response.sensitivity,
     fallbacks: response.fallbacks,

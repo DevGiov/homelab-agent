@@ -73,7 +73,7 @@ function normalizeProposalClient(raw: any): any {
       ? p.permission_policy.allowed_tools
       : defaultTools;
     p.permission_policy = {
-      security_mode: p.permission_policy.security_mode || 'normal',
+      security_mode: p.permission_policy.security_mode || 'auto',
       allowed_tools: allowed,
       allowed_registries: p.permission_policy.allowed_registries || [
         'metamcp', 'web', 'code', 'memory', 'vision', 'email', 'automations'
@@ -81,15 +81,15 @@ function normalizeProposalClient(raw: any): any {
     };
   } else if (typeof p.permission_policy === 'string') {
     p.permission_policy = {
-      security_mode: ['safest', 'normal', 'dangerous'].includes(p.permission_policy.toLowerCase())
+      security_mode: ['safest', 'normal', 'auto', 'dangerous'].includes(p.permission_policy.toLowerCase())
         ? p.permission_policy.toLowerCase()
-        : 'normal',
+        : 'auto',
       allowed_tools: defaultTools,
       allowed_registries: ['metamcp', 'web', 'code', 'memory', 'vision', 'email', 'automations']
     };
   } else {
     p.permission_policy = {
-      security_mode: 'normal',
+      security_mode: 'auto',
       allowed_tools: defaultTools,
       allowed_registries: ['metamcp', 'web', 'code', 'memory', 'vision', 'email', 'automations']
     };

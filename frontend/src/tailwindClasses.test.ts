@@ -3,7 +3,8 @@ import indexCss from './index.css?raw';
 
 // Classi di Tailwind 3 che in Tailwind 4 non esistono più o hanno un altro significato: scritte per abitudine, non genererebbero
 // il risultato di prima (o non genererebbero nulla), senza errori. Qui sotto, cosa usare al loro posto.
-const SOURCES = import.meta.glob(['./**/*.{ts,tsx}', '!./**/*.test.{ts,tsx}'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
+// `src/api` è escluso: lì stanno i valori del backend (es. la fase `shadow` della modalità Auto), non classi di Tailwind
+const SOURCES = import.meta.glob(['./**/*.{ts,tsx}', '!./**/*.test.{ts,tsx}', '!./api/**'], { query: '?raw', import: 'default', eager: true }) as Record<string, string>;
 const TOKENS = Object.entries(SOURCES).flatMap(([file, text]) =>
   [...text.matchAll(/'[^'\n]*'|"[^"\n]*"|`[^`]*`/g)].flatMap((m) =>
     m[0]

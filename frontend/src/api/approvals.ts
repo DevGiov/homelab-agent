@@ -1,5 +1,6 @@
 import type { SecurityMode } from './chat';
 import { http } from './http';
+import type { AutoReview } from './security';
 
 export type ApprovalAction = 'deny' | 'approve' | 'approve_thread' | 'approve_always';
 
@@ -13,6 +14,7 @@ export interface ApprovalItem {
   command_preview?: string;
   command_prefix?: string;
   risk_reason?: string;
+  auto_review?: AutoReview | null;
   security_mode?: SecurityMode;
 }
 
