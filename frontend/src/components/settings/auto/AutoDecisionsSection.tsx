@@ -57,7 +57,7 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
 
   const summary = data?.summary;
   const shadow = data?.shadow;
-  const byClass = Object.entries(summary?.by_class ?? {}).sort((a, b) => num(b[1]) - num(a[1]));
+  const byClass = Object.entries(summary?.by_class ?? {}).sort((a, b) => num(b[1]?.reviewed) - num(a[1]?.reviewed));
   const recent: AutoDecisionEvent[] = data?.recent ?? [];
   const reviewed = num(summary?.reviewed);
   const dangerous = num(shadow?.reviewer_approved_user_denied);
@@ -127,9 +127,9 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
             <div className="stack-y-1">
               <div className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Per classe</div>
               <ul aria-label="Decisioni per classe" className="flex flex-wrap gap-1.5" data-testid="auto-by-class">
-                {byClass.map(([id, count]) => (
+                {byClass.map(([id, counts]) => (
                   <li key={id} className="rounded-md border border-border/60 bg-bg/40 px-2 py-0.5 text-xs text-fg" title={id}>
-                    {classLabel(id, classes)}: <span className="tabular-nums font-semibold">{num(count)}</span>
+                    {classLabel(id, classes)}: <span className="tabular-nums font-semibold">{num(counts?.reviewed)}</span>
                   </li>
                 ))}
               </ul>
@@ -178,13 +178,13 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
                   const clash = decision === 'approve' && userDecision === 'deny';
                   return (
                     <li
-                      key={`${e.timestamp}-${i}`}
+                      key={`${e.request_id ?? e.created_at}-${i}`}
                       data-testid="auto-recent"
                       data-clash={clash ? 'true' : undefined}
                       className={`rounded-lg border px-2 py-1 text-xs ${clash ? 'border-rose-500/50 bg-rose-500/10' : 'border-border/50 bg-bg/30'}`}
                     >
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <span className="text-fg-muted tabular-nums">{e.timestamp ? formatDateTime(e.timestamp) : ''}</span>
+                        <span className="text-fg-muted tabular-nums">{e.created_at ? formatDateTime(e.created_at) : ''}</span>
                         <span className="font-mono text-fg">{e.tool_name}</span>
                         <span className="text-fg-muted">{classLabel(e.class, classes)}</span>
                         <span className={`font-semibold ${decision ? DECISION_TONE[decision] : 'text-fg'}`}>{decision ? DECISION_PARTICIPLE[decision] : e.decision}</span>

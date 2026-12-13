@@ -154,7 +154,7 @@ export interface AutoClassInfo {
 export const AUTO_NUMBER_KEYS = ['max_auto_per_turn', 'max_auto_per_run', 'denials_before_asking', 'timeout_s'] as const;
 export type AutoNumberKey = (typeof AUTO_NUMBER_KEYS)[number];
 
-/** 12.5: la sezione `auto_mode` delle impostazioni a runtime. Il catalogo delle classi sta in `status.classes`. */
+/** 12.5: la sezione `auto_mode` delle impostazioni a runtime. Il catalogo delle classi sta in `status.catalog`. */
 export interface AutoModeSettings {
   phase: SettingField<AutoPhase>;
   /** Classe -> `auto` | `ask`; le classi bloccate non sono mai `auto`. */
@@ -165,7 +165,7 @@ export interface AutoModeSettings {
   max_auto_per_run: SettingField<number>;
   denials_before_asking: SettingField<number>;
   timeout_s: SettingField<number>;
-  status: { classes: AutoClassInfo[] };
+  status: { catalog: AutoClassInfo[] };
   can_store_secrets?: boolean;
 }
 
@@ -186,7 +186,15 @@ export interface AutoDecisionsSummary {
   approved: number;
   denied: number;
   asked: number;
-  by_class: Record<string, number>;
+  by_class: Record<string, AutoClassCounts>;
+}
+
+/** I conteggi di una classe in `summary.by_class`. */
+export interface AutoClassCounts {
+  reviewed: number;
+  approved: number;
+  denied: number;
+  asked: number;
 }
 
 export interface AutoShadowComparison {
@@ -197,15 +205,22 @@ export interface AutoShadowComparison {
   reviewer_denied_user_approved: number;
 }
 
-/** Una riga di `recent` (12.6 non ne fissa i campi: questi sono quelli assunti). */
+/** Una riga di `recent`, come la scrive il backend (`auto_review.decisions`). */
 export interface AutoDecisionEvent {
-  timestamp: string;
+  request_id?: string;
+  created_at: string;
+  thread_id?: string | null;
+  preview?: string | null;
+  status?: string;
+  model?: string | null;
+  model_decision?: string | null;
+  rule?: string | null;
   tool_name: string;
   class: string;
   decision: AutoDecision;
   reason: string;
   phase?: AutoPhase;
-  /** La decisione dell'utente sulla stessa richiesta (`approve`, `approve_thread`, `approve_always`, `deny`), se l'ha data. */
+  /** La decisione dell'utente sulla stessa richiesta (`approved` | `denied`), se l'ha data. */
   user_decision?: string | null;
 }
 

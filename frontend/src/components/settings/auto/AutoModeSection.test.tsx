@@ -13,7 +13,7 @@ const base: AutoModeSettings = {
   denials_before_asking: { value: 3, source: 'default' },
   timeout_s: { value: 30, source: 'default' },
   status: {
-    classes: [
+    catalog: [
       { id: 'web_read', label: 'Lettura dal web', description: 'http_get verso un host non ammesso', locked: false, default: 'auto' },
       { id: 'shell_write', label: 'Scrittura da shell', description: 'Comandi che modificano un container', locked: false, default: 'ask' },
       { id: 'destructive', label: 'Azioni distruttive', description: 'Fermare, cancellare, ripristinare', locked: true, default: 'ask' },

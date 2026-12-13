@@ -1,8 +1,8 @@
 import type { AutoClassInfo, AutoClassMode, AutoModeSettings } from '../../../api/security';
 
-/** Il catalogo delle classi di azione: quello del backend (`status.classes`), o, senza, le chiavi di `classes` con l'id come nome. */
+/** Il catalogo delle classi di azione: quello del backend (`status.catalog`), o, senza, le chiavi di `classes` con l'id come nome. */
 export function classCatalogue(settings: AutoModeSettings): AutoClassInfo[] {
-  const listed = settings.status?.classes;
+  const listed = settings.status?.catalog;
   if (Array.isArray(listed) && listed.length > 0) return listed;
   return Object.keys(settings.classes?.value ?? {}).map((id) => ({ id, label: id, description: '', locked: false, default: 'ask' as AutoClassMode }));
 }

@@ -8,12 +8,12 @@ const classes: AutoClassInfo[] = [{ id: 'web_read', label: 'Lettura dal web', de
 
 const data: AutoDecisionsResponse = {
   hours: 168,
-  summary: { reviewed: 12, approved: 7, denied: 3, asked: 2, by_class: { web_read: 8, shell_write: 4 } },
+  summary: { reviewed: 12, approved: 7, denied: 3, asked: 2, by_class: { web_read: { reviewed: 8, approved: 6, denied: 1, asked: 1 }, shell_write: { reviewed: 4, approved: 1, denied: 2, asked: 1 } } },
   shadow: { compared: 9, agree: 6, reviewer_approved_user_denied: 2, reviewer_denied_user_approved: 1 },
   recent: [
-    { timestamp: '2026-12-10T10:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Host noto, richiesto dall\'utente.', phase: 'shadow', user_decision: 'deny' },
-    { timestamp: '2026-12-10T09:00:00Z', tool_name: 'exec_lxc_command', class: 'shell_write', decision: 'deny', reason: 'Modifica non richiesta.', phase: 'on', user_decision: null },
-    { timestamp: '2026-12-10T08:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Lettura.', phase: 'shadow', user_decision: 'approve_thread' },
+    { created_at: '2026-12-10T10:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Host noto, richiesto dall\'utente.', phase: 'shadow', user_decision: 'denied' },
+    { created_at: '2026-12-10T09:00:00Z', tool_name: 'exec_lxc_command', class: 'shell_write', decision: 'deny', reason: 'Modifica non richiesta.', phase: 'on', user_decision: null },
+    { created_at: '2026-12-10T08:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Lettura.', phase: 'shadow', user_decision: 'approved' },
   ],
 };
 

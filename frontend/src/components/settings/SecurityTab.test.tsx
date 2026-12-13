@@ -18,7 +18,7 @@ beforeEach(() => {
         max_auto_per_run: { value: 20, source: 'default' },
         denials_before_asking: { value: 3, source: 'default' },
         timeout_s: { value: 30, source: 'default' },
-        status: { classes: [] },
+        status: { catalog: [] },
       }),
     'GET /v1/security/auto-decisions': () =>
       jsonResponse({ summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} }, shadow: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 }, recent: [] }),
