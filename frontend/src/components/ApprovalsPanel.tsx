@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ShieldAlert, ShieldCheck, Check, X, Clock, RefreshCw, MessageSquare, Terminal } from 'lucide-react';
+import { AutoReviewNote } from './security/AutoReviewNote';
 import { listApprovals, resolveApproval, type ApprovalItem, type ApprovalAction, type ResolveApprovalResponse } from '../api/approvals';
 
 interface ApprovalsPanelProps {
@@ -101,6 +102,11 @@ export const ApprovalsPanel: React.FC<ApprovalsPanelProps> = ({ threadId, onReso
                         {reason}
                       </div>
                     ))}
+                    {item.auto_review && (
+                      <div className="mt-1">
+                        <AutoReviewNote review={item.auto_review} compact />
+                      </div>
+                    )}
                     {item.command_preview && (
                       <div className="flex items-center gap-1 font-mono text-xs text-emerald-300 truncate mt-0.5">
                         <Terminal size={9} />

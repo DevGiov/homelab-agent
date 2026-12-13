@@ -33,4 +33,13 @@ describe('ApprovalsPanel', () => {
     fireEvent.click(await screen.findByRole('button', { name: /No/ }));
     await waitFor(() => expect(onResolved).toHaveBeenCalledWith('apr_7', 'deny', expect.objectContaining({ status: 'denied' })));
   });
+
+  it('mostra il parere del revisore della richiesta in attesa', async () => {
+    mockBackend({
+      'GET /v1/approvals': () =>
+        jsonResponse({ pending: [{ ...pending, auto_review: { decision: 'deny', reason: 'Fuori dal compito richiesto.', phase: 'shadow', class: 'infra_change', rule: null, model: 'demo' } }] }),
+    });
+    render(<ApprovalsPanel threadId="t1" />);
+    expect((await screen.findByTestId('auto-review')).textContent).toContain('Il revisore avrebbe: rifiutato — Fuori dal compito richiesto.');
+  });
 });
