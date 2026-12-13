@@ -235,12 +235,11 @@ def classify(tool_name: str, args: Mapping[str, Any], kind: str, *, capability: 
     if carried:
         return "untrusted_args"
     if kind == SHELL:
-        clean = policy.normalize_tool_name(tool_name)
+        if policy.normalize_tool_name(tool_name) == "exec_host_command":
+            return "host"  # sull'host Proxmox nessun comando è approvabile dal revisore, nemmeno una lettura
         command = str(args.get("command") or args.get("cmd") or "")
         nature, _, _ = policy.analyze_shell_command_nature(command)
-        if nature == "safe_read":
-            return "shell_read"
-        return "host" if clean == "exec_host_command" else "shell_write"
+        return "shell_read" if nature == "safe_read" else "shell_write"
     if kind == TOOL:
         return tool_class(tool_name)
     return "unknown"
@@ -250,13 +249,18 @@ def assess(tool_name: str, args: Mapping[str, Any], kinds: Sequence[str], *, pro
            capability: Optional[str] = None, cfg: Optional[AutoModeConfig] = None) -> Assessment:
     """La classe di una richiesta (la più stretta dei suoi tipi, per la scheda unica) con ciò che la decide.
 
-    Testo non attendibile negli argomenti: per una modifica quello che riconoscono anche i guardrail
-    (`policy.carried_for`, None per un comando di sola lettura); per un'uscita di dati o una lettura ogni parola venuta
-    da fuori (`provenance.carried_text`): decide la classe di un'uscita, e per una lettura si segnala soltanto."""
-    from app.security import policy
+    Testo non attendibile negli argomenti: per un tool che modifica quello che riconoscono anche i guardrail
+    (`policy.carried_for`); per un comando shell, anche di sola lettura, ogni parola venuta da fuori tranne il prefisso
+    del comando (un argomento letto da una pagina può cambiare cosa fa anche un comando che sembra di lettura); per
+    un'uscita di dati o una lettura web ogni parola venuta da fuori: decide la classe di un'uscita, e per una lettura web
+    si segnala soltanto."""
+    from app.security import permissions, policy
 
     args = dict(args)
-    write_carried = policy.carried_for(tool_name, args, provenance) if any(k in (TOOL, SHELL) for k in kinds) else None
+    write_carried = policy.carried_for(tool_name, args, provenance) if TOOL in kinds else None
+    if SHELL in kinds:
+        prefix = permissions.extract_command_prefix(args) or ""
+        write_carried = carried_text(args, provenance, prefix)
     read_carried = (carried_text(args, provenance) if any(k in (DATA_EXIT, CAPABILITY) for k in kinds) else None)
     dest = flows.destination_for_tool(tool_name, args)
     detector_hit = _detector_hit(args, dest) if DATA_EXIT in kinds else False

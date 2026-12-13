@@ -160,7 +160,7 @@ def _auto_rows(thread):
     ("exec_lxc_command", {"vmid": 101, "command": "journalctl -u nginx | tail -n 50"}, SHELL, {}, "shell_read"),
     ("exec_lxc_command", {"vmid": 101, "command": "systemctl restart nginx"}, SHELL, {}, "shell_write"),
     ("exec_lxc_command", {"vmid": 101, "command": "echo x > /etc/motd"}, SHELL, {}, "shell_write"),
-    ("exec_host_command", {"command": "df -h"}, SHELL, {}, "shell_read"),
+    ("exec_host_command", {"command": "df -h"}, SHELL, {}, "host"),
     ("exec_host_command", {"command": "apt install htop"}, SHELL, {}, "host"),
     ("exec_lxc_command", {"vmid": 101, "command": "systemctl restart nginx"}, SHELL, {"carried": True}, "untrusted_args"),
     ("start_external_task", {}, TOOL, {}, "external_agent"),
