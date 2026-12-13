@@ -111,6 +111,16 @@ class Tag:
 
 
 PUBLIC_TAG = Tag()
+# Motivo del tag di un messaggio inoltrato in un canale: l'ha scritto qualcun altro (app.channels.hub)
+FORWARDED_REASON = "messaggio inoltrato"
+
+
+def is_forwarded(tag: Optional[Any]) -> bool:
+    """Il tag (o il suo dict) viene da un messaggio inoltrato: testo di terzi, non dell'utente."""
+    if not tag:
+        return False
+    tag = tag if isinstance(tag, Tag) else Tag.from_dict(tag)
+    return f"untrusted:{FORWARDED_REASON}" in tag.reasons
 # Chiamate che leggono conversazioni e memoria per mantenerla (consolidamento, entità, deduplica): private
 MEMORY_MAINTENANCE_TAG = Tag(Label.PRIVATE, False, ("memoria:manutenzione",))
 

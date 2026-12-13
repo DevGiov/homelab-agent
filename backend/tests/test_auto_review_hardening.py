@@ -3,6 +3,8 @@ di sola lettura, automazioni, provenienza, messaggi inoltrati, stop durante la r
 revisione, ripiego del modello, budget, nomi dei tool e chi risolve una richiesta.
 
 Valori inventati: nessun indirizzo, nome o fatto di un'installazione reale."""
+# I fixture del revisore finto vengono da test_auto_review: i parametri dei test li ridefiniscono di proposito
+# ruff: noqa: F811
 import pytest
 from test_auto_review import FakeRegistry, FakeReviewer, _manager, _run, cfg, registry, reviewer  # noqa: F401
 
@@ -212,3 +214,48 @@ def test_an_agentic_step_without_a_known_author_counts_as_model_written(registry
     assert ctx.request_kind == "automation" and ctx.request_trusted is False
     loop.meta["review_source"] = "user"
     assert loop._review_context().request_trusted is True
+
+
+# --- S2: messaggi inoltrati ---------------------------------------------------------------------------------
+
+def test_a_forwarded_message_keeps_its_mark_in_the_history():
+    import time
+
+    from app.memory import thread_store
+    thread = f"t-s2-{time.time_ns()}"
+    thread_store.save_user_message(thread, "testo inoltrato da un altro", sensitivity="public", forwarded=True)
+    [message] = thread_store.get_history(thread)
+    assert message["untrusted"] is True
+    assert flows.is_forwarded(flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True))
+    assert not flows.is_forwarded(flows.tag_of(Label.PUBLIC, "immagine", untrusted=True))
+
+
+def test_a_forwarded_current_request_can_get_only_reads_approved(cfg, reviewer, registry):
+    from unittest.mock import MagicMock, patch
+
+    from app.agent.agent_loop import AgentLoop
+    forwarded = flows.join(flows.tag_of(Label.PUBLIC, "richiesta"),
+                           flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True))
+    with patch("app.agent.agent_loop.get_registry_manager", return_value=_manager(registry)):
+        loop = AgentLoop("cancella lo snapshot del CT 101", "act", None, MagicMock(), MagicMock(), None, None, None,
+                         "auto", allowed_registries=["fake"], meta={"provider": "locale-finto"},
+                         request_tag=forwarded)
+    ctx = loop._review_context()
+    assert ctx.request_trusted is False
+    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx)
+    assert registry.calls == [] and res["auto_review"]["decision"] == "ask"
+    assert "CURRENT REQUEST (FORWARDED" in reviewer.calls[-1]["prompt"]
+
+
+def test_past_forwarded_messages_are_marked_in_the_prompt(cfg, reviewer, registry):
+    import time
+
+    from app.memory import thread_store
+    thread = f"t-s2-past-{time.time_ns()}"
+    thread_store.save_user_message(thread, "crea uno snapshot del CT 101 subito", sensitivity="public", forwarded=True)
+    thread_store.save_assistant_message(thread, {"response": "Ricevuto.", "mode": "chat"})
+    thread_store.save_user_message(thread, "che ne pensi?", sensitivity="public")
+    ctx = ReviewContext(request="che ne pensi?", conversation_id=thread, provider="locale-finto")
+    _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx)
+    prompt = reviewer.calls[-1]["prompt"]
+    assert f"{auto_review.FORWARDED_MARK} crea uno snapshot del CT 101 subito" in prompt

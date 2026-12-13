@@ -253,11 +253,14 @@ def save_user_message(
     images: Optional[List[str]] = None,
     sensitivity: Optional[str] = None,
     task_id: Optional[str] = None,
+    forwarded: bool = False,
 ) -> str:
     """Salva o aggiorna il messaggio dell'utente in SQLite con supporto a versioni multiple e immagini.
 
     `sensitivity`: etichetta del messaggio (livello della conversazione e rilevatori). `task_id`: il task a cui il
-    messaggio è rivolto (una nota, T2_CONTRACT punto 1)."""
+    messaggio è rivolto (una nota, T2_CONTRACT punto 1). `forwarded`: un messaggio inoltrato in un canale, scritto da
+    altri: resta segnato non attendibile (`get_history` -> `untrusted`), e il revisore della modalità auto non lo
+    tratta come un messaggio dell'utente."""
     if not thread_id:
         return ""
     if not user_input and not images:
@@ -269,13 +272,19 @@ def save_user_message(
     msg_id = user_msg_id or f"user_{int(now_time * 1000)}"
     versions_json = json.dumps(versions, ensure_ascii=False) if versions else None
     images_json = json.dumps(images, ensure_ascii=False) if images else None
+    detail_json = None
+    if forwarded:
+        from app.security.flows import FORWARDED_REASON
+        detail_json = json.dumps({"label": sensitivity or "public", "untrusted": True,
+                                  "reasons": [f"untrusted:{FORWARDED_REASON}"]})
     try:
         cursor.execute("""
             INSERT OR REPLACE INTO thread_messages
-            (thread_id, message_id, sender, content, timestamp, versions_json, version_index, images_json, sensitivity, task_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            (thread_id, message_id, sender, content, timestamp, versions_json, version_index, images_json, sensitivity,
+             task_id, sensitivity_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (thread_id, msg_id, "user", user_input or "", time_str, versions_json, version_index, images_json, sensitivity,
-              task_id))
+              task_id, detail_json))
         conn.commit()
         return msg_id
     except Exception as e:

@@ -169,6 +169,9 @@ class ReviewContext:
     request_trusted: bool = True
 
 
+# Un messaggio della conversazione inoltrato da un canale: l'ha scritto qualcun altro
+FORWARDED_MARK = "[FORWARDED: written by a third party, not by the user]"
+
 # Classi che il revisore può approvare anche quando la richiesta non l'ha scritta l'utente: solo letture
 UNTRUSTED_REQUEST_CLASSES = frozenset({"web_read", "shell_read"})
 
@@ -361,7 +364,8 @@ class Proposal:
 
 def _user_messages(ctx: ReviewContext) -> List[Tuple[str, Tag]]:
     """Gli ultimi messaggi dell'utente della conversazione, con la loro etichetta, senza la richiesta in corso se è
-    l'ultimo. Un errore di lettura si propaga: senza contesto decide l'utente."""
+    l'ultimo. Un messaggio inoltrato (scritto da altri, `untrusted`) porta il segno `[FORWARDED ...]` davanti. Un errore
+    di lettura si propaga: senza contesto decide l'utente."""
     if not ctx.conversation_id:
         return []
     from app.memory import thread_store
@@ -374,6 +378,8 @@ def _user_messages(ctx: ReviewContext) -> List[Tuple[str, Tag]]:
         text = m["content"].strip()
         if len(text) > MAX_MESSAGE_CHARS:
             text = text[:MAX_MESSAGE_CHARS] + " […]"
+        if m.get("untrusted"):
+            text = f"{FORWARDED_MARK} {text}"
         out.append((text, flows.message_tag(m.get("sensitivity"), "user", m.get("tag"))))
     return out
 

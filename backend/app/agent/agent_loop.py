@@ -322,8 +322,10 @@ class AgentLoop:
             conversation_id=None if automation else (self.meta.get("context_thread_id") or self.thread_id),
             provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag,
             request_kind="automation" if automation else "user",
-            # Una definizione conta come dell'utente solo se lo dice chi ha avviato lo step (`review_source`)
-            request_trusted=self.meta.get("review_source") == "user" if automation else True)
+            # Una definizione conta come dell'utente solo se lo dice chi ha avviato lo step (`review_source`); un
+            # messaggio inoltrato da un canale l'ha scritto qualcun altro
+            request_trusted=(self.meta.get("review_source") == "user" if automation
+                             else not flows.is_forwarded(self.request_tag)))
 
     def _tool_allowed(self, tool_name: str) -> bool:
         return self.allowed_tools is None or tool_name in self.allowed_tools
