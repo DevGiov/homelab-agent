@@ -532,3 +532,11 @@ def test_m6_a_plan_carries_the_label_of_its_turn():
     run = _PlanRun({"steps": [{"id": 1, "tool": "stop_container", "args": {"vmid": 1}}]}, "ferma", "t-m6", "auto",
                    None, tag=private)
     assert flows.join(run._review_context().request_tag).label == Label.PRIVATE
+
+
+def test_m5_the_database_resolution_never_records_the_auto_reviewer():
+    """Le run di automazione risolvono direttamente sul database (runner.resume_run): vale lo stesso controllo."""
+    from app.automations.db import approvals as approvals_db
+    req = approvals.create_approval_request("stop_container", {"vmid": 1}, thread_id="t-m5-db")
+    row = approvals_db.resolve_automation_approval(req.request_id, "approve", resolved_by=approvals.AUTO_REVIEWER)
+    assert row["resolved_by"] == "user"
