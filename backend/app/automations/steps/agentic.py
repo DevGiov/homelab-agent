@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional, Set, Tuple
 from app.agent import llm_calls, turn_checkpoints
 from app.agent.agent_loop import AgentLoop, run_agent_loop
 from app.automations.steps.base import Outcome, StepContext, completed, failed, waiting_approval
-from app.automations.steps.tool_action import allowed_tools, review_request
+from app.automations.steps.tool_action import allowed_tools, review_request, written_by_user
 from app.automations.templating import extract_step_content, render_template
 from app.llm.providers import require_provider, resolve_model, use_provider
 from app.security import approvals
@@ -113,7 +113,8 @@ def _run(ctx: StepContext) -> Outcome:
         max_tool_calls=ctx.automation.budget.max_tool_calls,
         audit={"automation_id": ctx.automation.id, "run_id": ctx.run.run_id, "step_run_id": ctx.step_run_id},
         meta={"model": model, "provider": ctx.automation.provider,
-              "review_request": review_request(ctx.automation, ctx.step)},
+              "review_request": review_request(ctx.automation, ctx.step),
+              "review_source": "user" if written_by_user(ctx.automation) else "agent"},
         checkpoint_kind="automation_step",
         tag=ctx.data.get("tag"),
         **llm_calls.agent_loop_llm_fns(None, model, None),

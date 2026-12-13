@@ -4,7 +4,9 @@ from typing import Any
 
 from app.automations.steps.base import Outcome, StepContext, completed, failed, waiting_approval
 from app.automations.templating import resolve_parameters
-from app.security import approvals, auto_review
+from app.security import approvals, auto_review, flows
+from app.security.flows import Label
+from app.security.provenance import Provenance
 
 # Nomi con cui i template e gli LLM chiedono il salvataggio di un report: tutti equivalgono a save_artifact
 ARTIFACT_TOOL_ALIASES = {"file_write", "write_file", "save_file", "save_report", "save_briefing_artifact"}
@@ -30,6 +32,28 @@ def review_request(automation: Any, step: Any) -> str:
         params = json.dumps(step.parameters or {}, ensure_ascii=False, default=str)
         parts.append(f"Tool dello step: {step.action_or_tool} con parametri {params}")
     return "\n".join(parts)
+
+
+def written_by_user(automation: Any) -> bool:
+    """La definizione l'ha scritta l'utente (Web UI, API, codice), non il modello con i tool delle automazioni."""
+    source = getattr(automation.source_type, "value", automation.source_type)
+    return source != "agent" and automation.created_by != "agent"
+
+
+# Etichetta della definizione di un'automazione per il revisore: configurazione dell'utente (revisione di W15, M6)
+DEFINITION_TAG = flows.tag_of(Label.INTERNAL, "automazione:definizione")
+# Quanto testo dei dati della run (output degli step, payload del trigger) entra nel confronto della provenienza
+MAX_DATA_CHARS = 200_000
+
+
+def step_provenance(ctx: StepContext) -> Provenance:
+    """La provenienza degli argomenti di uno step (revisione di W15, S1): i parametri risolti dai template portano i dati
+    della run (output degli step precedenti, payload del trigger), che non sono dell'utente; è dell'utente la
+    definizione dello step. Così un permesso già dato non copre una modifica con testo venuto da quei dati, e in
+    modalità auto la classe è `untrusted_args`."""
+    data = {k: v for k, v in (ctx.data or {}).items() if k != "tag"}
+    text = json.dumps(data, ensure_ascii=False, default=str)[:MAX_DATA_CHARS]
+    return Provenance(untrusted=(("dati della run", text),), trusted=(review_request(ctx.automation, ctx.step),))
 
 
 def run(ctx: StepContext) -> Outcome:
@@ -70,8 +94,11 @@ def run(ctx: StepContext) -> Outcome:
         step_run_id=ctx.step_run_id,
         approved_request=approved_request,
         tag=ctx.data.get("tag"),
+        provenance=step_provenance(ctx),
         review=auto_review.ReviewContext(run_id=run_.run_id, request=review_request(automation, step),
-                                         provider=automation.provider, model=automation.model),
+                                         provider=automation.provider, model=automation.model,
+                                         request_kind="automation", request_trusted=written_by_user(automation),
+                                         request_tag=DEFINITION_TAG),
     )
     tool_calls = [{"tool_name": tool_name, "args": params, "result": res}]
 

@@ -52,7 +52,7 @@ CLASSES = (
                 "Comandi shell che leggono soltanto (ls, df, journalctl, systemctl status...).", "auto"),
     ActionClass("light_write", "Modifiche leggere",
                 "Modifiche reversibili o locali chieste dall'utente: eventi del calendario, file e fasi dei progetti, "
-                "automazioni, codice nella sandbox, richieste di download, sessioni delle app, il bot di gioco. "
+                "codice nella sandbox, richieste di download, sessioni delle app, il bot di gioco. "
                 "Approvabili solo se la richiesta dell'utente chiedeva quel tipo di azione.", "auto"),
     ActionClass("infra_light", "Infrastruttura non distruttiva",
                 "Avviare un container, fare uno snapshot, avviare un'automazione, creare un calendario, importare un "
@@ -70,6 +70,9 @@ CLASSES = (
     ActionClass("external_agent", "Agente esterno",
                 "start_external_task: affida un lavoro a un agente esterno che usa il tuo abbonamento.", "ask",
                 locked=True),
+    ActionClass("automation_change", "Creare o modificare automazioni",
+                "Creare un'automazione (anche da un modello) o modificarne una: può impostare la modalità di sicurezza, "
+                "i tool ammessi e quando parte, per tutte le sue esecuzioni future.", "ask", locked=True),
     ActionClass("untrusted_args", "Testo da contenuto esterno",
                 "Una modifica (o un'uscita di dati) i cui argomenti portano testo letto da contenuto non attendibile "
                 "(pagine web, email, risultati di altri) che non hai scritto tu.", "ask", locked=True),

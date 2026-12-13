@@ -216,7 +216,7 @@ class ChannelHub:
             return
 
         thread_id = threads.current_thread(channel.id, chat_id)
-        extra_tag = flows.tag_of(Label.PUBLIC, "messaggio inoltrato", untrusted=True) if message.forwarded else None
+        extra_tag = flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True) if message.forwarded else None
         try:
             submission = agent_runner.submit_turn(
                 message.text, thread_id, images=list(message.images) or None, channel=channel.id, channel_chat=chat_id,

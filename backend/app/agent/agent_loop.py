@@ -192,6 +192,8 @@ MEMORY_ORIGIN = "fatto ricordato da contenuto esterno"
 # Una nota dell'utente per il task che il loop sta eseguendo (T2_CONTRACT, punto 1): entra prima del passo successivo
 NOTE_FOR_LOOP = "Nota dell'utente arrivata durante il lavoro: {text}"
 PREFETCH_ORIGIN = "ricerca web iniziale"
+FORWARDED_ORIGIN = "messaggio inoltrato"
+AUTOMATION_INPUT_ORIGIN = "dati degli step dell'automazione"
 USER_MESSAGES_TRUSTED = 50
 
 
@@ -269,6 +271,7 @@ class AgentLoop:
         self._person_names: Optional[List[str]] = None
         self._persons_unknown = False  # persone della memoria non lette: nessun risultato diventa verificabile
         self._user_texts: Optional[List[str]] = None
+        self._forwarded_texts: List[str] = []
         # Ciò che il turno ha letto da contenuto scritto da altri, come coppie [origine, testo]: serve a riconoscere
         # un comando già autorizzato che porta testo venuto da lì (app.security.provenance). I fatti ricordati da
         # contenuto esterno arrivano già tra i delimitatori dentro la memoria richiamata
@@ -320,7 +323,12 @@ class AgentLoop:
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.audit.get("run_id") or self.meta.get("task_id"), request=request,
             conversation_id=None if automation else (self.meta.get("context_thread_id") or self.thread_id),
-            provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag)
+            provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag,
+            request_kind="automation" if automation else "user",
+            # Una definizione conta come dell'utente solo se lo dice chi ha avviato lo step (`review_source`); un
+            # messaggio inoltrato da un canale l'ha scritto qualcun altro
+            request_trusted=(self.meta.get("review_source") == "user" if automation
+                             else not flows.is_forwarded(self.request_tag)))
 
     def _tool_allowed(self, tool_name: str) -> bool:
         return self.allowed_tools is None or tool_name in self.allowed_tools
@@ -407,7 +415,8 @@ class AgentLoop:
         try:
             return self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, mode=self.mode,
                                              security_mode=self.security_mode, task=self.task, approved_request=request,
-                                             tag=call_tag, clean=clean, review=self._review_context(), **self.audit)
+                                             tag=call_tag, clean=clean, provenance=self._provenance(),
+                                             review=self._review_context(), **self.audit)
         except Exception as e:
             logger.error(f"Step {step_id}: eccezione esecuzione tool approvato '{tool_name}': {e}")
             return {"error": f"Eccezione durante l'esecuzione: {str(e)}"}
@@ -471,19 +480,33 @@ class AgentLoop:
 
     def _provenance(self) -> Provenance:
         """Ciò che il turno ha letto da fuori e ciò che ha scritto l'utente (la richiesta e i suoi messaggi nella
-        conversazione): una parola scritta dall'utente non conta come venuta da fuori."""
+        conversazione): una parola scritta dall'utente non conta come venuta da fuori.
+
+        Non sono dell'utente (revisione di W15, S1 e S2): i messaggi inoltrati da un canale (della conversazione o la
+        richiesta stessa) e, in uno step di automazione, il prompt dello step, che porta i dati degli step precedenti e
+        del trigger; lì conta come scritta dall'utente solo la definizione (`meta["review_request"]`)."""
+        untrusted = [(origin, text) for origin, text in self.untrusted_texts]
+        if self.audit.get("automation_id"):
+            untrusted.append((AUTOMATION_INPUT_ORIGIN, self.task))
+            return Provenance(tuple(untrusted), (self.meta.get("review_request") or "",))
         if self._user_texts is None:
-            self._user_texts = []
+            self._user_texts, self._forwarded_texts = [], []
             # La conversazione dell'utente: quella di partenza per un task, che gira con una chiave sua
             conversation = self.meta.get("context_thread_id") or self.thread_id
             if conversation:
                 try:
                     from app.memory import thread_store
-                    history = thread_store.get_history(conversation)
-                    self._user_texts = [m["content"] for m in history if m.get("role") == "user"][-USER_MESSAGES_TRUSTED:]
+                    users = [m for m in thread_store.get_history(conversation)
+                             if m.get("role") == "user"][-USER_MESSAGES_TRUSTED:]
+                    self._user_texts = [m["content"] for m in users if not m.get("untrusted")]
+                    self._forwarded_texts = [m["content"] for m in users if m.get("untrusted")]
                 except Exception as e:
                     logger.warning(f"Messaggi dell'utente non letti per la provenienza degli argomenti: {e}")
-        return Provenance(tuple((origin, text) for origin, text in self.untrusted_texts), (self.task, *self._user_texts))
+        untrusted += [(FORWARDED_ORIGIN, text) for text in self._forwarded_texts]
+        if flows.is_forwarded(self.request_tag):
+            untrusted.append((FORWARDED_ORIGIN, self.task))
+            return Provenance(tuple(untrusted), tuple(self._user_texts))
+        return Provenance(tuple(untrusted), (self.task, *self._user_texts))
 
     def _observe(self, header: str, tool_name: str, res: Any, arguments: Optional[Dict[str, Any]], call_tag: Tag) -> str:
         """`call_tag`: il tag con cui sono stati scritti gli argomenti. Il risultato entra nel contesto della chiamata

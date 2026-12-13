@@ -478,6 +478,8 @@ class AutomationRegistry(BaseToolRegistry):
         if custom_name:
             data["name"] = custom_name
         data["enabled"] = enabled
+        # Creata dal modello: il revisore della modalità auto non la tratta come scritta dall'utente (W15, B2)
+        data["created_by"], data["source_type"] = "agent", "agent"
 
         # Assegna un ID operativo univoco distinto dal template
         base_id = data.get("id", "auto").replace("tpl-", "auto-").replace("tpl_", "auto_")
@@ -521,6 +523,8 @@ class AutomationRegistry(BaseToolRegistry):
         try:
             # Preprocessing difensivo: ripulisce chiavi con valore None o stringhe vuote non desiderate
             sanitized_def = {k: v for k, v in automation_def.items() if v is not None}
+            # Scritta dal modello, qualunque cosa dica il payload (W15, B2)
+            sanitized_def["created_by"], sanitized_def["source_type"] = "agent", "agent"
             auto_obj = AutomationDefinition(**sanitized_def)
 
             # Pre-flight Validation
@@ -586,6 +590,8 @@ class AutomationRegistry(BaseToolRegistry):
 
             merged["id"] = automation_id
             merged["version"] = int(existing.get("version", 1)) + 1
+            # Modificata dal modello: da qui la definizione non conta più come scritta dall'utente (W15, B2)
+            merged["created_by"], merged["source_type"] = "agent", "agent"
 
             clean_def = {k: v for k, v in merged.items() if v is not None}
             auto_obj = AutomationDefinition(**clean_def)

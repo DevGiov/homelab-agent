@@ -19,6 +19,7 @@ from app.llm import roles
 from app.registry.manager import get_registry_manager
 from app.security import approvals, auto_review, flows
 from app.security.flows import Tag
+from app.security.provenance import Provenance
 
 logger = logging.getLogger("graph")
 
@@ -274,17 +275,28 @@ class _PlanRun:
         run.review_turn = state.get("review_turn") or run.review_turn
         return run
 
-    def _review_context(self) -> auto_review.ReviewContext:
-        """Per il revisore della modalità auto: la richiesta, la conversazione e il piano che l'utente ha approvato
-        eseguendolo (passi con descrizione, tool e argomenti)."""
+    def _plan_text(self) -> str:
+        """Il piano come l'utente l'ha approvato eseguendolo: passi con descrizione, tool e argomenti (con i segnaposto)."""
         lines = []
         for step in self.steps:
             args = json.dumps(step.get("args") or {}, ensure_ascii=False, default=str)
             lines.append(f"{step.get('id', '?')}. {step.get('description', '')} — {step.get('tool', '')}({args})")
+        return "\n".join(lines)
+
+    def _review_context(self) -> auto_review.ReviewContext:
+        """Per il revisore della modalità auto: la richiesta, la conversazione e il piano che l'utente ha approvato.
+        L'etichetta della richiesta e del piano è quella del turno (il piano l'ha scritto il modello con quel contesto)."""
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.meta.get("task_id"), request=self.task,
-            conversation_id=self.meta.get("context_thread_id") or self.thread_id, plan="\n".join(lines),
-            provider=self.meta.get("provider"), model=self.model)
+            conversation_id=self.meta.get("context_thread_id") or self.thread_id, plan=self._plan_text(),
+            provider=self.meta.get("provider"), model=self.model, request_tag=self.tag)
+
+    def _provenance(self) -> Provenance:
+        """La provenienza degli argomenti di un passo (revisione di W15, S1): i segnaposto si riempiono con i risultati
+        dei passi già eseguiti, che non sono dell'utente; sono dell'utente la richiesta e il piano che ha approvato."""
+        results = tuple((e.tool_name, json.dumps(e.result, ensure_ascii=False, default=str))
+                        for e in self.execution_log if e.result is not None)
+        return Provenance(untrusted=results, trusted=(self.task, self._plan_text()))
 
     def _record_notes(self) -> None:
         """Le note arrivate per il task: registrate come non applicate, con la loro etichetta nel turno."""
@@ -403,7 +415,7 @@ class _PlanRun:
                     result = get_registry_manager().execute_tool(
                         tool_name, resolved_args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
                         mode="plan", security_mode=self.security_mode, task=self.task, tag=self.tag,
-                        review=self._review_context())
+                        provenance=self._provenance(), review=self._review_context())
                 _keep_effects(log_entry, collected)
                 log_entry.auto_approved = auto_review.take_auto_approved()
                 if isinstance(result, dict) and result.get("approval_required"):
@@ -452,7 +464,7 @@ class _PlanRun:
             result = get_registry_manager().execute_tool(
                 log_entry.tool_name, log_entry.args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
                 mode="plan", security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag,
-                review=self._review_context())
+                provenance=self._provenance(), review=self._review_context())
         _keep_effects(log_entry, collected)
         log_entry.auto_approved = auto_review.take_auto_approved()
         if isinstance(result, dict) and result.get("approval_required"):

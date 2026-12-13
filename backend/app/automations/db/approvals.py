@@ -68,8 +68,9 @@ def get_automation_approval(request_id: str, db_path: Optional[str] = None) -> O
 
 def conclude_auto_review(request_id: str, status: str, auto_review: Dict[str, Any], resolved_by: Optional[str] = None,
                          db_path: Optional[str] = None) -> bool:
-    """La richiesta esce dalla revisione della modalità auto (W15): `pending` (decide l'utente) oppure `approved` /
-    `denied` (ha deciso il revisore, `resolved_by`). Solo da `reviewing`: una richiesta già decisa non cambia."""
+    """La richiesta esce dalla revisione della modalità auto (W15): `pending` (decide l'utente), `approved` / `denied`
+    (ha deciso il revisore, `resolved_by`) o `expired` (turno fermato). Solo da `reviewing`: una richiesta già decisa
+    non cambia."""
     now = datetime.now(timezone.utc).isoformat()
     review_json = json.dumps(auto_review, ensure_ascii=False, default=str)
     conn = get_db_connection(db_path)
@@ -82,9 +83,9 @@ def conclude_auto_review(request_id: str, status: str, auto_review: Dict[str, An
             """, (status, review_json, status, resolved_by, now, request_id))
         else:
             cur = conn.execute("""
-                UPDATE automation_approvals SET status = 'pending', auto_review_json = ?
+                UPDATE automation_approvals SET status = ?, auto_review_json = ?
                 WHERE request_id = ? AND status = 'reviewing'
-            """, (review_json, request_id))
+            """, (status, review_json, request_id))
         conn.commit()
         return cur.rowcount > 0
     finally:
@@ -118,14 +119,14 @@ def bind_approval_to_run(request_id: str, run_id: str, step_run_id: str, expires
 
 
 def expire_automation_approval(request_id: str, db_path: Optional[str] = None) -> bool:
-    """Segna una richiesta ancora pending come expired. Non registra approve né deny."""
+    """Segna una richiesta ancora pending (o rimasta in revisione) come expired. Non registra approve né deny."""
     conn = get_db_connection(db_path)
     try:
         cursor = conn.cursor()
         cursor.execute("""
             UPDATE automation_approvals
             SET status = 'expired'
-            WHERE request_id = ? AND status = 'pending'
+            WHERE request_id = ? AND status IN ('pending', 'reviewing')
         """, (request_id,))
         conn.commit()
         return cursor.rowcount > 0
@@ -142,7 +143,7 @@ def clear_expired_automation_approvals(db_path: Optional[str] = None) -> int:
         cursor.execute("""
             UPDATE automation_approvals
             SET status = 'expired'
-            WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at < ?
+            WHERE status IN ('pending', 'reviewing') AND expires_at IS NOT NULL AND expires_at < ?
         """, (now,))
         conn.commit()
         return cursor.rowcount
@@ -178,7 +179,18 @@ def delete_automation_approval(request_id: str, db_path: Optional[str] = None) -
         conn.close()
 
 
+# Il nome con cui risolve il revisore della modalità auto (app.security.approvals.AUTO_REVIEWER): solo
+# `conclude_auto_review` lo scrive; una risoluzione dell'utente che lo dichiarasse conta come dell'utente
+AUTO_REVIEWER = "auto_reviewer"
+
+
+def user_resolver(resolved_by: Optional[str]) -> str:
+    """Chi ha risolto una richiesta dalle API o da un canale: mai il revisore automatico (revisione di W15, M5)."""
+    return "user" if not resolved_by or resolved_by == AUTO_REVIEWER else resolved_by
+
+
 def resolve_automation_approval(request_id: str, action: str, resolved_by: str = "user", db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    resolved_by = user_resolver(resolved_by)
     conn = get_db_connection(db_path)
     now = datetime.now(timezone.utc).isoformat()
     norm_action = "approved" if action.lower() in ("approve", "approved", "true") else "denied"

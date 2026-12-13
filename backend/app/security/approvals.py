@@ -54,7 +54,7 @@ class ApprovalRequest:
 
 
 # Chi ha risolto una richiesta decisa dal revisore della modalità auto (resolved_by)
-AUTO_REVIEWER = "auto_reviewer"
+AUTO_REVIEWER = approvals_db.AUTO_REVIEWER
 REVIEWING = "reviewing"
 # Stati in cui la richiesta non è ancora decisa: la scheda unica e la verifica dei ricordi si possono ancora aggiungere
 _OPEN = ("pending", REVIEWING)
@@ -96,7 +96,8 @@ def create_approval_request(
     with _approval_lock:
         now = time.time()
         req.created_at = now
-        expired = [k for k, v in _APPROVALS.items() if v.status == "pending" and _is_past_deadline(v, now)]
+        # Anche le richieste rimaste in revisione oltre la scadenza (revisione di W15, S4)
+        expired = [k for k, v in _APPROVALS.items() if v.status in _OPEN and _is_past_deadline(v, now)]
         for k in expired:
             _APPROVALS[k].status = "expired"
         _APPROVALS[req.request_id] = req
@@ -211,19 +212,20 @@ def conclude_review(request_id: str, auto_review: Dict[str, Any], outcome: str) 
     """La richiesta esce dalla revisione della modalità auto con la decisione del revisore accanto: `ask` la consegna
     all'utente (pendente, con la scadenza di sempre), `approve` e `deny` la risolvono a nome del revisore
     (`AUTO_REVIEWER`). Un'approvazione del revisore vale per questa sola esecuzione: nessun permesso per la chat né per
-    sempre. None se la richiesta non è in revisione (sconosciuta o già uscita)."""
-    status = {"approve": "approved", "deny": "denied", "ask": "pending"}[outcome]
+    sempre. `stop`: il turno è stato fermato durante la revisione, la richiesta scade senza essere decisa. None se la
+    richiesta non è in revisione (sconosciuta o già uscita)."""
+    status = {"approve": "approved", "deny": "denied", "ask": "pending", "stop": "expired"}[outcome]
     with _approval_lock:
         req = _APPROVALS.get(request_id)
         if req is None or req.status != REVIEWING:
             return None
         req.auto_review = dict(auto_review)
         req.status = status
-        if status != "pending":
+        if status in ("approved", "denied"):
             req.resolved_by = AUTO_REVIEWER
     try:
         approvals_db.conclude_auto_review(request_id, status, auto_review,
-                                          resolved_by=AUTO_REVIEWER if status != "pending" else None)
+                                          resolved_by=AUTO_REVIEWER if status in ("approved", "denied") else None)
     except Exception as e:
         logger.debug(f"Decisione del revisore non scritta sul database per '{request_id}': {e}")
     logger.info(f"Approval {request_id}: revisore auto -> {outcome} ({auto_review.get('class')}, fase {auto_review.get('phase')})")
@@ -451,6 +453,7 @@ def resolve_approval(
     - 'approve_thread': approva per tutta la chat corrente (session-scope)
     - 'approve_always': approva in modo persistente nel database (global-scope)
     """
+    resolved_by = approvals_db.user_resolver(resolved_by)
     if action is None:
         if approved is False:
             action = "deny"
