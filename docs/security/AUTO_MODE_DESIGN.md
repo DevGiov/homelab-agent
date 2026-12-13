@@ -193,6 +193,43 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
 - **S5:** the reviewer's call uses `fallback=False`. When the label or the spend ceiling would move it to the fallback provider, the call fails and the reviewer asks the user.
 - **M1** the approval budget is checked and counted under one lock. **M2** calls without a review context share the budget key of their run or task. **M3** the class map and categories apply only to built-in names (bare names, or `proxmox-mcp__<name>`); for the MCP servers `sc-downloader`, `creative-suite` and `minecraft-bot` only today's tools are `light_write`, so a new tool of theirs, `creative-suite__app_cli` and `creative-suite__workspace_files` are `unknown`. **M4** the untrusted words go to the reviewer inside a nonce block. **M5** a client resolving with `resolved_by = auto_reviewer` is recorded as `user`. **M6** a plan gives the reviewer the label of its turn; an automation definition is `internal`.
 
+**Fixes after the second independent review (13/12/2026, branch `fix/w15-shell`)**. Tests: `backend/tests/test_shell_reads.py` and `backend/tests/test_auto_review_followup.py`. These rules replace the B1 rules above for shell reads, and they apply in `normal` and in `auto`:
+
+- **Shell reads use allow-lists, and fail closed.** The rules are in `backend/app/security/shell_reads.py`.
+  - **Shell syntax the check does not model makes a command mutating.** This covers:
+    - any `$`: parameter expansion, ANSI-C and locale quoting (`$'...'`, `$"..."`), command substitution;
+    - backticks, `{` and `}` (brace expansion);
+    - process substitution, here-docs, newlines and a trailing backslash;
+    - any `>` (including `2>&1` and `2>/dev/null`);
+    - a single `&`, which runs a command in the background (`&&` is still a chain).
+  - **Commands that read with any arguments:** `ls`, `cat`, `grep`, `df`, `ps` and the others in `FREE_READS`.
+  - **Other read commands accept only the options on their list,** written in full. A GNU abbreviation such as `--rot` is not accepted. Attached values are parsed (`-n50`, `--lines=50`, `-F/x`). An unknown option, or a glob character (`*?[`) in an argument, makes the command mutating.
+  - **Options that write are not on any list:** `journalctl --cursor-file`, `ss -D/--diag`, `lshw -dump/--dump`, `hostname -F/--file`, `zpool -c`.
+  - **Network commands** (`dig`, `host`, `nslookup`, `ping`, `traceroute`, `tracepath`) take one target and a few output options. None of these are accepted:
+    - a chosen server (`@server`, the second argument of `host` and `nslookup`);
+    - a query file (`dig -f`);
+    - `ping -f`, `-i`, `-p` and `-s`.
+  - **`systemctl`, `docker`, `pct` and `qm` read subcommands** may not target another host or machine: no option group containing `H` or `M`, and no long option starting with `--h` or `--m`.
+  - **`git` is never a read.** `status`, `diff`, `log -p` and `show` run commands from the repository's config (`core.fsmonitor`, `diff.external`, textconv), and `-C` can point at a hostile repository.
+- **Provenance sees options.** Long options count as words without their dashes (`--cursor-file` becomes `cursor-file`), and so do values attached to a short option (`-F/etc/issue`). Groups of short-option letters (`-fsSL`) still do not count.
+- **Only our own shell tools are shell tools.** A tool counts as a shell tool only with a bare name or as `proxmox-mcp__exec_*` (`policy.is_shell_tool`).
+  - Another server's `exec_lxc_command`, including three-part names, is not analysed as shell. In `auto` its class is `unknown`.
+  - In `normal` it asks every time and does not inherit the shell tool's permissions, which are stored under the bare name.
+- **In `normal`, untrusted words in a shell read now count too.** A read that carries words from untrusted content asks, even when the tool or the command prefix is permitted, and the card names the words.
+- **A plan started by a forwarded message is not the user's.** The turn meta keeps `request_forwarded`, so the mark survives a resume. The plan run then treats the request as untrusted, trusts neither the request nor the plan text, and gives the reviewer `request_trusted = false`.
+- **An approved call that raises reports an unknown outcome.** If the call approved by the reviewer raises during execution, the result says "Outcome unknown ... may have run in part", not "not executed". The audit row says `auto_error`.
+- **Commands that used to be reads and now ask** (the false-positive cost):
+  - every `git` command;
+  - `dig @server`, and `host` or `nslookup` with a server;
+  - `nslookup -type=...`;
+  - `ping -i`, `-s` or `-I`;
+  - `journalctl`, `dmesg` and `ss` options that are not on their lists (for example `journalctl --file`, `-D` or `-M`, `ss -N`, `ss -F`);
+  - commands with a variable (`$HOME`), braces (`docker inspect -f '{{...}}'`, `docker ps --format '{{...}}'`) or any redirect (`2>/dev/null`, `2>&1`);
+  - globs in the arguments of a listed command;
+  - `date -Iseconds`;
+  - `lshw` options that are not listed;
+  - any read whose long option names, or attached paths, also appear in untrusted content.
+
 **API shapes:**
 
 - `auto_review` (on the `approval_required` tool result and SSE event, on `GET /v1/approvals` items, on `ChatResponse`, and on the execution trace step that asked): `{decision, reason, rule, phase, model, provider, class, model_decision}`; `model_decision` is what the model answered before the code limits (null when the model was not called).
