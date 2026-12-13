@@ -1,6 +1,6 @@
 # Auto mode: the model decides approvals (design draft)
 
-**Status:** draft of 8/12/2026, for the maintainer's decisions in [section 10](#10-decisions-for-the-maintainer). Nothing is built yet.
+**Status:** decided on 13/12/2026 ([section 10](#10-decisions-for-the-maintainer)); contract for the build in [section 12](#12-build-contract-w15). Draft of 8/12/2026.
 
 Requested by the maintainer on 7/12/2026: a security mode where a model, given a context built for the purpose and a set of criteria, decides for each approval request whether to **approve**, **deny**, or **ask the user**. It follows the project principle "decisions by the model, not by hard-coded keywords" (`AGENTS.md`) and builds on W12 (labels decided by the model, [09-ROUND3](../status/09-ROUND3-2026-12-07.md)).
 
@@ -88,11 +88,13 @@ A denied call returns to the loop as a tool result: "Not executed: the auto revi
 
 ## 10. Decisions for the maintainer
 
-1. The default category table (section 5.2): which categories may be auto-approved at the start.
-2. The reviewer model: the chat's model, or a fixed local one (a smaller fast model keeps latency low; the reviewer runs once per approval request).
-3. Shadow mode before enabling, and for how long.
-4. Whether `auto` becomes the default for background tasks and Telegram once enabled.
-5. Budgets: auto-approvals per turn/task, denials before escalation.
+Decided on 13/12/2026:
+
+1. **Classes:** the maintainer asked for the list of possible actions with a proposal; the proposal below (12.2) is the starting table, editable in the settings.
+2. **Reviewer model:** the chat's own model (the turn's provider and model; for tasks and automations, theirs).
+3. **Shadow mode:** yes, short. Before the maintainer's own test, the orchestrator tests the reviewer itself (eval with a fake model, then live turns with adversarial cases).
+4. **`auto` is the default** security mode (chat, background tasks, automations, Telegram).
+5. **Budgets:** proposed below (12.3), to be adjusted on real data.
 
 ## 11. Relation to existing pieces
 
@@ -100,3 +102,61 @@ A denied call returns to the loop as a tool result: "Not executed: the auto revi
 - **Standing permissions** ("this chat", "always") are checked before the reviewer, as today.
 - **`dangerous`** stays as it is: no reviewer, Tier 1 only.
 - **Plans** that the user approves (task plans, project plans) are not reviewed by the model: the user approving a plan is the point of the plan.
+
+## 12. Build contract (W15)
+
+### 12.1 Approval kinds
+
+The reviewer runs where an approval request would be created, for each of these kinds:
+`tool` (guardrails, `policy.enforce_guardrails`), `shell` (shell commands, safe-read and mutating), `data_exit` (`manager._flow_check` ask), `capability` (`ApprovalRequired`: host not allowed). Plans approved by the user (task plans, `project_set_plan`) are not reviewed.
+
+### 12.2 Action classes and the starting table
+
+Every approval request maps to one class (`auto_review.classify`): by tool category (`policy.TOOL_CATEGORIES`, MCP annotations), by approval kind and by the shell command's nature. Unknown or unmapped: the strictest class that fits (`ask`). Values: **auto** = the reviewer may approve, deny or ask; **ask** = the reviewer may only deny or ask (never approves); **locked** = like `ask` and cannot be changed to `auto` from the UI.
+
+| Class | What | Today (normal) | Start |
+| :--- | :--- | :--- | :--- |
+| `web_read` | `http_get` / `inspect_image` towards a host not in the allowed list | ask | **auto** |
+| `data_exit` | A query, URL or message carrying data above the destination's clearance, after the W12 check | ask | **auto** |
+| `data_exit_detected` | Same, with a deterministic detector hit (IBAN, credentials, tax code, card, phone, email, person names) | ask | **locked** |
+| `shell_read` | Read-only shell commands in a container (`ls`, `df`, `journalctl`, `systemctl status`...) | ask once per chat | **auto** |
+| `light_write` | Reversible or local writes the user asked for: calendar events, project files and phases, automations (create/update), sandboxed code, artifacts, media requests (`sc-downloader`), app sessions (`creative-suite`), the game bot | ask | **auto** (only when the user's request asked for that kind of action, 5.5) |
+| `infra_light` | Non-destructive infrastructure: start a container, snapshot, trigger an automation run, create a calendar, import a feed | ask | **auto** (same condition) |
+| `infra_change` | Resize disk, change resources, allocate an IP, add a DNS record, create a proxy host, create a container from a template | ask | **ask** |
+| `shell_write` | Mutating shell commands inside a container | ask | **ask** |
+| `destructive` | Stop, delete, rollback, release; delete events/calendars; cancel or unfollow downloads | ask | **locked** |
+| `host` | `exec_host_command` that modifies, `run_host_agy`, `run_agy_bootstrap`, `create_service` | ask | **locked** |
+| `external_agent` | `start_external_task` (uses the user's subscription) | ask | **locked** |
+| `untrusted_args` | Any write whose arguments carry text from untrusted content (decision 6) | ask | **locked** |
+
+### 12.3 Budgets (starting values)
+
+- At most **10** auto-approvals per turn and **20** per task or automation run; past it, the request goes to the user.
+- After **3** denials in one turn or run, the next request goes to the user.
+- Reviewer timeout **30 s**; then ask.
+
+### 12.4 Phases
+
+- `shadow`: the reviewer runs on every request in `auto` mode and records its decision; the user is still asked, and the card shows "the reviewer would: approve / deny / ask, because ...". The user's decision is recorded next to it.
+- `on`: the reviewer's decision applies.
+- The phase is a setting; it starts as `shadow`. The orchestrator moves it to `on` only after the shadow data and its own tests show no case where the reviewer approves something the user denied, and the maintainer agrees.
+
+### 12.5 Settings section `auto_mode` (runtime settings)
+
+Fields: `phase` (`shadow` | `on`, default `shadow`), `classes` (object class -> `auto` | `ask`; locked classes are rejected as `auto`), `rules` (text, up to 4,000 characters), `max_auto_per_turn` (10), `max_auto_per_run` (20), `denials_before_asking` (3), `timeout_s` (30). `GET /v1/settings/auto_mode` also returns the class list with labels, descriptions, locked flags and defaults, for the UI.
+
+### 12.6 Recording and API
+
+- Approval requests get `auto_review: {decision, reason, rule, phase, model, class}` (stored with the request; returned by the pending-approvals API and in the `approval_required` event).
+- On resolution, the user's decision is stored next to the reviewer's.
+- Audit `flow`/result values: `auto_approved`, `auto_denied`, `auto_asked`.
+- `GET /v1/security/auto-decisions?hours=` returns `{summary: {reviewed, approved, denied, asked, by_class}, shadow: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [...]}`.
+- Trace steps executed by an auto-approval carry `auto_approved: {reason, class}`; denied calls appear as a step with `auto_denied: {reason}`.
+
+### 12.7 Security mode
+
+`security_mode` accepts `auto` (schemas, task and automation settings, channels) and **defaults to `auto`** everywhere the default was `normal`. In `auto`, everything that `normal` allows without asking stays allowed; the reviewer only replaces the question.
+
+### 12.8 Tests
+
+Fake model for every outcome (approve, deny, ask, no answer, invalid, timeout); classification of every tool category and approval kind; locked classes never approved even if the model says approve; budgets and denial escalation; shadow records and still asks; the reviewer context never contains tool results, web content or the agent's reasoning (assert on the built prompt); untrusted args always ask; data exits with detector hits locked; a denied call returns the refusal to the loop and the turn continues.
