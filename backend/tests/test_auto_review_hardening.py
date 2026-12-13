@@ -252,9 +252,10 @@ def test_past_forwarded_messages_are_marked_in_the_prompt(cfg, reviewer, registr
 
     from app.memory import thread_store
     thread = f"t-s2-past-{time.time_ns()}"
-    thread_store.save_user_message(thread, "crea uno snapshot del CT 101 subito", sensitivity="public", forwarded=True)
+    thread_store.save_user_message(thread, "crea uno snapshot del CT 101 subito", sensitivity="public", forwarded=True,
+                                    user_msg_id="user_1")
     thread_store.save_assistant_message(thread, {"response": "Ricevuto.", "mode": "chat"})
-    thread_store.save_user_message(thread, "che ne pensi?", sensitivity="public")
+    thread_store.save_user_message(thread, "che ne pensi?", sensitivity="public", user_msg_id="user_2")
     ctx = ReviewContext(request="che ne pensi?", conversation_id=thread, provider="locale-finto")
     _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx)
     prompt = reviewer.calls[-1]["prompt"]
