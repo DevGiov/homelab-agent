@@ -429,7 +429,8 @@ def enforce_guardrails(
             # Se il tool generale è autorizzato in questo thread, o se il comando è già nella allow-list; non vale se
             # il comando porta testo letto da contenuto non attendibile
             permitted = (permissions.is_tool_level_approved(clean_name, thread_id=thread_id)
-                         or permissions.is_command_preapproved(clean_name, effective_prefix, thread_id=thread_id))
+                         or permissions.is_shell_command_preapproved(clean_name, str(raw_cmd), effective_prefix,
+                                                                     thread_id=thread_id))
             carried = carried_text(args, provenance, effective_prefix)
             if permitted and carried is None:
                 logger.info(f"Guardrail [NORMAL]: comando safe-read '{raw_cmd}' (prefisso='{effective_prefix}') auto-eseguito")
@@ -446,7 +447,8 @@ def enforce_guardrails(
         else:
             # Per comandi di modifica, serve un'autorizzazione specifica per quel comando/prefisso; non vale se il
             # comando porta testo letto da contenuto non attendibile
-            permitted = permissions.is_command_preapproved(clean_name, effective_prefix, thread_id=thread_id)
+            permitted = permissions.is_shell_command_preapproved(clean_name, str(raw_cmd), effective_prefix,
+                                                                 thread_id=thread_id)
             carried = carried_text(args, provenance, effective_prefix)
             if permitted and carried is None:
                 logger.info(f"Guardrail [NORMAL]: comando modificante '{raw_cmd}' (prefisso='{effective_prefix}') consentito da allow-list")

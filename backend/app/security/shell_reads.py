@@ -5,8 +5,9 @@ Controllo deterministico di sicurezza, chiuso per difetto: un comando è una let
 una modifica e si chiede conferma. Meglio una conferma in più che una scrittura approvata.
 
 - **Sintassi della shell che il controllo non modella** (`has_shell_syntax`): ogni `$` (sostituzione di comando,
-  espansione di parametri, quoting ANSI-C e di locale), backtick, `{` e `}` (brace expansion), sostituzione di processo,
-  here-doc, a capo, barra finale, redirezione `>`, `&` singolo (un comando in background). Con questa sintassi le parole
+  espansione di parametri, quoting ANSI-C e di locale), backtick, `{` e `}` (brace expansion), `(` e `)` (subshell,
+  definizione di funzione `ls () ( ... ); ls`, sostituzione di processo), ogni redirezione `<` / `>` (anche
+  `< /dev/tcp/host/porta`, che apre una connessione), here-doc, a capo, barra finale, `&` singolo (in background). Con questa sintassi le parole
   che il comando riceve non sono quelle scritte, quindi nessuna lista vale.
 - **Comandi liberi** (`FREE_READS`): nessuna opzione scrive, cancella, esegue o manda dati fuori.
 - **Comandi con una lista di opzioni ammesse** (`OPTION_RULES`): ogni opzione deve essere nella lista, scritta per intero
@@ -23,10 +24,11 @@ from dataclasses import dataclass, field
 from typing import Callable, Dict, FrozenSet, List, Optional
 
 # Sintassi che fa ricevere al comando parole diverse da quelle scritte, o che esegue altro (vedi il docstring)
-_SHELL_SYNTAX = re.compile(r"[$`{}\r\n]|<\(|>\(|<<|\\$|>")
+_SHELL_SYNTAX = re.compile(r"[$`{}()<>\r\n]|\\$")
 # Un `&` che non fa parte di `&&`: il sotto-comando prima va in background
 _BACKGROUND = re.compile(r"(?<!&)&(?!&)")
 _GLOB = re.compile(r"[*?\[]")
+_OPTIONAL_VALUE = re.compile(r"^([+-]?\d+|all)$")
 
 
 def has_shell_syntax(command: str) -> Optional[str]:
@@ -62,12 +64,22 @@ class Options:
     long_values: FrozenSet[str] = field(default_factory=frozenset)
     positionals: Optional[int] = None
     positional: Optional[Callable[[str], bool]] = None
+    # Opzioni con un valore facoltativo (`journalctl -n` / `--lines`): il valore è attaccato (`-n50`, `--lines=50`) o è
+    # la parola dopo solo se è un numero o `all`; altrimenti l'opzione è senza valore e la parola dopo si controlla da
+    # sola (`journalctl -n --vacuum-time=1s` non è una lettura)
+    optional_values: str = ""
+    optional_long: FrozenSet[str] = field(default_factory=frozenset)
+    min_positionals: int = 0
 
 
 def _parse(args: List[str], spec: Options) -> Optional[List[str]]:
     """Gli argomenti posizionali se ogni opzione è ammessa, altrimenti None."""
     positionals: List[str] = []
     i = 0
+
+    def optional_value_next() -> bool:
+        return i < len(args) and bool(_OPTIONAL_VALUE.match(args[i]))
+
     while i < len(args):
         token = args[i]
         i += 1
@@ -79,6 +91,10 @@ def _parse(args: List[str], spec: Options) -> Optional[List[str]]:
         if token.startswith("--"):
             name, eq, _ = token.partition("=")
             if name in spec.long_flags and not eq:
+                continue
+            if name in spec.optional_long:
+                if not eq and optional_value_next():
+                    i += 1
                 continue
             if name in spec.long_values:
                 if not eq:
@@ -92,6 +108,10 @@ def _parse(args: List[str], spec: Options) -> Optional[List[str]]:
             for pos, letter in enumerate(letters):
                 if letter in spec.flags:
                     continue
+                if letter in spec.optional_values:
+                    if pos == len(letters) - 1 and optional_value_next():
+                        i += 1
+                    break  # il resto della parola, se c'è, è il valore
                 if letter in spec.short_values:
                     if pos == len(letters) - 1:  # valore separato
                         if i >= len(args):
@@ -102,6 +122,8 @@ def _parse(args: List[str], spec: Options) -> Optional[List[str]]:
             continue
         positionals.append(token)
     if spec.positionals is not None and len(positionals) > spec.positionals:
+        return None
+    if len(positionals) < spec.min_positionals:
         return None
     if spec.positional and not all(spec.positional(p) for p in positionals):
         return None
@@ -122,12 +144,13 @@ def _target(value: str) -> bool:
 
 OPTION_RULES: Dict[str, Options] = {
     "journalctl": Options(
-        flags="aefkqrxmb", short_values="nuopSUtg",
+        flags="aefkqrxmb", short_values="uopSUtg", optional_values="n",
         long_flags=_f("--no-pager", "--all", "--follow", "--reverse", "--quiet", "--utc", "--merge", "--dmesg",
                       "--pager-end", "--catalog", "--full", "--no-full", "--list-boots", "--disk-usage",
                       "--no-hostname", "--system", "--user", "--boot"),
-        long_values=_f("--unit", "--user-unit", "--lines", "--output", "--priority", "--since", "--until",
+        long_values=_f("--unit", "--user-unit", "--output", "--priority", "--since", "--until",
                        "--identifier", "--grep", "--field", "--output-fields"),
+        optional_long=_f("--lines"),
         positional=lambda p: "=" in p and not p.startswith("-")),
     "dmesg": Options(flags="TxkuwHLPde", short_values="lf",
                      long_flags=_f("--ctime", "--human", "--kernel", "--userspace", "--decode", "--follow", "--nopager",
@@ -159,7 +182,7 @@ OPTION_RULES: Dict[str, Options] = {
                    positional=lambda p: p in ("+short", "+noall", "+answer", "+stats", "+nostats", "+multiline",
                                               "+comments", "+nocomments") or _target(p)),
     "host": Options(flags="a46v", short_values="t", positionals=1, positional=_target),
-    "nslookup": Options(positionals=1, positional=_target),
+    "nslookup": Options(positionals=1, min_positionals=1, positional=_target),  # senza nome legge comandi da stdin
     "ping": Options(flags="46nq", short_values="cWw", positionals=1, positional=_target),
     "traceroute": Options(flags="n46", short_values="mqw", positionals=1, positional=_target),
     "tracepath": Options(flags="n46", short_values="m", positionals=1, positional=_target),

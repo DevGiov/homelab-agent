@@ -230,6 +230,14 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
   - `lshw` options that are not listed;
   - any read whose long option names, or attached paths, also appear in untrusted content.
 
+**Fixes after the third independent review (13/12/2026, branch `fix/w15-shell`)**. Tests: `backend/tests/test_shell_reads_round3.py`.
+
+- **`(`, `)` and `<` are shell syntax the check does not model.** A function definition such as `ls () ( rm x ); ls` was a read; so was `cat < /dev/tcp/host/port`, which opens a connection.
+- **A prefix permission covers a command only when every sub-command has that prefix and there is no shell syntax** (`permissions.prefix_covers`). A grant for `cat` used to approve `cat x; rm -r /opt/app`. This was already on `dev` before the auto work, in `normal` and `safest`.
+- **Options with an optional value** (`journalctl -n`, `--lines`) take the next word only if it is a number or `all`. Before, `journalctl -n --vacuum-time=1s` was a read.
+- **`nslookup` needs exactly one name.** With none it reads commands from stdin, `server X` included.
+- **Still open, not blocking:** `lspci -H1` (direct hardware access) is a free read; `service X status` runs the init script; `tail -f` and similar hang until the timeout. Reads that could be allowed later, after shadow data: exactly `2>/dev/null` / `2>&1`, `cut`, `readlink`, `sort` without `-o`/`-T`/`--compress-program`, `find` without `-exec*`/`-ok*`/`-delete`/`-fprint*`, `systemctl show|list-units|list-timers`, `docker images`, `docker compose ps|logs`.
+
 **API shapes:**
 
 - `auto_review` (on the `approval_required` tool result and SSE event, on `GET /v1/approvals` items, on `ChatResponse`, and on the execution trace step that asked): `{decision, reason, rule, phase, model, provider, class, model_decision}`; `model_decision` is what the model answered before the code limits (null when the model was not called).

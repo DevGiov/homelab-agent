@@ -146,7 +146,7 @@ def test_a_double_ampersand_is_a_chain_not_a_background_job():
 
 @pytest.mark.parametrize("args,ok", [
     (["-n50"], True), (["-n", "50"], True), (["--lines=50"], True), (["--lines", "50"], True),
-    (["--lines"], False), (["-n"], False), (["--lin=50"], False), (["--no-pager=x"], False), (["-Z"], False),
+    (["--lines"], True), (["-n"], True), (["--lin=50"], False), (["--no-pager=x"], False), (["-Z"], False),
     (["--", "-n"], False),  # dopo `--` restano argomenti, e `-n` non è un campo=valore
     (["/var/log/*"], False),
 ])
