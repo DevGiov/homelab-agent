@@ -41,6 +41,7 @@ scelta dei tool, `answer` per risposte e sintesi.
 import json
 import logging
 import re
+import uuid
 from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from app.agent import agent_prompts as prompts
@@ -58,7 +59,7 @@ from app.llm import llm_errors, roles
 from app.llm.providers import GPU_MEMORY_REASON, LLMUnavailableError
 from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
-from app.security import approvals, detectors, flows, policy
+from app.security import approvals, auto_review, detectors, flows, policy
 from app.security.flows import Tag
 from app.security.provenance import Provenance, guarded_spans
 
@@ -181,7 +182,7 @@ def _llm_error_kind(res: Any) -> Optional[str]:
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
 _PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
                     "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
-                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names")
+                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names", "review_turn")
 
 # La chiamata che riscrive gli argomenti di un'uscita: un oggetto JSON piccolo, senza ragionamento
 CLEAN_MAX_TOKENS = 1024
@@ -307,6 +308,19 @@ class AgentLoop:
         self.sent_tool_names: Optional[List[str]] = None
         self._tool_defs: Optional[List[Dict[str, Any]]] = None
         self._context_measured = False
+        # La chiave del budget del revisore della modalità auto per questo turno: resta la stessa dopo una ripresa
+        self.review_turn = uuid.uuid4().hex
+
+    def _review_context(self) -> auto_review.ReviewContext:
+        """Ciò che il revisore della modalità auto sa del turno (docs/security/AUTO_MODE_DESIGN.md, 4). La richiesta è
+        quella dell'utente; per un'automazione la sua definizione (`meta["review_request"]`), mai il prompt con i dati
+        letti dagli step, e nessuna conversazione da cui leggere messaggi. Il budget della run è il task o la run."""
+        automation = bool(self.audit.get("automation_id"))
+        request = self.meta.get("review_request") or ("" if automation else self.task)
+        return auto_review.ReviewContext(
+            turn_id=self.review_turn, run_id=self.audit.get("run_id") or self.meta.get("task_id"), request=request,
+            conversation_id=None if automation else (self.meta.get("context_thread_id") or self.thread_id),
+            provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag)
 
     def _tool_allowed(self, tool_name: str) -> bool:
         return self.allowed_tools is None or tool_name in self.allowed_tools
@@ -371,9 +385,10 @@ class AgentLoop:
         try:
             if approved:
                 res = self._execute_approved(step_id, request_id, tool_name, arguments, call_tag, clean=original is not None)
+                auto_approved = auto_review.take_auto_approved()
                 if isinstance(res, dict) and res.get("approval_required"):
                     return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
-                self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original)
+                self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original, auto_approved)
                 emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
             else:
                 emit_step("end", step_id, tool_name, summary, ok=False)
@@ -392,7 +407,7 @@ class AgentLoop:
         try:
             return self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, mode=self.mode,
                                              security_mode=self.security_mode, task=self.task, approved_request=request,
-                                             tag=call_tag, clean=clean, **self.audit)
+                                             tag=call_tag, clean=clean, review=self._review_context(), **self.audit)
         except Exception as e:
             logger.error(f"Step {step_id}: eccezione esecuzione tool approvato '{tool_name}': {e}")
             return {"error": f"Eccezione durante l'esecuzione: {str(e)}"}
@@ -626,9 +641,10 @@ class AgentLoop:
             summary = step_summary(tool_name, arguments, tag=call_tag)
             emit_step("start", step_id, tool_name, summary)
             res, cached = self._execute(step_id, tool_name, arguments, call_tag, clean=original is not None)
+            auto_approved = None if cached else auto_review.take_auto_approved()
             if isinstance(res, dict) and res.get("approval_required"):
                 return "approval", self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
-            self._record(step_id, tool_name, arguments, res, reasoning, cached, call_tag, original)
+            self._record(step_id, tool_name, arguments, res, reasoning, cached, call_tag, original, auto_approved)
             emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
             return "next", None
         finally:
@@ -1089,9 +1105,10 @@ class AgentLoop:
             logger.info(f"Step {step_id}: hit cache deduplicazione per '{tool_name}'")
             return self.call_cache[cache_key], True
         try:
+            auto_review.take_auto_approved()
             res = self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, tag=call_tag,
                                             mode=self.mode, security_mode=self.security_mode, task=self.task, clean=clean,
-                                            provenance=self._provenance(), **self.audit)
+                                            provenance=self._provenance(), review=self._review_context(), **self.audit)
         except Exception as e:
             logger.error(f"Step {step_id}: eccezione esecuzione tool '{tool_name}': {e}")
             return {"error": f"Eccezione durante l'esecuzione: {str(e)}"}, False
@@ -1112,6 +1129,8 @@ class AgentLoop:
             "command_prefix": res.get("command_prefix"),
             "risk_reason": res.get("risk_reason"),
             "expires_at": res.get("expires_at"),
+            # La decisione del revisore della modalità auto, se la richiesta è passata da lui (W15, 12.6)
+            "auto_review": res.get("auto_review"),
         }
         if approval["request_id"]:
             turn_checkpoints.save(approval["request_id"], self.checkpoint_kind, self.checkpoint(
@@ -1128,8 +1147,11 @@ class AgentLoop:
                 "approval_required": True, "approval_prompt": message, "tag": self.tag.to_dict(), **approval}
 
     def _record(self, step_id: int, tool_name: str, arguments: Dict[str, Any], res: Any, reasoning: Optional[str], cached: bool,
-                call_tag: Tag, original: Optional[Dict[str, Any]] = None):
-        """`original`: gli argomenti scelti dal modello, se `_clean_call` li ha riscritti (nella traccia, per la UI)."""
+                call_tag: Tag, original: Optional[Dict[str, Any]] = None,
+                auto_approved: Optional[Dict[str, Any]] = None):
+        """`original`: gli argomenti scelti dal modello, se `_clean_call` li ha riscritti (nella traccia, per la UI).
+        `auto_approved`: {reason, class} se la chiamata l'ha approvata il revisore della modalità auto; un rifiuto del
+        revisore porta `auto_denied` nel risultato e finisce anche nel passo (W15, 12.6)."""
         header = f"Step {step_id}: {tool_name}({arguments})"
         if original is not None:
             # Il modello che ha scelto la chiamata deve sapere perché gli argomenti non sono i suoi
@@ -1140,6 +1162,10 @@ class AgentLoop:
                  "reasoning": reasoning, "cached": cached, "error": res.get("error") if isinstance(res, dict) else None}
         if original is not None:
             entry["clean_rewrite"] = {"original_args": original, "label": call_tag.label.key, "turn_label": self.tag.label.key}
+        if auto_approved:
+            entry["auto_approved"] = auto_approved
+        if isinstance(res, dict) and res.get("auto_denied"):
+            entry["auto_denied"] = res["auto_denied"]
         self.execution_trace.append(entry)
 
     # --- uscite di dati senza i dati riservati del turno ------------------------
@@ -1230,7 +1256,7 @@ def run_agent_loop(
     thread_id: Optional[str] = None,
     web_prefetch_data: Optional[Dict[str, Any]] = None,
     images: Optional[List[str]] = None,
-    security_mode: str = "normal",
+    security_mode: str = "auto",
     interleaved: bool = False,
     **restrictions: Any,
 ) -> Dict[str, Any]:

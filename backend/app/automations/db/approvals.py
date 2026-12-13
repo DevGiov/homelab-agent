@@ -41,6 +41,18 @@ def create_automation_approval(req_data: Dict[str, Any], db_path: Optional[str] 
     return req_data
 
 
+def _from_row(row: Any) -> Dict[str, Any]:
+    """Una riga come dict: argomenti e decisione del revisore (`auto_review`, None se non c'è) decodificati."""
+    d = dict(row)
+    d["arguments"] = json.loads(d.pop("arguments_json", None) or "{}")
+    raw = d.pop("auto_review_json", None)
+    try:
+        d["auto_review"] = json.loads(raw) if raw else None
+    except ValueError:
+        d["auto_review"] = None
+    return d
+
+
 def get_automation_approval(request_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
     conn = get_db_connection(db_path)
     try:
@@ -49,9 +61,46 @@ def get_automation_approval(request_id: str, db_path: Optional[str] = None) -> O
         row = cursor.fetchone()
         if not row:
             return None
-        d = dict(row)
-        d["arguments"] = json.loads(d.pop("arguments_json", "{}"))
-        return d
+        return _from_row(row)
+    finally:
+        conn.close()
+
+
+def conclude_auto_review(request_id: str, status: str, auto_review: Dict[str, Any], resolved_by: Optional[str] = None,
+                         db_path: Optional[str] = None) -> bool:
+    """La richiesta esce dalla revisione della modalità auto (W15): `pending` (decide l'utente) oppure `approved` /
+    `denied` (ha deciso il revisore, `resolved_by`). Solo da `reviewing`: una richiesta già decisa non cambia."""
+    now = datetime.now(timezone.utc).isoformat()
+    review_json = json.dumps(auto_review, ensure_ascii=False, default=str)
+    conn = get_db_connection(db_path)
+    try:
+        if status in ("approved", "denied"):
+            cur = conn.execute("""
+                UPDATE automation_approvals
+                SET status = ?, auto_review_json = ?, resolution_action = ?, resolved_by = ?, resolved_at = ?
+                WHERE request_id = ? AND status = 'reviewing'
+            """, (status, review_json, status, resolved_by, now, request_id))
+        else:
+            cur = conn.execute("""
+                UPDATE automation_approvals SET status = 'pending', auto_review_json = ?
+                WHERE request_id = ? AND status = 'reviewing'
+            """, (review_json, request_id))
+        conn.commit()
+        return cur.rowcount > 0
+    finally:
+        conn.close()
+
+
+def list_auto_reviews(since: str, limit: int = 1000, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Le richieste con una decisione del revisore create dalla data `since` (ISO UTC), dalla più recente."""
+    conn = get_db_connection(db_path)
+    try:
+        rows = conn.execute("""
+            SELECT * FROM automation_approvals
+            WHERE auto_review_json IS NOT NULL AND created_at >= ?
+            ORDER BY created_at DESC LIMIT ?
+        """, (since, limit)).fetchall()
+        return [_from_row(r) for r in rows]
     finally:
         conn.close()
 
@@ -112,13 +161,7 @@ def list_pending_approvals(run_id: Optional[str] = None, db_path: Optional[str] 
             cursor.execute("SELECT * FROM automation_approvals WHERE run_id = ? AND status = 'pending' ORDER BY created_at ASC", (run_id,))
         else:
             cursor.execute("SELECT * FROM automation_approvals WHERE status = 'pending' ORDER BY created_at ASC")
-        rows = cursor.fetchall()
-        result = []
-        for r in rows:
-            d = dict(r)
-            d["arguments"] = json.loads(d.pop("arguments_json", "{}"))
-            result.append(d)
-        return result
+        return [_from_row(r) for r in cursor.fetchall()]
     finally:
         conn.close()
 

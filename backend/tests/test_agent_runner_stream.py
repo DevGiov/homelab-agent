@@ -61,7 +61,7 @@ def test_stream_saves_the_message_and_ends_with_final_and_done():
     assert [m["sender"] for m in messages] == ["user", "assistant"]
     assert messages[0]["content"] == "ciao"
     assert graph.states[0]["thread_id"] == thread
-    assert graph.states[0]["security_mode"] == "normal"
+    assert graph.states[0]["security_mode"] == "auto"
     assert "channel" not in graph.states[0] or graph.states[0]["channel"] is None
     remove_session(thread)
 
@@ -150,12 +150,12 @@ def test_start_turn_returns_the_session_of_the_thread():
     remove_session(thread)
 
 
-def test_start_turn_with_a_channel_puts_it_in_the_state_and_forces_normal_mode():
+def test_start_turn_with_a_channel_puts_it_in_the_state_and_forces_auto_mode():
     thread = f"t-start-ch-{time.time_ns()}"
     graph = _Graph()
     _start(graph, thread, channel="fake", security_mode="dangerous")
     assert graph.states[0]["channel"] == "fake"
-    assert graph.states[0]["security_mode"] == "normal"
+    assert graph.states[0]["security_mode"] == "auto"
     remove_session(thread)
 
 

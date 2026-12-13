@@ -60,4 +60,5 @@ def delegate_node(state: AgentState, config: RunnableConfig) -> AgentState:
         "command_prefix": None,
         "risk_reason": None,
         "expires_at": None,
+        "auto_review": None,
     }

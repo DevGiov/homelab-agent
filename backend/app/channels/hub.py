@@ -727,7 +727,7 @@ def _approval_details(request_id: str) -> Optional[Dict[str, Any]]:
     req = approvals.get_approval_request(request_id)
     if req is not None:
         return {"tool_name": req.tool_name, "arguments": req.arguments, "command_preview": req.command_preview,
-                "risk_reason": req.risk_reason}
+                "risk_reason": req.risk_reason, "auto_review": req.auto_review}
     from app.automations.db import approvals as approvals_db
     try:
         row = approvals_db.get_automation_approval(request_id)
@@ -743,6 +743,12 @@ def _approval_text(details: Dict[str, Any]) -> str:
     lines = [f"Serve una conferma per {details.get('tool_name') or 'un tool'}.", f"Argomenti: {preview}"]
     if details.get("risk_reason"):
         lines.append(f"Motivo: {_shorten(details['risk_reason'], PREVIEW_LIMIT)}")
+    auto = details.get("auto_review")
+    if isinstance(auto, dict) and auto.get("reason"):
+        # La modalità auto ha passato la richiesta all'utente (o, in fase shadow, dice cosa farebbe il revisore)
+        verb = {"approve": "approverebbe", "deny": "rifiuterebbe"}.get(auto.get("decision"), "chiede a te")
+        reason, _ = detectors.redact_secrets(_shorten(str(auto["reason"]), PREVIEW_LIMIT))
+        lines.append(f"Revisore automatico ({verb}): {reason}")
     return "\n".join(lines)
 
 

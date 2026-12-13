@@ -15,7 +15,7 @@ class ChatRequest(BaseModel):
     model: Optional[str] = None
     incognito: bool = False
     web_search: Union[Literal["auto", "on", "off"], bool] = "auto"
-    security_mode: Optional[Literal["safest", "normal", "dangerous"]] = "normal"
+    security_mode: Optional[Literal["safest", "normal", "auto", "dangerous"]] = "auto"
     # Livello minimo della conversazione (app.security.flows): vale per questo messaggio e per i successivi del thread.
     # None lascia quello già scelto (public se mai scelto)
     sensitivity: Optional[Literal["public", "internal", "private"]] = None
@@ -61,6 +61,9 @@ class ChatResponse(BaseModel):
     command_prefix: Optional[str] = None
     risk_reason: Optional[str] = None
     expires_at: Optional[str] = None
+    # La decisione del revisore della modalità auto sulla richiesta in attesa: {decision, reason, rule, phase, model,
+    # provider, class, model_decision} (docs/security/AUTO_MODE_DESIGN.md 12.6)
+    auto_review: Optional[Dict[str, Any]] = None
     security_mode: Optional[str] = None
     # Il turno ha creato un task e si chiude con la risposta fissa (`mode` vale "task"): {"task_id", "status", "request"}
     task: Optional[Dict[str, Any]] = None

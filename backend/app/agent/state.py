@@ -50,6 +50,8 @@ class AgentState(TypedDict, total=False):
     risk_reason: Optional[str]
     # Scadenza ISO della richiesta di approvazione (chat e task: un'ora; una run la allunga con bind_to_run)
     expires_at: Optional[str]
+    # La decisione del revisore della modalità auto sulla richiesta in attesa (app.security.auto_review), se c'è
+    auto_review: Optional[Dict[str, Any]]
     security_mode: Optional[str]
     # Id del canale da cui arriva il turno (app.channels); assente per la Web UI
     channel: Optional[str]

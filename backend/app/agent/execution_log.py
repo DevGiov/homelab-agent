@@ -6,6 +6,7 @@ dichiarazioni con gli argomenti e il risultato del passo. In un task, un passo a
 `revert` del suo effetto: il ritorno indietro del task non lo annulla una seconda volta."""
 import json
 import logging
+import uuid
 from datetime import UTC, datetime
 from typing import Any, Callable, Dict, List, Optional
 
@@ -16,7 +17,7 @@ from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
 from app.registry.manager import get_registry_manager
-from app.security import approvals, flows
+from app.security import approvals, auto_review, flows
 from app.security.flows import Tag
 
 logger = logging.getLogger("graph")
@@ -65,9 +66,12 @@ class ExecutionLog:
         self.effects: Optional[List[Dict[str, Any]]] = None
         # Gli eventi `effect` del task annullati dal rollback
         self.undone_effects: List[int] = []
+        # Il revisore della modalità auto ha approvato ({reason, class}) o rifiutato ({reason, class}) il passo
+        self.auto_approved: Optional[Dict[str, Any]] = None
+        self.auto_denied: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "step_id": self.step.get("id"),
             "tool_name": self.tool_name,
             "args": self.args,
@@ -79,6 +83,11 @@ class ExecutionLog:
             "rollback_error": self.rollback_error,
             "effects": self.effects,
         }
+        if self.auto_approved:
+            out["auto_approved"] = self.auto_approved
+        if self.auto_denied:
+            out["auto_denied"] = self.auto_denied
+        return out
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "ExecutionLog":
@@ -89,6 +98,7 @@ class ExecutionLog:
         entry.timestamp_end = datetime.fromisoformat(data["timestamp_end"]) if data.get("timestamp_end") else None
         entry.rollback_executed, entry.rollback_error = data.get("rollback_executed", False), data.get("rollback_error")
         entry.effects = data.get("effects")
+        entry.auto_approved, entry.auto_denied = data.get("auto_approved"), data.get("auto_denied")
         return entry
 
 
@@ -243,13 +253,15 @@ class _PlanRun:
         self.has_error = False
         self.stopped = False
         self.unapplied_notes: List[str] = []
+        # La chiave del budget del revisore della modalità auto per questa esecuzione del piano (resta dopo una ripresa)
+        self.review_turn = uuid.uuid4().hex
 
     def _checkpoint(self) -> Dict[str, Any]:
         return {
             "plan_struct": self.plan_struct, "task": self.task, "thread_id": self.thread_id, "security_mode": self.security_mode,
             "model": self.model, "meta": self.meta, "index": self.index, "context_vars": self.context_vars,
             "execution_log": [{"step": e.step, **e.to_dict()} for e in self.execution_log], "exec_lines": self.exec_lines,
-            "tag": self.tag.to_dict(), "unapplied_notes": self.unapplied_notes,
+            "tag": self.tag.to_dict(), "unapplied_notes": self.unapplied_notes, "review_turn": self.review_turn,
         }
 
     @classmethod
@@ -259,7 +271,20 @@ class _PlanRun:
         run.index, run.context_vars, run.exec_lines = state["index"], state["context_vars"], state["exec_lines"]
         run.execution_log = [ExecutionLog.from_dict(e) for e in state["execution_log"]]
         run.unapplied_notes = list(state.get("unapplied_notes") or [])
+        run.review_turn = state.get("review_turn") or run.review_turn
         return run
+
+    def _review_context(self) -> auto_review.ReviewContext:
+        """Per il revisore della modalità auto: la richiesta, la conversazione e il piano che l'utente ha approvato
+        eseguendolo (passi con descrizione, tool e argomenti)."""
+        lines = []
+        for step in self.steps:
+            args = json.dumps(step.get("args") or {}, ensure_ascii=False, default=str)
+            lines.append(f"{step.get('id', '?')}. {step.get('description', '')} — {step.get('tool', '')}({args})")
+        return auto_review.ReviewContext(
+            turn_id=self.review_turn, run_id=self.meta.get("task_id"), request=self.task,
+            conversation_id=self.meta.get("context_thread_id") or self.thread_id, plan="\n".join(lines),
+            provider=self.meta.get("provider"), model=self.model)
 
     def _record_notes(self) -> None:
         """Le note arrivate per il task: registrate come non applicate, con la loro etichetta nel turno."""
@@ -341,6 +366,7 @@ class _PlanRun:
             "command_prefix": guard.get("command_prefix"),
             "risk_reason": guard.get("risk_reason"),
             "expires_at": guard.get("expires_at"),
+            "auto_review": guard.get("auto_review"),
         }
         log_dicts = [log.to_dict() for log in self.execution_log]
         log_dicts[-1].update(approval)
@@ -372,13 +398,18 @@ class _PlanRun:
             # Attraverso il ToolRegistryManager, come ogni altra chiamata: guardrail, approvazioni, controllo
             # dell'uscita dei dati e audit (prima il piano chiamava il server MCP direttamente, senza audit)
             try:
+                auto_review.take_auto_approved()
                 with tool_catalog.collect_effects() as collected:
                     result = get_registry_manager().execute_tool(
                         tool_name, resolved_args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
-                        mode="plan", security_mode=self.security_mode, task=self.task, tag=self.tag)
+                        mode="plan", security_mode=self.security_mode, task=self.task, tag=self.tag,
+                        review=self._review_context())
                 _keep_effects(log_entry, collected)
+                log_entry.auto_approved = auto_review.take_auto_approved()
                 if isinstance(result, dict) and result.get("approval_required"):
                     return self._suspend(step, result)
+                if isinstance(result, dict) and result.get("auto_denied"):
+                    log_entry.auto_denied = result["auto_denied"]
                 if isinstance(result, dict) and result.get("blocked_by_guardrail"):
                     self.has_error = True
                     log_entry.error = result.get("error")
@@ -416,11 +447,14 @@ class _PlanRun:
             return self._finish()
 
         request = approvals.approved_request_for(request_id, log_entry.tool_name, log_entry.args, self.thread_id, "plan")
+        auto_review.take_auto_approved()
         with tool_catalog.collect_effects() as collected:
             result = get_registry_manager().execute_tool(
                 log_entry.tool_name, log_entry.args, get_mode_policy("act").allowed_registries, thread_id=self.thread_id,
-                mode="plan", security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag)
+                mode="plan", security_mode=self.security_mode, task=self.task, approved_request=request, tag=self.tag,
+                review=self._review_context())
         _keep_effects(log_entry, collected)
+        log_entry.auto_approved = auto_review.take_auto_approved()
         if isinstance(result, dict) and result.get("approval_required"):
             return self._suspend(step, result)
         ok = self._record_result(step, log_entry, result)

@@ -39,7 +39,7 @@ def llm_rows():
 
 def test_role_names_cover_the_design_table():
     assert roles.VALID_ROLES == {"route", "plan", "select_tool", "rewrite_exit", "answer", "prefetch", "summarize",
-                                 "consolidate", "title", "vision", "rollback", "eval"}
+                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review"}
     assert all(roles.ROLE_DESCRIPTIONS[r].strip() for r in roles.VALID_ROLES)
 
 
@@ -159,6 +159,8 @@ EXPECTED_ROLES = {
     "registry/vision.py": {"roles.VISION"},
     # La verifica dei ricordi che non escono (design della sensibilità 9.8) è una decisione su un'uscita
     "security/memory_disclosure.py": {"roles.REWRITE_EXIT"},
+    # Il revisore della modalità auto (W15)
+    "security/auto_review.py": {"roles.AUTO_REVIEW"},
 }
 
 

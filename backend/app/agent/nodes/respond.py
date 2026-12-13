@@ -170,6 +170,7 @@ def respond_node(state: AgentState) -> AgentState:
         "command_prefix": state.get("command_prefix"),
         "risk_reason": state.get("risk_reason"),
         "expires_at": state.get("expires_at"),
-        "security_mode": state.get("security_mode") or "normal",
+        "auto_review": state.get("auto_review"),
+        "security_mode": state.get("security_mode") or "auto",
         "tag": flows.join(state.get("tag")).to_dict(),
     }

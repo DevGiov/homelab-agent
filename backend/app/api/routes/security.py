@@ -2,6 +2,7 @@
 
 - Host ammessi: dove `http_get` e `inspect_image` possono andare senza chiedere conferma (app.security.network).
 - Classificazione dei server MCP: etichetta dei risultati e livello ammesso per gli argomenti (app.security.flows).
+- Decisioni del revisore della modalità auto (app.security.auto_review).
 """
 from typing import Any, Dict
 
@@ -87,3 +88,14 @@ async def data_exit_summary(hours: int = 168) -> Dict[str, Any]:
     hours = max(1, min(hours, 24 * 90))
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     return {"hours": hours, **audit_log.flow_summary(since)}
+
+
+@router.get("/v1/security/auto-decisions", dependencies=[Depends(verify_api_key)])
+def auto_decisions(hours: int = 168) -> Dict[str, Any]:
+    """Le decisioni del revisore della modalità auto delle ultime `hours` ore (default una settimana): riepilogo anche
+    per classe, confronto con le risposte dell'utente nella fase shadow, le più recenti (W15, AUTO_MODE_DESIGN.md 12.6).
+    Route `def`: legge il database delle automazioni fuori dall'event loop."""
+    from app.security import auto_review
+
+    hours = max(1, min(hours, 24 * 90))
+    return {"hours": hours, **auto_review.decisions(hours)}
