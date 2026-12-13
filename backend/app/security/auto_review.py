@@ -221,7 +221,7 @@ def tool_class(tool_name: str) -> str:
     clean = policy.normalize_tool_name(tool_name)
     parts = (tool_name or "").split("__")
     ns = parts[0] if len(parts) == 2 else None
-    builtin = len(parts) == 1 or (len(parts) == 2 and ns in BUILTIN_NAMESPACES)
+    builtin = policy.builtin_tool_name(tool_name) is not None
     if _annotations(tool_name).get("destructiveHint") is True:
         return "destructive"
     if builtin and clean in TOOL_CLASSES:
@@ -260,7 +260,9 @@ def classify(tool_name: str, args: Mapping[str, Any], kind: str, *, capability: 
     if carried:
         return "untrusted_args"
     if kind == SHELL:
-        if policy.normalize_tool_name(tool_name) == "exec_host_command":
+        if not policy.is_shell_tool(tool_name):
+            return "unknown"  # un tool di un altro server MCP col nome di un tool shell: il comando non si analizza
+        if policy.builtin_tool_name(tool_name) == "exec_host_command":
             return "host"  # sull'host Proxmox nessun comando è approvabile dal revisore, nemmeno una lettura
         command = str(args.get("command") or args.get("cmd") or "")
         nature, _, _ = policy.analyze_shell_command_nature(command)

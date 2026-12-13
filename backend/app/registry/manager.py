@@ -137,8 +137,7 @@ class ToolRegistryManager:
                         # La stessa chiamata può chiedere anche l'uscita di dati: una scheda sola, con i due motivi
                         flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
                                                  approved_request=approved_request, provenance=provenance)
-                        kinds = [auto_review.SHELL if policy.normalize_tool_name(tool_name) in auto_review.SHELL_TOOLS
-                                 else auto_review.TOOL]
+                        kinds = [auto_review.SHELL if policy.is_shell_tool(tool_name) else auto_review.TOOL]
                         label = None
                         if flow is not None and flow["outcome"] == "ask":
                             guard = approvals.attach_flow(guard, flow["capability"], flow["reason"])
@@ -287,7 +286,16 @@ class ToolRegistryManager:
             auto_review.note_auto_approved(decision)
             registries = call["allowed_registries"]
             rest = {k: v for k, v in call.items() if k != "allowed_registries"}
-            return self.execute_tool(tool_name, args, registries, approved_request=concluded, **rest)
+            try:
+                return self.execute_tool(tool_name, args, registries, approved_request=concluded, **rest)
+            except Exception as e:
+                # La chiamata è partita: può aver fatto una parte di ciò che doveva. Non dire "non eseguito"
+                logger.error(f"Modalità auto: la chiamata approvata '{tool_name}' ({request_id}) ha sollevato: {e}",
+                             exc_info=True)
+                self._audit_review(tool_name, args, call, request_id, "auto_error", decision)
+                return {"error": (f"Outcome unknown: the call approved by the auto reviewer raised during execution "
+                                  f"({type(e).__name__}) and may have run in part. Check its effects before retrying."),
+                        "blocked_by_guardrail": True}
         verb = {"approve": "approverebbe", "deny": "rifiuterebbe", "ask": "chiede a te"}[decision["decision"]]
         note = (f" Il revisore automatico {verb}: {decision['reason']}" if decision["phase"] == "shadow"
                 else f" Il revisore automatico chiede a te: {decision['reason']}")

@@ -84,6 +84,25 @@ def extract_command_prefix(args: Dict[str, Any]) -> Optional[str]:
     return cmd
 
 
+def prefix_covers(command: str, prefix: Optional[str]) -> bool:
+    """Un permesso per il prefisso `prefix` copre il comando solo se ogni sotto-comando (separato da `;`, `&`, `|`)
+    comincia con quel prefisso e il comando non ha sintassi della shell che il controllo non modella: altrimenti il
+    permesso per `cat` approverebbe `cat x; rm -r /opt/app`, e quello per `ls` una funzione `ls () ( ... ); ls`."""
+    from app.security import shell_reads
+    if not prefix or not isinstance(command, str) or not command.strip():
+        return False
+    if shell_reads.has_shell_syntax(command):
+        return False
+    subs = [s.strip() for s in re.split(r"[;&|]+", command) if s.strip()]
+    return bool(subs) and all(extract_command_prefix({"command": s}) == prefix for s in subs)
+
+
+def is_shell_command_preapproved(tool_name: str, command: str, prefix: Optional[str],
+                                 thread_id: Optional[str] = None) -> bool:
+    """Il comando shell è coperto da un permesso per il suo prefisso (vedi `prefix_covers`)."""
+    return prefix_covers(command, prefix) and is_command_preapproved(tool_name, prefix, thread_id)
+
+
 def normalize_tool_name(tool_name: str) -> str:
     """Rimuove l'eventuale prefisso del namespace MCP (es. 'proxmox-mcp__exec_host_command' -> 'exec_host_command')."""
     if not tool_name:
@@ -180,10 +199,13 @@ def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optiona
     cmd_prefix = extract_command_prefix(args)
 
     if clean_name in ("exec_lxc_command", "exec_host_command"):
-        if cmd_prefix and is_command_preapproved(tool_name, cmd_prefix, thread_id):
+        from app.security.policy import is_shell_tool
+        if not is_shell_tool(tool_name):
+            return False  # un tool di un altro server MCP con lo stesso nome non eredita i permessi del tool shell
+        raw_cmd = str(args.get("command") or args.get("cmd") or "")
+        if cmd_prefix and is_shell_command_preapproved(tool_name, raw_cmd, cmd_prefix, thread_id):
             return True
         if is_tool_level_approved(tool_name, thread_id):
-            raw_cmd = args.get("command") or args.get("cmd") or ""
             try:
                 from app.security.policy import analyze_shell_command_nature
                 nature, _, _ = analyze_shell_command_nature(str(raw_cmd))
