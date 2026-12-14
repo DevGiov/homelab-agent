@@ -72,8 +72,23 @@ export interface TaskEvent {
   data: Record<string, any>;
 }
 
+/** Con che argomenti il task è partito (W17); un campo che il task non ha manca. */
+export interface TaskRequestInfo {
+  model?: string;
+  security_mode?: string;
+  /** La scelta dell'utente per la delega: auto, always, never. */
+  delegation?: string;
+  web_search?: string | boolean;
+  /** La decisione del router: modalità, ricerca web e impegno stimato (`quick` o `long`). */
+  route_decision?: { mode?: string; web_search_needed?: boolean; effort?: string };
+}
+
 export interface TaskDetails extends TaskSummary {
   events: TaskEvent[];
+  /** Solo nel dettaglio (`GET /v1/tasks/{id}`), non nell'elenco. */
+  request_info?: TaskRequestInfo;
+  /** Il messaggio con il risultato, a task finito. */
+  result_message_id?: string | null;
 }
 
 /** Il task dentro la risposta immediata di un turno (`final` e cronologia). */

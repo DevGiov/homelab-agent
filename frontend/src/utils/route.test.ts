@@ -12,6 +12,7 @@ describe('formatRoute e parseRoute', () => {
     [{ view: 'projects', slug: 'casa-nuova' }, '/progetti/casa-nuova'],
     [{ view: 'memory' }, '/memoria'],
     [{ view: 'metrics' }, '/metriche'],
+    [{ view: 'task', taskId: 'tsk_a1b2c3' }, '/attivita/tsk_a1b2c3'],
   ];
 
   it.each(table)('%j ↔ %s', (route, url) => {
@@ -38,9 +39,17 @@ describe('formatRoute e parseRoute', () => {
   });
 
   it('i percorsi sconosciuti sono la pagina iniziale', () => {
-    for (const url of ['/sconosciuto', '/c', '/c/', '/c/a/b', '//memoria', '/Memoria', '/memoria/extra', '/c/%E0%A4%A', '/chat']) {
+    for (const url of ['/sconosciuto', '/c', '/c/', '/c/a/b', '//memoria', '/Memoria', '/memoria/extra', '/c/%E0%A4%A', '/chat', '/attivita', '/attivita/', '/attivita/a/b', '/attivita/%E0%A4%A', '/Attivita/x']) {
       expect(parseRoute(url)).toEqual(HOME);
     }
+  });
+
+  it("la pagina di un task: id con caratteri strani, barra finale, titolo", () => {
+    for (const taskId of ['tsk_x', 'a/b', 'con spazio', 'hash#2']) {
+      expect(parseRoute(formatRoute({ view: 'task', taskId }))).toEqual({ view: 'task', taskId });
+    }
+    expect(parseRoute('/attivita/tsk_a/')).toEqual({ view: 'task', taskId: 'tsk_a' });
+    expect(documentTitle({ view: 'task', taskId: 'tsk_a' })).toBe('Attività · Main-Agent UI');
   });
 
   it('tollera una barra finale e ignora query e frammento dove non servono', () => {

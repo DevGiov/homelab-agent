@@ -11,7 +11,7 @@ interface TaskNoteFormProps {
   onSend: (text: string) => Promise<{ accepted: boolean; notice?: string | null }>;
 }
 
-/** Campo "Aggiungi una nota" della scheda: attivo solo finché il task lo è. */
+/** Campo "Aggiungi una nota" della scheda: c'è solo finché il task è attivo (a uno finito il backend risponde 409 `task_finished`). */
 export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy, onSend }) => {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
@@ -40,6 +40,8 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
     }
   };
 
+  if (!active) return null;
+
   return (
     <form onSubmit={submit} className="stack-y-1" aria-label="Nota per il task">
       <label htmlFor={inputId} className="text-xs text-fg-muted">
@@ -51,7 +53,7 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
           type="text"
           value={text}
           maxLength={NOTE_MAX_LENGTH}
-          disabled={!active || sending}
+          disabled={sending}
           onChange={(e) => {
             setText(e.target.value);
             setNotice('');
@@ -61,7 +63,7 @@ export const TaskNoteForm: React.FC<TaskNoteFormProps> = ({ taskId, status, busy
         />
         <button
           type="submit"
-          disabled={!active || sending || busy || trimmed.length === 0}
+          disabled={sending || busy || trimmed.length === 0}
           className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-border text-xs text-fg-muted hover:text-fg hover:bg-panel-hover transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-accent"
         >
           <Send size={12} aria-hidden="true" /> Invia nota

@@ -9,6 +9,8 @@ export type Route =
   | { view: 'calendar'; eventUid: string | null }
   /** `slug`: il progetto aperto; null è l'elenco. */
   | { view: 'projects'; slug: string | null }
+  /** La pagina di un task in background (W17): `taskId` è sempre presente. */
+  | { view: 'task'; taskId: string }
   | { view: 'automations' | 'memory' | 'metrics' };
 
 export const APP_TITLE = 'Main-Agent UI';
@@ -36,6 +38,7 @@ const SLUG_VIEWS = new Map<string, Exclude<AppView, 'chat'>>(
 );
 
 const THREAD_SEGMENT = 'c';
+const TASK_SEGMENT = 'attivita';
 const EVENT_PARAM = 'evento';
 
 /** La pagina iniziale: la chat su una conversazione nuova. */
@@ -75,6 +78,10 @@ export function parseRoute(url: string): Route {
     const threadId = decodeSegment(segments[1]);
     return threadId ? { view: 'chat', threadId } : HOME;
   }
+  if (segments.length === 2 && segments[0] === TASK_SEGMENT) {
+    const taskId = decodeSegment(segments[1]);
+    return taskId ? { view: 'task', taskId } : HOME;
+  }
   if (segments.length === 2 && segments[0] === VIEW_SLUGS.projects) {
     const slug = decodeSegment(segments[1]);
     return slug ? { view: 'projects', slug } : { view: 'projects', slug: null };
@@ -99,6 +106,8 @@ export function formatRoute(route: Route): string {
         : `/${VIEW_SLUGS.calendar}`;
     case 'projects':
       return route.slug ? `/${VIEW_SLUGS.projects}/${encodeURIComponent(route.slug)}` : `/${VIEW_SLUGS.projects}`;
+    case 'task':
+      return `/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
     default:
       return `/${VIEW_SLUGS[route.view]}`;
   }
@@ -113,7 +122,9 @@ export function documentTitle(route: Route, threadTitle?: string | null): string
         : 'Nuova conversazione'
       : route.view === 'projects' && route.slug
         ? `${route.slug} · ${VIEW_LABELS.projects}`
-        : VIEW_LABELS[route.view];
+        : route.view === 'task'
+          ? 'Attività'
+          : VIEW_LABELS[route.view];
   return `${place} · ${APP_TITLE}`;
 }
 

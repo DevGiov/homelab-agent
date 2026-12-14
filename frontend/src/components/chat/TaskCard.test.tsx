@@ -39,6 +39,23 @@ describe('TaskCard', () => {
     expect(screen.getByText('2 passi fatti')).toBeTruthy();
   });
 
+  it.each(['failed', 'canceled', 'completed'])('un task %s non mostra "In corso", anche se il backend manda ancora il passo', async (status) => {
+    mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail({ status, current_step: 'proxmox-mcp__exec_lxc_command(…)' })), 'GET /v1/tasks/tsk_a/stream': noStream });
+    render(<TaskCard taskRef={{ ...ref, status: status as 'failed' }} />);
+    await screen.findByText('2 passi fatti');
+    await waitFor(() => expect(screen.queryByText(/In corso:/)).toBeNull());
+  });
+
+  it('"Dettagli" porta alla pagina del task', async () => {
+    mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail()), 'GET /v1/tasks/tsk_a/stream': noStream });
+    render(<TaskCard taskRef={ref} />);
+    const link = await screen.findByRole('link', { name: 'Dettagli' });
+    expect(link.getAttribute('href')).toBe('/attivita/tsk_a');
+    fireEvent.click(link);
+    expect(window.location.pathname).toBe('/attivita/tsk_a');
+    window.history.replaceState(null, '', '/');
+  });
+
   it('il dettaglio dei passi si apre e si chiude', async () => {
     mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail()), 'GET /v1/tasks/tsk_a/stream': noStream });
     render(<TaskCard taskRef={ref} />);
@@ -214,12 +231,12 @@ describe('TaskCard', () => {
       expect(screen.getByRole('button', { name: /Invia nota/ })).toBeTruthy();
     });
 
-    it('è spento quando il task è finito', async () => {
-      noteBackend({}, 'completed');
-      render(<TaskCard taskRef={{ ...ref, status: 'completed' }} />);
-      await screen.findByText('Fatto');
-      expect((screen.getByLabelText('Aggiungi una nota') as HTMLInputElement).disabled).toBe(true);
-      expect((screen.getByRole('button', { name: /Invia nota/ }) as HTMLButtonElement).disabled).toBe(true);
+    it.each(['completed', 'failed', 'canceled'])('non c\'è quando il task è %s: il backend risponderebbe 409 e la nota non farebbe nulla', async (status) => {
+      noteBackend({}, status);
+      render(<TaskCard taskRef={{ ...ref, status: status as 'completed' }} />);
+      await screen.findByText(status === 'completed' ? 'Fatto' : status === 'failed' ? 'Non riuscito' : 'Annullato');
+      expect(screen.queryByLabelText('Aggiungi una nota')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Invia nota/ })).toBeNull();
     });
 
     it('il pulsante resta spento con il campo vuoto o di soli spazi', async () => {
