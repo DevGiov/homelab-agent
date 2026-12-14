@@ -99,6 +99,19 @@ async def list_threads():
         raise HTTPException(status_code=500, detail=f"Failed to list threads: {str(e)}") from e
 
 
+def _thread_task_summaries(thread_id: str, messages: list) -> list:
+    """I `TaskSummary` dei task recenti o attivi della conversazione e di quelli a cui appartiene un suo messaggio (la
+    scheda di presa in carico, un'approvazione, il risultato)."""
+    tasks = {t["task_id"]: t for t in task_store.thread_tasks(thread_id)}
+    for message in messages:
+        task_id = message.get("task_id") or (message.get("task") or {}).get("task_id")
+        if task_id and task_id not in tasks and message.get("sender") == "assistant":
+            task = task_store.get(task_id)
+            if task is not None and task["thread_id"] == thread_id:
+                tasks[task_id] = task
+    return [task_store.summary(t) for t in tasks.values()]
+
+
 @router.get("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def get_thread(thread_id: str):
     try:
@@ -161,8 +174,9 @@ async def get_thread(thread_id: str):
             "active_snapshot": active_snapshot,
             # Messaggi mandati a turno in corso: partono in quest'ordine, non sono ancora nella conversazione
             "queued": queued,
-            # Task nati da questa conversazione: quelli non finiti e quelli finiti nell'ultima ora (TaskSummary)
-            "tasks": [task_store.summary(t) for t in task_store.thread_tasks(thread_id)],
+            # Task nati da questa conversazione: quelli non finiti e quelli finiti nell'ultima ora, più quelli i cui messaggi
+            # stanno nella cronologia, che la chat mostra come un blocco solo (TaskSummary, W18)
+            "tasks": _thread_task_summaries(thread_id, stored_messages),
         }
 
     except Exception as e:

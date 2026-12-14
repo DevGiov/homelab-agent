@@ -341,6 +341,23 @@ def steps(task_events: List[Dict[str, Any]]) -> Dict[str, Any]:
     return {"done": done, "current": open_steps[-1].get("summary") if open_steps else None}
 
 
+def approvals(task_events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Le richieste di approvazione del task, in ordine: `request_id`, `message_id` (il messaggio che la porta nella
+    conversazione) e `decision` (`approved`, `denied`, `expired`, `canceled`; None finché aspetta). La conversazione ne
+    raggruppa i messaggi sotto il task (W18)."""
+    asked: Dict[str, Dict[str, Any]] = {}
+    for event in task_events:
+        if event["type"] != "approval":
+            continue
+        data = event["data"]
+        request_id = data.get("request_id")
+        if data.get("message_id"):
+            asked[request_id] = {"request_id": request_id, "message_id": data["message_id"], "decision": None}
+        elif data.get("decision") and request_id in asked:
+            asked[request_id]["decision"] = data["decision"]
+    return list(asked.values())
+
+
 def external(task: Dict[str, Any], task_events: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Il job del runner di un task esterno: `None` finché il runner non ha dato un job; i campi del risultato sono `None`
     finché il job non è finito. `branch_deleted`: il ritorno indietro ha eliminato il ramo. `published`: l'ultimo evento
@@ -380,6 +397,7 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "reverted_at": task.get("reverted_at"),  # quando il ritorno indietro è partito (blocca un secondo clic)
         "revert_done": any(e["type"] == "revert_done" for e in task_events),
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
+        "approvals": approvals(task_events),
         "executor": task.get("executor"),
         "repo": task.get("repo"),
         "project": task.get("project"),

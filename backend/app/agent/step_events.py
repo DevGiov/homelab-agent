@@ -4,15 +4,24 @@
 `SUMMARY_MAX` caratteri e passa lo stesso controllo dei canali (`can_flow`), con il livello della Web UI: un riassunto
 che conterrebbe un segreto si riduce al nome del tool. La sessione ne tiene `active_tool` ed `execution_trace` (ISS-34);
 il lavoratore di un task li salva in `task_events`.
+
+Il testo che il modello scrive insieme alle chiamate ai tool è la nota di avanzamento del passo (ISS-64):
+`{"type": "progress", "text", "index"}`. Non è la risposta, che lo `content_reset` toglie dal messaggio. La sessione la
+tiene per indice e la mette come `note` sugli eventi `step` di quel passo e sulla traccia; il lavoratore di un task la
+salva con gli altri campi del passo. La nota non porta dati oltre a ciò che il modello ha scritto e passa lo stesso
+controllo dei riassunti dei passi: con un segreto non esce.
 """
 import json
 from typing import Any, Mapping, Optional
 
 from app.agent.stream_session import current_session_var
+from app.core.text_utils import clean_synthesis_content
 from app.security import detectors, flows
 from app.security.flows import Destination, Label, Tag
 
 SUMMARY_MAX = 160
+# Una nota di avanzamento è una frase o due: oltre questo si accorcia
+NOTE_MAX = 300
 # La Web UI è dell'utente: riceve tutto tranne i segreti, che non escono mai
 WEB_UI_DESTINATION = Destination("ui:web", "ui", Label.PRIVATE)
 
@@ -52,3 +61,24 @@ def emit_content_reset() -> None:
     sess = current_session_var.get()
     if sess is not None:
         sess.put({"type": "content_reset"})
+
+
+def progress_note(text: str, tag: Optional[Tag] = None) -> Optional[str]:
+    """La nota di avanzamento dal testo scritto prima delle chiamate: spazi normalizzati, al massimo `NOTE_MAX` caratteri.
+    `tag`: la sensibilità del turno quando il modello l'ha scritta; come per i riassunti dei passi, un testo che con
+    quel tag non può andare alla Web UI (un segreto) non diventa nota. None se non resta testo."""
+    note = " ".join(clean_synthesis_content(text or "").split())
+    if not note:
+        return None
+    # Il controllo guarda il testo intero: un segreto a cavallo del taglio non esce a metà
+    note_tag = flows.join(tag, detectors.tag_for(note, "nota", kinds=("secret",)))
+    if not flows.can_flow(note_tag, WEB_UI_DESTINATION).allowed:
+        return None
+    return note if len(note) <= NOTE_MAX else note[:NOTE_MAX - 1].rstrip() + "…"
+
+
+def emit_progress(text: str, index: int) -> None:
+    """Manda la nota di avanzamento del passo `index` alla sessione del turno, se c'è."""
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.put({"type": "progress", "text": text, "index": index})

@@ -58,6 +58,9 @@ class StreamSession:
         self.plan_steps: Optional[List[str]] = None
         self.plan_structure: Optional[Dict[str, Any]] = None
         self.execution_trace: Optional[List[Dict[str, Any]]] = None
+        # L'ultima nota di avanzamento del modello (ISS-64) e quella di ogni passo, per indice
+        self.progress_note: Optional[str] = None
+        self._step_notes: Dict[Any, str] = {}
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
@@ -204,7 +207,15 @@ class StreamSession:
                 raw_m = event.get("metrics")
                 self.record_metrics(raw_m)
                 event = {"type": "metrics", "metrics": self.get_metrics()}
+            elif ev_type == "progress":
+                self.progress_note = event.get("text")
+                if self.progress_note and event.get("index") is not None:
+                    self._step_notes[event["index"]] = self.progress_note
             elif ev_type == "step":
+                # La nota del passo viaggia con i suoi eventi: chi li registra (la traccia, i `task_events`) la ha
+                note = self._step_notes.get(event.get("index"))
+                if note:
+                    event = {**event, "note": note}
                 self._record_step(event)
             elif ev_type == "provider_fallback":
                 note = {k: event.get(k) for k in ("from", "to", "reason")}
@@ -249,9 +260,11 @@ class StreamSession:
             self.active_tool = event.get("tool")
         else:
             self.active_tool = None
-            self.execution_trace = [*(self.execution_trace or []), {
-                "step_id": event.get("index"), "tool_name": event.get("tool"), "summary": event.get("summary"),
-                "ok": event.get("ok")}]
+            entry = {"step_id": event.get("index"), "tool_name": event.get("tool"), "summary": event.get("summary"),
+                     "ok": event.get("ok")}
+            if event.get("note"):
+                entry["note"] = event["note"]
+            self.execution_trace = [*(self.execution_trace or []), entry]
         if self.on_step is not None:
             try:
                 self.on_step(event)
@@ -295,6 +308,7 @@ class StreamSession:
             "is_paused": self.is_paused(),
             "metrics": self.get_metrics(),
             "fallbacks": list(self.fallbacks),
+            "progress_note": self.progress_note,
         }
 
 

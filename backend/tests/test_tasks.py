@@ -20,7 +20,7 @@ from app.agent.mode_router import RouteDecision
 from app.agent.nodes import respond as respond_module
 from app.agent.nodes import retrieve_memory
 from app.agent.nodes.delegate import FIXED_REPLY
-from app.agent.step_events import emit_step
+from app.agent.step_events import emit_progress, emit_step
 from app.agent.stream_session import get_session, remove_session
 from app.agent.tool_schemas import ToolSelection
 from app.agent.turn_resume import turn_meta
@@ -451,6 +451,28 @@ def test_the_steps_are_saved_and_the_summary_follows_them(world, thread, client)
     assert statuses == ["submitted", "working", "completed"]
 
 
+def test_a_progress_note_is_saved_on_the_step_events_of_the_task(world, thread, client):
+    def behaviour(state):
+        emit_progress("Guardo il calendario di oggi.", 1)
+        emit_step("start", 1, "list_events", "list_events(day: oggi)")
+        emit_step("end", 1, "list_events", "list_events(day: oggi)", ok=True)
+        emit_step("start", 2, "create_event", "create_event(title: cena)")
+        emit_step("end", 2, "create_event", "create_event(title: cena)", ok=True)
+        return {"final_response": "fatto", "execution_trace": [{"tool_name": "list_events"}], "tag": PRIVATE}
+
+    world.routes["metti la cena"] = "act"
+    world.behaviours["metti la cena"] = behaviour
+    task_id = _turn("metti la cena", thread)["task"]["task_id"]
+    _finished(task_id)
+
+    steps = [e["data"] for e in client.get(f"/v1/tasks/{task_id}").json()["events"] if e["type"] == "step"]
+    # Il passo senza nota non porta il campo; quello con la nota la porta su inizio e fine
+    assert [(s["phase"], s["index"], s.get("note")) for s in steps] == [
+        ("start", 1, "Guardo il calendario di oggi."), ("end", 1, "Guardo il calendario di oggi."),
+        ("start", 2, None), ("end", 2, None)]
+    assert "note" not in steps[2]
+
+
 def test_an_error_fails_the_task_with_the_message(world, thread):
     world.routes["rompi tutto"] = "act"
 
@@ -527,6 +549,9 @@ def test_an_approval_inside_a_task_waits_in_the_conversation_and_resolving_resum
     events = store.events(task_id)
     assert [e["data"].get("decision") for e in events if e["type"] == "approval"] == [None, "approved" if action == "approve" else "denied"]
     assert store.summary(task)["steps_done"] == (1 if action == "approve" else 0)
+    # La conversazione raggruppa i messaggi del task: la richiesta, il suo messaggio e l'esito (W18)
+    assert store.summary(task)["approvals"] == [{"request_id": request_id, "message_id": card["id"],
+                                                 "decision": "approved" if action == "approve" else "denied"}]
     assert turn_checkpoints.load(request_id) is None
     # Risolvere di nuovo: la richiesta è chiusa
     assert client.post(f"/v1/approvals/{request_id}/resolve", json={"action": "approve"}).status_code == 409
@@ -569,6 +594,7 @@ def test_an_expired_approval_fails_the_waiting_task_with_the_reason_and_the_noti
     assert message["content"] == "Il task non è andato a buon fine: approvazione scaduta"
     assert message["task_id"] == task_id and message["isError"] is True and task["result_message_id"] == message["id"]
     assert [e["data"].get("decision") for e in store.events(task_id) if e["type"] == "approval"] == [None, "expired"]
+    assert [(a["request_id"], a["decision"]) for a in store.summary(task)["approvals"]] == [(request_id, "expired")]
     assert turn_checkpoints.load(request_id) is None
     assert approvals.get_approval_request(request_id).status == "expired"
     assert channel.texts(chat) == ["Il task non è andato a buon fine: approvazione scaduta"]
@@ -587,6 +613,16 @@ def test_clicking_an_expired_approval_of_a_task_fails_the_task_too(world, thread
     task = store.get(task_id)
     assert task["status"] == "failed" and task["status_reason"] == "approvazione scaduta"
     assert [m["content"] for m in _messages(thread)].count("Il task non è andato a buon fine: approvazione scaduta") == 1
+
+
+def test_canceling_a_waiting_task_closes_its_approval_as_canceled(world, thread, monkeypatch):
+    task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
+
+    manager_module.get_manager().cancel(task_id)
+
+    summary = store.summary(store.get(task_id))
+    assert summary["status"] == "canceled"
+    assert [(a["request_id"], a["decision"]) for a in summary["approvals"]] == [(request_id, "canceled")]
 
 
 def test_the_expiry_watcher_closes_the_task_by_itself(world, thread, monkeypatch):
@@ -794,7 +830,8 @@ def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detai
     assert [t["task_id"] for t in active] == [second, first]
     assert set(active[0]) == {"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested",
                               "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step",
-                              "reverted_at", "revert_done", "effects", "executor", "repo", "project", "project_item", "external"}
+                              "reverted_at", "revert_done", "effects", "approvals", "executor", "repo", "project", "project_item",
+                                  "external"}
     assert active[0]["reverted_at"] is None and active[0]["effects"] == {"total": 0, "reversible": 0}
     assert active[0]["executor"] is None and active[0]["repo"] is None and active[0]["external"] is None
     assert active[0]["project"] is None
@@ -818,6 +855,22 @@ def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detai
     # La sessione di un task non compare tra le conversazioni
     assert not any(t["thread_id"].startswith("task:") for t in client.get("/v1/threads").json())
     remove_session(other)
+
+
+def test_the_thread_detail_keeps_the_summary_of_an_old_task_whose_messages_are_in_the_history(world, thread, client):
+    """La chat raggruppa i messaggi di un task in un blocco e ne scrive la riga di sintesi: il riepilogo c'è anche se il
+    task è finito da più di un'ora (W18)."""
+    world.routes["sposta la cena"] = "act"
+    task_id = _turn("sposta la cena", thread)["task"]["task_id"]
+    _finished(task_id)
+    with store._connect() as conn:
+        conn.execute("UPDATE tasks SET finished_at = '2020-01-01T00:00:00+00:00' WHERE task_id = ?", (task_id,))
+    assert store.thread_tasks(thread) == []
+
+    detail = client.get(f"/v1/threads/{thread}").json()
+
+    assert [t["task_id"] for t in detail["tasks"]] == [task_id]
+    assert detail["tasks"][0]["steps_done"] == 1 and detail["tasks"][0]["approvals"] == []
 
 
 def test_the_stream_of_a_running_task_starts_with_a_sync(world, thread, client):
