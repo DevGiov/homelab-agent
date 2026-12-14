@@ -32,7 +32,7 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
   const [incognito, setIncognito] = useState(false);
   const [webSearch, setWebSearchState] = useState<WebSearchMode>(storedWebSearch);
   const [securityMode, setSecurityMode] = useSecurityMode();
-  const [delegation, setDelegation] = useDelegationMode();
+  const [delegation, delegationToSend, setDelegation] = useDelegationMode();
 
   const previousThread = useRef(threadId);
   useEffect(() => {
@@ -63,7 +63,7 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     webSearch,
     images,
     securityMode,
-    delegation,
+    delegation: delegationToSend,
   });
 
   return {

@@ -1,5 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../api/settings', () => ({ getSection: () => Promise.reject(new Error('non serve qui')) }));
 import { useChatOptions } from './useChatOptions';
 
 const LOCAL = { provider: 'llamacpp', model: 'Qwen3.6-35B' };
@@ -74,11 +76,11 @@ describe('useChatOptions: ricerca web', () => {
 });
 
 describe('useChatOptions: "In background"', () => {
-  it('parte da auto, si salva e viene mandata con ogni messaggio', () => {
+  it('senza una scelta non manda niente (decide il predefinito della Web UI); una scelta diversa si manda e si salva', () => {
     localStorage.clear();
     const { result } = renderHook(() => useChatOptions(null, null));
     expect(result.current.delegation).toBe('auto');
-    expect(result.current.toSendOptions()).toMatchObject({ delegation: 'auto' });
+    expect(result.current.toSendOptions().delegation).toBeUndefined();
 
     act(() => result.current.setDelegation('never'));
 
