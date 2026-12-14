@@ -16,6 +16,9 @@ class ChatRequest(BaseModel):
     incognito: bool = False
     web_search: Union[Literal["auto", "on", "off"], bool] = "auto"
     security_mode: Optional[Literal["safest", "normal", "auto", "dangerous"]] = "auto"
+    # Se il turno diventa un task in background (W16): auto | always | never. None = il default del canale
+    # (impostazioni `tasks.delegation_*`). Conta solo per il turno in streaming
+    delegation: Optional[Literal["auto", "always", "never"]] = None
     # Livello minimo della conversazione (app.security.flows): vale per questo messaggio e per i successivi del thread.
     # None lascia quello già scelto (public se mai scelto)
     sensitivity: Optional[Literal["public", "internal", "private"]] = None

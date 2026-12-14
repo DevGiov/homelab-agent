@@ -58,6 +58,7 @@ class World:
 
     def __init__(self):
         self.routes = {}  # testo -> modalità del router
+        self.efforts = {}  # testo -> sforzo che il router finto dichiara ("quick" | "long"); assente = non deciso
         self.router_calls = []
         self.gates = {}  # testo -> evento che il sottografo aspetta tra il primo e il secondo passo
         self.entered = defaultdict(threading.Event)
@@ -99,7 +100,8 @@ def world(monkeypatch):
 
     def route_turn(user_input, previous_mode=None, last_tool_used=None, conversation_context=None, force_mode=None, **kw):
         w.router_calls.append(user_input)
-        return RouteDecision(mode=force_mode or w.routes.get(user_input, "chat"), web_search_needed=False)
+        return RouteDecision(mode=force_mode or w.routes.get(user_input, "chat"), web_search_needed=False,
+                             effort=w.efforts.get(user_input))
 
     def memory(state):
         w.memory_reads.append({"key": state["thread_id"], "thread": retrieve_memory.context_thread(state),
@@ -110,6 +112,9 @@ def world(monkeypatch):
         w.model_calls += 1
         raise AssertionError("chiamata a un modello in un test dei task")
 
+    # Questi test provano i task, non la scelta: ogni canale delega sempre (la scelta ha i suoi test più sotto)
+    for channel in ("web", "telegram", "other"):
+        monkeypatch.setattr(settings, f"tasks_delegation_{channel}", "always")
     monkeypatch.setattr(mode_router, "route_turn", route_turn)
     monkeypatch.setattr(graph_module, "retrieve_memory_node", memory)
     monkeypatch.setattr(graph_module, "web_prefetch_node", lambda state: {})
@@ -222,7 +227,7 @@ def test_the_turns_that_stay_inline(world, thread, monkeypatch, case):
     world.routes["accendi il 101"] = "chat" if case == "chat_mode" else "act"
     kwargs = {}
     if case == "disabled":
-        monkeypatch.setattr(settings, "tasks_enabled", False)
+        monkeypatch.setattr(settings, "tasks_delegation_web", "never")
     if case == "incognito":
         kwargs["incognito"] = True
     if case == "shown_plan":
@@ -251,6 +256,75 @@ def test_execute_without_a_shown_plan_still_delegates(world, thread):
     final = _turn("accendi il 101", thread, execute=True)
     assert final["mode"] == "task"
     _finished(final["task"]["task_id"])
+
+
+@pytest.mark.parametrize("channel, setting, effort, delegated", [
+    (None, "auto", "quick", False), (None, "auto", "long", True), (None, "auto", None, False),
+    ("telegram", "auto", "quick", False), ("telegram", "auto", "long", True), ("telegram", "auto", None, True),
+    ("voice", "auto", None, True), (None, "always", "quick", True), (None, "never", "long", False),
+    ("telegram", "never", None, False)])
+def test_the_delegation_setting_and_the_router_effort_decide_in_the_graph(world, thread, monkeypatch, channel, setting,
+                                                                          effort, delegated):
+    for name in ("web", "telegram", "other"):
+        monkeypatch.setattr(settings, f"tasks_delegation_{name}", setting)
+    world.routes["controlla il calendario"] = "act"
+    if effort:
+        world.efforts["controlla il calendario"] = effort
+    kwargs = {"channel": channel, "channel_chat": "42"} if channel else {}
+    final = _turn("controlla il calendario", thread, **kwargs)
+
+    assert (final["task"] is not None) is delegated
+    assert (final["mode"] == "task") is delegated
+    if delegated:
+        _finished(final["task"]["task_id"])
+    else:
+        assert final["response"] == "fatto: controlla il calendario" and store.list_tasks("all", thread) == []
+
+
+def test_a_plan_turn_delegates_in_auto_even_when_quick(world, thread, monkeypatch):
+    monkeypatch.setattr(settings, "tasks_delegation_web", "auto")
+    world.routes["prepara la migrazione"] = "plan"
+    world.efforts["prepara la migrazione"] = "quick"
+    final = _turn("prepara la migrazione", thread)
+    assert final["mode"] == "task"
+    _finished(final["task"]["task_id"])
+
+
+@pytest.mark.parametrize("override, default, delegated", [("always", "never", True), ("never", "always", False),
+                                                          ("auto", "always", False), (None, "always", True),
+                                                          (None, "never", False)])
+def test_the_message_choice_beats_the_channel_default(world, thread, monkeypatch, override, default, delegated):
+    monkeypatch.setattr(settings, "tasks_delegation_web", default)
+    world.routes["controlla il calendario"] = "act"  # `auto` senza risposta del modello: la Web UI resta nel turno
+    final = _turn("controlla il calendario", thread, delegation=override)
+    assert (final["task"] is not None) is delegated
+    if delegated:
+        _finished(final["task"]["task_id"])
+
+
+def test_the_decision_is_in_the_route_decision_and_in_the_log(world, thread, monkeypatch, caplog):
+    monkeypatch.setattr(settings, "tasks_delegation_web", "auto")
+    world.routes["controlla il calendario"] = "act"
+    world.efforts["controlla il calendario"] = "quick"
+    with caplog.at_level("INFO", logger="graph"):
+        _turn("controlla il calendario", thread)
+    state = world.graph.get_state({"configurable": {"thread_id": thread}}).values
+    assert state["route_decision"]["delegation"] == {"setting": "auto", "effort": "quick", "delegated": False}
+    assert "Delegation: channel=web, setting=auto, effort=quick, delegated=False" in caplog.text
+
+
+def test_the_invoke_stream_endpoint_passes_the_delegation_choice(client, monkeypatch):
+    seen = {}
+
+    def fake(*args, **kwargs):
+        seen.update(kwargs)
+        from fastapi.responses import PlainTextResponse
+        return PlainTextResponse("ok")
+
+    monkeypatch.setattr("app.api.routes.chat.run_agent_flow_stream", fake)
+    for body, expected in (({"input": "x"}, None), ({"input": "x", "delegation": "never"}, "never")):
+        assert client.post("/v1/invoke_stream", json=body).status_code == 200
+        assert seen["delegation"] == expected
 
 
 def test_a_sync_turn_on_a_thread_that_delegated_before_does_not_inherit_the_permission(world, thread):
@@ -783,14 +857,23 @@ def test_the_task_stream_has_the_sse_headers_and_the_heartbeat_and_ends_with_the
         assert [line for line in res.iter_lines() if line][-1] == "data: [DONE]"
 
 
-def test_the_switch_and_the_parallel_limit_are_runtime_settings(world, thread, client):
-    assert client.get("/v1/settings/tasks").json()["enabled"]["value"] is True
+def test_the_delegation_and_the_parallel_limit_are_runtime_settings(world, thread, client):
+    data = client.get("/v1/settings/tasks").json()
+    assert "enabled" not in data
+    # La fixture `world` mette i tre default del canale a `always` come se venissero dal .env
+    assert [data[k] for k in ("delegation_web", "delegation_telegram", "delegation_other")] == [
+        {"value": "always", "source": "env"}] * 3
     assert client.patch("/v1/settings/tasks", json={"fields": {"cloud_parallel": 0}}).status_code == 422
+    assert client.patch("/v1/settings/tasks", json={"fields": {"enabled": False}}).status_code == 422
+    assert client.patch("/v1/settings/tasks", json={"fields": {"delegation_web": "sempre"}}).status_code == 422
     try:
-        assert client.patch("/v1/settings/tasks", json={"fields": {"enabled": False}}).status_code == 200
+        assert client.patch("/v1/settings/tasks", json={"fields": {"delegation_web": "never"}}).status_code == 200
+        assert client.get("/v1/settings/tasks").json()["delegation_web"] == {"value": "never", "source": "ui"}
         world.routes["accendi il 101"] = "act"
         # Vale dal turno dopo, senza riavvio
         assert _turn("accendi il 101", thread)["mode"] != "task" and store.list_tasks("all", thread) == []
+        # Gli altri canali non cambiano
+        assert client.get("/v1/settings/tasks").json()["delegation_telegram"]["value"] == "always"
     finally:
         client.post("/v1/settings/tasks/reset")
 

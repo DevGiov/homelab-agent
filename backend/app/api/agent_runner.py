@@ -436,7 +436,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -448,12 +448,14 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     turno da canale è sempre `auto` (la predefinita): un account di messaggistica compromesso non deve poter chiedere `dangerous`.
     `extra_tag`: etichetta aggiunta a quella della richiesta, per contenuto scritto da altri (un messaggio inoltrato:
     pubblico e non attendibile). `style_hint`: una riga di stile che le risposte del modello ricevono (capacità del canale).
+    `delegation`: la scelta del messaggio (auto | always | never) per il task in background; None = il default del canale.
     `provider`: il provider della richiesta (turn_selection). Il lavoratore lo imposta come provider del turno:
     ogni chiamata interna del turno lo usa, anche quando un altro turno in parallelo ne usa un altro.
 
-    È l'unico percorso che può delegare (T1_CONTRACT, punto 1): con `tasks.enabled` acceso e fuori dall'incognito, un
-    turno che il router manda in act o plan crea un task (agent.nodes.delegate) e chiude con la risposta fissa; il task
-    parte dopo che la risposta è salvata. `channel_chat`: la chat del canale, dove va la notifica del task."""
+    È l'unico percorso che può delegare (T1_CONTRACT, punto 1): fuori dall'incognito, un
+    turno che il router manda in act o plan crea un task (agent.nodes.delegate) quando la scelta `delegation` lo vuole
+    (auto: decide il modello del router) e chiude con la risposta fissa; il task parte dopo che la risposta è salvata.
+    `channel_chat`: la chat del canale, dove va la notifica del task."""
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
@@ -462,19 +464,25 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
             raise ThreadBusyError(effective_thread_id)
         return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
                                   web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
-                                  style_hint, provider)
+                                  style_hint, provider, delegation)
 
 
 _START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
 
 
-def _tasks_enabled() -> bool:
+def _delegation_setting(channel: Optional[str], override: Optional[str]) -> str:
+    """La scelta di delegazione del turno: quella del messaggio, altrimenti il default del suo canale (Web UI, Telegram,
+    ogni altro canale). Se l'impostazione non si legge: `never`, il turno resta nella conversazione."""
     from app.core import runtime_settings
+    from app.tasks.config import DELEGATION_VALUES
+    if override in DELEGATION_VALUES:
+        return override
+    key = "delegation_web" if not channel else "delegation_telegram" if channel == "telegram" else "delegation_other"
     try:
-        return bool(runtime_settings.get("tasks", "enabled"))
+        return runtime_settings.get("tasks", key)
     except Exception as e:
-        logger.warning(f"Impostazione tasks.enabled non leggibile, i turni restano inline: {e}")
-        return False
+        logger.warning(f"Impostazione tasks.{key} non leggibile, i turni restano inline: {e}")
+        return "never"
 
 
 def _launch_delegated(task_id: str, stopped: bool) -> None:
@@ -494,7 +502,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
-                       provider: Optional[str]) -> StreamSession:
+                       provider: Optional[str], delegation: Optional[str] = None) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         # Un canale non sceglie la modalità: vale quella predefinita, `auto` (W15, 12.7)
@@ -543,12 +551,13 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
     _begin_turn(effective_thread_id, sess)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
-    if not incognito and _tasks_enabled():
+    if not incognito:
         # Gli argomenti con cui il task rifarà il turno (agent.nodes.delegate); il config non resta nello stato salvato
         cfg["configurable"]["delegate"] = {
             "provider": provider, "model": model, "web_search": web_search, "images": images,
             "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_budget": reasoning_budget,
             "execute": execute, "style_hint": style_hint, "channel": channel, "channel_chat": channel_chat,
+            "delegation": _delegation_setting(channel, delegation),
         }
     delegated: Dict[str, Any] = {}
 
@@ -620,12 +629,12 @@ def stop_turn(thread_id: str) -> bool:
     return True
 
 
-def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None):
+def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):
     """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
     occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
     submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_budget=reasoning_budget, model=model,
                              incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
-                             sensitivity=sensitivity, provider=provider)
+                             sensitivity=sensitivity, provider=provider, delegation=delegation)
     if submission.queued is not None:
         queued = submission.queued
         event = {"type": "queued", "thread_id": queued.thread_id, "queue_id": queued.queue_id, "position": queued.position}

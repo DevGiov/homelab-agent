@@ -12,6 +12,7 @@ import {
   type FormattedMessage,
   type MessageVersion,
   type SecurityMode,
+  type DelegationMode,
   type StreamHandlers,
   type WebSearchMode,
 } from '../api/chat';
@@ -144,6 +145,7 @@ export interface SendOptions {
   webSearch?: WebSearchMode;
   images?: string[];
   securityMode?: SecurityMode;
+  delegation?: DelegationMode;
   /** Livello minimo della conversazione (app/security/flows.py). */
   sensitivity?: SensitivityLevel;
 }

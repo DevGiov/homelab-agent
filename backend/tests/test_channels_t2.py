@@ -336,7 +336,7 @@ def test_the_task_command_lists_the_active_tasks_of_the_chat_with_their_buttons(
                                                        ("deny", "deny", "Rifiutata.")])
 def test_an_approval_of_a_channel_turn_resolves_by_button_and_the_resumed_turn_answers(world, bot, monkeypatch,  # noqa: F811
                                                                                       scope, action, resolution):
-    monkeypatch.setattr(settings, "tasks_enabled", False)  # il turno act resta un turno della conversazione
+    monkeypatch.setattr(settings, "tasks_delegation_telegram", "never")  # il turno act resta un turno della conversazione
     loop = ApprovalLoop(monkeypatch, world, "salva il report")
     bot.take(message(1, bot.alice, "salva il report"))
     request_id = loop.request_id
@@ -363,7 +363,7 @@ def test_an_approval_of_a_channel_turn_resolves_by_button_and_the_resumed_turn_a
 
 
 def test_the_preview_is_withheld_when_the_level_does_not_allow_it(world, bot, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(settings, "tasks_enabled", False)
+    monkeypatch.setattr(settings, "tasks_delegation_telegram", "never")
     loop = ApprovalLoop(monkeypatch, world, "salva il report")
     thread_store.set_thread_sensitivity(bot.thread(), "private")
     bot.take(message(1, bot.alice, "salva il report"))
@@ -380,7 +380,7 @@ def test_the_preview_is_withheld_when_the_level_does_not_allow_it(world, bot, mo
 
 
 def test_an_approval_button_from_another_chat_or_expired_decides_nothing(world, bot, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(settings, "tasks_enabled", False)
+    monkeypatch.setattr(settings, "tasks_delegation_telegram", "never")
     loop = ApprovalLoop(monkeypatch, world, "salva il report")
     bot.take(message(1, bot.alice, "salva il report"))
     request_id = loop.request_id

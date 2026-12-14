@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Bot, Brain, ChevronDown, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
-import type { SecurityMode, WebSearchMode } from '../../api/chat';
+import { Bot, Brain, ChevronDown, Layers, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
+import type { DelegationMode, SecurityMode, WebSearchMode } from '../../api/chat';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { ModelSelector } from '../ModelSelector';
@@ -48,6 +48,12 @@ const WEB_MODES: Choice<WebSearchMode>[] = [
   { value: 'auto', label: 'Auto', hint: 'Ricerca preventiva solo per le domande informative, non per comandi e tool del homelab.' },
   { value: 'on', label: 'Sempre', hint: 'Ricerca preventiva prima di ogni risposta.' },
   { value: 'off', label: 'Mai', hint: 'Nessuna ricerca preventiva.' },
+];
+
+const DELEGATION_MODES: Choice<DelegationMode>[] = [
+  { value: 'auto', label: 'Auto', hint: 'Il modello decide: le richieste brevi restano nella chat, quelle lunghe vanno in background.' },
+  { value: 'always', label: 'Sempre', hint: 'Ogni richiesta con azioni o piani diventa un task in background.' },
+  { value: 'never', label: 'Mai', hint: 'Tutto resta nella chat, anche le richieste lunghe.' },
 ];
 
 const LEVEL_CHOICES: Choice<SensitivityLevel>[] = LEVELS.map((level) => ({
@@ -135,6 +141,10 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
     const web = WEB_MODES.find((m) => m.value === options.webSearch);
     changes.push({ key: 'web', text: `Web: ${web?.label.toLowerCase()}`, icon: Globe, tone: NEUTRAL_CHIP });
   }
+  if (options.delegation !== 'auto') {
+    const delegation = DELEGATION_MODES.find((m) => m.value === options.delegation);
+    changes.push({ key: 'delegation', text: `In background: ${delegation?.label.toLowerCase()}`, icon: Layers, tone: NEUTRAL_CHIP });
+  }
   if (options.reasoningBudget !== undefined) {
     const budget = BUDGETS.find((b) => b.value === String(options.reasoningBudget));
     changes.push({ key: 'reasoning', text: `Ragionamento: ${(budget?.label ?? `${options.reasoningBudget} token`).toLowerCase()}`, icon: Brain, tone: NEUTRAL_CHIP });
@@ -143,7 +153,7 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
 }
 
 /**
- * Opzioni del prossimo invio: sicurezza, livello dei dati, ricerca web, incognito e ragionamento in un pannello; fuori
+ * Opzioni del prossimo invio: sicurezza, livello dei dati, ricerca web, task in background, incognito e ragionamento in un pannello; fuori
  * restano il modello e, come chip, solo le scelte diverse dal default.
  */
 export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange }) => {
@@ -208,6 +218,7 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
               <Segmented label="Dati della conversazione" choices={LEVEL_CHOICES} value={level} onChange={onLevelChange} />
             )}
             <Segmented label="Ricerca web" choices={WEB_MODES} value={options.webSearch} onChange={options.setWebSearch} />
+            <Segmented label="In background" choices={DELEGATION_MODES} value={options.delegation} onChange={options.setDelegation} />
 
             <label className="flex items-start gap-2 cursor-pointer">
               <input

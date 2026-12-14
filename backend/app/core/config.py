@@ -78,8 +78,11 @@ class Settings(BaseSettings):
 
     # --- Task in background (app.tasks, docs/tasks/T1_CONTRACT.md) ---
     # Base della sezione `tasks` delle impostazioni a runtime: la Web UI le cambia mentre il servizio gira.
-    # Spento = i turni act e plan restano nel turno, come prima dei task
-    tasks_enabled: bool = Field(default=True, alias="TASKS_ENABLED")
+    # Quando un turno act o plan diventa un task, per canale: `auto` (decide il modello del router), `always`, `never`
+    tasks_delegation_web: str = Field(default="auto", alias="TASKS_DELEGATION_WEB")
+    tasks_delegation_telegram: str = Field(default="auto", alias="TASKS_DELEGATION_TELEGRAM")
+    # Ogni altro canale (per esempio una futura voce): lì un turno lungo non deve bloccare la conversazione
+    tasks_delegation_other: str = Field(default="always", alias="TASKS_DELEGATION_OTHER")
     # Quanti task girano insieme sui provider cloud (sul provider locale, quello di ripiego, sempre uno alla volta)
     tasks_cloud_parallel: int = Field(default=2, alias="TASKS_CLOUD_PARALLEL")
 

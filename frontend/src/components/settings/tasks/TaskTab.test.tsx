@@ -5,7 +5,9 @@ import { jsonResponse, mockBackend, type RecordedRequest } from '../../../test/b
 import { TaskTab } from './TaskTab';
 
 const tasksBase: TaskSettings = {
-  enabled: { value: true, source: 'default' },
+  delegation_web: { value: 'auto', source: 'default' },
+  delegation_telegram: { value: 'auto', source: 'env' },
+  delegation_other: { value: 'always', source: 'ui' },
   cloud_parallel: { value: 2, source: 'default' },
   can_store_secrets: true,
 };
@@ -75,12 +77,33 @@ describe('scheda Task: sezione tasks', () => {
     expect(sent(requests, 'PATCH', '/v1/settings/tasks')).toHaveLength(0);
   });
 
-  it('l\'interruttore salva subito', async () => {
+  it('mostra i tre canali con il loro valore e la loro origine, in italiano', async () => {
+    setup();
+    await ready();
+    const web = tasksCard().getByLabelText('Web UI') as HTMLSelectElement;
+    const telegram = tasksCard().getByLabelText('Telegram') as HTMLSelectElement;
+    const other = tasksCard().getByLabelText('Altri canali / voce') as HTMLSelectElement;
+    expect([web.value, telegram.value, other.value]).toEqual(['auto', 'auto', 'always']);
+    expect(Array.from(web.options).map((o) => o.text)).toEqual(['Auto: decide il modello', 'Sempre in background', 'Mai: resta nella chat']);
+    expect(tasksCard().getByTestId('origin-delegation_web').textContent).toBe('(predefinito)');
+    expect(tasksCard().getByTestId('origin-delegation_other').textContent).toBe('(dalla UI)');
+    expect(tasksCard().queryByLabelText('Affida i lavori lunghi a un task')).toBeNull();
+  });
+
+  it('la scelta di un canale salva subito, solo quel campo', async () => {
     const { requests } = setup();
     await ready();
-    fireEvent.click(tasksCard().getByLabelText('Affida i lavori lunghi a un task'));
+    fireEvent.change(tasksCard().getByLabelText('Telegram'), { target: { value: 'never' } });
     await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/tasks')).toHaveLength(1));
-    expect(sent(requests, 'PATCH', '/v1/settings/tasks')[0].body).toEqual({ fields: { enabled: false } });
+    expect(sent(requests, 'PATCH', '/v1/settings/tasks')[0].body).toEqual({ fields: { delegation_telegram: 'never' } });
+  });
+
+  it('il valore della UI si riporta al .env con null', async () => {
+    const { requests } = setup();
+    await ready();
+    fireEvent.click(tasksCard().getByRole('button', { name: /Riporta «Altri canali \/ voce» al \.env/ }));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/tasks')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/settings/tasks')[0].body).toEqual({ fields: { delegation_other: null } });
   });
 
   it('un errore 422 dell\'API compare come messaggio', async () => {

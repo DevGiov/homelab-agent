@@ -1,8 +1,11 @@
-"""Dopo il router: un turno act o plan in streaming diventa un task (T1_CONTRACT, punto 1).
+"""Dopo il router: un turno act o plan in streaming può diventare un task (T1_CONTRACT, punto 1; W16).
 
 Chi avvia il turno dice se può delegare mettendo gli argomenti del turno in `config["configurable"]["delegate"]`: solo
-il turno in streaming della Web UI o di un canale (`agent_runner.start_turn`), con `tasks.enabled` acceso. Il config
+il turno in streaming della Web UI o di un canale (`agent_runner.start_turn`), fuori dall'incognito. Il config
 non resta nello stato salvato dal checkpointer, quindi un turno sincrono sullo stesso thread non eredita il permesso.
+
+La scelta è `delegation`: `auto | always | never`, quella del messaggio o, senza, il default del canale (impostazioni
+`tasks.delegation_*`). Con `auto` decide il modello del router (`effort`): vedi `should_delegate`.
 
 Il turno che delega crea il task e va dritto a `respond` con la risposta fissa, senza altre chiamate al modello: niente
 memoria, ricerca web né sottografo. La conversazione è subito libera; il task parte quando il turno ha salvato la
@@ -26,10 +29,41 @@ def delegate_options(config: Optional[RunnableConfig]) -> Optional[Dict[str, Any
     return ((config or {}).get("configurable") or {}).get("delegate")
 
 
+def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], channel: Optional[str]) -> bool:
+    """Il turno diventa un task? `setting`: auto | always | never. `channel`: None = Web UI.
+
+    - Solo act e plan delegano; `never` mai; `always` sempre.
+    - `auto`: plan delega; act delega se `effort` è "long" e resta nel turno se è "quick". Senza risposta del modello
+      (`effort` None) la Web UI resta nel turno (l'utente guarda), ogni canale delega (nessuno guarda lo stream)."""
+    if mode not in DELEGATED_MODES or setting == "never":
+        return False
+    if setting == "always":
+        return True
+    if mode == "plan":
+        return True
+    if effort == "long":
+        return True
+    if effort == "quick":
+        return False
+    return channel is not None
+
+
+def delegation_of(state: AgentState, config: Optional[RunnableConfig]) -> Optional[Dict[str, Any]]:
+    """`{setting, effort, delegated}` del turno, o None se il turno non può delegare (nessuna opzione nel config).
+    Le eccezioni: un piano già mostrato all'utente (`executes_shown_plan`) resta nel turno."""
+    options = delegate_options(config)
+    if options is None:
+        return None
+    setting = options.get("delegation") or "auto"
+    effort = (state.get("route_decision") or {}).get("effort")
+    delegated = should_delegate(setting, state.get("mode"), effort, options.get("channel")) \
+        and not executes_shown_plan(state)
+    return {"setting": setting, "effort": effort, "delegated": delegated}
+
+
 def delegate_choice(state: AgentState, config: RunnableConfig) -> str:
-    if delegate_options(config) is None or state.get("mode") not in DELEGATED_MODES or executes_shown_plan(state):
-        return CONTINUE
-    return DELEGATE
+    decision = delegation_of(state, config)
+    return DELEGATE if decision and decision["delegated"] else CONTINUE
 
 
 def delegate_node(state: AgentState, config: RunnableConfig) -> AgentState:

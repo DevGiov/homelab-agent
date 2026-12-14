@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { AgentMode, WebSearchMode } from '../api/chat';
 import type { ModelRef } from '../api/providers';
+import { useDelegationMode } from './useDelegationMode';
 import { useSecurityMode } from './useSecurityMode';
 import type { SendOptions } from './useChat';
 
@@ -16,7 +17,7 @@ function storedWebSearch(): WebSearchMode {
 }
 
 /**
- * Opzioni del prossimo invio scelte nella UI; web search e modalità di sicurezza persistono in localStorage.
+ * Opzioni del prossimo invio scelte nella UI; web search, modalità di sicurezza e delegazione ai task persistono in localStorage.
  *
  * Il modello è la coppia (provider, modello) ed è per conversazione: vale la scelta fatta dall'utente nel thread, altrimenti
  * quella salvata nella conversazione aperta (`threadModel`), altrimenti la partenza del catalogo (`startModel`: il modello caricato se il provider predefinito è locale, altrimenti il predefinito). Aprire un
@@ -31,6 +32,7 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
   const [incognito, setIncognito] = useState(false);
   const [webSearch, setWebSearchState] = useState<WebSearchMode>(storedWebSearch);
   const [securityMode, setSecurityMode] = useSecurityMode();
+  const [delegation, delegationToSend, setDelegation] = useDelegationMode();
 
   const previousThread = useRef(threadId);
   useEffect(() => {
@@ -61,6 +63,7 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     webSearch,
     images,
     securityMode,
+    delegation: delegationToSend,
   });
 
   return {
@@ -78,6 +81,8 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     setWebSearch,
     securityMode,
     setSecurityMode,
+    delegation,
+    setDelegation,
     toSendOptions,
   };
 }

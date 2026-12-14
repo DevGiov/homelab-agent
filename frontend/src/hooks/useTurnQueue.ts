@@ -22,6 +22,7 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
     web_search: options.webSearch,
     images,
     security_mode: options.securityMode,
+    delegation: options.delegation,
     sensitivity: options.sensitivity,
   };
 }
