@@ -4,13 +4,13 @@ import type { CalendarEventItem } from '../../api/calendar';
 import {
   DAY_NAMES_SHORT,
   dayLabel,
-  DEFAULT_CALENDAR_COLOR,
   eventEndTime,
   eventStartTime,
   MONTH_NAMES,
   toDateKey,
   weekDays,
 } from '../../utils/calendarDates';
+import { eventColor } from '../../utils/calendarLabels';
 
 interface WeekViewProps {
   currentDate: Date;
@@ -79,8 +79,9 @@ export const WeekView: React.FC<WeekViewProps> = ({ currentDate, eventsByDate, o
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 mb-1">
-                          <span className="w-2 h-2 rounded-full" style={{ backgroundColor: ev.calendar_color || DEFAULT_CALENDAR_COLOR }} />
+                          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: eventColor(ev) }} />
                           <span className="text-xs font-semibold text-fg truncate">{ev.summary}</span>
+                          {ev.label && <span className="text-xs text-fg-muted truncate shrink-0 max-w-[40%]">{ev.label.name}</span>}
                         </div>
                         <div className="text-xs text-fg-muted flex items-center gap-2">
                           <span className="flex items-center gap-1">

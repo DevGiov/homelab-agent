@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CalendarEventItem, CalendarItem } from '../../api/calendar';
-import { mockBackend } from '../../test/backend';
+import type { CalendarEventItem, CalendarItem, CalendarLabel } from '../../api/calendar';
+import { jsonResponse, mockBackend } from '../../test/backend';
 import { EventModal } from './EventModal';
 
 const calendars: CalendarItem[] = [{ id: 'cal-1', name: 'Personale', color: '#3b82f6', source: 'local', is_visible: true, is_read_only: false }];
@@ -79,5 +79,46 @@ describe('EventModal', () => {
     expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual(['DELETE /v1/calendar/events/evt-1@esempio.invalid']);
     expect(onSave).toHaveBeenCalled();
     expect(nativeConfirm).not.toHaveBeenCalled();
+  });
+
+  describe('etichetta', () => {
+    const labels: CalendarLabel[] = [
+      { id: 'lbl-1', name: 'Lavoro teatro', color: '#f97316' },
+      { id: 'lbl-2', name: 'Palestra', color: '#16a34a' },
+    ];
+    const saveRoutes = {
+      'PUT /v1/calendar/events/evt-1@esempio.invalid': () => jsonResponse({ status: 'updated', event }),
+      'POST /v1/calendar/events': () => jsonResponse({ status: 'created', event }, 201),
+      'GET /v1/calendar/availability': () => jsonResponse({ available: true, conflict_count: 0, conflicts: [] }),
+    };
+
+    it('il selettore ha "nessuna" e le etichette; sceglierne una la manda nel nuovo evento', async () => {
+      const { requests } = mockBackend(saveRoutes);
+      const onSave = vi.fn();
+      render(<EventModal isOpen onClose={vi.fn()} onSave={onSave} calendars={calendars} labels={labels} defaultDate="2026-12-20" />);
+      const picker = screen.getByLabelText('Etichetta') as HTMLSelectElement;
+      expect([...picker.options].map((o) => o.text)).toEqual(['Nessuna (colore del calendario)', 'Lavoro teatro', 'Palestra']);
+      expect(picker.value).toBe('');
+
+      fireEvent.change(screen.getByLabelText(/Titolo Evento/), { target: { value: 'Turno' } });
+      fireEvent.change(picker, { target: { value: 'lbl-1' } });
+      fireEvent.click(screen.getByRole('button', { name: /Crea Evento/ }));
+      await waitFor(() => expect(onSave).toHaveBeenCalled());
+      expect(requests.find((r) => r.method === 'POST')!.body).toMatchObject({ summary: 'Turno', label_id: 'lbl-1' });
+    });
+
+    it('un evento con etichetta la mostra scelta; cambiarla o toglierla la manda nell\'aggiornamento (null la toglie)', async () => {
+      const { requests } = mockBackend(saveRoutes);
+      const labeled = { ...event, label_id: 'lbl-2', label: labels[1] };
+      const { rerender } = render(<EventModal isOpen onClose={vi.fn()} onSave={vi.fn()} calendars={calendars} labels={labels} eventToEdit={labeled} />);
+      const picker = screen.getByLabelText('Etichetta') as HTMLSelectElement;
+      expect(picker.value).toBe('lbl-2');
+
+      fireEvent.change(picker, { target: { value: '' } });
+      fireEvent.click(screen.getByRole('button', { name: /Salva Modifiche/ }));
+      await waitFor(() => expect(requests.some((r) => r.method === 'PUT')).toBe(true));
+      expect(requests.find((r) => r.method === 'PUT')!.body.label_id).toBeNull();
+      rerender(<></>);
+    });
   });
 });

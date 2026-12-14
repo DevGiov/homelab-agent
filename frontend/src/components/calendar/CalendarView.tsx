@@ -8,6 +8,7 @@ import { AgendaView } from './AgendaView';
 import { CalendarManageModal } from './manage/CalendarManageModal';
 import { CalendarSidebar } from './CalendarSidebar';
 import { CalendarToolbar } from './CalendarToolbar';
+import { useCalendarLabels } from './useCalendarLabels';
 import { EventModal } from './EventModal';
 import { MonthView } from './MonthView';
 import { WeekView } from './WeekView';
@@ -29,6 +30,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ initialEventUid, onC
   const [isManageOpen, setIsManageOpen] = useState(false);
   const [editor, setEditor] = useState<EventEditor>(null);
   const data = useCalendarData(searchQuery);
+  const { labels, reload: reloadLabels } = useCalendarLabels();
 
   const filteredEvents = useMemo(
     () =>
@@ -69,6 +71,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ initialEventUid, onC
     setEditor({ event: target });
     if (target.dtstart) setCurrentDate(new Date(target.dtstart));
   }, [initialEventUid, data.events, data.isLoading, onClearInitialEvent, setCurrentDate]);
+
+  // Un'etichetta cambiata cambia il colore degli eventi che la usano: si rileggono anche gli eventi
+  const reloadAfterLabelChange = () => {
+    reloadLabels();
+    data.reload();
+  };
 
   const newEvent = (date?: string) => setEditor({ event: null, date });
   const openEvent = (event: CalendarEventItem) => setEditor({ event });
@@ -154,12 +162,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({ initialEventUid, onC
         onClose={closeEditor}
         onSave={data.reload}
         calendars={data.calendars}
+        labels={labels}
         eventToEdit={editor?.event ?? null}
         defaultDate={editor?.date}
       />
 
       {isManageOpen && (
-        <CalendarManageModal calendars={data.calendars} onClose={() => setIsManageOpen(false)} onCalendarsUpdated={data.reload} />
+        <CalendarManageModal
+          calendars={data.calendars}
+          labels={labels}
+          onClose={() => setIsManageOpen(false)}
+          onCalendarsUpdated={data.reload}
+          onLabelsUpdated={reloadAfterLabelChange}
+        />
       )}
     </div>
   );

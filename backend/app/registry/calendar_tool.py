@@ -20,6 +20,7 @@ from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 from app.calendar import db as calendar_db
+from app.calendar import labels as calendar_labels
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.calendar")
@@ -60,7 +61,7 @@ class CalendarRegistry(BaseToolRegistry):
         return [
             {
                 "name": "calendar_list_calendars",
-                "description": "Elenca tutti i calendari disponibili nel sistema con ID, nome, colore, sorgente (locale, caldav, google) e conteggio eventi.",
+                "description": "Elenca i calendari (ID, nome, colore, sorgente, conteggio eventi) e le etichette degli eventi (nome, colore).",
                 "parameters": {
                     "type": "object",
                     "properties": {},
@@ -149,6 +150,10 @@ class CalendarRegistry(BaseToolRegistry):
                             "description": "Categoria dell'evento (default 'meeting'). Opzioni: 'meeting', 'personal', 'homelab', 'flight', 'reminder'.",
                             "default": "meeting",
                         },
+                        "label": {
+                            "type": "string",
+                            "description": "Nome di un'etichetta esistente (colore dell'evento), senza badare alle maiuscole. Le etichette sono in calendar_list_calendars.",
+                        },
                         "calendar_id": {
                             "type": "string",
                             "description": "ID del calendario in cui creare l'evento. Se omesso, usa il calendario predefinito.",
@@ -186,6 +191,7 @@ class CalendarRegistry(BaseToolRegistry):
                         "location": {"type": "string", "description": "Nuovo luogo o link virtuale"},
                         "description": {"type": "string", "description": "Nuova descrizione o note"},
                         "category": {"type": "string", "description": "Nuova categoria"},
+                        "label": {"type": "string", "description": "Nome di un'etichetta esistente; stringa vuota per toglierla"},
                         "status": {"type": "string", "description": "Stato ('confirmed', 'tentative', 'cancelled')"},
                     },
                     "required": ["event_id"],
@@ -368,7 +374,21 @@ class CalendarRegistry(BaseToolRegistry):
             "status": "success",
             "count": len(cals),
             "calendars": cals,
+            "labels": [{"id": lab["id"], "name": lab["name"], "color": lab["color"]} for lab in calendar_labels.list_labels()],
         }
+
+    @staticmethod
+    def _resolve_label(name: Any) -> Dict[str, Any]:
+        """`{"label_id": id}` per il nome dato (maiuscole indifferenti), `{"label_id": None}` per il vuoto (toglie),
+        `{"error": ...}` con le etichette che esistono se il nome non c'è."""
+        clean = str(name or "").strip()
+        if not clean:
+            return {"label_id": None}
+        found = calendar_labels.find_label_by_name(clean)
+        if found:
+            return {"label_id": found["id"]}
+        existing = ", ".join(f"'{lab['name']}'" for lab in calendar_labels.list_labels())
+        return {"error": f"Etichetta '{clean}' non trovata. " + (f"Etichette esistenti: {existing}." if existing else "Non esiste alcuna etichetta.")}
 
     def _find_calendar_id(self, cal_id_or_name: str) -> Optional[str]:
         if not cal_id_or_name:
@@ -533,6 +553,10 @@ class CalendarRegistry(BaseToolRegistry):
 
         cal_id = item.get("calendar_id")
 
+        label = self._resolve_label(item.get("label")) if item.get("label") else {"label_id": None}
+        if "error" in label:
+            return {"status": "error", "error": label["error"], "summary": summary}
+
         # Deduplicazione automatica intelligente
         existing = calendar_db.find_existing_event(
             summary=summary,
@@ -563,6 +587,7 @@ class CalendarRegistry(BaseToolRegistry):
             "all_day": bool(item.get("all_day", False)),
             "category": item.get("category", "meeting"),
             "importance": item.get("importance", "normal"),
+            "label_id": label["label_id"],
             "reminder_minutes": item.get("reminder_minutes"),
             "source_type": item.get("source_type", "agent"),
             "source_id": item.get("source_id"),
@@ -595,10 +620,11 @@ class CalendarRegistry(BaseToolRegistry):
                 if res.get("duplicate"):
                     duplicate_count += 1
                 created_list.append(res)
+            error_count = sum(1 for r in created_list if r.get("status") == "error")
             return {
                 "status": "batch_completed",
                 "total": len(created_list),
-                "created_count": len(created_list) - duplicate_count,
+                "created_count": len(created_list) - duplicate_count - error_count,
                 "duplicates_count": duplicate_count,
                 "results": created_list,
             }
@@ -630,6 +656,11 @@ class CalendarRegistry(BaseToolRegistry):
             update_dict["category"] = args["category"]
         if "status" in args:
             update_dict["status"] = args["status"]
+        if "label" in args:
+            label = self._resolve_label(args["label"])
+            if "error" in label:
+                return {"status": "error", "error": label["error"]}
+            update_dict["label_id"] = label["label_id"]
 
         updated = calendar_db.save_event(update_dict)
         return {
@@ -638,6 +669,7 @@ class CalendarRegistry(BaseToolRegistry):
             "summary": updated["summary"],
             "dtstart": updated["dtstart"],
             "dtend": updated["dtend"],
+            "label": (updated.get("label") or {}).get("name"),
             "message": f"Evento [{updated['summary']}](#event-{uid}) aggiornato con successo.",
         }
 

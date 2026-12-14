@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from app.api.deps import verify_api_key
 from app.calendar import db as calendar_db
+from app.calendar import labels as calendar_labels
 from app.calendar import sync as calendar_sync
 
 logger = logging.getLogger("calendar.router")
@@ -46,6 +47,16 @@ class CalendarUpdateRequest(BaseModel):
     external_feed_url: Optional[str] = None
 
 
+class LabelCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=calendar_labels.LABEL_NAME_MAX)
+    color: Optional[str] = Field(default=None, description="Colore della tavolozza (esadecimale, chiave o nome)")
+
+
+class LabelUpdateRequest(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=calendar_labels.LABEL_NAME_MAX)
+    color: Optional[str] = None
+
+
 class EventCreateRequest(BaseModel):
     calendar_id: Optional[str] = None
     summary: str = Field(..., min_length=1, max_length=255)
@@ -58,6 +69,7 @@ class EventCreateRequest(BaseModel):
     rrule: Optional[str] = None
     category: Optional[str] = "event"
     color: Optional[str] = None
+    label_id: Optional[str] = Field(default=None, description="Etichetta dell'evento; il suo colore è quello con cui si disegna")
     status: str = "confirmed"
 
 
@@ -73,6 +85,7 @@ class EventUpdateRequest(BaseModel):
     rrule: Optional[str] = None
     category: Optional[str] = None
     color: Optional[str] = None
+    label_id: Optional[str] = Field(default=None, description="Etichetta; `null` esplicito la toglie")
     status: Optional[str] = None
 
 
@@ -112,6 +125,50 @@ async def delete_calendar(calendar_id: str):
     return {"status": "deleted", "calendar_id": calendar_id}
 
 
+# --- Endpoints Etichette ---
+
+def _label_error(err: calendar_labels.LabelError) -> HTTPException:
+    return HTTPException(status_code=422, detail=str(err))
+
+
+@router.get("/labels")
+async def list_labels():
+    """Le etichette con il numero di eventi che le usano, e la tavolozza dei colori ammessi."""
+    return {"labels": calendar_labels.list_labels(), "palette": calendar_labels.PALETTE}
+
+
+@router.post("/labels", status_code=201)
+async def create_label(payload: LabelCreateRequest):
+    try:
+        return calendar_labels.create_label(payload.name, payload.color)
+    except calendar_labels.LabelError as err:
+        raise _label_error(err) from err
+
+
+@router.put("/labels/{label_id}")
+async def update_label(label_id: str, payload: LabelUpdateRequest):
+    try:
+        res = calendar_labels.update_label(label_id, name=payload.name, color=payload.color)
+    except calendar_labels.LabelError as err:
+        raise _label_error(err) from err
+    if not res:
+        raise HTTPException(status_code=404, detail="Etichetta non trovata.")
+    return res
+
+
+@router.delete("/labels/{label_id}")
+async def delete_label(label_id: str):
+    """Elimina l'etichetta e la toglie dagli eventi che la avevano."""
+    if not calendar_labels.delete_label(label_id):
+        raise HTTPException(status_code=404, detail="Etichetta non trovata.")
+    return {"status": "deleted", "label_id": label_id}
+
+
+def _require_label(label_id: Optional[str]) -> None:
+    if label_id and not calendar_labels.get_label(label_id):
+        raise HTTPException(status_code=404, detail="Etichetta non trovata.")
+
+
 # --- Endpoints Eventi ---
 
 @router.get("/events")
@@ -120,9 +177,11 @@ async def list_events(
     start_date: Optional[str] = Query(default=None, description="Data inizio YYYY-MM-DD o ISO"),
     end_date: Optional[str] = Query(default=None, description="Data fine YYYY-MM-DD o ISO"),
     query: Optional[str] = Query(default=None, description="Filtro testuale su titolo/descrizione/luogo"),
+    label_id: Optional[str] = Query(default=None, description="Solo gli eventi con questa etichetta"),
 ):
-    """Restituisce gli eventi filtrati per calendario, periodo o testo."""
+    """Restituisce gli eventi filtrati per calendario, periodo, etichetta o testo."""
     return calendar_db.list_events(
+        label_id=label_id,
         calendar_id=calendar_id,
         start_date=start_date,
         end_date=end_date,
@@ -149,6 +208,7 @@ async def get_event(event_id: str):
 @router.post("/events", status_code=201)
 async def create_event(payload: EventCreateRequest):
     """Crea manualmente un evento."""
+    _require_label(payload.label_id)
     # Deduplicazione automatica prima della creazione
     dup = calendar_db.find_duplicate_event(payload.summary, payload.dtstart, payload.calendar_id)
     if dup:
@@ -181,6 +241,7 @@ async def create_event(payload: EventCreateRequest):
         "rrule": payload.rrule,
         "category": payload.category or "event",
         "color": payload.color,
+        "label_id": payload.label_id,
         "status": payload.status,
         "source_type": "manual",
     }
@@ -192,6 +253,10 @@ async def create_event(payload: EventCreateRequest):
 async def update_event(event_id: str, payload: EventUpdateRequest):
     """Aggiorna un evento esistente."""
     updates = {k: v for k, v in payload.dict().items() if v is not None}
+    # `label_id: null` esplicito toglie l'etichetta; se manca dal corpo, resta quella che c'è
+    if "label_id" in payload.model_fields_set:
+        _require_label(payload.label_id)
+        updates["label_id"] = payload.label_id
     if "duration" in updates and "dtstart" in updates and "dtend" not in updates:
         updates["dtend"] = calendar_db._calculate_dtend(updates["dtstart"], updates["duration"])
     updates.pop("duration", None)

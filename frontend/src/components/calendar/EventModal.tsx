@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState, useEffect } from 'react';
-import { X, Trash2, Calendar as CalIcon, Clock, MapPin, Tag, AlertCircle, CheckCircle2 } from 'lucide-react';
-import type { CalendarItem, CalendarEventItem } from '../../api/calendar';
+import { X, Trash2, Calendar as CalIcon, Clock, MapPin, Palette, Tag, AlertCircle, CheckCircle2 } from 'lucide-react';
+import type { CalendarItem, CalendarEventItem, CalendarLabel } from '../../api/calendar';
 import { calendarApi } from '../../api/calendar';
 import { formatApiError } from '../../utils/error';
 import { useConfirm } from '../../hooks/useConfirm';
@@ -12,6 +12,8 @@ interface EventModalProps {
   onClose: () => void;
   onSave: () => void;
   calendars: CalendarItem[];
+  /** Etichette tra cui scegliere (la prima voce è "nessuna"). */
+  labels?: CalendarLabel[];
   eventToEdit?: CalendarEventItem | null;
   defaultDate?: string; // YYYY-MM-DD
 }
@@ -21,6 +23,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   onClose,
   onSave,
   calendars,
+  labels = [],
   eventToEdit,
   defaultDate,
 }) => {
@@ -37,6 +40,7 @@ export const EventModal: React.FC<EventModalProps> = ({
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [category, setCategory] = useState('meeting');
+  const [labelId, setLabelId] = useState('');
   const [importance, setImportance] = useState('normal');
   const [isSaving, setIsSaving] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -59,6 +63,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       setLocation(eventToEdit.location || '');
       setDescription(eventToEdit.description || '');
       setCategory(eventToEdit.category || 'meeting');
+      setLabelId(eventToEdit.label?.id ?? eventToEdit.label_id ?? '');
       setImportance(eventToEdit.importance || 'normal');
       setUseDuration(false);
 
@@ -93,6 +98,7 @@ export const EventModal: React.FC<EventModalProps> = ({
       setLocation('');
       setDescription('');
       setCategory('meeting');
+      setLabelId('');
       setImportance('normal');
     }
   }, [isOpen, eventToEdit, defaultDate, calendars]);
@@ -160,6 +166,7 @@ export const EventModal: React.FC<EventModalProps> = ({
           location: location.trim(),
           description: description.trim(),
           category,
+          label_id: labelId || null,
           importance,
         });
       } else {
@@ -173,6 +180,7 @@ export const EventModal: React.FC<EventModalProps> = ({
           location: location.trim(),
           description: description.trim(),
           category,
+          label_id: labelId || undefined,
           importance,
         });
       }
@@ -305,6 +313,33 @@ export const EventModal: React.FC<EventModalProps> = ({
                 <option value="flight" className="bg-panel text-fg">Viaggio / Volo</option>
                 <option value="reminder" className="bg-panel text-fg">Promemoria</option>
                 <option value="general" className="bg-panel text-fg">Generale</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Etichetta: il suo colore è quello con cui l'evento si disegna nel calendario */}
+          <div>
+            <label htmlFor={`${fieldId}-label`} className="block text-xs font-medium text-fg/90 mb-1.5 flex items-center gap-1">
+              <Palette size={12} /> Etichetta
+            </label>
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="w-3.5 h-3.5 rounded-full shrink-0 border border-border/60"
+                style={{ backgroundColor: labels.find((l) => l.id === labelId)?.color ?? 'transparent' }}
+              />
+              <select
+                id={`${fieldId}-label`}
+                value={labelId}
+                onChange={e => setLabelId(e.target.value)}
+                className="w-full px-3 py-2 bg-input-bg text-fg border border-input-border rounded-xl text-xs focus:border-accent transition cursor-pointer"
+              >
+                <option value="" className="bg-panel text-fg">Nessuna (colore del calendario)</option>
+                {labels.map(l => (
+                  <option key={l.id} value={l.id} className="bg-panel text-fg">
+                    {l.name}
+                  </option>
+                ))}
               </select>
             </div>
           </div>

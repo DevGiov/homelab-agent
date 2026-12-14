@@ -82,11 +82,51 @@ export function longDate(dateStr: string): string {
   return new Date(year, month - 1, day).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
+/** Il giorno dopo (o prima, con `delta` negativo) di una `YYYY-MM-DD`. */
+export function shiftDateKey(dateStr: string, delta: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  return toDateKey(new Date(y, m - 1, d + delta));
+}
+
+/** Oltre questi giorni un evento si disegna comunque come questi: un errore di data non deve riempire il calendario. */
+const MAX_SPAN_DAYS = 62;
+
+export interface EventSpan {
+  /** Primo giorno, `YYYY-MM-DD`. */
+  start: string;
+  /** Ultimo giorno in cui l'evento compare (compreso). */
+  end: string;
+  /** Giorni coperti, almeno 1. */
+  days: number;
+}
+
+/**
+ * I giorni in cui compare un evento. La fine di un evento "tutto il giorno" arriva come giorno dopo (`DTEND` di iCalendar è
+ * esclusiva) o come ore 23:59 dello stesso giorno (quelli creati qui): una fine a mezzanotte in punto, o senza orario, non
+ * conta come giorno dell'evento.
+ */
+export function eventSpan(ev: Pick<CalendarEventItem, 'dtstart' | 'dtend'>): EventSpan {
+  const start = ev.dtstart.substring(0, 10);
+  let end = (ev.dtend || ev.dtstart).substring(0, 10);
+  if (end > start) {
+    const time = (ev.dtend || '').substring(11);
+    if (!time || /^00:00(:00)?(\.0+)?Z?$/.test(time)) end = shiftDateKey(end, -1);
+  }
+  if (end < start) end = start;
+  let days = 1;
+  for (let day = start; day < end && days < MAX_SPAN_DAYS; days++) day = shiftDateKey(day, 1);
+  if (days === MAX_SPAN_DAYS) end = shiftDateKey(start, MAX_SPAN_DAYS - 1);
+  return { start, end, days };
+}
+
+/** Gli eventi per giorno: un evento di più giorni compare in ognuno dei suoi. */
 export function groupByDate(events: CalendarEventItem[]): Map<string, CalendarEventItem[]> {
   const map = new Map<string, CalendarEventItem[]>();
   for (const ev of events) {
-    const key = ev.dtstart.substring(0, 10);
-    map.set(key, [...(map.get(key) ?? []), ev]);
+    const { start, days } = eventSpan(ev);
+    for (let i = 0, key = start; i < days; i++, key = shiftDateKey(key, 1)) {
+      map.set(key, [...(map.get(key) ?? []), ev]);
+    }
   }
   return map;
 }
@@ -114,3 +154,9 @@ export function groupByMonth(sortedEvents: CalendarEventItem[]): AgendaMonth[] {
 
 export const eventStartTime = (ev: CalendarEventItem) => ev.dtstart.substring(11, 16);
 export const eventEndTime = (ev: CalendarEventItem) => ev.dtend.substring(11, 16);
+
+/** Quando un evento compare in un giorno: l'orario di inizio il primo giorno, "Tutto il giorno" o "Continua" gli altri. */
+export const eventWhenLabel = (ev: CalendarEventItem, dateStr: string): string => {
+  if (ev.all_day) return 'Tutto il giorno';
+  return eventSpan(ev).start === dateStr ? eventStartTime(ev) : 'Continua';
+};

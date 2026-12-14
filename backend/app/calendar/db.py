@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from app.core.config import settings
+from app.core.sqlite_utils import ensure_columns
 
 logger = logging.getLogger("calendar.db")
 
@@ -107,9 +108,24 @@ def init_calendar_db(db_path: Optional[str] = None):
             );
         """)
 
+        # 4. Etichette: un nome e un colore della tavolozza (app/calendar/labels.py); gli eventi ne hanno al massimo una
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS calendar_labels (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                color TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+        """)
+        cursor.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_cal_labels_name ON calendar_labels(name COLLATE NOCASE);")
+        # I database creati prima dell'etichetta non hanno la colonna
+        ensure_columns(conn, "calendar_events", {"label_id": "TEXT DEFAULT NULL"})
+
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_dt ON calendar_events(dtstart, dtend);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_cal ON calendar_events(calendar_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_cat ON calendar_events(category);")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_label ON calendar_events(label_id);")
 
         conn.commit()
 
@@ -300,6 +316,15 @@ def delete_calendar(calendar_id: str, db_path: Optional[str] = None) -> bool:
 def _format_event_row(d: Dict[str, Any]) -> Dict[str, Any]:
     """Uniforma i tipi di dato per una riga evento (booleani, json, alias id/uid)."""
     d["id"] = d.get("uid")
+    # L'etichetta arriva dal join; un id rimasto senza etichetta (eliminata) vale "nessuna"
+    label_name, label_color = d.pop("label_name", None), d.pop("label_color", None)
+    if d.get("label_id") and label_name:
+        d["label"] = {"id": d["label_id"], "name": label_name, "color": label_color}
+    else:
+        d["label_id"] = None
+        d["label"] = None
+    # Il colore con cui si disegna l'evento: quello dell'etichetta, altrimenti quello del calendario
+    d["display_color"] = label_color if d["label"] else d.get("calendar_color")
     d["all_day"] = bool(d.get("all_day"))
     d["is_utc"] = bool(d.get("is_utc"))
     try:
@@ -322,8 +347,9 @@ def list_events(
     calendar_id: Optional[str] = None,
     start_after: Optional[str] = None,
     start_before: Optional[str] = None,
+    label_id: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Recupera gli eventi filtrati per data, calendario, categoria o testo."""
+    """Recupera gli eventi filtrati per data, calendario, categoria, etichetta o testo."""
     effective_start = start_dt or start_date or start_after
     effective_end = end_dt or end_date or start_before
 
@@ -351,6 +377,9 @@ def list_events(
         if category:
             clauses.append("e.category = ?")
             params.append(category)
+        if label_id:
+            clauses.append("e.label_id = ?")
+            params.append(label_id)
         if query:
             clauses.append("(e.summary LIKE ? OR e.description LIKE ? OR e.location LIKE ?)")
             like_q = f"%{query}%"
@@ -358,9 +387,11 @@ def list_events(
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
-            SELECT e.*, c.name as calendar_name, c.color as calendar_color, c.source as calendar_source
+            SELECT e.*, c.name as calendar_name, c.color as calendar_color, c.source as calendar_source,
+                   l.name as label_name, l.color as label_color
             FROM calendar_events e
             JOIN calendars c ON e.calendar_id = c.id
+            LEFT JOIN calendar_labels l ON e.label_id = l.id
             {where_sql}
             ORDER BY e.dtstart ASC
             LIMIT ?;
@@ -379,9 +410,11 @@ def get_event(uid: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any
     try:
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT e.*, c.name as calendar_name, c.color as calendar_color, c.source as calendar_source
+            SELECT e.*, c.name as calendar_name, c.color as calendar_color, c.source as calendar_source,
+                   l.name as label_name, l.color as label_color
             FROM calendar_events e
             JOIN calendars c ON e.calendar_id = c.id
+            LEFT JOIN calendar_labels l ON e.label_id = l.id
             WHERE e.uid = ?;
         """, (uid,))
         row = cursor.fetchone()
@@ -467,6 +500,11 @@ def save_event(event_dict: Dict[str, Any], db_path: Optional[str] = None) -> Dic
         if cal_source in ("caldav", "google") and not pending_flag:
             pending_flag = "update" if existing else "create"
 
+        # Un'etichetta che non esiste più vale "nessuna": l'evento non resta legato a un id morto
+        label_id = event_dict.get("label_id", existing.get("label_id") if existing else None)
+        if label_id and not cursor.execute("SELECT 1 FROM calendar_labels WHERE id = ?;", (label_id,)).fetchone():
+            label_id = None
+
         exdates_json = json.dumps(event_dict.get("recurrence_exdates", [])) if isinstance(event_dict.get("recurrence_exdates"), list) else "[]"
 
         # Calcolo dtend deterministico se duration è fornita
@@ -483,7 +521,7 @@ def save_event(event_dict: Dict[str, Any], db_path: Optional[str] = None) -> Dic
                 SET calendar_id = ?, summary = ?, description = ?, location = ?,
                     dtstart = ?, dtend = ?, all_day = ?, is_utc = ?, rrule = ?,
                     recurrence_exdates = ?, category = ?, importance = ?, status = ?,
-                    color = ?, reminder_minutes = ?, sync_pending = COALESCE(?, sync_pending),
+                    color = ?, label_id = ?, reminder_minutes = ?, sync_pending = COALESCE(?, sync_pending),
                     source_type = COALESCE(?, source_type), source_id = COALESCE(?, source_id),
                     updated_at = ?
                 WHERE uid = ?;
@@ -502,6 +540,7 @@ def save_event(event_dict: Dict[str, Any], db_path: Optional[str] = None) -> Dic
                 event_dict.get("importance", existing["importance"]),
                 event_dict.get("status", existing["status"]),
                 event_dict.get("color", existing.get("color")),
+                label_id,
                 event_dict.get("reminder_minutes", existing.get("reminder_minutes")),
                 pending_flag,
                 event_dict.get("source_type"),
@@ -514,9 +553,9 @@ def save_event(event_dict: Dict[str, Any], db_path: Optional[str] = None) -> Dic
                 INSERT INTO calendar_events (
                     uid, calendar_id, summary, description, location, dtstart, dtend,
                     all_day, is_utc, rrule, recurrence_exdates, category, importance,
-                    status, color, reminder_minutes, remote_href, remote_etag, sync_pending,
+                    status, color, label_id, reminder_minutes, remote_href, remote_etag, sync_pending,
                     source_type, source_id, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
                 uid,
                 cal_id,
@@ -533,6 +572,7 @@ def save_event(event_dict: Dict[str, Any], db_path: Optional[str] = None) -> Dic
                 event_dict.get("importance", "normal"),
                 event_dict.get("status", "confirmed"),
                 event_dict.get("color"),
+                label_id,
                 event_dict.get("reminder_minutes"),
                 event_dict.get("remote_href"),
                 event_dict.get("remote_etag"),
@@ -640,9 +680,11 @@ def check_conflict(
             params.append(calendar_id)
 
         sql = f"""
-            SELECT e.*, c.name as calendar_name, c.color as calendar_color
+            SELECT e.*, c.name as calendar_name, c.color as calendar_color,
+                   l.name as label_name, l.color as label_color
             FROM calendar_events e
             JOIN calendars c ON e.calendar_id = c.id
+            LEFT JOIN calendar_labels l ON e.label_id = l.id
             WHERE {' AND '.join(clauses)}
             ORDER BY e.dtstart ASC;
         """
