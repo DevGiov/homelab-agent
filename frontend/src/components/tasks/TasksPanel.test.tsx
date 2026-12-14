@@ -391,3 +391,45 @@ describe('TasksPanel: pubblicare il ramo', () => {
     expect(screen.queryByText(/^Pubblicato su/)).toBeNull();
   });
 });
+
+describe('TasksPanel: la riga di un task in generale', () => {
+  const finished = (status: string, extra: Record<string, unknown> = {}) =>
+    task('t1', status, {
+      started_at: '2026-12-14T10:00:00Z',
+      finished_at: '2026-12-14T10:02:05Z',
+      steps_done: 3,
+      current_step: 'exec_lxc_command(vmid: 101, "command": "df -h")',
+      ...extra,
+    });
+
+  it('la richiesta apre la pagina del task, e un link a parte la conversazione', async () => {
+    setup({ tasks: [task('t1', 'working')] });
+    const page = await screen.findByRole('link', { name: 'Richiesta t1' });
+    expect(page.getAttribute('href')).toBe('/attivita/t1');
+    const chat = screen.getByRole('link', { name: 'Apri la conversazione' });
+    expect(chat.getAttribute('href')).toBe('/c/th_t1');
+    fireEvent.click(page);
+    expect(window.location.pathname).toBe('/attivita/t1');
+    fireEvent.click(chat);
+    expect(window.location.pathname).toBe('/c/th_t1');
+    window.history.replaceState(null, '', '/');
+  });
+
+  it('un task finito mostra durata e passi', async () => {
+    setup({ tasks: [finished('completed')] });
+    await screen.findByText('3 passi fatti');
+    expect(screen.getByText('2 min 5 s')).toBeTruthy();
+  });
+
+  it.each(['failed', 'canceled', 'completed'])('un task %s non mostra "In corso", anche se il backend manda ancora il passo', async (status) => {
+    setup({ tasks: [finished(status)] });
+    await screen.findByText('3 passi fatti');
+    expect(screen.queryByText(/In corso:/)).toBeNull();
+    expect(screen.queryByText(/df -h/)).toBeNull();
+  });
+
+  it('un task che lavora mostra il passo in corso', async () => {
+    setup({ tasks: [finished('working', { finished_at: null })] });
+    expect((await screen.findByText(/In corso:/)).textContent).toContain('df -h');
+  });
+});

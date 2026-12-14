@@ -7,6 +7,7 @@ import { navigate } from '../../hooks/useRoute';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { useTaskActions } from '../../hooks/useTaskActions';
 import { formatRoute, isPlainClick, type Route } from '../../utils/route';
+import { formatDuration } from '../../utils/taskBlocks';
 import { formatWhen } from '../../utils/taskLabels';
 import { formatApiError } from '../../utils/error';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -24,7 +25,7 @@ interface TasksPanelProps {
 }
 
 /** L'esito del lavoro esterno: ramo, modifiche (richiudibili) e test. */
-const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
+export const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   const [open, setOpen] = useState(false);
   const ext = task.external;
   if (!ext) return null;
@@ -57,7 +58,7 @@ const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
 };
 
 /** "Pubblica il ramo" di un lavoro esterno con un commit, oppure dove e quando è stato pubblicato. Pubblica solo l'utente, dopo la conferma. */
-const PublishControl: React.FC<{ task: TaskSummary; confirm: Confirm; onChanged: () => void }> = ({ task, confirm, onChanged }) => {
+export const PublishControl: React.FC<{ task: TaskSummary; confirm: Confirm; onChanged: () => void }> = ({ task, confirm, onChanged }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [justPublished, setJustPublished] = useState<PublishedBranch | null>(null);
@@ -126,8 +127,16 @@ const PublishedLine: React.FC<{ published: PublishedBranch }> = ({ published }) 
 export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, onChanged);
-  const route: Route = { view: 'chat', threadId: task.thread_id };
-  const href = formatRoute(route);
+  const pageRoute: Route = { view: 'task', taskId: task.task_id };
+  const chatRoute: Route = { view: 'chat', threadId: task.thread_id };
+  const open = (route: Route) => (e: React.MouseEvent) => {
+    if (!isPlainClick(e)) return;
+    e.preventDefault();
+    navigate(route);
+    onOpen();
+  };
+  const active = isActiveTask(task.status);
+  const duration = active ? null : formatDuration(task.started_at, task.finished_at);
   return (
     <li id={`task-${task.task_id}`} className="rounded-xl border border-border bg-panel/60 p-3 stack-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -138,25 +147,26 @@ export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChange
             {task.repo ? ` · ${task.repo}` : ''}
           </span>
         )}
-        {isActiveTask(task.status) && task.steps_done > 0 && (
+        {task.steps_done > 0 && (
           <span className="text-xs text-fg-muted">
             {task.steps_done} {task.steps_done === 1 ? 'passo fatto' : 'passi fatti'}
           </span>
         )}
+        {duration && <span className="text-xs text-fg-muted">{duration}</span>}
       </div>
+      {/* La richiesta apre la pagina del task; la conversazione che l'ha avviata è un link a parte */}
       <a
-        href={href}
-        onClick={(e) => {
-          if (!isPlainClick(e)) return;
-          e.preventDefault();
-          navigate(route);
-          onOpen();
-        }}
+        href={formatRoute(pageRoute)}
+        onClick={open(pageRoute)}
         className="block text-xs text-fg hover:text-accent-text underline-offset-2 hover:underline [overflow-wrap:anywhere]"
       >
         {task.request}
       </a>
-      {task.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
+      {/* Un task finito non ha un passo in corso: l'evento di inizio di un passo mai chiuso non si mostra */}
+      {active && task.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
+      <a href={formatRoute(chatRoute)} onClick={open(chatRoute)} className="inline-block text-xs text-fg-muted hover:text-fg underline-offset-2 hover:underline">
+        Apri la conversazione
+      </a>
       <ExternalInfo task={task} />
       <PublishControl task={task} confirm={confirm} onChanged={onChanged} />
       <TaskControls task={task} actions={actions} />

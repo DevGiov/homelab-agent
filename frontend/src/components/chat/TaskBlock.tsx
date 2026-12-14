@@ -3,9 +3,10 @@ import { ChevronDown, ChevronRight, ShieldAlert, ShieldCheck } from 'lucide-reac
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
-import { approvalOutcome, isPendingApproval, taskBlockLine, type TaskBlockData } from '../../utils/taskBlocks';
+import { approvalOutcome, approvalWhat, isPendingApproval, OUTCOME_LABELS, taskBlockLine, type TaskBlockData } from '../../utils/taskBlocks';
 import { ChatMessage, type MessageActions } from './ChatMessage';
 import { TaskCard } from './TaskCard';
+import { TaskDetailsLink } from './TaskDetailsLink';
 
 interface TaskBlockProps {
   block: TaskBlockData;
@@ -19,24 +20,11 @@ interface TaskBlockProps {
   editDefaults: { mode: AgentMode | 'auto'; model: ModelRef | null };
 }
 
-const OUTCOME_LABELS: Record<string, string> = {
-  approved: 'approvata',
-  denied: 'rifiutata',
-  expired: 'scaduta',
-  canceled: 'annullata con il task',
-};
-
 /** Con la decisione presa in questa pagina (la riga del task non è ancora riletta) l'esito è quello della scheda. */
 const LOCAL_ACTIONS: Record<string, string> = { approve: 'approved', approve_thread: 'approved', approve_always: 'approved', deny: 'denied' };
 
-/** Che cosa chiedeva l'approvazione: l'anteprima del comando, o il tool. */
-function approvalWhat(m: FormattedMessage): string {
-  const step = m.execution_trace?.find((t) => t.approval_required);
-  return m.command_preview || step?.command_preview || step?.tool_name || m.tool_used || 'un tool';
-}
-
 /** Una richiesta già decisa, nel dettaglio di un blocco chiuso: che cosa chiedeva e com'è andata. */
-const ApprovalRow: React.FC<{ message: FormattedMessage; outcome: string | null }> = ({ message, outcome }) => {
+export const ApprovalRow: React.FC<{ message: FormattedMessage; outcome: string | null }> = ({ message, outcome }) => {
   const decided = outcome ?? (message.approval_action ? LOCAL_ACTIONS[message.approval_action] ?? null : null);
   const Icon = decided === 'approved' ? ShieldCheck : ShieldAlert;
   return (
@@ -75,19 +63,22 @@ export const TaskBlock: React.FC<TaskBlockProps> = ({ block, threadId, isLast, i
         <>
           {/* Allineata alla colonna delle bolle: avatar (w-7 / w-8) più il suo spazio */}
           <div className="max-w-3xl mr-auto pl-9 sm:pl-11 min-w-0">
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => setOpen((v) => !v)}
-              className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
-            >
-              {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-              <span>{taskBlockLine(summary, block.approvals.length)}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpen((v) => !v)}
+                className="inline-flex items-center gap-1 text-xs text-fg-muted hover:text-fg cursor-pointer"
+              >
+                {open ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
+                <span>{taskBlockLine(summary, block.approvals.length)}</span>
+              </button>
+              <TaskDetailsLink taskId={block.taskId} />
+            </div>
             {open && (
               <div className="mt-1.5 stack-y-2 sm:max-w-xl" data-testid="task-block-details">
                 {card.task && (
-                  <TaskCard taskRef={card.task} text={card.content} onFinished={actions.onTaskFinished} stepsOpen />
+                  <TaskCard taskRef={card.task} text={card.content} onFinished={actions.onTaskFinished} stepsOpen detailsLink={false} />
                 )}
                 {decided.map((m) => (
                   <ApprovalRow key={m.id} message={m} outcome={approvalOutcome(m, summary)} />

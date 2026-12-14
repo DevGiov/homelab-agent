@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, MessageSquarePlus, Pencil, Undo2, XCircle } from 'lucide-react';
-import type { TaskRef, TaskSummary } from '../../api/tasks';
+import { isActiveTask, type TaskRef, type TaskSummary } from '../../api/tasks';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useTaskActions } from '../../hooks/useTaskActions';
 import { useTaskLive } from '../../hooks/useTaskLive';
 import { TONE_CLASSES, pendingEffects, taskStatusInfo } from '../../utils/taskLabels';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from './TaskControls';
+import { TaskDetailsLink } from './TaskDetailsLink';
 import { TaskNoteForm } from './TaskNoteForm';
 
 interface TaskCardProps {
@@ -19,6 +20,8 @@ interface TaskCardProps {
   onNeedsInput?: (task: TaskSummary) => void;
   /** L'elenco dei passi parte aperto (il dettaglio di un blocco chiuso). */
   stepsOpen?: boolean;
+  /** Il link "Dettagli" alla pagina del task; spento dove c'è già (il blocco chiuso). */
+  detailsLink?: boolean;
 }
 
 export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
@@ -27,7 +30,7 @@ export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
 };
 
 /** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
-export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished, onNeedsInput, stepsOpen = false }) => {
+export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished, onNeedsInput, stepsOpen = false, detailsLink = true }) => {
   const [expanded, setExpanded] = useState(stepsOpen);
   const [reverting, setReverting] = useState(false);
   const { task, status, merge, refresh } = useTaskLive(taskRef.task_id, taskRef.status, onFinished, onNeedsInput);
@@ -64,9 +67,10 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished, o
           <span className="text-xs text-fg-muted">
             {stepsDone} {stepsDone === 1 ? 'passo fatto' : 'passi fatti'}
           </span>
+          {detailsLink && <TaskDetailsLink taskId={taskRef.task_id} className="ml-auto" />}
         </div>
         <p className="text-xs text-fg [overflow-wrap:anywhere]">{task?.request ?? taskRef.request}</p>
-        {task?.current_step && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
+        {task?.current_step && isActiveTask(status) && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">In corso: {task.current_step}</p>}
         {task?.status_reason && status !== 'completed' && (
           <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{task.status_reason}</p>
         )}

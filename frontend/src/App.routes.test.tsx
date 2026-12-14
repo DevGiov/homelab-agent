@@ -161,6 +161,31 @@ describe('App: una URL per ogni vista', () => {
   });
 });
 
+describe('App: la pagina di un task', () => {
+  it('/attivita/<id> apre la pagina del task, con il titolo della scheda e il link alla conversazione', async () => {
+    setupBackend();
+    const fetchBase = (globalThis.fetch as unknown as (...a: unknown[]) => Promise<Response>).bind(globalThis);
+    vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), 'http://localhost').pathname;
+      if (path === '/v1/tasks/tsk_x') {
+        return Promise.resolve(
+          jsonResponse({ task_id: 'tsk_x', thread_id: 'thr-1', request: 'Riordina le note', mode: 'act', status: 'completed', created_at: '2026-12-14T10:00:00Z', steps_done: 0, events: [] }),
+        );
+      }
+      return fetchBase(input, init);
+    });
+    await renderAt('/attivita/tsk_x');
+    expect(await screen.findByRole('heading', { level: 2, name: 'Attività' })).toBeTruthy();
+    expect(await screen.findByText('Riordina le note')).toBeTruthy();
+    expect(document.title).toBe('Attività · Main-Agent UI');
+    expect(screen.getByRole('link', { name: /Torna alla conversazione/ }).getAttribute('href')).toBe('/c/thr-1');
+    // Fuori dalla chat: niente compositore né diagnostica, e l'URL resta quella del task
+    expect(screen.queryByRole('textbox', { name: 'Messaggio' })).toBeNull();
+    expect(here()).toBe('/attivita/tsk_x');
+    vi.unstubAllGlobals();
+  });
+});
+
 describe('App: i progetti', () => {
   const SUMMARY = {
     slug: 'casa',

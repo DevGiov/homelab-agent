@@ -473,6 +473,76 @@ def test_a_progress_note_is_saved_on_the_step_events_of_the_task(world, thread, 
     assert "note" not in steps[2]
 
 
+def test_previews_and_duration_are_saved_on_the_step_events_of_the_task(world, thread, client):
+    """W17: argomenti e risultato accorciati, la durata; mai l'argomento o il risultato interi; un segreto non si salva."""
+    token = "ghp_" + "a" * 36
+
+    def behaviour(state):
+        emit_step("start", 1, "web_search", "web_search", arguments={"query": "q" * 400})
+        time.sleep(0.02)
+        emit_step("end", 1, "web_search", "web_search", ok=True, arguments={"query": "q" * 400},
+                  result={"hits": ["r" * 500]})
+        emit_step("start", 2, "http_get", "http_get", arguments={"headers": {"Authorization": f"Bearer {token}"}})
+        emit_step("end", 2, "http_get", "http_get", ok=True, arguments={"headers": {"Authorization": f"Bearer {token}"}},
+                  result={"body": f"token {token}"})
+        emit_step("start", 3, "list_events", "list_events")
+        emit_step("end", 3, "list_events", "list_events", ok=True, arguments={}, result=[])
+        return {"final_response": "fatto", "execution_trace": [{"tool_name": "web_search"}], "tag": PRIVATE}
+
+    world.routes["cerca"] = "act"
+    world.behaviours["cerca"] = behaviour
+    task_id = _turn("cerca", thread)["task"]["task_id"]
+    _finished(task_id)
+
+    steps = [e["data"] for e in client.get(f"/v1/tasks/{task_id}").json()["events"] if e["type"] == "step"]
+    start1, end1, start2, end2, start3, end3 = steps
+    assert start1["args_preview"].startswith('{"query": "qqq') and len(start1["args_preview"]) == 200
+    assert end1["args_preview"] == start1["args_preview"]
+    assert end1["result_preview"].startswith('{"hits": ["rrr') and len(end1["result_preview"]) == 300
+    assert "r" * 400 not in str(steps)
+    # Il passo ha una durata, l'inizio no
+    assert end1["duration_ms"] >= 20 and "duration_ms" not in start1
+    # Un testo con un segreto non si salva (il passo resta, senza anteprima), da nessuna parte
+    for event in (start2, end2):
+        assert "args_preview" not in event and "result_preview" not in event
+    assert token not in str(steps)
+    # Senza argomenti non c'è l'anteprima; un risultato vuoto si vede com'è
+    assert "args_preview" not in start3 and end3["result_preview"] == "[]" and "duration_ms" in end3
+
+
+def test_the_detail_tells_how_the_task_started(world, thread, client):
+    """W17: modello, sicurezza, delegazione e decisione del router, non le altre opzioni; il messaggio del risultato."""
+    world.routes["fai un riepilogo"] = "act"
+    task_id = _turn("fai un riepilogo", thread)["task"]["task_id"]
+    task = _finished(task_id)
+    store.update(task_id, options={"model": "qwen-x", "security_mode": "auto", "delegation": "always", "web_search": "auto",
+                                   "images": ["data:image/png;base64,AAAA"], "style_hint": "breve",
+                                   "route_decision": {"mode": "act", "web_search_needed": False, "effort": "long",
+                                                      "reasoning": "testo del router", "web_search_query": "q"}})
+    detail = client.get(f"/v1/tasks/{task_id}").json()
+    assert detail["request_info"] == {"model": "qwen-x", "security_mode": "auto", "delegation": "always", "web_search": "auto",
+                                      "route_decision": {"mode": "act", "web_search_needed": False, "effort": "long"}}
+    assert detail["result_message_id"] == task["result_message_id"] and detail["result_message_id"]
+    # Il riepilogo dell'elenco non lo porta
+    assert "request_info" not in client.get("/v1/tasks?status=all").json()[0]
+
+
+def test_a_finished_task_has_no_current_step(world, thread, client):
+    """Un fallimento lascia l'evento di inizio senza fine: il task finito non ha un passo in corso."""
+    def boom(state):
+        emit_step("start", 1, "exec_lxc_command", "exec_lxc_command(command: df -h)")
+        raise RuntimeError("server MCP irraggiungibile")
+
+    world.routes["spazio disco"] = "act"
+    world.behaviours["spazio disco"] = boom
+    task_id = _turn("spazio disco", thread)["task"]["task_id"]
+    _finished(task_id, store.FAILED)
+    detail = client.get(f"/v1/tasks/{task_id}").json()
+    assert any(e["type"] == "step" and e["data"]["phase"] == "start" for e in detail["events"])
+    assert detail["current_step"] is None and detail["steps_done"] == 0
+    assert [t["current_step"] for t in client.get("/v1/tasks?status=all").json() if t["task_id"] == task_id] == [None]
+
+
 def test_an_error_fails_the_task_with_the_message(world, thread):
     world.routes["rompi tutto"] = "act"
 

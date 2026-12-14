@@ -14,7 +14,7 @@
   anche `project_item`, l'id del lavoro.
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
-cominciato e non ancora chiuso, `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
+cominciato e non ancora chiuso (None se il task non è attivo), `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
 quando è partito il ritorno indietro; `external` riassume il job del runner di un task esterno.
 """
 import json
@@ -376,6 +376,20 @@ def external(task: Dict[str, Any], task_events: List[Dict[str, Any]]) -> Optiona
                            "at": published.get("at")} if published else None)}
 
 
+def request_info(task: Dict[str, Any]) -> Dict[str, Any]:
+    """Con che argomenti il task è partito, per la sua pagina (W17): `model`, `security_mode` (impostazione del turno),
+    `delegation` (la scelta dell'utente: auto, always, never), `web_search` e la decisione del router (`route_decision`:
+    `mode`, `web_search_needed`, `effort`). Solo questi campi: le opzioni contengono anche le immagini e gli stili del
+    canale. Un campo che il task non ha manca."""
+    options = task.get("options") or {}
+    info = {k: options[k] for k in ("model", "security_mode", "delegation", "web_search")
+            if isinstance(options.get(k), (str, bool)) and options[k] != ""}
+    decision = options.get("route_decision")
+    if isinstance(decision, dict):
+        info["route_decision"] = {k: decision[k] for k in ("mode", "web_search_needed", "effort") if decision.get(k) is not None}
+    return info
+
+
 def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
     """Il `TaskSummary` delle API."""
     task_events = task_events if task_events is not None else events(task["task_id"])
@@ -393,7 +407,8 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "started_at": task["started_at"],
         "finished_at": task["finished_at"],
         "steps_done": len(progress["done"]),
-        "current_step": progress["current"],
+        # Un task finito non ha un passo in corso: un fallimento o un annullamento lascia l'evento di inizio senza fine
+        "current_step": progress["current"] if task["status"] in ACTIVE else None,
         "reverted_at": task.get("reverted_at"),  # quando il ritorno indietro è partito (blocca un secondo clic)
         "revert_done": any(e["type"] == "revert_done" for e in task_events),
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},

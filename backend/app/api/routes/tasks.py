@@ -56,10 +56,12 @@ def list_tasks(status: Literal["active", "all"] = "active", thread_id: Optional[
 
 @router.get("/v1/tasks/{task_id}", dependencies=[Depends(verify_api_key)])
 def get_task(task_id: str):
-    """Il `TaskSummary` con `events`, il registro del task in ordine."""
+    """Il `TaskSummary` con `events`, il registro del task in ordine; per la pagina del task (W17) anche `request_info`
+    (con che argomenti è partito) e `result_message_id` (il messaggio con il risultato, a task finito)."""
     task = _task_or_404(task_id)
     events = store.events(task_id)
-    return {**store.summary(task, events), "events": events}
+    return {**store.summary(task, events), "events": events, "request_info": store.request_info(task),
+            "result_message_id": task.get("result_message_id")}
 
 
 def _sse(event: dict) -> str:

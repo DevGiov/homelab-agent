@@ -26,6 +26,7 @@ const CalendarView = lazy(() =>
 const MemoryView = lazy(() =>
   import('./components/memory/MemoryView').then((m) => ({ default: m.MemoryView })),
 );
+const TaskPage = lazy(() => import('./components/tasks/TaskPage').then((m) => ({ default: m.TaskPage })));
 const MetricsView = lazy(() =>
   import('./components/metrics/MetricsView').then((m) => ({ default: m.MetricsView })),
 );
@@ -194,7 +195,7 @@ function MainLayout() {
           isLoading={isLoadingThreads}
           isBackendHealthy={isBackendHealthy}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
-          currentView={currentView}
+          currentView={currentView === 'task' ? 'chat' : currentView}
           viewHref={(v) => formatRoute(routeForView(v))}
           onViewChange={(v) => {
             navigate(routeForView(v));
@@ -259,6 +260,10 @@ function MainLayout() {
         ) : route.view === 'projects' ? (
           <LazyBoundary title="Errore nella vista progetti">
             <ProjectsView slug={route.slug} onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)} />
+          </LazyBoundary>
+        ) : route.view === 'task' ? (
+          <LazyBoundary title="Errore nella pagina dell'attività">
+            <TaskPage key={route.taskId} taskId={route.taskId} onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)} />
           </LazyBoundary>
         ) : currentView === 'metrics' ? (
           <LazyBoundary title="Errore nella vista metriche">

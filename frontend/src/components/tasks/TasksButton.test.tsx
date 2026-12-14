@@ -76,13 +76,15 @@ describe('TasksButton', () => {
     expect(screen.getByText('Finite di recente')).toBeTruthy();
     expect(screen.getByText('Fatto')).toBeTruthy();
 
+    // La richiesta apre la pagina del task; la conversazione è un link a parte
     const link = screen.getByRole('link', { name: 'Richiesta a' });
-    expect(link.getAttribute('href')).toBe('/c/th_a');
+    expect(link.getAttribute('href')).toBe('/attivita/a');
+    expect(screen.getAllByRole('link', { name: 'Apri la conversazione' })[0].getAttribute('href')).toBe('/c/th_a');
     fireEvent.click(screen.getByRole('button', { name: /Pausa/ }));
     await waitFor(() => expect(requests.some((r) => r.path === '/v1/tasks/a/pause')).toBe(true));
 
     fireEvent.click(link);
-    expect(window.location.pathname).toBe('/c/th_a');
+    expect(window.location.pathname).toBe('/attivita/a');
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(dialog.isConnected).toBe(false);
   });

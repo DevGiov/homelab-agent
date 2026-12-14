@@ -143,6 +143,18 @@ def _cancel_text(task_events: List[Dict[str, Any]]) -> str:
     return CANCELED_TEXT.format(steps="\n" + "\n".join(f"- {s}" for s in done) if done else NO_STEPS)
 
 
+# I campi di un passo salvati nel registro del task. Quelli oltre i primi cinque ci sono solo se il passo li ha: `note` è
+# ciò che il modello ha scritto prima delle chiamate (ISS-64), `args_preview`, `result_preview` (accorciate e controllate
+# come il riassunto, mai l'argomento o il risultato interi) e `duration_ms` servono alla pagina del task (W17)
+STEP_FIELDS = ("phase", "index", "tool", "summary", "ok")
+STEP_OPTIONAL_FIELDS = ("note", "args_preview", "result_preview", "duration_ms")
+
+
+def _step_data(event: Dict[str, Any]) -> Dict[str, Any]:
+    return {**{k: event.get(k) for k in STEP_FIELDS},
+            **{k: event[k] for k in STEP_OPTIONAL_FIELDS if event.get(k) is not None and event.get(k) != ""}}
+
+
 class TaskManager:
     def __init__(self) -> None:
         # Le decisioni dello scheduler e i comandi passano da qui: chi parte, chi si ferma, chi occupa un posto
@@ -215,9 +227,7 @@ class TaskManager:
         # che ha creato il task, una route) deve tenere la sua
         sess = contextvars.Context().run(create_session, key, task=task["request"], mode=task["mode"])
         sess.pause_waits_forever = True
-        # `note`: ciò che il modello ha scritto prima delle chiamate di quel passo (ISS-64), se ha scritto qualcosa
-        sess.on_step = lambda event: store.add_event(task_id, "step", {
-            k: event.get(k) for k in ("phase", "index", "tool", "summary", "ok", "note") if k != "note" or event.get(k)})
+        sess.on_step = lambda event: store.add_event(task_id, "step", _step_data(event))
         self._runs[task_id] = _Run(task_id, sess, local, task["executor"])
         store.set_status(task_id, WORKING)
         sess.broadcast({"type": "status", "status": WORKING})

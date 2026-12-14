@@ -61,6 +61,8 @@ class StreamSession:
         # L'ultima nota di avanzamento del modello (ISS-64) e quella di ogni passo, per indice
         self.progress_note: Optional[str] = None
         self._step_notes: Dict[Any, str] = {}
+        # Quando è iniziato ogni passo ancora aperto, per (indice, tool): ne esce `duration_ms` all'evento di fine (W17)
+        self._step_started: Dict[Tuple[Any, Any], List[float]] = {}
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
@@ -216,6 +218,7 @@ class StreamSession:
                 note = self._step_notes.get(event.get("index"))
                 if note:
                     event = {**event, "note": note}
+                event = self._with_duration(event)
                 self._record_step(event)
             elif ev_type == "provider_fallback":
                 note = {k: event.get(k) for k in ("from", "to", "reason")}
@@ -253,6 +256,18 @@ class StreamSession:
         inoltra: non può vedere lo stato terminale senza il suo evento già in coda."""
         with self._lock:
             return not self.is_active() and sub.empty()
+
+    def _with_duration(self, event: Dict[str, Any]) -> Dict[str, Any]:
+        """All'evento di fine di un passo che questa sessione ha visto iniziare aggiunge `duration_ms`. Un passo ripreso
+        dopo un'approvazione ha una sessione nuova e non ha inizio: la durata non c'è (l'attesa non è lavoro). Chiamate in
+        parallelo con lo stesso tool e indice si accoppiano nell'ordine: la durata è un'approssimazione per eccesso."""
+        key = (event.get("index"), event.get("tool"))
+        if event.get("phase") == "start":
+            self._step_started.setdefault(key, []).append(time.monotonic())
+        elif event.get("phase") == "end" and self._step_started.get(key) and event.get("duration_ms") is None:
+            started = self._step_started[key].pop(0)
+            event = {**event, "duration_ms": max(0, round((time.monotonic() - started) * 1000))}
+        return event
 
     def _record_step(self, event: Dict[str, Any]) -> None:
         """Il passo in corso è il tool attivo; un passo finito entra nella traccia (lo `sync` di chi si riaggancia)."""

@@ -119,3 +119,16 @@ export function taskBlockLine(summary: TaskSummary | null, approvals: number): s
   if (approvals > 0) parts.push(plural(approvals, 'approvazione', 'approvazioni'));
   return parts.join(' · ');
 }
+
+export const OUTCOME_LABELS: Record<string, string> = {
+  approved: 'approvata',
+  denied: 'rifiutata',
+  expired: 'scaduta',
+  canceled: 'annullata con il task',
+};
+
+/** Che cosa chiedeva l'approvazione: l'anteprima del comando, o il tool. */
+export function approvalWhat(m: FormattedMessage): string {
+  const step = m.execution_trace?.find((t) => t.approval_required);
+  return m.command_preview || step?.command_preview || step?.tool_name || m.tool_used || 'un tool';
+}

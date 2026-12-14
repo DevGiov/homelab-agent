@@ -104,6 +104,15 @@ describe('MessageList: un blocco per richiesta in background', () => {
     expect(screen.queryByText('Ci penso io: ti scrivo qui quando ho finito.')).toBeNull();
   });
 
+  it('un blocco chiuso ha il link "Dettagli" alla pagina del task, e aperto non lo ripete', () => {
+    backend(detail());
+    renderList([user('u1', 'Riordina le note'), card, result], [summary()]);
+    const link = screen.getByRole('link', { name: 'Dettagli' });
+    expect(link.getAttribute('href')).toBe('/attivita/tsk_a');
+    fireEvent.click(screen.getByRole('button', { name: /^In background/ }));
+    expect(screen.getAllByRole('link', { name: 'Dettagli' })).toHaveLength(1);
+  });
+
   it('la riga si apre: scheda con i passi e le note, approvazioni con il loro esito', async () => {
     backend(detail());
     const approved = summary({ approvals: [{ request_id: 'req_1', message_id: 'p1', decision: 'approved' }] });
