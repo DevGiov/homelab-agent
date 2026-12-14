@@ -38,6 +38,22 @@ describe('ChatMessage in corso: indicatore di attesa', () => {
     expect(screen.getByRole('status').textContent).toBe('In esecuzione: web_search…');
   });
 
+  it('la nota di avanzamento prende il posto del testo generico e del tool in corso', () => {
+    renderMessage({ ...base, liveNote: 'Controllo il calendario di domani.', liveStep: { tool: 'list_events' } });
+    expect(screen.getByRole('status').textContent).toBe('Controllo il calendario di domani.');
+    expect(screen.queryByText('Ragionamento ed esecuzione...')).toBeNull();
+  });
+
+  it('con un ragionamento già arrivato la nota sta sotto, in una riga', () => {
+    renderMessage({ ...base, reasoning_content: 'Penso', liveNote: 'Cerco nel calendario.' });
+    expect(screen.getByRole('status').textContent).toBe('Cerco nel calendario.');
+  });
+
+  it('la riconnessione ha la precedenza sulla nota', () => {
+    renderMessage({ ...base, liveNote: 'Cerco nel calendario.', reconnecting: true });
+    expect(screen.getByRole('status').textContent).toBe('Riconnessione…');
+  });
+
   it('dopo una caduta dello stream il messaggio resta e dice "Riconnessione…", anche col testo già arrivato', () => {
     renderMessage({ ...base, content: 'Risposta parziale', reconnecting: true });
     expect(screen.getByText('Risposta parziale')).toBeTruthy();

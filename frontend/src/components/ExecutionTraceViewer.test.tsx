@@ -63,3 +63,27 @@ describe('ExecutionTraceViewer: decisioni del revisore', () => {
     expect(screen.queryByTestId('auto-approved-reason')).toBeNull();
   });
 });
+
+describe('ExecutionTraceViewer: note di avanzamento (ISS-64)', () => {
+  afterEach(cleanup);
+
+  it('ogni passo mostra la nota scritta dal modello prima delle sue chiamate, una volta sola per passo', () => {
+    render(
+      <ExecutionTraceViewer
+        initialCollapsed={false}
+        trace={[
+          { step_id: 1, tool_name: 'list_events', note: 'Guardo il calendario di domani.' },
+          { step_id: 1, tool_name: 'get_weather', note: 'Guardo il calendario di domani.' },
+          { step_id: 2, tool_name: 'create_event', note: 'Aggiungo la cena.' },
+          { step_id: 3, tool_name: 'send_message' },
+        ]}
+      />
+    );
+    expect(screen.getAllByTestId('trace-note').map((n) => n.textContent)).toEqual(['Guardo il calendario di domani.', 'Aggiungo la cena.']);
+  });
+
+  it('senza note la traccia è quella di prima', () => {
+    render(<ExecutionTraceViewer initialCollapsed={false} trace={[{ step_id: 1, tool_name: 'list_events' }]} />);
+    expect(screen.queryByTestId('trace-note')).toBeNull();
+  });
+});

@@ -215,8 +215,9 @@ class TaskManager:
         # che ha creato il task, una route) deve tenere la sua
         sess = contextvars.Context().run(create_session, key, task=task["request"], mode=task["mode"])
         sess.pause_waits_forever = True
+        # `note`: ciò che il modello ha scritto prima delle chiamate di quel passo (ISS-64), se ha scritto qualcosa
         sess.on_step = lambda event: store.add_event(task_id, "step", {
-            k: event.get(k) for k in ("phase", "index", "tool", "summary", "ok")})
+            k: event.get(k) for k in ("phase", "index", "tool", "summary", "ok", "note") if k != "note" or event.get(k)})
         self._runs[task_id] = _Run(task_id, sess, local, task["executor"])
         store.set_status(task_id, WORKING)
         sess.broadcast({"type": "status", "status": WORKING})
@@ -592,6 +593,7 @@ class TaskManager:
                         # La richiesta non vale più: chi la approva dopo riceve "già risolta" e il task non riparte
                         approvals.resolve_approval(request_id, action="deny", resolved_by="task_canceled")
                         turn_checkpoints.delete(request_id)
+                        store.add_event(task_id, "approval", {"request_id": request_id, "decision": "canceled"})
                 self._end_canceled(store.get(task_id), None)
         if job_id:
             # Un task esterno col job già sul runner: lo annulla anche lì (il lavoratore lo rifà se il job non c'era ancora)

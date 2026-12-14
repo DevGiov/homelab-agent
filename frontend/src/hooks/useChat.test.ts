@@ -252,6 +252,17 @@ describe('useChat — turni in corso', () => {
     expect(result.current.currentMessages[1].fallbacks).toEqual(fallbacks);
   });
 
+  it('dallo storico tiene i task della conversazione, per raggruppare i loro messaggi', async () => {
+    const tasks = [{ task_id: 'tsk_a', thread_id: THREAD, request: 'x', mode: 'act', status: 'completed', created_at: '2026-12-14T10:00:00Z', steps_done: 2 }];
+    mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () =>
+        jsonResponse({ thread_id: THREAD, tasks, messages: [{ id: 'a1', sender: 'assistant', content: 'fatto', timestamp: '10:00', task_id: 'tsk_a' }] }),
+    });
+    const { result } = await renderChat();
+    await waitFor(() => expect(result.current.currentMessages).toHaveLength(1));
+    expect(result.current.currentTasks).toEqual(tasks);
+  });
+
   it('lo stop annulla la richiesta e lo segnala al backend', async () => {
     const { requests } = mockBackend({
       [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [] }),

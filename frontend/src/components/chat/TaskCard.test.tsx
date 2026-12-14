@@ -422,3 +422,41 @@ describe('TaskCard', () => {
     });
   });
 });
+
+describe('TaskCard: note di avanzamento (ISS-64)', () => {
+  it('l\'elenco dei passi mostra la nota del modello sotto il passo, una volta per passo', async () => {
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () =>
+        jsonResponse(
+          detail({
+            events: [
+              { id: 1, ts: '2026-11-30T10:00:01Z', type: 'step', data: { phase: 'end', index: 1, summary: 'Elenco i file', ok: true, note: 'Guardo la cartella.' } },
+              { id: 2, ts: '2026-11-30T10:00:02Z', type: 'step', data: { phase: 'end', index: 1, summary: 'Leggo un file', ok: true, note: 'Guardo la cartella.' } },
+              { id: 3, ts: '2026-11-30T10:00:03Z', type: 'step', data: { phase: 'end', index: 2, summary: 'Sposto un file', ok: true } },
+            ],
+          })
+        ),
+      'GET /v1/tasks/tsk_a/stream': noStream,
+    });
+    render(<TaskCard taskRef={ref} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Mostra i passi' }));
+    expect(screen.getAllByTestId('step-note').map((n) => n.textContent)).toEqual(['Guardo la cartella.']);
+  });
+
+  it('con `stepsOpen` l\'elenco parte aperto', async () => {
+    mockBackend({ 'GET /v1/tasks/tsk_a': () => jsonResponse(detail()), 'GET /v1/tasks/tsk_a/stream': noStream });
+    render(<TaskCard taskRef={ref} stepsOpen />);
+    expect(await screen.findByText('Elenco i file')).toBeTruthy();
+  });
+
+  it('un task che si ferma su un\'approvazione lo dice alla conversazione, una volta', async () => {
+    const onNeedsInput = vi.fn();
+    mockBackend({
+      'GET /v1/tasks/tsk_a': () => jsonResponse(detail({ status: 'input_required' })),
+      'GET /v1/tasks/tsk_a/stream': noStream,
+    });
+    render(<TaskCard taskRef={ref} onNeedsInput={onNeedsInput} />);
+    await screen.findByText('Serve una conferma');
+    expect(onNeedsInput).toHaveBeenCalledTimes(1);
+  });
+});

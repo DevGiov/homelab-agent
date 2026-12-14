@@ -177,10 +177,15 @@ def native_user_prompt(task: str, now: str, memory_context: Optional[str], prefe
     )
 
 
-def native_system_prompt(mode: str) -> str:
+PROGRESS_NOTE_RULE = ("13. BEFORE TOOLS: before a group of tool calls, write one short sentence (at most 15 words, in the user's "
+                      "language) saying what you are about to do. Then call the tools.\n")
+
+
+def native_system_prompt(mode: str, progress_notes: bool = False) -> str:
     """Il system prompt del loop con il tool calling nativo: le funzioni arrivano nel campo `tools` della richiesta, non
     nel testo. Ogni chiamata del turno è sia la scelta del tool sia la possibile risposta: il testo senza chiamate è la
-    risposta per l'utente, già in streaming."""
+    risposta per l'utente, già in streaming. `progress_notes`: nel turno diretto di una modalità `act` il modello scrive una
+    frase prima di un gruppo di chiamate, che l'utente vede come nota di avanzamento (ISS-64)."""
     return base_system_prompt(mode) + (
         "You work with the functions (tools) provided in this request. At each turn you either call one or more of them, "
         "or you write the final answer for the user as plain text.\n"
@@ -214,7 +219,7 @@ def native_system_prompt(mode: str) -> str:
         "12. THE ANSWER: when you have what you need, write a fluent, thorough, structured answer in the language used by the user in "
         "their prompt, in natural prose (no raw JSON dump). Explain the findings and results clearly; if `web_search` was used, cite and "
         "explain the retrieved information accurately.\n"
-    )
+    ) + (PROGRESS_NOTE_RULE if progress_notes and mode == "act" else "")
 
 
 # La sintesi non riceve catalogo né specifica delle automazioni: ai modelli piccoli (es. LFM2.5) suggerivano di

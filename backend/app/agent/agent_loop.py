@@ -49,7 +49,7 @@ from app.agent import tool_groups as groups
 from app.agent import turn_checkpoints
 from app.agent.llm_calls import LLMCallFailed, stream_queue
 from app.agent.mode_policy import get_mode_policy
-from app.agent.step_events import emit_content_reset, emit_step, step_summary
+from app.agent.step_events import emit_content_reset, emit_progress, emit_step, progress_note, step_summary
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
@@ -607,7 +607,8 @@ class AgentLoop:
 
             if self.native:
                 if native_prompt is None:
-                    native_prompt = prompts.native_system_prompt(self.mode)
+                    # La nota prima dei tool si chiede solo nel turno diretto: chi guarda è lì. Un task lavora in silenzio
+                    native_prompt = prompts.native_system_prompt(self.mode, progress_notes=not self.meta.get("task_id"))
                 kind, result = self._native_step(step_id, native_prompt, self._native_tool_defs())
                 if kind in ("answer", "approval"):
                     return result
@@ -706,9 +707,14 @@ class AgentLoop:
         if not calls:
             return self._native_answer(step_id, content, reasoning)
 
+        note = None
         if content.strip():
-            # Il testo detto prima delle chiamate non è la risposta: via dal messaggio che l'utente sta leggendo
+            # Il testo detto prima delle chiamate non è la risposta: via dal messaggio che l'utente sta leggendo. Resta
+            # come nota di avanzamento del passo (ISS-64)
             emit_content_reset()
+            note = progress_note(content, self.tag)
+            if note:
+                emit_progress(note, step_id)
         parsed = [self._parse_native_call(c) for c in calls]
         message: Dict[str, Any] = {
             "role": "assistant", "content": content,
@@ -722,7 +728,18 @@ class AgentLoop:
         parsed = self._tool_requests(step_id, parsed)
         if not parsed:
             return "next", None
-        return self._run_native_calls(step_id, parsed, reasoning[:TRACE_REASONING_MAX])
+        try:
+            return self._run_native_calls(step_id, parsed, reasoning[:TRACE_REASONING_MAX])
+        finally:
+            self._attach_note(step_id, note)
+
+    def _attach_note(self, step_id: int, note: Optional[str]) -> None:
+        """La nota di avanzamento nei passi della traccia scritti da questa chiamata del modello (anche quelli rifiutati,
+        differiti o in attesa di approvazione)."""
+        if note:
+            for entry in self.execution_trace:
+                if entry.get("step_id") == step_id:
+                    entry["note"] = note
 
     # --- i tool inviati al modello (W14) -----------------------------------------
 

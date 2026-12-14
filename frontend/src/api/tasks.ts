@@ -24,6 +24,8 @@ export interface TaskSummary {
   reverted_at?: string | null;
   /** Modifiche registrate dal task e quante hanno un'inversa. */
   effects?: { total: number; reversible: number };
+  /** Le richieste di approvazione del task, con il messaggio che le porta nella conversazione e l'esito (W18). */
+  approvals?: TaskApproval[];
   /** Task eseguito da una CLI esterna (T5a); `null` per i task del nostro ciclo. */
   executor?: 'claude' | 'agy' | 'grok' | null;
   repo?: string | null;
@@ -32,6 +34,13 @@ export interface TaskSummary {
   project?: string | null;
   /** L'id del lavoro del piano a cui il task appartiene (T4b), se ce n'è uno. */
   project_item?: string | null;
+}
+
+/** Una richiesta di approvazione del task: `decision` è None finché aspetta. */
+export interface TaskApproval {
+  request_id: string;
+  message_id: string;
+  decision: 'approved' | 'denied' | 'expired' | 'canceled' | null;
 }
 
 /** Il job sul runner: i campi del risultato sono `null` finché il job non è finito. */

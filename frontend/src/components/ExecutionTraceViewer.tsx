@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Bot, Ban, ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Wrench } from 'lucide-react';
+import { Bot, Ban, ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Wrench, MessageSquareText } from 'lucide-react';
 import type { ExecutionTraceItem, RollbackAction } from '../api/chat';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
@@ -193,6 +193,14 @@ export const ExecutionTraceViewer: React.FC<ExecutionTraceViewerProps> = ({
                     {tr.auto_denied?.reason && (
                       <p className="text-xs text-fg-muted" data-testid="auto-denied-reason">
                         <span className="font-semibold text-rose-300">Motivo del rifiuto:</span> {tr.auto_denied.reason}
+                      </p>
+                    )}
+
+                    {/* La nota di avanzamento (ISS-64): una sola volta per passo, anche se il passo ha più chiamate */}
+                    {tr.note && (tr.step_id == null || trace?.[idx - 1]?.step_id !== tr.step_id) && (
+                      <p className="text-xs text-fg flex items-start gap-2" data-testid="trace-note">
+                        <MessageSquareText size={13} className="text-accent-text shrink-0 mt-0.5" aria-hidden="true" />
+                        <span className="[overflow-wrap:anywhere]">{tr.note}</span>
                       </p>
                     )}
 

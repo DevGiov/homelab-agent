@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { EyeOff, Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
+import type { TaskSummary } from '../../api/tasks';
 import type { ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
@@ -35,6 +36,8 @@ interface ChatProps {
   /** Il modello (con il suo provider) salvato nella conversazione; null se non ne ha uno. */
   threadModel?: ModelRef | null;
   messages: FormattedMessage[];
+  /** I task della conversazione (l'ultima lettura della cronologia): i loro messaggi si mostrano come un blocco. */
+  taskSummaries?: TaskSummary[];
   /** Messaggi mandati durante un turno e in attesa di partire. */
   queuedMessages?: QueuedMessage[];
   onRemoveQueued?: (queueId: string) => void;
@@ -67,6 +70,7 @@ export const Chat: React.FC<ChatProps> = ({
   onThreadLevelSaved,
   threadModel = null,
   messages,
+  taskSummaries,
   queuedMessages = [],
   onRemoveQueued,
   isBusyElsewhere = false,
@@ -192,6 +196,7 @@ export const Chat: React.FC<ChatProps> = ({
 
       <MessageList
         messages={messages}
+        taskSummaries={taskSummaries}
         threadId={currentThreadId}
         isLoading={isLoading}
         isPaused={isPaused}

@@ -62,6 +62,8 @@ export interface ExecutionTraceItem {
   result?: any;
   error?: string;
   reasoning?: string;
+  /** Ciò che il modello ha scritto prima di chiamare i tool di questo passo (nota di avanzamento, ISS-64). */
+  note?: string;
   execution_time_ms?: number;
   sandboxed?: boolean;
   timestamp?: string;
@@ -207,6 +209,8 @@ export interface FormattedMessage extends MessageVersion {
   versionIndex?: number;
   /** Solo mentre il turno è in corso: il passo di un tool che sta girando (evento `step`). */
   liveStep?: { tool?: string; summary?: string };
+  /** Solo mentre il turno è in corso: l'ultima nota di avanzamento del modello (evento `progress`). */
+  liveNote?: string;
   /** Solo mentre il turno è in corso: lo stream è caduto e la UI si sta riagganciando. */
   reconnecting?: boolean;
 }
@@ -224,6 +228,8 @@ export interface StreamSnapshot {
   is_paused?: boolean;
   metrics?: StreamMetrics;
   fallbacks?: ProviderFallback[];
+  /** L'ultima nota di avanzamento del modello, per chi si riaggancia. */
+  progress_note?: string | null;
 }
 
 /** Il messaggio non è partito: il thread aveva un turno attivo e l'invio è andato in coda (posizione da 1). */
@@ -251,6 +257,12 @@ export interface StepEvent {
   ok?: boolean;
 }
 
+/** Nota di avanzamento (evento `progress`): ciò che il modello ha scritto prima delle chiamate del passo `index`. */
+export interface ProgressEvent {
+  text: string;
+  index?: number;
+}
+
 export interface StreamHandlers {
   /** Ogni evento decodificato, prima del suo handler (il tipo, es. `content` o `queued`). */
   onEvent?: (type: string) => void;
@@ -260,6 +272,7 @@ export interface StreamHandlers {
   /** Il testo già trasmesso è stato scartato: il contenuto del messaggio riparte da zero. */
   onContentReset?: () => void;
   onStep?: (step: StepEvent) => void;
+  onProgress?: (progress: ProgressEvent) => void;
   /** Pausa o ripresa decise altrove (`paused`, `running`, `stopped`). */
   onStatus?: (status: string) => void;
   onReasoning?: (delta: string) => void;
@@ -295,6 +308,9 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         break;
       case 'step':
         handlers.onStep?.({ phase: event.phase, index: event.index, tool: event.tool, summary: event.summary, ok: event.ok });
+        break;
+      case 'progress':
+        handlers.onProgress?.({ text: event.text, index: event.index });
         break;
       case 'status':
         handlers.onStatus?.(event.status);

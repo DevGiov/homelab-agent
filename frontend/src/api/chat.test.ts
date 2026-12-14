@@ -41,6 +41,13 @@ describe('sendStreamMessage', () => {
     expect(h.onFinal).toHaveBeenCalledWith(final.response);
   });
 
+  it('smista `progress` a onProgress con il testo e il passo', async () => {
+    mockBackend({ 'POST /v1/invoke_stream': () => sseResponse([{ type: 'progress', text: 'Guardo il calendario.', index: 2 }, final, '[DONE]']) });
+    const onProgress = vi.fn();
+    await sendStreamMessage({ input: 'ciao' }, { ...handlers(), onProgress });
+    expect(onProgress).toHaveBeenCalledWith({ text: 'Guardo il calendario.', index: 2 });
+  });
+
   it('rispetta l\'ordine dei delta anche con eventi spezzati tra chunk', async () => {
     const body = sseBody([{ type: 'content', delta: 'a' }, { type: 'content', delta: 'b' }, { type: 'content', delta: 'c' }]);
     mockBackend({ 'POST /v1/invoke_stream': () => new Response(chunkedStream([body.slice(0, 20), body.slice(20, 50), body.slice(50)])) });

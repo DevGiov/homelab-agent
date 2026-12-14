@@ -26,7 +26,7 @@ export interface MessageActions {
   onSwitchVersion?: (messageId: string, index: number) => void;
   onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
   onInspect?: (messageId: string) => void;
-  /** Una scheda ha visto finire il suo task: la conversazione rilegge la cronologia. */
+  /** Una scheda ha visto finire il suo task, o fermarsi su un'approvazione: la conversazione rilegge la cronologia. */
   onTaskFinished?: () => void;
 }
 
@@ -142,7 +142,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         <ReasoningBlock content={msg.reasoning_content!} isStreaming={isGenerating && !msg.content} />
       )}
       {msg.task ? (
-        <TaskCard taskRef={msg.task} text={msg.content} onFinished={actions.onTaskFinished} />
+        <TaskCard taskRef={msg.task} text={msg.content} onFinished={actions.onTaskFinished} onNeedsInput={actions.onTaskFinished} />
       ) : (
         msg.content && <MarkdownRenderer content={msg.content} />
       )}
