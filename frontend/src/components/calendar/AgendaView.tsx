@@ -2,12 +2,12 @@ import React, { useMemo, type RefObject } from 'react';
 import { Calendar as CalIcon, CalendarDays, Clock, ExternalLink, MapPin, Plus } from 'lucide-react';
 import type { CalendarEventItem } from '../../api/calendar';
 import {
-  DEFAULT_CALENDAR_COLOR,
   eventEndTime,
   eventStartTime,
   groupByMonth,
   MONTH_NAMES,
 } from '../../utils/calendarDates';
+import { eventColor } from '../../utils/calendarLabels';
 
 interface AgendaViewProps {
   /** Eventi già ordinati per inizio. */
@@ -54,11 +54,19 @@ const AgendaEvent: React.FC<{ event: CalendarEventItem; onOpen: () => void }> = 
       <div className="flex items-start gap-3 min-w-0">
         <div
           className="w-3.5 h-3.5 rounded-full shrink-0 mt-1 shadow-xs"
-          style={{ backgroundColor: ev.calendar_color || DEFAULT_CALENDAR_COLOR }}
+          style={{ backgroundColor: eventColor(ev) }}
         />
         <div className="stack-y-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h4 className="font-semibold text-sm text-fg truncate group-hover:text-accent-text transition">{ev.summary}</h4>
+            {ev.label && (
+              <span
+                className="px-2 py-0.5 rounded-md text-xs font-medium border text-fg"
+                style={{ backgroundColor: `${eventColor(ev)}26`, borderColor: `${eventColor(ev)}66` }}
+              >
+                {ev.label.name}
+              </span>
+            )}
             {ev.category && (
               <span className="px-2 py-0.5 rounded-md bg-input-bg text-xs text-fg-muted font-medium border border-input-border uppercase">
                 {ev.category}

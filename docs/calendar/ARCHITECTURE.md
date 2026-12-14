@@ -101,6 +101,7 @@ CREATE TABLE IF NOT EXISTS calendar_events (
     rrule TEXT DEFAULT '',                -- RFC-5545 RRULE per eventi ricorrenti
     recurrence_exdates TEXT DEFAULT '[]', -- JSON array di date escluse
     category TEXT DEFAULT 'general',      -- 'meeting', 'personal', 'homelab', 'flight', 'reminder'
+    label_id TEXT DEFAULT NULL,           -- etichetta (§2.4); nessuna chiave esterna: si toglie via codice
     importance TEXT DEFAULT 'normal',     -- 'low', 'normal', 'high', 'critical'
     status TEXT DEFAULT 'confirmed',      -- 'confirmed', 'tentative', 'cancelled'
     reminder_minutes INTEGER DEFAULT NULL,
@@ -116,7 +117,10 @@ CREATE TABLE IF NOT EXISTS calendar_events (
 CREATE INDEX IF NOT EXISTS idx_cal_events_dt ON calendar_events(dtstart, dtend);
 CREATE INDEX IF NOT EXISTS idx_cal_events_cal ON calendar_events(calendar_id);
 CREATE INDEX IF NOT EXISTS idx_cal_events_cat ON calendar_events(category);
+CREATE INDEX IF NOT EXISTS idx_cal_events_label ON calendar_events(label_id);
 ```
+
+`label_id` è l'unica colonna aggiunta dopo la prima versione dello schema: `init_calendar_db` la crea sui database più vecchi con `ensure_columns` (`app/core/sqlite_utils.py`), senza toccare gli eventi. `category` resta quello che era (testo libero, filtro, `CATEGORIES` dell'import iCal): l'etichetta è un'altra cosa, con nome e colore, e non lo sostituisce.
 
 ### 2.3 Tabella `calendar_tombstones`
 Traccia le cancellazioni avvenute in locale che devono essere propagate al server remoto:
@@ -132,6 +136,25 @@ CREATE TABLE IF NOT EXISTS calendar_tombstones (
 );
 ```
 
+### 2.4 Tabella `calendar_labels` (etichette, W19)
+Un'etichetta raggruppa gli eventi dello stesso genere ("Lavoro teatro") e ne dà il colore. Un evento ne ha al massimo una (`calendar_events.label_id`).
+
+```sql
+CREATE TABLE IF NOT EXISTS calendar_labels (
+    id TEXT PRIMARY KEY,                  -- 'lbl_' + 10 esadecimali
+    name TEXT NOT NULL,                   -- 1-40 caratteri, unico senza badare alle maiuscole
+    color TEXT NOT NULL,                  -- esadecimale minuscolo, sempre uno della tavolozza
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cal_labels_name ON calendar_labels(name COLLATE NOCASE);
+```
+
+- **Tavolozza fissa di dieci colori** in `app/calendar/labels.py` (`PALETTE`: chiave, nome italiano, esadecimale, colorId di Google più vicino): rosso, arancione, giallo, verde, turchese, blu, indaco, viola, rosa, grigio. Il frontend ne tiene la copia in `frontend/src/utils/calendarLabels.ts` (`LABEL_PALETTE`); un test del backend le confronta. Un colore si accetta come esadecimale, chiave o nome (`"blu"`) e si salva sempre come esadecimale; fuori dalla tavolozza è un errore 422.
+- **Colore di un evento (`display_color`).** Ogni risposta con eventi (`list_events`, `get_event`, `check_conflict`, quindi anche l'API e i tool) porta `label` (`{id, name, color}` o `null`) e `display_color`: il colore dell'etichetta, altrimenti `calendar_color`. Il campo `color` dell'evento (esistente, mai usato dalla UI) non entra nel calcolo.
+- **Eliminazione.** `DELETE /labels/{id}` mette a `NULL` il `label_id` degli eventi che la usavano nella stessa transazione: gli eventi restano, col colore del calendario. Un `label_id` che non esiste (più) vale "nessuna etichetta" anche in `save_event`.
+- **Sync.** Il sync aggiorna un evento con i soli campi del feed: l'etichetta (e `color`) dell'evento esistente restano.
+
 ---
 
 ## 3. Specifiche Strumenti Agent (`CalendarRegistry`)
@@ -140,13 +163,15 @@ L'agente ha accesso a strumenti granulari senza dipendere da mega-funzioni ambig
 
 | Nome Tool | Scopo | Parametri Principali | Rischio / Guardrail |
 | :--- | :--- | :--- | :--- |
-| `calendar_list_calendars` | Elenca calendari configurati | Nessuno | `SAFE_TOOLS` (`calendar.read`) |
+| `calendar_list_calendars` | Elenca calendari configurati **e le etichette** (`labels`: id, nome, colore) | Nessuno | `SAFE_TOOLS` (`calendar.read`) |
 | `calendar_list_events` | Ricerca eventi in un intervallo temporale | `start_date`, `end_date`, `calendar_id`, `category`, `query`, `limit` | `SAFE_TOOLS` (`calendar.read`) |
 | `calendar_get_event` | Recupera dettagli completi evento | `event_id` (UID) | `SAFE_TOOLS` (`calendar.read`) |
-| `calendar_create_event` | Crea uno o più eventi con deduplicazione | `summary`, `start_time`, `end_time`, `duration`, `location`, `description`, `category`, `calendar_id`, `events` (batch) | `SAFE_TOOLS` (`calendar.write`) |
-| `calendar_update_event` | Aggiorna campi di un evento esistente | `event_id`, `summary`, `start_time`, `end_time`, `location`, `description`, `category`, `status` | `SAFE_TOOLS` (`calendar.write`) |
+| `calendar_create_event` | Crea uno o più eventi con deduplicazione | `summary`, `start_time`, `end_time`, `duration`, `location`, `description`, `category`, `label`, `calendar_id`, `events` (batch) | `SAFE_TOOLS` (`calendar.write`) |
+| `calendar_update_event` | Aggiorna campi di un evento esistente | `event_id`, `summary`, `start_time`, `end_time`, `location`, `description`, `category`, `label`, `status` | `SAFE_TOOLS` (`calendar.write`) |
 | `calendar_delete_event` | Rimuove un evento | `event_id` | `HIGH_RISK_TOOLS` (`calendar.destructive` — richiede conferma/approval) |
 | `calendar_check_availability` | Calcola matematicamente gli slot liberi | `date`, `duration_minutes`, `start_hour`, `end_hour`, `calendar_id` | `SAFE_TOOLS` (`calendar.read`) |
+
+**Etichette nei tool.** `label` è il *nome* di un'etichetta esistente, senza badare alle maiuscole ("aggiungi il turno come lavoro teatro"). Un nome sconosciuto è un errore che elenca le etichette che esistono (nel batch, per quell'elemento soltanto: gli altri si creano) e non crea né modifica nulla; in `calendar_update_event` la stringa vuota toglie l'etichetta, e un aggiornamento senza `label` la lascia. L'agente legge le etichette dalla stessa `calendar_list_calendars` (nessun tool in più: i permessi e i flussi dei tool restano quelli di prima); non può crearle, solo l'utente dalla UI.
 
 ### Caratteristiche Fondamentali mutuate da Odysseus
 1. **Smart Deduplication:** Prima di inserire un nuovo evento, il tool esegue `find_existing_event(summary, dtstart)`. Se esiste già un evento identico, restituisce `status: "already_exists"` e il link all'evento esistente, prevenendo la moltiplicazione di eventi al riesame di email o task.
@@ -165,12 +190,18 @@ Tutte le richieste richiedono autenticazione tramite header `X-API-Key`.
 - `PUT /v1/calendar/calendars/{calendar_id}` → Modifica proprietà calendario (nome, colore, visibilità).
 - `DELETE /v1/calendar/calendars/{calendar_id}` → Cancellazione calendario e dei suoi eventi a cascata.
 
+### Etichette
+- `GET /v1/calendar/labels` → `{labels: [{id, name, color, event_count}], palette: [{key, name, color, google_color_id}]}`, in ordine alfabetico.
+- `POST /v1/calendar/labels` `{name, color?}` → 201 con l'etichetta (colore predefinito: blu). Nome vuoto, oltre 40 caratteri o già usato (senza maiuscole), e colore fuori dalla tavolozza: 422.
+- `PUT /v1/calendar/labels/{id}` `{name?, color?}` → rinomina o ricolora (404 se non c'è). Il colore cambia subito negli eventi che la usano.
+- `DELETE /v1/calendar/labels/{id}` → elimina e toglie l'etichetta dagli eventi.
+
 ### Eventi
-- `GET /v1/calendar/events?start_date=...&end_date=...&calendar_id=...&query=...` → Ricerca ed estrazione eventi per la griglia o agenda.
+- `GET /v1/calendar/events?start_date=...&end_date=...&calendar_id=...&label_id=...&query=...` → Ricerca ed estrazione eventi per la griglia o agenda.
 - `GET /v1/calendar/events/upcoming?days=7` → Eventi imminenti nei successivi N giorni.
 - `GET /v1/calendar/events/{event_id}` → Dettaglio evento singolo.
-- `POST /v1/calendar/events` → Creazione evento con deduplicazione automatica.
-- `PUT /v1/calendar/events/{event_id}` → Aggiornamento evento.
+- `POST /v1/calendar/events` → Creazione evento con deduplicazione automatica. `label_id` opzionale (404 se non esiste).
+- `PUT /v1/calendar/events/{event_id}` → Aggiornamento evento. `label_id` cambia l'etichetta; `"label_id": null` esplicito la toglie, se manca dal corpo resta quella che c'è.
 - `DELETE /v1/calendar/events/{event_id}` → Eliminazione evento (con generazione tombstone se remoto).
 
 ### Disponibilità & Sync
@@ -207,3 +238,15 @@ Il componente `CalendarView` è progettato in conformità al design system React
 - **Integrazione Navigazione:** Aggiunta opzione `'calendar'` al selettore in [`ThreadList.tsx`](file:///home/deggio/Desktop/coding/progetti/homelab/homelab-agent/frontend/src/ThreadList.tsx) (`Chat Agent | Automations | Calendario`).
 - **Modale Evento:** Form moderno per titolo, calendario di appartenenza, data e ora inizio/fine (o flag Tutto il giorno), luogo/URL meeting e note descrittive.
 - **Responsività Mobile:** Vista compatta a riga di giorni con lista sottostante per schermi smartphone.
+
+### 5.1 Etichette, colori e corsie (W19)
+- **Colore.** Ogni vista (mese, settimana, agenda, dettaglio del giorno su mobile) disegna un evento con `display_color` (`eventColor()` in `utils/calendarLabels.ts`); il nome dell'etichetta compare nell'agenda, nella settimana, nel dettaglio del giorno e nel `title` delle pillole.
+- **Gestione.** Il pannello "Gestisci Calendari" ha la scheda **Etichette**: elenco, aggiunta, rinomina e colore in linea, eliminazione con conferma (che dice quanti eventi restano). Il `ColorPicker` è lo stesso dei calendari, senza il selettore libero (`allowCustom={false}`), con i dieci colori per nome. Nella `EventModal` il campo **Etichetta** ha "Nessuna (colore del calendario)" e le etichette.
+- **Corsie** (`utils/calendarLanes.ts`, funzioni pure con test). Per ogni riga (settimana) della griglia mensile: prima gli eventi di più giorni e "tutto il giorno", per primo giorno (nella riga) e poi dal più lungo; poi gli eventi con orario, per ora di inizio. Ognuno prende la prima corsia libera in tutti i suoi giorni della riga e la tiene. `daySlots()` dà a un giorno una cella per corsia (vuota dove non c'è nulla, perché le barre non cambino altezza), con il limite di corsie visibili e il conteggio dei nascosti.
+- **Giorni di un evento** (`eventSpan()`): l'ultimo giorno è quello di `dtend`, salvo una fine a mezzanotte o senza orario (esclusiva, come `DTEND` di iCalendar), che non conta; al massimo 62 giorni. `groupByDate` mette un evento di più giorni in ognuno dei suoi, quindi anche la vista settimanale e il conteggio del giorno lo vedono.
+- **Mobile (< 640 px).** Al posto dei puntini, una barra sottile per evento (`h-1`) a tutta larghezza della cella, impilate dall'alto nell'ordine delle corsie: tre al massimo, poi "+N" (con "altri eventi" per i lettori di schermo). Dove la cella è larga (container query `@[5rem]`, 80 px) la barra è alta `h-4` e mostra l'inizio del titolo (solo nel primo giorno della barra in quella riga). Gli estremi sono arrotondati solo dove l'evento comincia e finisce; ogni barra è `role="img"` con "titolo, orario". Il tocco passa alla cella, che apre il dettaglio del giorno (invariato: titoli e orari, ora col colore e il nome dell'etichetta).
+- **Desktop.** Le stesse corsie, con pillole coi titoli: un evento di più giorni è un unico pulsante nel primo giorno (e all'inizio di ogni riga) e nei giorni dopo una barra continua senza margini; i giorni liberi di una corsia sono celle vuote della stessa altezza.
+
+### 5.2 Colori e sync
+Il sync (`app/calendar/sync.py`) è oggi solo in lettura: scarica un feed iCal per URL e ne legge `UID`, `SUMMARY`, `DESCRIPTION`, `LOCATION`, `DTSTART`, `DTEND`, `STATUS` e `CATEGORIES`. Non legge `COLOR` (RFC 7986) né il `colorId` di Google e non scrive niente verso CalDAV o Google (le colonne `remote_href`, `remote_etag`, `sync_pending` e la tabella dei tombstone sono pronte, ma nessun codice le consuma). Perciò le etichette e i loro colori restano locali; la tavolozza porta già il `google_color_id` più vicino per quando ci sarà un'esportazione.
+

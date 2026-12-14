@@ -1,25 +1,29 @@
 import React, { useId, useRef, useState } from 'react';
-import { Calendar as CalIcon, Globe, Plus, Upload, X, type LucideIcon } from 'lucide-react';
-import type { CalendarItem } from '../../../api/calendar';
+import { Calendar as CalIcon, Globe, Plus, Tag, Upload, X, type LucideIcon } from 'lucide-react';
+import type { CalendarItem, CalendarLabel } from '../../../api/calendar';
 import { useFeedback } from '../../../hooks/useFeedback';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import { formatApiError } from '../../../utils/error';
 import { CalendarListTab } from './CalendarListTab';
 import { ImportFileForm } from './ImportFileForm';
 import { ImportUrlForm } from './ImportUrlForm';
+import { LabelsTab } from './LabelsTab';
 import { NewCalendarForm } from './NewCalendarForm';
 import type { Submit } from './types';
 
-type Tab = 'list' | 'new' | 'url' | 'file';
+type Tab = 'list' | 'labels' | 'new' | 'url' | 'file';
 
 interface CalendarManageModalProps {
   calendars: CalendarItem[];
+  labels: CalendarLabel[];
   onClose: () => void;
   onCalendarsUpdated: () => void;
+  /** Etichette create, rinominate, ricolorate o eliminate: anche gli eventi (il loro colore) vanno riletti. */
+  onLabelsUpdated: () => void;
 }
 
-/** Gestione dei calendari: elenco, creazione, sottoscrizione a feed e import di file .ics. */
-export const CalendarManageModal: React.FC<CalendarManageModalProps> = ({ calendars, onClose, onCalendarsUpdated }) => {
+/** Gestione dei calendari: elenco, etichette degli eventi, creazione, sottoscrizione a feed e import di file .ics. */
+export const CalendarManageModal: React.FC<CalendarManageModalProps> = ({ calendars, labels, onClose, onCalendarsUpdated, onLabelsUpdated }) => {
   const titleId = useId();
   const [activeTab, setActiveTab] = useState<Tab>('list');
   const [isBusy, setIsBusy] = useState(false);
@@ -46,6 +50,7 @@ export const CalendarManageModal: React.FC<CalendarManageModalProps> = ({ calend
 
   const tabs: Array<{ id: Tab; label: string; icon: LucideIcon }> = [
     { id: 'list', label: `I Miei Calendari (${calendars.length})`, icon: CalIcon },
+    { id: 'labels', label: `Etichette (${labels.length})`, icon: Tag },
     { id: 'new', label: 'Nuovo Calendario', icon: Plus },
     { id: 'url', label: 'Google / Webcal URL', icon: Globe },
     { id: 'file', label: 'Carica .ICS', icon: Upload },
@@ -71,7 +76,7 @@ export const CalendarManageModal: React.FC<CalendarManageModalProps> = ({ calend
             </div>
             <div>
               <h2 id={titleId} className="font-semibold text-base text-fg">Gestisci Calendari</h2>
-              <p className="text-xs text-fg-muted">Configura i tuoi calendari locali, feed remoti o importa file .ics</p>
+              <p className="text-xs text-fg-muted">Configura calendari ed etichette, feed remoti o importa file .ics</p>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 text-fg-muted hover:text-fg hover:bg-panel-hover rounded-lg transition" title="Chiudi">
@@ -111,6 +116,7 @@ export const CalendarManageModal: React.FC<CalendarManageModalProps> = ({ calend
 
         <div className="p-5 overflow-y-auto flex-1 stack-y-4">
           {activeTab === 'list' && <CalendarListTab calendars={calendars} notify={notify} onChanged={onCalendarsUpdated} />}
+          {activeTab === 'labels' && <LabelsTab labels={labels} notify={notify} onChanged={onLabelsUpdated} />}
           {activeTab === 'new' && <NewCalendarForm {...formProps} />}
           {activeTab === 'url' && <ImportUrlForm {...formProps} />}
           {activeTab === 'file' && <ImportFileForm {...formProps} calendars={calendars} />}

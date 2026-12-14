@@ -16,6 +16,20 @@ export interface CalendarItem {
   updated_at?: string;
 }
 
+/** Etichetta come la riporta un evento. */
+export interface EventLabel {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface CalendarLabel extends EventLabel {
+  /** Eventi che la usano (solo nell'elenco). */
+  event_count?: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
 export interface CalendarEventItem {
   id: string;
   uid: string;
@@ -36,6 +50,11 @@ export interface CalendarEventItem {
   importance?: string;
   status: 'confirmed' | 'tentative' | 'cancelled' | string;
   color?: string;
+  /** Etichetta dell'evento, o `null`; `label_id` la imposta (`null` la toglie). */
+  label_id?: string | null;
+  label?: EventLabel | null;
+  /** Il colore con cui disegnarlo: quello dell'etichetta, altrimenti quello del calendario. */
+  display_color?: string;
   reminder_minutes?: number;
   source_type?: string;
   source_id?: string;
@@ -117,6 +136,7 @@ export const calendarApi = {
     category?: string;
     importance?: string;
     color?: string;
+    label_id?: string | null;
     status?: string;
   }): Promise<{ status: string; duplicate?: boolean; event: CalendarEventItem; message?: string }> {
     return http.post<{ status: string; duplicate?: boolean; event: CalendarEventItem; message?: string }>(
@@ -134,6 +154,23 @@ export const calendarApi = {
 
   async deleteEvent(eventId: string): Promise<void> {
     await http.delete(`/calendar/events/${eventId}`);
+  },
+
+  // --- Etichette ---
+  async getLabels(): Promise<CalendarLabel[]> {
+    return (await http.get<{ labels: CalendarLabel[] }>('/calendar/labels')).labels;
+  },
+
+  async createLabel(data: { name: string; color?: string }): Promise<CalendarLabel> {
+    return http.post<CalendarLabel>('/calendar/labels', data);
+  },
+
+  async updateLabel(labelId: string, data: { name?: string; color?: string }): Promise<CalendarLabel> {
+    return http.put<CalendarLabel>(`/calendar/labels/${labelId}`, data);
+  },
+
+  async deleteLabel(labelId: string): Promise<void> {
+    await http.delete(`/calendar/labels/${labelId}`);
   },
 
   // --- Disponibilità & Sincronizzazione ---

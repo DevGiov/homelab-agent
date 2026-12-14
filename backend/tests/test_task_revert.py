@@ -494,3 +494,15 @@ def test_a_task_without_reversible_effects_has_no_revert_button(world, bot, env)
     assert buttons(bot.to(bot.alice)[-1]) == []
     bot.take(callback(2, bot.alice, f"task:revert:{task_id}"))
     assert bot.answers()[-1] == "Il task non ha modifiche da annullare."
+
+
+def test_undoing_an_update_restores_the_label_only_when_the_update_changed_it():
+    before = {"uid": "ev1", "summary": "Turno", "label": {"id": 3, "name": "Lavoro teatro", "color": "#f97316"}}
+    undo = tool_catalog._updated_event({"event_id": "ev1", "label": "Altro"}, {}, before)
+    assert undo[0]["args"]["label"] == "Lavoro teatro"
+    # Senza etichetta prima, l'annullamento la toglie ("")
+    undo = tool_catalog._updated_event({"event_id": "ev1", "label": "Altro"}, {}, {**before, "label": None})
+    assert undo[0]["args"]["label"] == ""
+    # Una modifica che non tocca l'etichetta non la rimette
+    undo = tool_catalog._updated_event({"event_id": "ev1", "summary": "Turno extra"}, {}, before)
+    assert "label" not in undo[0]["args"]

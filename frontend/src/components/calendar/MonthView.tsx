@@ -2,7 +2,10 @@ import React, { useId, useMemo, useRef, useState } from 'react';
 import { Plus, X } from 'lucide-react';
 import type { CalendarEventItem } from '../../api/calendar';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
-import { buildMonthGrid, DAY_NAMES_SHORT, dayLabel, DEFAULT_CALENDAR_COLOR, eventStartTime, longDate } from '../../utils/calendarDates';
+import { buildMonthGrid, DAY_NAMES_SHORT, dayLabel, eventWhenLabel, longDate } from '../../utils/calendarDates';
+import { eventColor } from '../../utils/calendarLabels';
+import { layoutMonthLanes } from '../../utils/calendarLanes';
+import { DesktopDayLanes, MobileDayBars } from './MonthEventBars';
 
 interface MonthViewProps {
   currentDate: Date;
@@ -12,7 +15,8 @@ interface MonthViewProps {
 }
 
 /**
- * Griglia mensile: pillole degli eventi su desktop, puntini e dettaglio del giorno toccato su mobile.
+ * Griglia mensile: pillole degli eventi su desktop, barre sottili e dettaglio del giorno toccato su mobile. Le une e le
+ * altre stanno nelle corsie della settimana (`layoutMonthLanes`): un evento tiene la sua in tutti i giorni che copre.
  * Da tastiera ogni giorno è il pulsante col suo numero ("14 novembre, 2 eventi"), che fa quello che fa il clic sulla cella:
  * su desktop un evento nuovo in quella data, su mobile apre e chiude il dettaglio del giorno. Gli eventi sono pulsanti
  * accanto, mai dentro, a quello del giorno. Il clic sul resto della cella resta una comodità per il mouse.
@@ -23,6 +27,12 @@ export const MonthView: React.FC<MonthViewProps> = ({ currentDate, eventsByDate,
   const detailId = useId();
   const gridRef = useRef<HTMLDivElement>(null);
   const days = useMemo(() => buildMonthGrid(currentDate), [currentDate]);
+  // Un evento di più giorni sta nella mappa sotto ognuno dei suoi: per le corsie serve una volta sola
+  const weeks = useMemo(() => {
+    const unique = new Map<string, CalendarEventItem>();
+    for (const list of eventsByDate.values()) for (const ev of list) unique.set(ev.uid || ev.id, ev);
+    return layoutMonthLanes(days.map((d) => d.dateStr), [...unique.values()]);
+  }, [days, eventsByDate]);
   const selectedEvents = mobileSelectedDate ? eventsByDate.get(mobileSelectedDate) ?? [] : [];
 
   const handleDayClick = (dateStr: string) => {
@@ -53,18 +63,19 @@ export const MonthView: React.FC<MonthViewProps> = ({ currentDate, eventsByDate,
       </div>
 
       <div ref={gridRef} className="grid grid-cols-7 flex-1 auto-rows-fr stack-divide-x stack-divide-y stack-divide-border/40 bg-panel/10">
-        {days.map((day) => {
+        {days.map((day, index) => {
           const dayEvents = eventsByDate.get(day.dateStr) ?? [];
           const isSelected = mobileSelectedDate === day.dateStr;
+          const [week, col] = [weeks[Math.floor(index / 7)], index % 7];
           return (
             <div
               key={day.dateStr}
               onClick={() => handleDayClick(day.dateStr)}
-              className={`min-h-[64px] sm:min-h-[100px] p-1 sm:p-2 flex flex-col transition cursor-pointer hover:bg-panel-hover/40 relative group ${
+              className={`min-h-[64px] sm:min-h-[100px] py-1 sm:py-2 flex flex-col transition cursor-pointer hover:bg-panel-hover/40 relative group ${
                 !day.isCurrentMonth ? 'bg-bg-secondary/60' : ''
               } ${day.isToday ? 'bg-accent/5' : ''} ${isSelected ? 'ring-2 ring-accent ring-inset' : ''}`}
             >
-              <div className="group/day flex items-center justify-between mb-0.5 sm:mb-1">
+              <div className="group/day flex items-center justify-between mb-0.5 sm:mb-1 px-1 sm:px-2">
                 <button
                   type="button"
                   data-date={day.dateStr}
@@ -96,43 +107,8 @@ export const MonthView: React.FC<MonthViewProps> = ({ currentDate, eventsByDate,
                 </span>
               </div>
 
-              {/* Mobile: puntini colorati ed eventuale contatore */}
-              <div className="flex sm:hidden flex-wrap gap-1 justify-center mt-1" aria-hidden="true">
-                {dayEvents.slice(0, 3).map((ev, i) => (
-                  <span
-                    key={ev.uid || ev.id || i}
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{ backgroundColor: ev.calendar_color || DEFAULT_CALENDAR_COLOR }}
-                  />
-                ))}
-                {dayEvents.length > 3 && (
-                  <span className="text-xs text-fg-muted font-bold leading-none">+{dayEvents.length - 3}</span>
-                )}
-              </div>
-
-              {/* Desktop: pillole complete */}
-              {/* Container: nelle celle strette il titolo dell'evento ha la precedenza sull'ora */}
-              <div className="@container hidden sm:block stack-y-1 flex-1 overflow-y-auto max-h-[110px] pr-0.5">
-                {dayEvents.map((ev) => {
-                  const color = ev.calendar_color || DEFAULT_CALENDAR_COLOR;
-                  const time = ev.all_day ? 'Tutto il giorno' : eventStartTime(ev);
-                  return (
-                    // L'anello del focus va dentro la pillola: fuori lo taglierebbe l'elenco scorrevole
-                    <button
-                      type="button"
-                      key={ev.uid || ev.id}
-                      onClick={(e) => openEvent(e, ev)}
-                      className="w-full text-left px-2 py-1 rounded-md text-xs leading-tight font-medium truncate flex items-center gap-1.5 transition shadow-xs hover:scale-[1.01] cursor-pointer focus-visible:outline-offset-[-2px]"
-                      style={{ backgroundColor: `${color}20`, borderLeft: `3px solid ${color}`, color: 'var(--fg)' }}
-                      title={`${time} - ${ev.summary}${ev.location ? ` @ ${ev.location}` : ''}`}
-                    >
-                      <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ backgroundColor: color }} />
-                      <span className="hidden @[8rem]:inline text-xs text-fg-muted shrink-0 tabular-nums">{ev.all_day ? 'Giornata' : time}</span>
-                      <span className="truncate min-w-0">{ev.summary}</span>
-                    </button>
-                  );
-                })}
-              </div>
+              <MobileDayBars week={week} col={col} dateStr={day.dateStr} />
+              <DesktopDayLanes week={week} col={col} dateStr={day.dateStr} onOpenEvent={onOpenEvent} />
             </div>
           );
         })}
@@ -168,12 +144,11 @@ export const MonthView: React.FC<MonthViewProps> = ({ currentDate, eventsByDate,
                   className="w-full text-left p-2 rounded-lg bg-panel-hover/50 border border-border/50 flex items-center justify-between text-xs cursor-pointer focus-visible:outline-offset-[-2px]"
                 >
                   <span className="flex items-center gap-2 min-w-0">
-                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: ev.calendar_color || DEFAULT_CALENDAR_COLOR }} />
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: eventColor(ev) }} />
                     <span className="font-medium text-fg truncate">{ev.summary}</span>
+                    {ev.label && <span className="text-fg-muted truncate shrink-0 max-w-[35%]">{ev.label.name}</span>}
                   </span>
-                  <span className="text-xs text-fg-muted tabular-nums shrink-0">
-                    {ev.all_day ? 'Tutto il giorno' : eventStartTime(ev)}
-                  </span>
+                  <span className="text-xs text-fg-muted tabular-nums shrink-0">{eventWhenLabel(ev, mobileSelectedDate)}</span>
                 </button>
               ))
             )}
