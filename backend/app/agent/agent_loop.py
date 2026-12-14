@@ -397,9 +397,10 @@ class AgentLoop:
                 if isinstance(res, dict) and res.get("approval_required"):
                     return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
                 self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original, auto_approved)
-                emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
+                emit_step("end", step_id, tool_name, summary, ok=_step_ok(res), arguments=arguments, result=res,
+                          tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res))
             else:
-                emit_step("end", step_id, tool_name, summary, ok=False)
+                emit_step("end", step_id, tool_name, summary, ok=False, arguments=arguments, tag=call_tag)
                 logger.info(f"Step {step_id}: l'utente ha rifiutato '{tool_name}'")
                 self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "reasoning": reasoning,
                                              "result": {"denied": True}, "error": "Rifiutato dall'utente"})
@@ -663,13 +664,14 @@ class AgentLoop:
 
             # L'evento di fine non c'è per una richiesta di approvazione: il passo resta in corso fino alla decisione
             summary = step_summary(tool_name, arguments, tag=call_tag)
-            emit_step("start", step_id, tool_name, summary)
+            emit_step("start", step_id, tool_name, summary, arguments=arguments, tag=call_tag)
             res, cached = self._execute(step_id, tool_name, arguments, call_tag, clean=original is not None)
             auto_approved = None if cached else auto_review.take_auto_approved()
             if isinstance(res, dict) and res.get("approval_required"):
                 return "approval", self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
             self._record(step_id, tool_name, arguments, res, reasoning, cached, call_tag, original, auto_approved)
-            emit_step("end", step_id, tool_name, summary, ok=_step_ok(res))
+            emit_step("end", step_id, tool_name, summary, ok=_step_ok(res), arguments=arguments, result=res,
+                      tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res))
             return "next", None
         finally:
             self._call_id = None
@@ -1062,7 +1064,7 @@ class AgentLoop:
         logger.info(f"Step {step_id}: esecuzione parallela di {len(calls)} tool read-only")
         summaries = [step_summary(c["tool_name"], c.get("arguments") or {}, tag=self.tag) for c in calls]
         for call, summary in zip(calls, summaries, strict=True):
-            emit_step("start", step_id, call["tool_name"], summary)
+            emit_step("start", step_id, call["tool_name"], summary, arguments=call.get("arguments"), tag=self.tag)
         results = self.manager.execute_tools_parallel(
             calls, self.allowed_registries, thread_id=self.thread_id, mode=self.mode, security_mode=self.security_mode,
             task=self.task, tag=self.tag, **self.audit,
@@ -1086,7 +1088,8 @@ class AgentLoop:
             self._call_id = call.get("id")
             self._observe(f"Step {step_id}.{i} [parallelo]: {tool_name}({call.get('arguments')})", tool_name, res, arguments, self.tag)
             self._call_id = None
-            emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res))
+            emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res), arguments=arguments, result=res,
+                      tag=self.tag, result_tag=self._result_tag(tool_name, arguments, res))
 
     def _reject_tool(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str]) -> None:
         logger.warning(f"Step {step_id}: tool '{tool_name}' fuori dall'allowlist")
@@ -1185,6 +1188,10 @@ class AgentLoop:
                                      "reasoning": reasoning, "approval_required": True, "approval_prompt": message, **approval})
         return {"final_response": message, "execution_trace": self.execution_trace, "reasoning_content": reasoning,
                 "approval_required": True, "approval_prompt": message, "tag": self.tag.to_dict(), **approval}
+
+    def _result_tag(self, tool_name: str, arguments: Optional[Dict[str, Any]], res: Any) -> Tag:
+        """Il tag intrinseco del risultato di un tool, per l'anteprima del passo (W17)."""
+        return flows.result_tag(tool_name, arguments, res, self._mcp_flows)
 
     def _record(self, step_id: int, tool_name: str, arguments: Dict[str, Any], res: Any, reasoning: Optional[str], cached: bool,
                 call_tag: Tag, original: Optional[Dict[str, Any]] = None,

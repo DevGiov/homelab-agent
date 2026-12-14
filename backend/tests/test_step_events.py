@@ -5,7 +5,15 @@ import pytest
 
 from app.agent.agent_loop import run_agent_loop
 from app.agent.execution_log import execute_plan
-from app.agent.step_events import SUMMARY_MAX, step_summary
+from app.agent.step_events import (
+    ARGS_PREVIEW_MAX,
+    RESULT_PREVIEW_MAX,
+    SUMMARY_MAX,
+    args_preview,
+    emit_step,
+    result_preview,
+    step_summary,
+)
 from app.agent.stream_session import StreamSession, current_session_var
 from app.agent.tool_schemas import ToolSelection
 from app.security import flows
@@ -76,3 +84,38 @@ def test_the_summary_is_short_and_never_carries_a_secret():
     # Il livello della Web UI ammette i dati privati: un riassunto scritto da loro resta
     assert step_summary("calendar_list", {"day": "oggi"}, tag=flows.tag_of("private", "memoria")) == 'calendar_list("day": "oggi")'
     assert step_summary("list_containers", {}) == "list_containers"
+
+
+def test_previews_are_capped_normalized_and_dropped_when_they_cannot_reach_the_web_ui():
+    long_args = args_preview({"query": "x" * 400})
+    assert len(long_args) == ARGS_PREVIEW_MAX and long_args.endswith("…")
+    assert args_preview({"day": "oggi"}) == '{"day": "oggi"}'
+    assert args_preview({}) is None and args_preview(None) is None
+    long_result = result_preview({"out": "y" * 900})
+    assert len(long_result) == RESULT_PREVIEW_MAX and long_result.endswith("…")
+    assert result_preview("riga uno\n\n   riga   due") == "riga uno riga due"
+    assert result_preview(None) is None and result_preview("  ") is None
+    secret = "ghp_" + "a" * 36
+    assert args_preview({"headers": {"Authorization": f"Bearer {secret}"}}) is None
+    # Il segreto a cavallo del taglio non esce a metà
+    assert result_preview("z" * (RESULT_PREVIEW_MAX - 10) + f" {secret}") is None
+    # Il livello della Web UI ammette i dati privati: l'anteprima scritta da loro resta; un tag segreto no
+    assert result_preview({"ok": 1}, flows.tag_of("private", "memoria")) == '{"ok": 1}'
+    assert result_preview({"ok": 1}, flows.tag_of("secret", "memoria")) is None
+    assert args_preview({"a": 1}, flows.tag_of("secret", "memoria")) is None
+
+
+def test_the_session_puts_the_duration_on_the_end_of_a_step_it_saw_start(session):
+    sess, events = session
+    emit_step("start", 1, "list_containers", "list_containers", arguments={"vmid": 7})
+    emit_step("end", 1, "list_containers", "list_containers", ok=True, arguments={"vmid": 7}, result=[{"vmid": 7}],
+              tag=flows.PUBLIC_TAG, result_tag=flows.tag_of("private", "tool:list_containers"))
+    start, end = events
+    assert start["args_preview"] == '{"vmid": 7}' and "duration_ms" not in start and "result_preview" not in start
+    assert end["args_preview"] == '{"vmid": 7}' and end["result_preview"] == '[{"vmid": 7}]'
+    assert isinstance(end["duration_ms"], int) and end["duration_ms"] >= 0
+    # Un passo ripreso dopo un'approvazione ha una sessione nuova: la fine senza inizio non ha durata
+    emit_step("end", 2, "stop_container", "stop_container", ok=True)
+    assert "duration_ms" not in events[-1]
+    # I campi nuovi non entrano nella traccia che va alla chat
+    assert set(sess.execution_trace[0]) == {"step_id", "tool_name", "summary", "ok"}

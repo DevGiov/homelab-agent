@@ -114,6 +114,11 @@ def _compensations(log: ExecutionLog) -> Optional[List[tuple]]:
     return None if calls is None else [({"tool": c["tool"], "args": c["args"]}, None) for c in calls]
 
 
+def _result_tag(tool_name: str, arguments: Optional[Dict[str, Any]], result: Any) -> Tag:
+    """Il tag intrinseco del risultato di un tool, per l'anteprima del passo (W17)."""
+    return flows.result_tag(tool_name, arguments, result)
+
+
 def _keep_effects(log: ExecutionLog, collected: tool_catalog.EffectCollector) -> None:
     """Gli effetti del passo calcolati dal registry, se li ha calcolati: il rollback usa le loro inverse."""
     if collected.recorded:
@@ -411,7 +416,7 @@ class _PlanRun:
             log_entry = ExecutionLog(step, tool_name, resolved_args)
             self.execution_log.append(log_entry)
             summary = self._summary(step, log_entry)
-            emit_step("start", step_id, tool_name, summary)
+            emit_step("start", step_id, tool_name, summary, arguments=resolved_args, tag=self.tag)
 
             # Attraverso il ToolRegistryManager, come ogni altra chiamata: guardrail, approvazioni, controllo
             # dell'uscita dei dati e audit (prima il piano chiamava il server MCP direttamente, senza audit)
@@ -432,10 +437,12 @@ class _PlanRun:
                     self.has_error = True
                     log_entry.error = result.get("error")
                     self.exec_lines.append(f"{step_id}. ⛔ `{desc}` — Bloccato dal guardrail di sicurezza: `{result.get('error')}`")
-                    emit_step("end", step_id, tool_name, summary, ok=False)
+                    emit_step("end", step_id, tool_name, summary, ok=False, arguments=resolved_args, result=result,
+                              tag=self.tag, result_tag=_result_tag(tool_name, resolved_args, result))
                     break
                 ok = self._record_result(step, log_entry, result)
-                emit_step("end", step_id, tool_name, summary, ok=ok)
+                emit_step("end", step_id, tool_name, summary, ok=ok, arguments=resolved_args, result=result,
+                          tag=self.tag, result_tag=_result_tag(tool_name, resolved_args, result))
                 if not ok:
                     break
             except Exception as e:
@@ -444,7 +451,7 @@ class _PlanRun:
                 log_entry.timestamp_end = datetime.now(UTC)
                 logger.error(f"Step {step_id} fallito con eccezione: {e}")
                 self.exec_lines.append(f"{step_id}. ❌ `{desc}` — Errore di chiamata tool `{tool_name}`: `{e}`")
-                emit_step("end", step_id, tool_name, summary, ok=False)
+                emit_step("end", step_id, tool_name, summary, ok=False, arguments=resolved_args, tag=self.tag)
                 break
             self.index += 1
         return self._finish()
@@ -457,7 +464,7 @@ class _PlanRun:
 
         summary = self._summary(step, log_entry)
         if not approved:
-            emit_step("end", step_id, log_entry.tool_name, summary, ok=False)
+            emit_step("end", step_id, log_entry.tool_name, summary, ok=False, arguments=log_entry.args, tag=self.tag)
             self.has_error = True
             log_entry.error = "Rifiutato dall'utente"
             log_entry.timestamp_end = datetime.now(UTC)
@@ -476,7 +483,8 @@ class _PlanRun:
         if isinstance(result, dict) and result.get("approval_required"):
             return self._suspend(step, result)
         ok = self._record_result(step, log_entry, result)
-        emit_step("end", step_id, log_entry.tool_name, summary, ok=ok)
+        emit_step("end", step_id, log_entry.tool_name, summary, ok=ok, arguments=log_entry.args, result=result,
+                  tag=self.tag, result_tag=_result_tag(log_entry.tool_name, log_entry.args, result))
         if ok:
             self.index += 1
             return self.advance()
