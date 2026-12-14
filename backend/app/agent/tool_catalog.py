@@ -156,6 +156,9 @@ def _updated_event(args: Dict[str, Any], result: Any, before: Any) -> List[Call]
     if not isinstance(before, dict) or not before.get("uid"):
         raise ValueError("stato di prima dell'evento non disponibile")
     fields = {arg: before[name] for arg, name in _UPDATE_FIELDS if before.get(name) is not None}
+    if "label" in args:
+        # L'etichetta di prima per nome; "" la toglie (W19)
+        fields["label"] = (before.get("label") or {}).get("name") or ""
     return [{"tool": "calendar_update_event", "args": {"event_id": before["uid"], **fields}}]
 
 
