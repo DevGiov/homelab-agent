@@ -357,6 +357,32 @@ describe('useChat — eventi dello stream', () => {
     expect(result.current.currentMessages.at(-1)?.reasoning_content).toBe('penso');
   });
 
+  it('`progress` è la nota sotto l\'indicatore di attesa: resta dopo il `content_reset` e la toglie il testo che segue', async () => {
+    const { result } = await turnWith([
+      { type: 'content', delta: 'Guardo il calendario.' },
+      { type: 'content_reset' },
+      { type: 'progress', text: 'Guardo il calendario.', index: 1 },
+    ]);
+    await waitFor(() => expect(result.current.currentMessages.at(-1)?.liveNote).toBe('Guardo il calendario.'));
+    // La nota non è la risposta: il testo del messaggio è vuoto
+    expect(result.current.currentMessages.at(-1)?.content).toBe('');
+  });
+
+  it('il testo che arriva dopo la nota (la risposta) la toglie', async () => {
+    const { result } = await turnWith([
+      { type: 'progress', text: 'Guardo il calendario.', index: 1 },
+      { type: 'step', phase: 'end', index: 1, tool: 'list_events', ok: true, note: 'Guardo il calendario.' },
+      { type: 'content', delta: 'Domani hai una riunione.' },
+    ]);
+    await waitFor(() => expect(result.current.currentMessages.at(-1)?.content).toBe('Domani hai una riunione.'));
+    expect(result.current.currentMessages.at(-1)?.liveNote).toBeUndefined();
+  });
+
+  it('lo snapshot `sync` riporta la nota a chi si riaggancia', async () => {
+    const { result } = await turnWith([{ type: 'sync', content: '', progress_note: 'Cerco nel calendario.' }]);
+    await waitFor(() => expect(result.current.currentMessages.at(-1)?.liveNote).toBe('Cerco nel calendario.'));
+  });
+
   it('`step` mostra il tool in corso e lo toglie a passo finito', async () => {
     mockBackend({
       [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [] }),

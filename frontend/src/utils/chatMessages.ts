@@ -77,6 +77,7 @@ export function applySnapshot(msg: FormattedMessage, snapshot: StreamSnapshot): 
     plan_steps: snapshot.plan_steps || msg.plan_steps,
     plan_structure: snapshot.plan_structure || msg.plan_structure,
     execution_trace: snapshot.execution_trace || msg.execution_trace,
+    liveNote: snapshot.progress_note || msg.liveNote,
     metrics: snapshot.metrics || msg.metrics,
     fallbacks: snapshot.fallbacks?.length ? snapshot.fallbacks : msg.fallbacks,
   };
@@ -140,9 +141,13 @@ export function markApprovalResolved(messages: FormattedMessage[], requestId: st
 /** Testo vero: un ragionamento o una risposta di soli spazi non riempie la bolla. */
 export const hasText = (text?: string | null): boolean => Boolean(text && text.trim());
 
-/** Cosa dice l'indicatore di attesa del messaggio in corso: la riconnessione, o il tool che sta girando; null se niente. */
+/**
+ * Cosa dice l'indicatore di attesa del messaggio in corso: la riconnessione, l'ultima nota di avanzamento del modello
+ * (ISS-64), o il tool che sta girando; null se niente.
+ */
 export function waitLabel(msg: FormattedMessage): string | null {
   if (msg.reconnecting) return 'Riconnessione…';
+  if (hasText(msg.liveNote)) return msg.liveNote!.trim();
   if (msg.liveStep) return msg.liveStep.tool ? `In esecuzione: ${msg.liveStep.tool}…` : 'Esecuzione di un passo…';
   return null;
 }

@@ -19,6 +19,7 @@ import {
 import { ApiError } from '../api/http';
 import { getThreadDetails, saveMessageVersions, switchMessageVersion, type ThreadDetails } from '../api/threads';
 import type { ResolveApprovalResponse } from '../api/approvals';
+import type { TaskSummary } from '../api/tasks';
 import { formatApiError } from '../utils/error';
 import {
   applySnapshot,
@@ -174,6 +175,8 @@ export function useChat(
   onTurnFinished?: (threadId: string) => void
 ) {
   const [threadMessagesMap, setThreadMessagesMap] = useState<Record<string, FormattedMessage[]>>({});
+  // I task di ogni conversazione, come li ha dati l'ultima lettura della cronologia: la chat ne raggruppa i messaggi (W18)
+  const [threadTasksMap, setThreadTasksMap] = useState<Record<string, TaskSummary[]>>({});
   const [currentThreadTitle, setCurrentThreadTitle] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
@@ -234,13 +237,16 @@ export function useChat(
   const liveHandlers = useCallback(
     (update: MessageUpdate, query: string): StreamHandlers => ({
       onReasoning: (delta) => update((m) => ({ ...m, reasoning_content: (m.reasoning_content || '') + delta })),
-      onContent: (delta) => update((m) => ({ ...m, content: (m.content || '') + delta })),
+      // Il testo che arriva è la risposta, o la prossima nota: la nota vecchia non sta più sotto l'indicatore
+      onContent: (delta) => update((m) => ({ ...m, content: (m.content || '') + delta, liveNote: undefined })),
       // Il testo già trasmesso è stato scartato (nuovo tentativo, pseudo-chiamata di tool): riparte da zero, il ragionamento resta
       onContentReset: () => update((m) => ({ ...m, content: '' })),
       onMode: (mode) => {
         update((m) => ({ ...m, mode }));
         setDiagnostics((d) => ({ ...d, activeMode: mode }));
       },
+      // La nota di avanzamento del passo: la riga sotto l'indicatore di attesa finché il modello non ne scrive un'altra
+      onProgress: (progress) => update((m) => ({ ...m, liveNote: progress.text })),
       onStep: (step) => update((m) => ({ ...m, liveStep: step.phase === 'start' ? { tool: step.tool, summary: step.summary } : undefined })),
       // Pausa e ripresa decise da un altro dispositivo
       onStatus: (status) => {
@@ -311,6 +317,7 @@ export function useChat(
         setThreadModel(details.provider && details.model ? { provider: details.provider, model: details.model } : null);
       }
       updateThread(threadId, () => messages);
+      setThreadTasksMap((prev) => ({ ...prev, [threadId]: details.tasks ?? [] }));
       setQueue(threadId, details.queued);
       setDiagnostics(diagnosticsOf(lastAssistant(messages)));
       return messages;
@@ -830,9 +837,11 @@ export function useChat(
   );
 
   const currentMessages = currentThreadId ? threadMessagesMap[currentThreadId] || [] : [];
+  const currentTasks = currentThreadId ? threadTasksMap[currentThreadId] : undefined;
 
   return {
     currentMessages,
+    currentTasks,
     queuedMessages,
     handleRemoveQueued,
     /** Un turno di un'altra conversazione è in corso: qui non si può scrivere finché non finisce. */

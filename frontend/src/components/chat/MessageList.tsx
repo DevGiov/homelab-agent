@@ -1,16 +1,21 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Bot, Sparkles } from 'lucide-react';
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
+import type { TaskSummary } from '../../api/tasks';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { ChatMessage, type MessageActions } from './ChatMessage';
 import { QueuedMessages } from './QueuedMessages';
+import { TaskBlock } from './TaskBlock';
 import { ThinkingIndicator } from './ThinkingIndicator';
+import { groupTaskMessages } from '../../utils/taskBlocks';
 import { scrollBehavior } from '../../utils/motion';
 
 interface MessageListProps {
   messages: FormattedMessage[];
+  /** I task della conversazione: i messaggi di uno stesso task si mostrano come un blocco solo. */
+  taskSummaries?: TaskSummary[];
   threadId: string | null;
   isLoading: boolean;
   isPaused: boolean;
@@ -42,6 +47,7 @@ const EmptyState = () => (
 
 export const MessageList: React.FC<MessageListProps> = ({
   messages,
+  taskSummaries,
   threadId,
   isLoading,
   isPaused,
@@ -53,6 +59,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onRemoveQueued,
 }) => {
   const endRef = useRef<HTMLDivElement>(null);
+  const items = useMemo(() => groupTaskMessages(messages, taskSummaries), [messages, taskSummaries]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: scrollBehavior() });
@@ -67,19 +74,33 @@ export const MessageList: React.FC<MessageListProps> = ({
     >
       {messages.length === 0 && queued.length === 0 && !isLoading && <EmptyState />}
 
-      {messages.map((msg, index) => (
-        <ChatMessage
-          key={msg.id}
-          message={msg}
-          threadId={threadId}
-          isLast={index === messages.length - 1}
-          isLoading={isLoading}
-          isPaused={isPaused}
-          actions={actions}
-          models={models}
-          editDefaults={editDefaults}
-        />
-      ))}
+      {items.map((item) =>
+        item.kind === 'task' ? (
+          <TaskBlock
+            key={`task:${item.block.taskId}`}
+            block={item.block}
+            threadId={threadId}
+            isLast={item.index === messages.length - 1}
+            isLoading={isLoading}
+            isPaused={isPaused}
+            actions={actions}
+            models={models}
+            editDefaults={editDefaults}
+          />
+        ) : (
+          <ChatMessage
+            key={item.message.id}
+            message={item.message}
+            threadId={threadId}
+            isLast={item.index === messages.length - 1}
+            isLoading={isLoading}
+            isPaused={isPaused}
+            actions={actions}
+            models={models}
+            editDefaults={editDefaults}
+          />
+        )
+      )}
 
       {onRemoveQueued && <QueuedMessages messages={queued} onRemove={onRemoveQueued} />}
 

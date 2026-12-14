@@ -15,6 +15,10 @@ interface TaskCardProps {
   text?: string;
   /** La scheda ha visto il task finire: la conversazione rilegge la cronologia. */
   onFinished?: (task: TaskSummary) => void;
+  /** La scheda ha visto il task fermarsi su un'approvazione: la conversazione rilegge la cronologia, che ha la richiesta. */
+  onNeedsInput?: (task: TaskSummary) => void;
+  /** L'elenco dei passi parte aperto (il dettaglio di un blocco chiuso). */
+  stepsOpen?: boolean;
 }
 
 export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
@@ -23,10 +27,10 @@ export const TaskStatusChip: React.FC<{ status: string }> = ({ status }) => {
 };
 
 /** Scheda di un task nella conversazione: stato, passo in corso, passi fatti, comandi e dettaglio dei passi. */
-export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished }) => {
-  const [expanded, setExpanded] = useState(false);
+export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished, onNeedsInput, stepsOpen = false }) => {
+  const [expanded, setExpanded] = useState(stepsOpen);
   const [reverting, setReverting] = useState(false);
-  const { task, status, merge, refresh } = useTaskLive(taskRef.task_id, taskRef.status, onFinished);
+  const { task, status, merge, refresh } = useTaskLive(taskRef.task_id, taskRef.status, onFinished, onNeedsInput);
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, merge);
 
@@ -127,7 +131,15 @@ export const TaskCard: React.FC<TaskCardProps> = ({ taskRef, text, onFinished })
                     ) : (
                       <CheckCircle2 size={12} className="text-emerald-400 shrink-0 mt-0.5" aria-label="Riuscito" />
                     )}
-                    <span>{e.data.summary || e.data.tool || `Passo ${i + 1}`}</span>
+                    <span>
+                      {e.data.summary || e.data.tool || `Passo ${i + 1}`}
+                      {/* Ciò che il modello ha scritto prima del passo (ISS-64) */}
+                      {e.data.note && (i === 0 || steps[i - 1].data?.index !== e.data.index) && (
+                        <span className="block text-fg [overflow-wrap:anywhere]" data-testid="step-note">
+                          {e.data.note}
+                        </span>
+                      )}
+                    </span>
                   </li>
                   )
                 )}

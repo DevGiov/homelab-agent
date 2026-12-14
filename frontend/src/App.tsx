@@ -73,6 +73,7 @@ function MainLayout() {
 
   const {
     currentMessages,
+    currentTasks,
     queuedMessages,
     handleRemoveQueued,
     isBusyElsewhere,
@@ -214,6 +215,7 @@ function MainLayout() {
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
             messages={currentMessages}
+            taskSummaries={currentTasks}
             queuedMessages={queuedMessages}
             isBusyElsewhere={isBusyElsewhere}
             onRemoveQueued={handleRemoveQueued}

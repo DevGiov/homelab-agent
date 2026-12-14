@@ -24,6 +24,7 @@ Riguarda `POST /v1/invoke_stream`, `GET /v1/threads/{id}/stream` e la ripresa do
 | :--- | :--- | :--- | :--- |
 | `{"type":"mode","mode":"ask"}` | backend, subito dopo il router; anche nello snapshot `sync` (`mode`, `null` finché non è deciso) | La modalità instradata del turno | Aggiorna la modalità del messaggio in corso e la diagnostica live |
 | `{"type":"content_reset"}` | backend, quando un testo già trasmesso viene scartato (nuovo tentativo, pseudo-chiamata di tool) | Il contenuto del messaggio in corso riparte da zero | Svuota `content` del messaggio in corso; il ragionamento resta |
+| `{"type":"progress","text","index"}` (W18, ISS-64) | backend, quando il modello scrive del testo insieme alle chiamate ai tool (subito dopo il `content_reset`); anche nello snapshot `sync` (`progress_note`) | La nota di avanzamento del passo `index`: al massimo 300 caratteri, senza dati oltre a ciò che il modello ha scritto, e mai con un segreto. Gli eventi `step` di quel passo portano la stessa `note` | La mostra come riga sotto l'indicatore di attesa (al posto del testo generico) finché non arriva altro testo; resta nella traccia del messaggio |
 | `: ping` (commento SSE) | backend, ogni 15 s di silenzio | Heartbeat | Lo ignora come evento, ma conta come attività dello stream |
 | `step`, `status`, `approval_required` | già esistenti | | `step`: fase e tool nell'indicatore di attesa. `status`: pausa e ripresa decise da un altro dispositivo. `approval_required`: nessuna azione (la scheda arriva col `final`) |
 

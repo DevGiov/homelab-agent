@@ -23,7 +23,7 @@
    - Prima di ogni chiamata, un task aspetta finché c'è una chiamata interattiva in corso o in attesa. La chiamata già in corso del task non si interrompe: la conversazione aspetta al massimo la sua fine.
    - Le chiamate ai provider cloud non passano dal semaforo.
 5. **Eventi dei passi.**
-   - L'agent loop e il piano emettono sulla sessione un evento `step`: `{"type": "step", "phase": "start"|"end", "index", "tool", "summary", "ok"}`. `summary` è al massimo di 160 caratteri e passa lo stesso controllo dei canali, con il livello della Web UI.
+   - L'agent loop e il piano emettono sulla sessione un evento `step`: `{"type": "step", "phase": "start"|"end", "index", "tool", "summary", "ok"}`. `summary` è al massimo di 160 caratteri e passa lo stesso controllo dei canali, con il livello della Web UI. Se il modello ha scritto del testo insieme alle chiamate di quel passo, l'evento porta anche `note` (W18, ISS-64: evento `progress` della sessione, al massimo 300 caratteri), che il lavoratore salva con gli altri campi.
    - La sessione aggiorna anche `active_tool` ed `execution_trace`, che oggi nessuno scrive ([ISS-34](../status/02-ISSUES.md#iss-34)).
    - Il lavoratore del task salva in `task_events` gli eventi `step`, i cambi di stato e le approvazioni.
 6. **Approvazioni dentro un task.**
@@ -62,12 +62,12 @@ Stati: `submitted`, `working`, `paused`, `input_required`, `completed`, `failed`
 | :--- | :--- |
 | Evento `final` e `ChatResponse` | Campo in più `task: {"task_id", "status", "request"}` quando il turno ha creato un task; `mode` vale `"task"` |
 | Messaggi salvati | Un messaggio dell'agente nato da un task ha `task_id` (anche nella cronologia di `GET /v1/threads/{id}`) |
-| `GET /v1/threads/{id}` | Campo in più `tasks`: i task della conversazione non finiti, più quelli finiti nell'ultima ora, come `TaskSummary` |
+| `GET /v1/threads/{id}` | Campo in più `tasks`: i task della conversazione non finiti, quelli finiti nell'ultima ora e quelli di cui la cronologia ha un messaggio (la scheda, un'approvazione, il risultato: la chat li mostra come un blocco solo, W18), come `TaskSummary` |
 | `GET /v1/tasks?status=active\|all&thread_id=` | Lista di `TaskSummary`, i più recenti prima. `active` vuol dire `submitted`, `working`, `paused` e `input_required` |
 | `GET /v1/tasks/{id}` | `TaskSummary` più `events`, la lista degli eventi in ordine |
 | `GET /v1/tasks/{id}/stream` | SSE della sessione del task (lo stesso generatore del turno di chat: heartbeat `: ping`, header `no-cache` e `X-Accel-Buffering: no`, chiusura solo dopo il `final`): `sync`, `step`, `content`, `reasoning`, `status`, `final`. Se il task non è in esecuzione, un solo evento `task` con il `TaskSummary`, poi la chiusura |
 | `POST /v1/tasks/{id}/pause`, `/resume`, `/cancel` | 200 con il `TaskSummary`. **409** `{"detail": {"code": "task_finished"}}` su un task finito; **409** `not_paused` per `resume` su un task che non è in pausa |
-| `TaskSummary` | `{"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested", "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step"}`. `current_step` è il `summary` dell'ultimo `step` `start` non chiuso, oppure null |
+| `TaskSummary` | `{"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested", "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step", "approvals"}`. `current_step` è il `summary` dell'ultimo `step` `start` non chiuso, oppure null. `approvals` (W18): le richieste di approvazione del task in ordine, `{"request_id", "message_id", "decision"}`, con `message_id` il messaggio che la porta nella conversazione e `decision` `approved`, `denied`, `expired`, `canceled` o null finché aspetta |
 
 ## Frontend
 
