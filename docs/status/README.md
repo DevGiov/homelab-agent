@@ -12,6 +12,8 @@ Assessment iniziale del 2026-10-26, stato aggiornato al 2026-11-11: rilascio `v0
 | [04-ROADMAP.md](04-ROADMAP.md) | Roadmap per fasi: consolidamento, refactor, nuove funzionalità |
 | [05-USAGE-2026-11-20.md](05-USAGE-2026-11-20.md) | Uso reale del 20/11/2026: ricerca web, vision, approvazioni. Diagnosi e piani, non ancora applicati ([ISS-38](02-ISSUES.md#iss-38), [ISS-39](02-ISSUES.md#iss-39), [ISS-40](02-ISSUES.md#iss-40)) |
 | [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md) | Uso reale fino al 6/12/2026: streaming, approvazioni, selettore dei modelli, Bedrock, mobile, task e Telegram. Diagnosi e piano F1-F10, non ancora applicati ([ISS-47](06-USAGE-2026-12-06.md#iss-47)…[ISS-61](06-USAGE-2026-12-06.md#iss-61)) |
+| [09-ROUND3-2026-12-07.md](09-ROUND3-2026-12-07.md) | Round 3: Brave Search, labels decided by the model, latency, less context; prompt cache investigated on 8/12/2026 |
+| [10-USAGE-2026-12-14.md](10-USAGE-2026-12-14.md) | Real use up to 14/12/2026: delegation auto/always/never, task detail page, chat clean-up, calendar on mobile. Analysis and plan W16-W19, not yet applied ([ISS-62](10-USAGE-2026-12-14.md#iss-62)…[ISS-66](10-USAGE-2026-12-14.md#iss-66)) |
 
 ## Sintesi
 
