@@ -1,4 +1,5 @@
 // Impostazioni modificabili dalla Web UI (backend: docs/settings/RUNTIME_SETTINGS_DESIGN.md, sezioni 4 e 5): canali e Telegram.
+import type { DelegationMode } from './chat';
 import { http } from './http';
 
 /** Da dove viene il valore di un campo: `env` è il `.env`, `ui` un valore salvato dalla UI. */
@@ -82,13 +83,21 @@ export function testTelegramBot(draftToken?: string): Promise<TelegramTestResult
 
 /** Le impostazioni dei task del nostro ciclo. */
 export interface TaskSettings {
-  enabled: SettingField<boolean>;
+  /** Quando un messaggio diventa un task, per canale (W16). */
+  delegation_web: SettingField<DelegationMode>;
+  delegation_telegram: SettingField<DelegationMode>;
+  delegation_other: SettingField<DelegationMode>;
   cloud_parallel: SettingField<number>;
   can_store_secrets: boolean;
 }
 
 export interface TaskSettingsPatch {
-  fields?: { enabled?: boolean | null; cloud_parallel?: number | null };
+  fields?: {
+    delegation_web?: DelegationMode | null;
+    delegation_telegram?: DelegationMode | null;
+    delegation_other?: DelegationMode | null;
+    cloud_parallel?: number | null;
+  };
 }
 
 export const EXECUTOR_LIMIT_KEYS = ['max_parallel_total', 'max_parallel_per_cli', 'max_jobs_per_day_per_cli', 'max_minutes_per_job'] as const;

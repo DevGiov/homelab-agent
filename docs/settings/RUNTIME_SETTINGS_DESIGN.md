@@ -32,7 +32,7 @@ Decisione del maintainer del 27/11/2026:
 | Servizi: `WATCHDOG_URL`, `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | UI, subito | R2 |
 | Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` | UI; il campionatore e lo scheduler si riavviano da soli, se non si può: "dal prossimo riavvio" | R2 |
 | MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` | UI, con riconnessione del client MCP | R3 |
-| Task in background: `TASKS_ENABLED`, `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)) |
+| Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
 
 Una variabile nuova si classifica qui quando si aggiunge (anche "solo `.env`", con il motivo).
 

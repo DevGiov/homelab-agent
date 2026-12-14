@@ -12,6 +12,8 @@ function fakeOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
   return {
     securityMode: 'auto',
     setSecurityMode: vi.fn(),
+    delegation: 'auto',
+    setDelegation: vi.fn(),
     webSearch: 'auto',
     setWebSearch: vi.fn(),
     incognito: false,
@@ -40,10 +42,10 @@ describe('opzioni dell\'invio', () => {
   });
 
   it('le scelte diverse dal default restano visibili come chip, e una chip apre il pannello', () => {
-    const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', reasoningBudget: 8192 });
+    const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', delegation: 'never', reasoningBudget: 8192 });
     render(<ChatOptionsBar options={options} models={models} level="internal" onLevelChange={vi.fn()} />);
     const chips = screen.getAllByTestId(/^option-change-/).map((c) => c.textContent);
-    expect(chips).toEqual(['Dangerous', 'Dati interni', 'Incognito', 'Web: sempre', 'Ragionamento: 8192 token']);
+    expect(chips).toEqual(['Dangerous', 'Dati interni', 'Incognito', 'Web: sempre', 'In background: mai', 'Ragionamento: 8192 token']);
     fireEvent.click(screen.getByTestId('option-change-security'));
     expect(screen.getByRole('dialog', { name: "Opzioni dell'invio" })).toBeTruthy();
   });
@@ -66,7 +68,7 @@ describe('opzioni dell\'invio', () => {
     expect(options.setSecurityMode).toHaveBeenCalledWith('dangerous');
     fireEvent.click(screen.getByRole('button', { name: 'Interni' }));
     expect(onLevelChange).toHaveBeenCalledWith('internal');
-    fireEvent.click(screen.getByRole('button', { name: 'Mai' }));
+    fireEvent.click(within(screen.getByRole('group', { name: 'Ricerca web' })).getByRole('button', { name: 'Mai' }));
     expect(options.setWebSearch).toHaveBeenCalledWith('off');
     fireEvent.click(screen.getByRole('checkbox', { name: /Incognito/ }));
     expect(options.setIncognito).toHaveBeenCalledWith(true);
@@ -74,6 +76,26 @@ describe('opzioni dell\'invio', () => {
     expect(options.setReasoningBudget).toHaveBeenCalledWith(2048);
     fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'default' } });
     expect(options.setReasoningBudget).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('"In background" offre Auto, Sempre e Mai, mostra la scelta attiva e la cambia', () => {
+    const options = fakeOptions();
+    render(<ChatOptionsBar options={options} models={models} level="public" onLevelChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Opzioni' }));
+    const group = within(screen.getByRole('group', { name: 'In background' }));
+    expect(group.getAllByRole('button').map((b) => b.textContent)).toEqual(['Auto', 'Sempre', 'Mai']);
+    expect(group.getByRole('button', { name: 'Auto' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('dialog').textContent).toContain('Il modello decide: le richieste brevi restano nella chat');
+
+    fireEvent.click(group.getByRole('button', { name: 'Sempre' }));
+    expect(options.setDelegation).toHaveBeenCalledWith('always');
+    fireEvent.click(group.getByRole('button', { name: 'Mai' }));
+    expect(options.setDelegation).toHaveBeenLastCalledWith('never');
+  });
+
+  it('Auto è il default di "In background": Sempre compare come chip', () => {
+    render(<ChatOptionsBar options={fakeOptions({ delegation: 'always' })} models={models} level="public" onLevelChange={vi.fn()} />);
+    expect(screen.getAllByTestId(/^option-change-/).map((c) => c.textContent)).toEqual(['In background: sempre']);
   });
 
   it('Esc chiude il pannello e riporta il focus sul pulsante; un clic fuori lo chiude', () => {

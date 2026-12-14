@@ -31,6 +31,10 @@ class RouteDecision:
     # Deciso dal modello: i gruppi di tool utili alla richiesta (app.agent.tool_groups), [] = nessuno. None = non deciso
     # (scorciatoia, chiamata fallita, risposta senza gruppi validi): il loop invia tutti i tool
     tool_groups: Optional[List[str]] = None
+    # Deciso dal modello: "quick" (si risolve in circa un minuto con pochi strumenti) o "long" (molti passaggi, ricerche
+    # su più fonti, costruire o scrivere qualcosa di grosso). Serve a `delegation = auto` (agent.nodes.delegate).
+    # None = non deciso (modalità forzata senza chiamata, chiamata fallita, valore non valido)
+    effort: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -41,6 +45,7 @@ class RouteDecision:
             "intent": self.intent,
             "image_only": self.image_only,
             "tool_groups": self.tool_groups,
+            "effort": self.effort,
         }
 
 
@@ -186,6 +191,10 @@ Intent (in whatever language the user writes):
 Image Policy (only when the user message says that images are attached; otherwise image_only is false):
 - image_only = true when the request can be answered by looking at the image alone (describe it, read or transcribe its text, say what it shows, colours, positions). Then use mode 'chat' and web_search_needed = false, unless the user asks for something else.
 - image_only = false when the user also wants external information about what the image shows (prices, reviews, specifications, manuals, compatibility, where to buy, news) or wants an action performed.
+
+Effort (how long the request takes to carry out):
+- 'quick': answered in about a minute with a few tool calls (read the calendar, status of a download, one command in a container, add one event, explain something).
+- 'long': many steps, a search across several sources, building or writing something large, many edits, or the user asks for it to run in the background.
 {groups_section}{user_directives}
 Reply EXCLUSIVELY with a JSON object matching this schema:
 {{
@@ -194,6 +203,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
   "web_search_query": "concise query" | null,
   "intent": "automation" | "plan",
   "image_only": true | false,
+  "effort": "quick" | "long",
 {groups_schema}  "reasoning": "one short sentence, at most 15 words"
 }}"""
 
@@ -241,6 +251,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             intent=_valid_intent(parsed.get("intent")),
             image_only=parsed.get("image_only") if isinstance(parsed.get("image_only"), bool) and has_images else None,
             tool_groups=tool_groups.valid_groups(parsed.get("tool_groups"), group_names) if group_names else None,
+            effort=_valid_effort(parsed.get("effort")),
         )
         logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
         return decision
@@ -283,6 +294,15 @@ def _valid_intent(value: Any) -> Optional[str]:
     """L'intento dichiarato dal modello se è uno dei due ammessi, altrimenti None (nessuna decisione)."""
     intent = str(value).lower().strip() if isinstance(value, str) else ""
     return intent if intent in PLAN_INTENTS else None
+
+
+EFFORTS = ("quick", "long")
+
+
+def _valid_effort(value: Any) -> Optional[str]:
+    """Lo sforzo dichiarato dal modello se è uno dei due ammessi, altrimenti None (nessuna decisione)."""
+    effort = value.lower().strip() if isinstance(value, str) else ""
+    return effort if effort in EFFORTS else None
 
 
 def classify_plan_intent(task: str, model: Optional[str], tag: Tag) -> str:
@@ -349,6 +369,9 @@ def _salvage_router_fields(text: str) -> Dict[str, Any]:
         image_key = re.search(r'"image_only"\s*:\s*(true|false)', lower)
         if image_key:
             salvaged["image_only"] = image_key.group(1) == "true"
+        effort_key = re.search(r'"effort"\s*:\s*"(quick|long)"', lower)
+        if effort_key:
+            salvaged["effort"] = effort_key.group(1)
         intent_key = re.search(r'"intent"\s*:\s*"(automation|plan)"', lower)
         if intent_key:
             salvaged["intent"] = intent_key.group(1)

@@ -10,8 +10,9 @@
      - gli step agentici delle automazioni;
      - la ripresa di un turno dopo un'approvazione;
      - un turno con `execute` che esegue un piano già mostrato (è la conferma dell'utente, la vuole vedere subito);
-     - tutto, quando l'impostazione `tasks.enabled` è spenta.
-   - **Interruttore.** `tasks.enabled` (default acceso) è un'impostazione a runtime della Web UI, come quelle dei canali ([RUNTIME_SETTINGS_DESIGN.md](../settings/RUNTIME_SETTINGS_DESIGN.md)).
+     - tutto, quando la scelta di delegazione del turno è `never`;
+     - in `auto`, un turno `act` che il router giudica breve (`effort: quick`).
+   - **Scelta (W16).** `delegation`: `auto | always | never`. Vale quella del messaggio (`ChatRequest.delegation`) o, senza, il default del canale: impostazioni a runtime `tasks.delegation_web`, `tasks.delegation_telegram` (default `auto`) e `tasks.delegation_other` (default `always`), come quelle dei canali ([RUNTIME_SETTINGS_DESIGN.md](../settings/RUNTIME_SETTINGS_DESIGN.md)). `never`: mai; `always`: ogni `act` e `plan`; `auto`: un `plan` delega, un `act` delega se il router dice `effort: long` e resta nel turno se dice `quick`; senza risposta del modello resta nel turno sulla Web UI e delega su ogni canale. Dettagli in [10-USAGE-2026-12-14.md](../status/10-USAGE-2026-12-14.md#iss-62).
 2. **Dove gira il task.**
    - Il task esegue lo stesso grafo con la modalità già decisa (`force_mode`), quindi senza una seconda chiamata al router.
    - Il grafo usa una chiave sua, `task:<task_id>`, sia per il checkpointer di LangGraph sia per la `StreamSession`: un task e un turno della stessa conversazione non si scrivono mai lo stato a vicenda.

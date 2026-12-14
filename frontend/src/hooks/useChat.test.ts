@@ -60,6 +60,7 @@ describe('useChat — invio', () => {
         model: 'LFM2.5',
         webSearch: 'off',
         securityMode: 'normal',
+        delegation: 'always',
         images: [],
       })
     );
@@ -78,6 +79,7 @@ describe('useChat — invio', () => {
       model: 'LFM2.5',
       web_search: 'off',
       security_mode: 'normal',
+      delegation: 'always',
     });
   });
 

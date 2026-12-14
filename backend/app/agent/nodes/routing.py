@@ -1,6 +1,10 @@
 import logging
+from typing import Optional
+
+from langchain_core.runnables import RunnableConfig
 
 from app.agent import mode_router as router
+from app.agent.nodes.delegate import delegate_options, delegation_of
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
 from app.security import flows
@@ -16,7 +20,7 @@ def _announce_mode(mode: str) -> None:
         sess.set_mode(mode)
 
 
-def mode_router_node(state: AgentState) -> AgentState:
+def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None) -> AgentState:
     """Classifies user task into one of 4 modes (chat, ask, act, plan) and evaluates web prefetch.
 
     Un task arriva con la decisione del turno che l'ha creato (`preset_route`): la riusa, senza un'altra chiamata."""
@@ -48,7 +52,14 @@ def mode_router_node(state: AgentState) -> AgentState:
     )
     logger.info(f"Mode Router decision: mode='{decision.mode}', web_search_needed={decision.web_search_needed}, query='{decision.web_search_query}' (has_images={has_images}, prev_mode={previous_mode})")
     _announce_mode(decision.mode)
+    route_decision = decision.to_dict()
+    delegation = delegation_of({**state, "mode": decision.mode, "route_decision": route_decision}, config)
+    if delegation is not None:
+        # Per le metriche e la traccia: come il messaggio ha scelto di delegare, e perché (W16)
+        route_decision["delegation"] = delegation
+        logger.info(f"Delegation: channel={(delegate_options(config) or {}).get('channel') or 'web'}, "
+                    f"setting={delegation['setting']}, effort={delegation['effort']}, delegated={delegation['delegated']}")
     return {
         "mode": decision.mode,
-        "route_decision": decision.to_dict()
+        "route_decision": route_decision
     }

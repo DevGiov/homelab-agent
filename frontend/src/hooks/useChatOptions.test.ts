@@ -72,3 +72,18 @@ describe('useChatOptions: ricerca web', () => {
     localStorage.clear();
   });
 });
+
+describe('useChatOptions: "In background"', () => {
+  it('parte da auto, si salva e viene mandata con ogni messaggio', () => {
+    localStorage.clear();
+    const { result } = renderHook(() => useChatOptions(null, null));
+    expect(result.current.delegation).toBe('auto');
+    expect(result.current.toSendOptions()).toMatchObject({ delegation: 'auto' });
+
+    act(() => result.current.setDelegation('never'));
+
+    expect(result.current.toSendOptions()).toMatchObject({ delegation: 'never' });
+    expect(renderHook(() => useChatOptions(null, null)).result.current.delegation).toBe('never');
+    localStorage.clear();
+  });
+});

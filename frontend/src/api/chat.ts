@@ -10,6 +10,9 @@ export type SecurityMode = 'safest' | 'normal' | 'auto' | 'dangerous';
 
 export type WebSearchMode = 'auto' | 'on' | 'off';
 
+/** Se il turno diventa un task in background: `auto` lo decide il modello, `always` sempre, `never` mai (W16). */
+export type DelegationMode = 'auto' | 'always' | 'never';
+
 export interface WebPrefetchSource {
   title: string;
   url: string;
@@ -45,6 +48,8 @@ export interface ChatRequest {
   web_search?: WebSearchMode;
   images?: string[];
   security_mode?: SecurityMode;
+  /** Delegazione al task in background di questo messaggio; senza, vale il default del canale (impostazioni dei task). */
+  delegation?: DelegationMode;
   /** Livello minimo della conversazione: vale per questo messaggio e i successivi del thread. */
   sensitivity?: SensitivityLevel;
 }

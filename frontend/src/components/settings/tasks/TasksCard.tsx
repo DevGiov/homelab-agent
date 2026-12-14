@@ -1,7 +1,7 @@
 import React, { useId, useState } from 'react';
 import { Save, Undo2 } from 'lucide-react';
+import type { DelegationMode } from '../../../api/chat';
 import type { TaskSettings } from '../../../api/settings';
-import { Toggle } from '../../Toggle';
 import { inputClass } from '../providers/providerStyles';
 import { FieldHead } from '../channels/channelParts';
 import { saveButtonClass, secondaryButtonClass } from '../channels/channelStyles';
@@ -10,6 +10,18 @@ import type { ApplySection, ResetSection } from './TaskTab';
 export const CLOUD_PARALLEL_MIN = 1;
 export const CLOUD_PARALLEL_MAX = 8;
 
+const DELEGATION_CHANNELS = [
+  { key: 'delegation_web', label: 'Web UI' },
+  { key: 'delegation_telegram', label: 'Telegram' },
+  { key: 'delegation_other', label: 'Altri canali / voce' },
+] as const;
+
+const DELEGATION_OPTIONS: { value: DelegationMode; label: string }[] = [
+  { value: 'auto', label: 'Auto: decide il modello' },
+  { value: 'always', label: 'Sempre in background' },
+  { value: 'never', label: 'Mai: resta nella chat' },
+];
+
 interface Props {
   settings: TaskSettings;
   apply: ApplySection;
@@ -17,7 +29,7 @@ interface Props {
   disabled: boolean;
 }
 
-/** I task del nostro ciclo: se i lavori lunghi diventano un task e quanti girano insieme sui provider cloud. */
+/** I task del nostro ciclo: quando un messaggio diventa un task (per canale) e quanti girano insieme sui provider cloud. */
 export const TasksCard: React.FC<Props> = ({ settings, apply, reset, disabled }) => {
   const id = useId();
   const [draft, setDraft] = useState<string | null>(null);
@@ -39,18 +51,37 @@ export const TasksCard: React.FC<Props> = ({ settings, apply, reset, disabled })
         Task
       </h3>
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <Toggle
-          checked={settings.enabled.value}
-          onChange={(enabled) => apply('tasks', { fields: { enabled } }, enabled ? 'Task attivati.' : 'Task disattivati.')}
-          disabled={disabled}
-          label="Affida i lavori lunghi a un task"
-          size="sm"
-        />
-        <span className="text-xs font-medium text-fg-muted">Affida i lavori lunghi a un task</span>
-        <span className="text-xs text-fg-muted" data-testid="origin-tasks-enabled">
-          ({settings.enabled.source === 'ui' ? 'dalla UI' : settings.enabled.source === 'env' ? 'da .env' : 'predefinito'})
-        </span>
+      <div className="stack-y-2">
+        <h4 className="text-xs font-medium text-fg-muted">Task in background, per canale</h4>
+        {DELEGATION_CHANNELS.map(({ key, label }) => (
+          <div key={key} className="stack-y-1">
+            <FieldHead
+              htmlFor={`${id}-${key}`}
+              label={label}
+              testKey={key}
+              source={settings[key].source}
+              onReset={() => apply('tasks', { fields: { [key]: null } }, 'Il campo è tornato al valore del .env.')}
+              disabled={disabled}
+            />
+            <select
+              id={`${id}-${key}`}
+              value={settings[key].value}
+              onChange={(e) => apply('tasks', { fields: { [key]: e.target.value as DelegationMode } }, `Task in background (${label}) salvati.`)}
+              disabled={disabled}
+              className={`${inputClass} cursor-pointer w-full max-w-xs`}
+            >
+              {DELEGATION_OPTIONS.map(({ value, label: text }) => (
+                <option key={value} value={value}>
+                  {text}
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+        <p className="text-xs text-fg-muted">
+          Vale per i messaggi che non scelgono per sé: nella chat, la barra delle opzioni ("In background") vince su questo valore.
+          Con Auto, senza risposta del modello la Web UI resta nella chat e gli altri canali vanno in background.
+        </p>
       </div>
 
       <div className="stack-y-1">
