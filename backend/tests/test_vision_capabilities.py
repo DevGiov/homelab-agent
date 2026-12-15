@@ -250,6 +250,37 @@ def test_bedrock_uses_the_official_listing_when_it_has_been_read_and_never_asks_
     assert server.requests == []
 
 
+def test_a_cloud_provider_with_a_reader_refreshes_it_like_a_listing(clock):
+    reads = []
+
+    def reader():
+        reads.append(1)
+        return {"acme.vl-v1": False, "acme.pic-v1": True}
+    p = CloudOpenAIProvider("https://bedrock.invalid/v1", ["acme.vl-v1", "acme.pic-v1"], "bedrock-test", api_key="k",
+                            capability_reader=reader)
+    assert p.accepts_images("acme.vl-v1") is False and p.accepts_images("acme.pic-v1") is True
+    assert len(reads) == 1
+    clock.now += providers.CAPABILITY_TTL + 1
+    p.accepts_images("acme.vl-v1")
+    assert len(reads) == 2
+
+
+def test_a_failing_reader_means_the_name_and_a_wait(clock):
+    reads = []
+
+    def reader():
+        reads.append(1)
+        raise httpx.ConnectError("down")
+    p = CloudOpenAIProvider("https://bedrock.invalid/v1", ["acme.vl-v1"], "bedrock-test", api_key="k",
+                            capability_reader=reader)
+    assert p.accepts_images("acme.vl-v1") is True  # il nome
+    p.accepts_images("acme.vl-v1")
+    assert len(reads) == 1
+    clock.now += providers.CAPABILITY_RETRY + 1
+    p.accepts_images("acme.vl-v1")
+    assert len(reads) == 2
+
+
 def test_a_provider_without_metadata_keeps_the_name_guess():
     ollama = providers.OllamaProvider("http://ollama.invalid", "llava:13b", name="ollama-test")
     assert ollama.accepts_images("llava:13b") is True

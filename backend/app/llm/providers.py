@@ -998,7 +998,8 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     Un 403 segna il modello come non disponibile per l'account, finché non risponde di nuovo.
     """
 
-    # L'endpoint non ha `GET /models`: le immagini si sanno dall'elenco ufficiale (record_declared_vision) o dal nome
+    # L'endpoint di inferenza non ha `GET /models`: le immagini si sanno dall'elenco ufficiale del servizio, letto da
+    # `capability_reader` (per Bedrock, ListFoundationModels), da una ricerca dei modelli, oppure dal nome
     reads_model_metadata = False
 
     _HTTP_HINTS = {
@@ -1009,10 +1010,14 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
     def __init__(self, base_url: str, models: List[str], name: str, *, api_key: str = "", access_key: str = "",
                  secret_key: str = "", session_token: str = "", region: str = "", service: str = "bedrock",
-                 timeout: float = 120.0, clock=None):
+                 timeout: float = 120.0, clock=None,
+                 capability_reader: Optional[Callable[[], Mapping[str, bool]]] = None):
         if not models:
             raise ValueError(f"Provider '{name}': nessun modello configurato.")
         super().__init__(base_url, models[0], name=name, timeout=timeout, api_key=api_key, llama_cpp=False)
+        # modello → accetta immagini, dall'elenco ufficiale; con la stessa scadenza e attesa dopo un errore di `/models`
+        self._capability_reader = capability_reader
+        self.reads_model_metadata = capability_reader is not None
         self.models = list(models)
         self.access_key = access_key
         self.secret_key = secret_key
@@ -1045,6 +1050,14 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
     def _http_error_reason(self, status: int, body: str) -> str:
         return cloud_http_error_reason(status, body, self._HTTP_HINTS)
+
+    def _refresh_capabilities(self) -> None:
+        try:
+            declared = dict(self._capability_reader())
+        except Exception as e:
+            self._capabilities_unreadable(e)
+            return
+        _CAPABILITIES.store_listing(self.name, {m: bool(v) for m, v in declared.items()})
 
     def _http_failure(self, status: int, body: str) -> Dict[str, Any]:
         error = llm_errors.parse_http_error(status, body)

@@ -408,7 +408,8 @@ def build(r: Resolved) -> Optional[LLMProvider]:
         return CloudOpenAIProvider(
             f"https://bedrock-runtime.{region}.amazonaws.com/openai/v1", v["models"], r.name,
             api_key=r.secret("api_key"), access_key=r.secret("access_key_id"), secret_key=r.secret("secret_access_key"),
-            session_token=r.secret("session_token"), region=region, service="bedrock")
+            session_token=r.secret("session_token"), region=region, service="bedrock",
+            capability_reader=lambda: _bedrock_vision(r))
     return CloudOpenAIProvider(v["base_url"], v["models"], r.name, api_key=r.secret("api_key"))
 
 
@@ -840,6 +841,7 @@ def _probe(r: Resolved, provider: LLMProvider) -> Tuple[bool, Optional[int], Opt
 # --- Ricerca dei modelli -----------------------------------------------------------------------------
 
 DISCOVER_TIMEOUT = 10.0
+VISION_READ_TIMEOUT = 5.0  # la lettura che il provider fa da solo: breve, perché può capitare durante un turno
 _MAX_PROFILE_PAGES = 20  # una guardia: ogni pagina ha fino a 1000 profili
 _BEDROCK_DENIED = "accesso negato: servono bedrock:ListFoundationModels e bedrock:ListInferenceProfiles"
 _BEDROCK_KEY_DENIED = "la chiave API non permette di elencare i modelli: usa le credenziali AWS o scrivi i modelli a mano"
@@ -916,6 +918,13 @@ def _discover_bedrock(client: httpx.Client, r: Resolved) -> List[Dict[str, Any]]
         if not token:
             break
     return found
+
+
+def _bedrock_vision(r: Resolved) -> Dict[str, bool]:
+    """Quali modelli e profili di Bedrock accettano immagini, dall'elenco ufficiale (`inputModalities`). Lo legge il
+    provider stesso quando la sua cache è scaduta: senza, dopo un riavvio varrebbe il nome del modello."""
+    with httpx.Client(timeout=VISION_READ_TIMEOUT) as client:
+        return {m["id"]: bool(m["vision"]) for m in _discover_bedrock(client, r)}
 
 
 def _discover_openai_cloud(client: httpx.Client, r: Resolved) -> List[Dict[str, Any]]:

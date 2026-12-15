@@ -199,6 +199,36 @@ def test_discovery_remembers_which_models_accept_images(keyed, aws):
     assert providers.accepts_images("nuvola", "anthropic.claude-text-only") is False
 
 
+def test_the_provider_reads_the_official_listing_by_itself_after_a_restart(keyed, aws):
+    """Senza nessuna ricerca dalla UI (un riavvio svuota la memoria): il provider legge l'elenco quando gli serve,
+    una volta per scadenza, e se AWS non risponde vale il nome finché non si riprova."""
+    from app.llm import providers
+    fake = aws(Aws())
+    _create_bedrock(keyed, models=["amazon.nova-lite-v1:0", "meta.llama3-70b-instruct-v1:0"])
+    providers._CAPABILITIES = providers._Capabilities()  # come dopo un riavvio
+    assert providers.accepts_images("nuvola", "amazon.nova-lite-v1:0") is True  # il nome direbbe di no
+    assert providers.accepts_images("nuvola", "apac.amazon.nova-lite-v1:0") is True  # un profilo: il suo modello
+    assert providers.accepts_images("nuvola", "meta.llama3-70b-instruct-v1:0") is False
+    details = {d["id"]: d["is_vision"] for d in providers.get_provider("nuvola").list_models_with_details()}
+    assert details == {"amazon.nova-lite-v1:0": True, "meta.llama3-70b-instruct-v1:0": False}
+    assert len([r for r in fake.requests if r.url.path == "/foundation-models"]) == 1  # una lettura, poi la cache
+
+
+def test_an_unreadable_listing_falls_back_to_the_name_and_waits_before_retrying(keyed, aws):
+    from app.llm import providers
+    calls = []
+
+    def down(request):
+        calls.append(request)
+        return httpx.Response(500, json={"message": "giù"})
+    aws(down)
+    _create_bedrock(keyed, models=["amazon.nova-lite-v1:0"])
+    providers._CAPABILITIES = providers._Capabilities()
+    assert providers.accepts_images("nuvola", "amazon.nova-lite-v1:0") is providers.guess_vision_from_name("amazon.nova-lite-v1:0")
+    assert providers.accepts_images("nuvola", "amazon.nova-lite-v1:0") is providers.guess_vision_from_name("amazon.nova-lite-v1:0")
+    assert len(calls) == 1  # dopo l'errore non si riprova a ogni chiamata
+
+
 def test_profiles_of_every_page_are_collected(keyed, aws):
     fake = aws(Aws())
     _create_bedrock(keyed)
