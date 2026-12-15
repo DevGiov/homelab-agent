@@ -1,7 +1,9 @@
-import { cleanup, fireEvent, render } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { shallowestHeading } from '../utils/headings';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { resetProxiedImages } from '../utils/proxiedImages';
+import { jsonResponse, mockBackend } from '../test/backend';
 
 describe('titoli del testo', () => {
   it('trova il livello più alto fuori dai blocchi di codice', () => {
@@ -108,30 +110,85 @@ describe('link agli eventi del calendario', () => {
 });
 
 describe('immagini nella risposta', () => {
-  afterEach(cleanup);
-
-  it("non carica un'immagine esterna: mostra l'host e un link da aprire", () => {
-    const { container, getByTestId } = render(
-      <MarkdownRenderer content={'Ecco: ![grafico](https://evil.example/p.png?d=segreto)'} />,
-    );
-    expect(container.querySelector('img')).toBeNull();
-    const chip = getByTestId('blocked-image');
-    expect(chip.textContent).toContain('Immagine esterna non caricata: grafico');
-    const link = chip.querySelector('a');
-    expect(link?.getAttribute('href')).toBe('https://evil.example/p.png?d=segreto');
-    expect(link?.textContent).toContain('evil.example');
-    expect(link?.getAttribute('rel')).toContain('noopener');
+  afterEach(() => {
+    cleanup();
+    resetProxiedImages();
+  });
+  beforeEach(() => {
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/immagine-1');
+    URL.revokeObjectURL = vi.fn();
   });
 
-  it("carica un'immagine dello stesso host", () => {
+  it("un'immagine di un host non ammesso non si carica: il browser chiede al backend, che rifiuta, e resta il link", async () => {
+    const { requests } = mockBackend({
+      'GET /v1/media/image': () => jsonResponse({ detail: { code: 'host_not_allowed', message: 'no', host: 'evil.example' } }, 403),
+    });
+    const { container } = render(<MarkdownRenderer content={'Ecco: ![grafico](https://evil.example/p.png?d=segreto)'} />);
+    const chip = await screen.findByTestId('blocked-image');
+    expect(chip.getAttribute('data-reason')).toBe('host_not_allowed');
+    expect(chip.textContent).toContain('Immagine esterna non caricata: grafico');
+    expect(chip.textContent).toContain('evil.example non è tra gli host ammessi');
+    const link = chip.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://evil.example/p.png?d=segreto');
+    expect(link?.getAttribute('rel')).toContain('noopener');
+    // Nessun <img> verso l'host: la sola richiesta è quella al backend, con l'indirizzo come parametro
+    expect(container.querySelector('img')).toBeNull();
+    expect(requests.map((r) => r.path)).toEqual(['/v1/media/image']);
+    expect(new URLSearchParams(requests[0].search).get('url')).toBe('https://evil.example/p.png?d=segreto');
+  });
+
+  it("un'immagine di un host ammesso arriva dal backend e si mostra come blob della pagina", async () => {
+    mockBackend({
+      'GET /v1/media/image': () => new Response(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    });
+    const { container } = render(<MarkdownRenderer content={'![mappa](https://upload.wikimedia.org/m.png)'} />);
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    const img = container.querySelector('img')!;
+    expect(img.getAttribute('src')).toBe('blob:http://localhost/immagine-1');
+    expect(img.getAttribute('alt')).toBe('mappa');
+  });
+
+  it('la stessa immagine si chiede una volta sola, anche se la risposta si ridisegna (streaming)', async () => {
+    const { requests } = mockBackend({
+      'GET /v1/media/image': () => new Response(new Blob([new Uint8Array([1])], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    });
+    const { container, rerender } = render(<MarkdownRenderer content={'![a](https://upload.wikimedia.org/a.png)'} />);
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    rerender(<MarkdownRenderer content={'![a](https://upload.wikimedia.org/a.png) e altro testo'} />);
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    expect(requests.filter((r) => r.path === '/v1/media/image')).toHaveLength(1);
+  });
+
+  it('un errore del sito si riprova al disegno dopo; un host non ammesso no', async () => {
+    let calls = 0;
+    mockBackend({
+      'GET /v1/media/image': () => {
+        calls += 1;
+        return calls === 1
+          ? jsonResponse({ detail: { code: 'upstream_error', message: 'Il sito ha risposto 503.' } }, 502)
+          : new Response(new Blob([new Uint8Array([1])], { type: 'image/png' }), { status: 200, headers: { 'Content-Type': 'image/png' } });
+      },
+    });
+    const first = render(<MarkdownRenderer content={'![a](https://upload.wikimedia.org/x.png)'} />);
+    expect((await screen.findByTestId('blocked-image')).getAttribute('data-reason')).toBe('upstream_error');
+    first.unmount();
+    const second = render(<MarkdownRenderer content={'![a](https://upload.wikimedia.org/x.png)'} />);
+    await waitFor(() => expect(second.container.querySelector('img')).not.toBeNull());
+    expect(calls).toBe(2);
+  });
+
+  it("carica un'immagine dello stesso host senza passare dal backend", () => {
     const { container } = render(<MarkdownRenderer content={'![logo](/v1/media/logo.png)'} />);
     const img = container.querySelector('img');
     expect(img?.getAttribute('src')).toBe('/v1/media/logo.png');
     expect(img?.getAttribute('alt')).toBe('logo');
   });
 
-  it("anche un'immagine senza schema verso un altro host resta fuori", () => {
+  it("un'immagine senza schema verso un altro host non si carica né si chiede", () => {
+    const { requests } = mockBackend({});
     const { container } = render(<MarkdownRenderer content={'![x](//evil.example/x.png)'} />);
     expect(container.querySelector('img')).toBeNull();
+    expect(screen.getByTestId('blocked-image')).toBeTruthy();
+    expect(requests).toHaveLength(0);
   });
 });

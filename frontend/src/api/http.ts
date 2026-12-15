@@ -121,6 +121,14 @@ export function apiUrl(path: string, params?: QueryParams): string {
   return `${API_BASE}${path}${qs ? `?${qs}` : ''}`;
 }
 
+/** GET di un file (un'immagine, per esempio) con la chiave: l'errore del backend come ApiError. */
+export async function getBlob(path: string, params?: QueryParams): Promise<Blob> {
+  await configReady;
+  const res = await fetch(apiUrl(path, params), { headers: authHeaders() });
+  if (!res.ok) throw await errorFromResponse(res);
+  return res.blob();
+}
+
 async function request<T>(method: string, path: string, body?: unknown, params?: QueryParams): Promise<T> {
   await configReady;
   const headers = authHeaders();

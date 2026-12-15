@@ -330,12 +330,20 @@ def _redirect_hop_allowed(url: str) -> None:
         raise NetworkBlocked(f"Redirect verso '{host}' bloccato: {reason}.")
 
 
+def _listed_hop(url: str) -> None:
+    """Un redirect di una richiesta che non può chiedere approvazione (le immagini nelle risposte): solo host ammessi."""
+    _, host = _host_of(url)
+    if not is_listed(host):
+        raise NetworkBlocked(f"Redirect verso '{host}' bloccato: l'host non è tra quelli ammessi.")
+
+
 def fetch(url: str, *, headers: Optional[Mapping[str, Any]] = None, timeout: float = 15.0,
-          max_bytes: int = 1024 * 1024) -> FetchResult:
+          max_bytes: int = 1024 * 1024, listed_hops_only: bool = False) -> FetchResult:
     """GET con redirect seguiti a mano. Il primo indirizzo va già controllato (`require_approval_unless_listed`).
 
     Solleva NetworkBlocked per un redirect verso un host interno o troppo lunghi; urllib.error.URLError per errori di
-    rete. Un codice HTTP di errore torna come FetchResult con il suo status."""
+    rete. Un codice HTTP di errore torna come FetchResult con il suo status. `listed_hops_only`: anche ogni redirect deve
+    andare a un host ammesso (per le richieste che partono senza che nessuno le approvi)."""
     current = url
     _, first_host = _host_of(url)
     for _ in range(MAX_REDIRECTS + 1):
@@ -352,7 +360,7 @@ def fetch(url: str, *, headers: Optional[Mapping[str, Any]] = None, timeout: flo
             location = e.headers.get("Location") if e.headers else None
             if e.code in (301, 302, 303, 307, 308) and location:
                 current = urljoin(current, location)
-                _redirect_hop_allowed(current)
+                (_listed_hop if listed_hops_only else _redirect_hop_allowed)(current)
                 continue
             body = e.read(max_bytes) if hasattr(e, "read") else b""
             return FetchResult(e.code, dict(e.headers or {}), body or b"", current)
