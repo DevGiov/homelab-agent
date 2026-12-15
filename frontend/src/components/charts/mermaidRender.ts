@@ -48,22 +48,46 @@ export function resetDiagrams(): void {
 const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction']);
 const FORBIDDEN = 'script, iframe, object, embed, link, meta, base, form, audio, video, img';
 
-/** Toglie da un SVG quello che può eseguire codice o portare fuori dalla pagina: elementi attivi, attributi `on*`, URL non sicuri. */
+/** Il valore di un URL come lo legge il browser: senza spazi né caratteri di controllo, in minuscolo. */
+const normalized = (value: string) => [...value].filter((c) => c.charCodeAt(0) > 32).join('').toLowerCase();
+
+/** Un link che l'utente apre con un clic: indirizzi web e posta. */
+const isSafeLink = (value: string) =>
+  value.startsWith('#') || value.startsWith('https://') || value.startsWith('http://') || value.startsWith('mailto:');
+
+/**
+ * Il CSS del diagramma senza nulla da caricare: via `@import`, e ogni `url(...)` che non punta a un elemento dello
+ * stesso SVG (`url(#id)`, usato per frecce e gradienti) diventa `none`. Un'immagine, un font o un foglio esterno si
+ * caricherebbero da soli e porterebbero fuori quello che c'è nell'indirizzo.
+ */
+export function sanitizeCss(css: string): string {
+  return css
+    .replace(/@import[^;]*;?/gi, '')
+    .replace(/url\(\s*(['"]?)(.*?)\1\s*\)/gi, (match, _quote, target: string) => (normalized(target).startsWith('#') ? match : 'none'));
+}
+
+/**
+ * Toglie da un SVG quello che può eseguire codice o portare fuori dalla pagina: elementi attivi, attributi `on*`, URL non
+ * sicuri. Un indirizzo esterno resta solo su un link `<a>`, che si apre con un clic; `<image>`, `<use>` e gli altri
+ * tengono solo i riferimenti interni (`#id`), perché caricherebbero la risorsa da soli. Nel CSS restano solo `url(#id)`.
+ */
 export function sanitizeSvg(svg: string): string {
   const template = document.createElement('template'); // il contenuto di un template è inerte: niente script né caricamenti
   template.innerHTML = svg;
   const root = template.content;
   root.querySelectorAll(FORBIDDEN).forEach((el) => el.remove());
+  root.querySelectorAll('style').forEach((el) => {
+    el.textContent = sanitizeCss(el.textContent ?? '');
+  });
   root.querySelectorAll('*').forEach((el) => {
+    const isLink = el.localName.toLowerCase() === 'a';
     for (const attr of [...el.attributes]) {
       const name = attr.name.toLowerCase();
       if (name.startsWith('on')) el.removeAttribute(attr.name);
+      else if (name === 'style') el.setAttribute(attr.name, sanitizeCss(attr.value));
       else if (URL_ATTRS.has(name)) {
-        // Spazi e caratteri di controllo non cambiano il protocollo per il browser: si tolgono prima del controllo
-        const value = [...attr.value].filter((c) => c.charCodeAt(0) > 32).join('').toLowerCase();
-        if (!(value.startsWith('#') || value.startsWith('https://') || value.startsWith('http://') || value.startsWith('mailto:'))) {
-          el.removeAttribute(attr.name);
-        }
+        const value = normalized(attr.value);
+        if (!(isLink ? isSafeLink(value) : value.startsWith('#'))) el.removeAttribute(attr.name);
       }
     }
   });

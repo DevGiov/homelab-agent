@@ -14,7 +14,7 @@ vi.mock('mermaid', () => {
 });
 
 import { MarkdownRenderer } from '../MarkdownRenderer';
-import { MERMAID_CONFIG, renderDiagram, resetDiagrams, sanitizeSvg } from './mermaidRender';
+import { MERMAID_CONFIG, renderDiagram, resetDiagrams, sanitizeCss, sanitizeSvg } from './mermaidRender';
 
 const diagram = (body = 'flowchart TD\n  A --> B') => '```mermaid\n' + body + '\n```';
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><g><text>nodo</text></g></svg>';
@@ -156,6 +156,33 @@ describe('Mermaid: l\'SVG che entra nella pagina è ripulito anche se Mermaid no
     expect(clean).not.toMatch(/\son\w+=/i);
     expect(holder.querySelector('a[href="https://esempio.invalid/x"]')).not.toBeNull();
     expect(holder.textContent).toContain('testo');
+  });
+
+  it('sanitizeSvg non lascia nulla che carichi da fuori: CSS con url esterni, @import, image e use esterni', () => {
+    const svg =
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+      '<style>@import url(https://esempio.invalid/a.css); @font-face{font-family:x;src:url("https://esempio.invalid/f.woff")}' +
+      ' .n{background:url( \'//esempio.invalid/b.png\' )} .m{marker-end:url(#freccia)}</style>' +
+      '<g style="fill:url(https://esempio.invalid/p.svg#g);stroke:red"><path marker-end="url(#freccia)"/></g>' +
+      '<image href="https://esempio.invalid/i.png"/><use xlink:href="https://esempio.invalid/u.svg#x"/><use href="#interno"/>' +
+      '<foreignObject><div style="background:url(https://esempio.invalid/fo.png)">etichetta</div></foreignObject>' +
+      '<a href="https://esempio.invalid/link"><text>link</text></a></svg>';
+    const clean = sanitizeSvg(svg);
+    const holder = document.createElement('div');
+    holder.innerHTML = clean;
+    // L'unico indirizzo esterno che resta è quello del link, che si apre solo con un clic
+    expect(clean.match(/esempio\.invalid[^"')\s]*/g)).toEqual(['esempio.invalid/link']);
+    expect(clean).not.toMatch(/@import/i);
+    expect(clean).toContain('url(#freccia)');
+    expect(holder.textContent).toContain('etichetta'); // le etichette HTML di alcuni diagrammi restano, ripulite
+    expect(holder.querySelector('use[href="#interno"]')).not.toBeNull();
+    expect(holder.querySelector('g')?.getAttribute('style')).toContain('stroke:red');
+  });
+
+  it('sanitizeCss tiene i riferimenti interni e toglie quelli esterni', () => {
+    expect(sanitizeCss('a{fill:url(#g)} b{fill:url(https://x.invalid/p)} c{src:url("data:font/woff;base64,AA")}')).toBe(
+      'a{fill:url(#g)} b{fill:none} c{src:none}',
+    );
   });
 
   it('un SVG ostile restituito da render non produce script né link javascript: nel DOM', async () => {

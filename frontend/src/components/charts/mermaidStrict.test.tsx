@@ -68,6 +68,14 @@ describe('Mermaid reale in modalità strict', { timeout: 30_000 }, () => {
     expect(container.innerHTML).not.toContain('esempio.invalid');
   });
 
+  it('classDef e style con url() esterni non entrano nel diagramma (Mermaid li rifiuta: resta il codice)', async () => {
+    const code = ['flowchart TD', '  A[Uno] --> B[Due]', '  classDef evil fill:url(https://esempio.invalid/f.svg#p)', '  class A evil'].join('\n');
+    const { container } = render(<MarkdownRenderer content={'```mermaid\n' + code + '\n```'} />);
+    expect((await screen.findByRole('note', {}, SLOW)).textContent).toContain('Diagramma non valido');
+    expect(container.querySelector('svg')?.innerHTML ?? '').not.toContain('esempio.invalid');
+    expectNothingActive(container);
+  });
+
   it('un diagramma di sequenza valido si disegna', async () => {
     render(<MarkdownRenderer content={'```mermaid\nsequenceDiagram\n  Alice->>Bob: Ciao\n```'} />);
     const diagram = await screen.findByRole('img', { name: 'Diagramma' }, SLOW);
