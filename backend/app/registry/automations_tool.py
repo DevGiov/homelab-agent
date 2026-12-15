@@ -67,6 +67,18 @@ def _resolve_template(template_id: str) -> Optional[Dict[str, Any]]:
     return candidates[0] if len(candidates) == 1 else None
 
 
+
+# Tipo del contenuto dall'estensione del file: un gioco .html si scarica e si apre come HTML, non come Markdown
+_ARTIFACT_MIME = {".md": "text/markdown", ".markdown": "text/markdown", ".html": "text/html", ".htm": "text/html",
+                  ".json": "application/json", ".csv": "text/csv", ".txt": "text/plain", ".svg": "image/svg+xml",
+                  ".xml": "application/xml", ".js": "text/javascript", ".css": "text/css", ".py": "text/x-python",
+                  ".yaml": "application/yaml", ".yml": "application/yaml"}
+
+
+def artifact_mime_type(file_name: str) -> str:
+    """Il MIME type di un artefatto dal nome del file; senza un'estensione nota resta Markdown, il formato dei report."""
+    return _ARTIFACT_MIME.get(Path(file_name).suffix.lower(), "text/markdown")
+
 class AutomationRegistry(BaseToolRegistry):
     """Tool Registry per la gestione delle automazioni e dei template."""
 
@@ -362,9 +374,11 @@ class AutomationRegistry(BaseToolRegistry):
         art_id = f"art_{uuid.uuid4().hex[:10]}"
         now_str = datetime.now(timezone.utc).isoformat()
 
-        # Il nome suggerito dal modello resta confinato nella directory degli artefatti
-        file_name = Path(target_path).name if target_path else f"{art_id}.md"
+        # Il nome suggerito dal modello resta confinato nella directory degli artefatti, con l'id davanti: due artefatti
+        # con lo stesso nome (due chat che salvano "gioco.html") non si sovrascrivono
+        file_name = f"{art_id}_{Path(target_path).name}" if target_path and Path(target_path).name else f"{art_id}.md"
         storage_uri = str(Path(settings.artifacts_dir) / file_name)
+        mime_type = artifact_mime_type(file_name)
         try:
             p = Path(storage_uri)
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -380,7 +394,7 @@ class AutomationRegistry(BaseToolRegistry):
                 "step_run_id": step_run_id,
                 "name": title,
                 "type": art_type,
-                "mime_type": "text/markdown" if "md" in storage_uri else "text/plain",
+                "mime_type": mime_type,
                 "storage_uri": storage_uri,
                 "created_at": now_str,
             }, db_path=settings.automations_db_path)
@@ -393,6 +407,7 @@ class AutomationRegistry(BaseToolRegistry):
             "title": title,
             "content": str(content),
             "storage_uri": storage_uri,
+            "mime_type": mime_type,
             "status": "saved",
             "message": f"Artefatto '{title}' salvato con successo."
         }
