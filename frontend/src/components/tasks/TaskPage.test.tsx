@@ -138,6 +138,25 @@ describe('TaskPage', () => {
     expect(within(card).getByRole('link', { name: /Apri in Artefatti/ }).getAttribute('href')).toBe('/automazioni?artefatto=art_t');
   });
 
+  it('il risultato di un task che ha letto eventi e container mostra le schede dei dati (W25)', async () => {
+    const withCards = [
+      ...messages.slice(0, 2),
+      {
+        ...messages[2],
+        execution_trace: [
+          { tool_name: 'calendar_list_events', args: { start_date: '2026-12-20' }, result: { status: 'success', total: 1, returned: 1, events: [{ uid: 'ev-1', summary: 'Prova costumi', start: '2026-12-20T10:00:00', end: '2026-12-20T11:00:00', all_day: false, calendar: 'Personale' }] } },
+          { tool_name: 'proxmox-mcp__get_container_status', args: { vmid: 101 }, result: { vmid: 101, name: 'nas', status: 'running', cpu: 0.02, mem: 1073741824, maxmem: 2147483648 } },
+        ],
+      },
+    ];
+    backend(() => detail(), withCards);
+    render(<TaskPage taskId="tsk_a" />);
+    const result = await screen.findByRole('region', { name: 'Risultato' });
+    const cards = await within(result).findByTestId('message-tool-cards');
+    expect(within(cards).getByRole('link', { name: /Prova costumi/ }).getAttribute('href')).toBe('/calendario?evento=ev-1');
+    expect(within(cards).getByRole('region', { name: 'Stato dei container' }).textContent).toContain('nas');
+  });
+
   it('segue lo stream mentre il task lavora: passo in corso, nota di avanzamento, passo chiuso con anteprime', async () => {
     let events: TaskEvent[] = [{ id: 1, ts: '2026-12-14T10:00:01Z', type: 'status', data: { status: 'working' } }];
     let sse!: ReturnType<typeof openSseResponse>;
