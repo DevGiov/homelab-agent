@@ -1,7 +1,7 @@
 """Artefatti prodotti dalle run: ricerca, download, preferiti e protezione."""
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
@@ -20,10 +20,14 @@ async def list_artifacts(
     query: Optional[str] = Query(default=None),
     favorite_only: bool = Query(default=False),
     preserved_only: bool = Query(default=False),
+    thread_id: Optional[str] = Query(default=None, description="Solo gli artefatti salvati in questa conversazione"),
+    source: Optional[Literal["chat", "automation"]] = Query(default=None, description="Da chat/task o da una run di automazione"),
     limit: int = Query(default=100, ge=1, le=500),
 ):
-    """Elenca tutti gli artefatti prodotti dalle automazioni con supporto a ricerca e filtri."""
+    """Elenca gli artefatti (di automazioni e di chat) con supporto a ricerca e filtri."""
     return artifacts_db.list_all_artifacts(
+        thread_id=thread_id,
+        source=source,
         automation_id=automation_id,
         query=query,
         favorite_only=favorite_only,
@@ -34,9 +38,9 @@ async def list_artifacts(
 
 
 @router.get("/artifacts/{artifact_id}")
-async def get_artifact(artifact_id: str):
-    """Metadati dell'artefatto."""
-    art = artifacts_db.get_artifact(artifact_id, db_path=settings.automations_db_path)
+async def get_artifact(artifact_id: str, include_content: bool = Query(default=True)):
+    """Metadati dell'artefatto e il suo contenuto (`content`, vuoto con `include_content=false`: per le schede della chat)."""
+    art = artifacts_db.get_artifact(artifact_id, db_path=settings.automations_db_path, include_content=include_content)
     if not art:
         raise HTTPException(status_code=404, detail="Artefatto non trovato.")
     return art

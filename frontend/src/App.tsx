@@ -247,7 +247,11 @@ function MainLayout() {
           />
         ) : currentView === 'automations' ? (
           <LazyBoundary title="Errore nella vista automazioni">
-            <AutomationsView onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)} />
+            <AutomationsView
+              initialArtifactId={route.view === 'automations' ? route.artifactId ?? null : null}
+              onClearInitialArtifact={() => navigate(viewRoute('automations'), { replace: true })}
+              onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+            />
           </LazyBoundary>
         ) : currentView === 'memory' ? (
           <LazyBoundary title="Errore nella vista memoria">

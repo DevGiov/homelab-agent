@@ -117,6 +117,27 @@ describe('TaskPage', () => {
     expect(screen.queryByLabelText('Aggiungi una nota')).toBeNull();
   });
 
+  it('il risultato di un task che ha salvato un file mostra la scheda dell\'artefatto (W24)', async () => {
+    const withArtifact = [
+      ...messages.slice(0, 2),
+      {
+        ...messages[2],
+        execution_trace: [{ tool_name: 'save_artifact', result: { artifact_id: 'art_t', title: 'Rapporto', mime_type: 'text/markdown', size: 40 } }],
+      },
+    ];
+    backend(() => detail(), withArtifact, {
+      'GET /v1/automations/artifacts/art_t': () =>
+        jsonResponse({ artifact_id: 'art_t', name: 'Rapporto', title: 'Rapporto', type: 'report', mime_type: 'text/markdown', storage_uri: '/d/art_t_rapporto.md',
+          run_id: 'manual_or_direct', created_at: '2026-12-15T10:00:00Z', size: 40, source: 'chat', thread_id: 't1', task_id: 'tsk_a', content: '' }),
+    });
+    render(<TaskPage taskId="tsk_a" />);
+    const result = await screen.findByRole('region', { name: 'Risultato' });
+    const card = await within(result).findByTestId('artifact-card');
+    expect(await within(card).findByText('Markdown · 40 B')).toBeTruthy();
+    expect(within(card).getByRole('button', { name: /Anteprima/ })).toBeTruthy();
+    expect(within(card).getByRole('link', { name: /Apri in Artefatti/ }).getAttribute('href')).toBe('/automazioni?artefatto=art_t');
+  });
+
   it('segue lo stream mentre il task lavora: passo in corso, nota di avanzamento, passo chiuso con anteprime', async () => {
     let events: TaskEvent[] = [{ id: 1, ts: '2026-12-14T10:00:01Z', type: 'status', data: { status: 'working' } }];
     let sse!: ReturnType<typeof openSseResponse>;

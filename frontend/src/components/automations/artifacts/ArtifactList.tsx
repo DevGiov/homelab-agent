@@ -46,7 +46,7 @@ export const ArtifactList: React.FC<ArtifactListProps> = ({
             <FileText className="mx-auto text-fg-muted/40 mb-3" size={32} />
             <p className="text-xs text-fg-muted font-medium">Nessun artefatto trovato</p>
             <p className="text-xs text-fg-muted mt-1">
-              I report generati dalle automazioni (come briefing o audit) compariranno qui automaticamente.
+              I report delle automazioni (come briefing o audit) e i file salvati in chat compariranno qui automaticamente.
             </p>
           </div>
         ) : (
@@ -95,7 +95,7 @@ export const ArtifactList: React.FC<ArtifactListProps> = ({
 
                     <div className="flex items-center justify-between text-xs text-fg-muted mt-0.5">
                       <span className="px-2 py-0.5 rounded-md bg-bg/80 border border-border/50 text-xs truncate max-w-[170px]">
-                        {art.automation_name || art.automation_id || 'Automazione'}
+                        {art.source === 'chat' ? 'Da chat' : art.automation_name || art.automation_id || 'Automazione'}
                       </span>
                       <span className="flex items-center gap-1 text-xs">
                         <Clock size={10} />

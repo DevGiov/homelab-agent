@@ -6,6 +6,7 @@ import type { ModelRef } from '../../api/providers';
 import type { PromptEdit } from '../../hooks/useChat';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
+import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import ReasoningBlock from '../ReasoningBlock';
 import { STATUS_FILL } from '../../theme/statusFill';
@@ -171,6 +172,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           ) : (
             <>
               {assistantContent}
+              {/* I file che il turno ha salvato (W24): una scheda ciascuno, con anteprima e download */}
+              {!isWaiting && <MessageArtifacts trace={msg.execution_trace} />}
               <AssistantDetails
                 message={msg}
                 threadId={threadId}

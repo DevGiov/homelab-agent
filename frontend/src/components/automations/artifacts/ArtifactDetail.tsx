@@ -1,11 +1,13 @@
 import React, { useRef, useState } from 'react';
-import { ArrowLeft, Calendar, Check, Code, Copy, Download, Eye, FileText, Lock, Maximize2, Minimize2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, Calendar, Check, Code, Copy, Download, Eye, FileText, ListChecks, Lock, Maximize2, MessageSquare, Minimize2, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type { AutomationArtifact } from '../../../api/artifacts';
 import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import type { Notify } from '../../../hooks/useFeedback';
 import { useModalFocus } from '../../../hooks/useModalFocus';
-import { MarkdownRenderer } from '../../MarkdownRenderer';
-import { artifactFileName } from '../../../utils/artifactFiles';
+import { navigate } from '../../../hooks/useRoute';
+import { downloadArtifact } from '../../../utils/artifactFiles';
+import { formatRoute, isPlainClick, type Route } from '../../../utils/route';
+import { ArtifactPreview } from './ArtifactPreview';
 
 interface ArtifactDetailProps {
   artifact: AutomationArtifact | null;
@@ -20,21 +22,23 @@ interface ArtifactDetailProps {
 const toolButton =
   'px-2.5 py-1.5 rounded-xl border border-border/80 bg-panel hover:bg-panel-header text-xs text-fg font-medium flex items-center gap-1 transition cursor-pointer';
 
-function downloadArtifact(artifact: AutomationArtifact): string {
-  const filename = artifactFileName(artifact);
-  const type = `${artifact.mime_type || 'text/markdown'};charset=utf-8`;
-  const url = URL.createObjectURL(new Blob([artifact.content || ''], { type }));
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-  return filename;
-}
+/** Un link dell'app nella testata dell'artefatto: tasto sinistro naviga senza ricaricare, gli altri aprono la URL. */
+const RouteLink: React.FC<{ route: Route; icon: React.ReactNode; children: React.ReactNode }> = ({ route, icon, children }) => (
+  <a
+    href={formatRoute(route)}
+    onClick={(e) => {
+      if (!isPlainClick(e)) return;
+      e.preventDefault();
+      navigate(route);
+    }}
+    className="inline-flex items-center gap-1 text-xs text-accent-text hover:underline shrink-0"
+  >
+    {icon}
+    {children}
+  </a>
+);
 
-/** Contenuto di un artefatto (anteprima Markdown o testo grezzo) con copia, download, schermo intero ed eliminazione. */
+/** Contenuto di un artefatto (anteprima per tipo, in sicurezza, o sorgente) con copia, download, schermo intero ed eliminazione. */
 export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoading, hasSelection, onBack, onDelete, notify }) => {
   const [viewMode, setViewMode] = useState<'rendered' | 'raw'>('rendered');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -78,7 +82,9 @@ export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoad
                 </button>
                 <span className="px-2 py-0.5 rounded-md bg-accent/15 border border-accent/30 text-accent-text font-semibold text-xs flex items-center gap-1 truncate max-w-[140px] sm:max-w-[180px]">
                   <Sparkles size={11} className="shrink-0" />
-                  <span className="truncate">{artifact.automation_name || artifact.automation_id || 'Report'}</span>
+                  <span className="truncate">
+                    {artifact.source === 'chat' ? 'Da chat' : artifact.automation_name || artifact.automation_id || 'Report'}
+                  </span>
                 </span>
                 <span className="text-xs text-fg-muted flex items-center gap-1 shrink-0">
                   <Calendar size={11} />
@@ -91,6 +97,20 @@ export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoad
                 )}
               </div>
               <h3 className="text-sm sm:text-lg sm:leading-7 font-bold text-fg leading-tight truncate">{artifact.title || artifact.name}</h3>
+              {(artifact.thread_id || artifact.task_id) && (
+                <div className="flex items-center gap-3 flex-wrap mt-1">
+                  {artifact.thread_id && (
+                    <RouteLink route={{ view: 'chat', threadId: artifact.thread_id }} icon={<MessageSquare size={12} aria-hidden="true" />}>
+                      Apri la conversazione
+                    </RouteLink>
+                  )}
+                  {artifact.task_id && (
+                    <RouteLink route={{ view: 'task', taskId: artifact.task_id }} icon={<ListChecks size={12} aria-hidden="true" />}>
+                      Apri l&apos;attività
+                    </RouteLink>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
@@ -126,10 +146,10 @@ export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoad
                 onClick={async () => {
                   if (!artifact.content) return;
                   await copy(artifact.content);
-                  notify('success', 'Contenuto Markdown copiato negli appunti!');
+                  notify('success', 'Contenuto copiato negli appunti!');
                 }}
                 className={toolButton}
-                title="Copia Markdown negli appunti"
+                title="Copia il contenuto negli appunti"
               >
                 {copied ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
                 <span className="hidden sm:inline">{copied ? 'Copiato!' : 'Copia'}</span>
@@ -159,10 +179,10 @@ export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoad
             </div>
           </div>
 
-          <div className={`flex-1 overflow-y-auto p-3 sm:p-6 w-full mx-auto ${isFullscreen ? 'max-w-7xl' : 'max-w-5xl'}`}>
+          <div className={`flex-1 overflow-y-auto p-3 sm:p-6 w-full mx-auto flex flex-col ${isFullscreen ? 'max-w-7xl' : 'max-w-5xl'}`}>
             {viewMode === 'rendered' ? (
-              <div className="bg-panel/40 border border-border/80 rounded-xl sm:rounded-2xl p-4 sm:p-6 shadow-xs overflow-x-auto break-words">
-                <MarkdownRenderer content={artifact.content || '*Nessun contenuto nel report.*'} />
+              <div className="bg-panel/40 border border-border/80 rounded-xl sm:rounded-2xl p-3 sm:p-6 shadow-xs overflow-x-auto break-words flex flex-col">
+                <ArtifactPreview artifact={artifact} className="flex-1" />
               </div>
             ) : (
               <pre className="font-mono text-xs p-4 sm:p-6 bg-bg/60 border border-border/80 rounded-xl sm:rounded-2xl overflow-x-auto text-fg-muted whitespace-pre-wrap select-all leading-relaxed">

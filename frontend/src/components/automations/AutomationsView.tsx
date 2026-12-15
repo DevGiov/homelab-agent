@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FileText, Inbox, Key, Layers, Plus, Sparkles, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { getAutomationRunDetails, triggerAutomationRun, type AutomationRunDetails } from '../../api/automationRuns';
 import { deleteAutomation, getAutomation, toggleAutomationEnabled, type AutomationSummary } from '../../api/automations';
@@ -25,17 +25,21 @@ import { TriggerEditorModal } from './triggers/TriggerEditorModal';
 type Tab = 'automations' | 'artifacts' | 'runs' | 'approvals' | 'templates' | 'integrations';
 
 interface AutomationsViewProps {
+  /** Un artefatto da aprire subito nell'archivio (il link "Apri in Artefatti" della chat). */
+  initialArtifactId?: string | null;
+  /** L'artefatto è stato preso in carico: la URL torna a quella della vista. */
+  onClearInitialArtifact?: () => void;
   onOpenMobileSidebar?: () => void;
 }
 
-export const AutomationsView: React.FC<AutomationsViewProps> = ({ onOpenMobileSidebar }) => {
+export const AutomationsView: React.FC<AutomationsViewProps> = ({ initialArtifactId = null, onClearInitialArtifact, onOpenMobileSidebar }) => {
   const { feedback, notify } = useFeedback();
   const data = useAutomationsData(notify);
   const { confirm, dialog } = useConfirm();
   const runActions = useRunActions(notify, data.reload, data.setRuns, confirm);
 
-  const [activeTab, setActiveTab] = useState<Tab>('automations');
-  const [artifactToOpen, setArtifactToOpen] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<Tab>(initialArtifactId ? 'artifacts' : 'automations');
+  const [artifactToOpen, setArtifactToOpen] = useState<string | null>(initialArtifactId);
   const [inspectedRun, setInspectedRun] = useState<AutomationRunDetails | null>(null);
   const [paramsTarget, setParamsTarget] = useState<{ automation: AutomationSummary; mode: 'edit' | 'run' } | null>(null);
   const [editTarget, setEditTarget] = useState<any | null>(null);
@@ -53,6 +57,14 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({ onOpenMobileSi
     setArtifactToOpen(artifactId);
     setActiveTab('artifacts');
   };
+
+  // Un link a un artefatto (anche con la vista già aperta): lo apre, e la URL torna quella della vista
+  useEffect(() => {
+    if (!initialArtifactId) return;
+    setArtifactToOpen(initialArtifactId);
+    setActiveTab('artifacts');
+    onClearInitialArtifact?.();
+  }, [initialArtifactId, onClearInitialArtifact]);
 
   const automationActions: AutomationActions = {
     run: async (id, dryRun) => {

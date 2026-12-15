@@ -25,7 +25,7 @@ interface ArtifactsViewProps {
 /** Report e artefatti delle automazioni: filtri, elenco per età e dettaglio affiancato (su mobile alternati). */
 export const ArtifactsView: React.FC<ArtifactsViewProps> = ({ initialArtifactId, onFeedback: notify }) => {
   const [artifacts, setArtifacts] = useState<AutomationArtifact[]>([]);
-  const [filters, setFilters] = useState<ArtifactFilterState>({ query: '', automationId: 'all', favoriteOnly: false, preservedOnly: false });
+  const [filters, setFilters] = useState<ArtifactFilterState>({ query: '', source: 'all', automationId: 'all', favoriteOnly: false, preservedOnly: false });
   const [isLoading, setIsLoading] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(initialArtifactId || null);
   const [selected, setSelected] = useState<AutomationArtifact | null>(null);
@@ -38,6 +38,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({ initialArtifactId,
       const data = await fetchAllArtifacts({
         automation_id: filters.automationId !== 'all' ? filters.automationId : undefined,
         query: filters.query.trim() || undefined,
+        source: filters.source !== 'all' ? filters.source : undefined,
         favorite_only: filters.favoriteOnly || undefined,
         preserved_only: filters.preservedOnly || undefined,
         limit: 200,
@@ -125,7 +126,7 @@ export const ArtifactsView: React.FC<ArtifactsViewProps> = ({ initialArtifactId,
   const automations = useMemo(() => {
     const names = new Map<string, string>();
     for (const a of artifacts) {
-      if (a.automation_id && !names.has(a.automation_id)) names.set(a.automation_id, a.automation_name || a.automation_id);
+      if (a.source !== 'chat' && a.automation_id && !names.has(a.automation_id)) names.set(a.automation_id, a.automation_name || a.automation_id);
     }
     return Array.from(names, ([id, name]) => ({ id, name }));
   }, [artifacts]);

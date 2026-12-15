@@ -19,7 +19,7 @@ from app.automations.db import artifacts as artifacts_db
 from app.automations.db import definitions as definitions_db
 from app.automations.models import AutomationDefinition
 from app.core.config import settings
-from app.registry.base import BaseToolRegistry
+from app.registry.base import BaseToolRegistry, current_thread_var
 
 logger = logging.getLogger("registry.automations")
 
@@ -78,6 +78,24 @@ _ARTIFACT_MIME = {".md": "text/markdown", ".markdown": "text/markdown", ".html":
 def artifact_mime_type(file_name: str) -> str:
     """Il MIME type di un artefatto dal nome del file; senza un'estensione nota resta Markdown, il formato dei report."""
     return _ARTIFACT_MIME.get(Path(file_name).suffix.lower(), "text/markdown")
+
+def chat_context() -> Dict[str, Optional[str]]:
+    """La conversazione e il task in cui gira il tool (W24): `thread_id` è sempre la conversazione dell'utente, anche
+    dentro un task (dove la chiave del thread è `task:<id>`); `task_id` solo se il tool gira dentro un task."""
+    key = current_thread_var.get()
+    if not key:
+        return {"thread_id": None, "task_id": None}
+    from app.tasks import manager, store
+    if manager.is_task_key(key):
+        task_id = key[len(manager.KEY_PREFIX):]
+        try:
+            task = store.get(task_id)
+        except Exception as e:
+            logger.warning(f"Task '{task_id}' non leggibile per collegare l'artefatto: {e}")
+            task = None
+        return {"thread_id": task["thread_id"] if task else None, "task_id": task_id}
+    return {"thread_id": key, "task_id": None}
+
 
 class AutomationRegistry(BaseToolRegistry):
     """Tool Registry per la gestione delle automazioni e dei template."""
@@ -299,7 +317,9 @@ class AutomationRegistry(BaseToolRegistry):
             {
                 "name": "save_artifact",
                 "description": (
-                    "Salva un report o artefatto generato (Markdown, JSON o testo) nell'archivio persistente del sistema e nel database."
+                    "Salva un file generato (pagina HTML, Markdown, JSON, CSV, SVG, testo) tra gli artefatti. Dalla chat l'utente lo "
+                    "vede come scheda sotto la risposta, con anteprima e download: non indicargli percorsi di file. "
+                    "L'estensione di 'path' sceglie il tipo (es. gioco.html)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -318,7 +338,7 @@ class AutomationRegistry(BaseToolRegistry):
                         },
                         "path": {
                             "type": "string",
-                            "description": "Percorso facoltativo su filesystem in cui persistere il file."
+                            "description": "Nome del file con l'estensione (es. gioco.html); è solo un nome, non una cartella."
                         },
                         "type": {
                             "type": "string",
@@ -368,8 +388,11 @@ class AutomationRegistry(BaseToolRegistry):
         content = args.get("content") or args.get("content_source") or args.get("body") or ""
         art_type = args.get("type", "report")
         target_path = args.get("path") or args.get("filename") or args.get("target_path") or args.get("storage_uri")
-        run_id = args.get("run_id") or args.get("_run_id") or "manual_or_direct"
         step_run_id = args.get("step_run_id") or args.get("_step_run_id")
+        # Un passo di automazione porta la sua run; senza, l'artefatto nasce in una chat o in un task (W24)
+        automation_run = args.get("run_id") or args.get("_run_id")
+        run_id = automation_run or artifacts_db.DIRECT_RUN_ID
+        context = {"thread_id": None, "task_id": None} if automation_run else chat_context()
 
         art_id = f"art_{uuid.uuid4().hex[:10]}"
         now_str = datetime.now(timezone.utc).isoformat()
@@ -397,19 +420,32 @@ class AutomationRegistry(BaseToolRegistry):
                 "mime_type": mime_type,
                 "storage_uri": storage_uri,
                 "created_at": now_str,
+                **context,
             }, db_path=settings.automations_db_path)
         except Exception as ex:
             logger.warning(f"Errore salvataggio metadati artefatto su DB: {ex}")
 
+        if automation_run:
+            return {
+                "artifact_id": art_id,
+                "run_id": run_id,
+                "title": title,
+                "content": str(content),
+                "storage_uri": storage_uri,
+                "mime_type": mime_type,
+                "status": "saved",
+                "message": f"Artefatto '{title}' salvato con successo."
+            }
+        # Al modello: l'id e come lo vede l'utente, niente percorso del server (che l'utente non può aprire) né il testo
         return {
             "artifact_id": art_id,
-            "run_id": run_id,
             "title": title,
-            "content": str(content),
-            "storage_uri": storage_uri,
+            "type": art_type,
             "mime_type": mime_type,
+            "size": len(str(content).encode("utf-8")),
             "status": "saved",
-            "message": f"Artefatto '{title}' salvato con successo."
+            "message": (f"Artefatto '{title}' salvato. L'utente lo vede come scheda sotto la tua risposta, con anteprima e "
+                        "pulsante di download: rimanda alla scheda, non a un percorso di file."),
         }
 
     def _list_templates(self) -> List[Dict[str, Any]]:

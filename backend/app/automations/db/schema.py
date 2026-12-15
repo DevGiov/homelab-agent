@@ -150,6 +150,9 @@ def init_automations_db(db_path: Optional[str] = None):
         # Allinea colonne su eventuali database esistenti PRIMA di creare gli indici
         # Decisione del revisore della modalità auto (W15, docs/security/AUTO_MODE_DESIGN.md 12.6)
         ensure_columns(conn, "automation_approvals", {"auto_review_json": "TEXT"})
+        # Artefatti salvati in una chat o in un task (W24): la conversazione, il messaggio che li ha prodotti e il task.
+        # NULL per gli artefatti delle automazioni (hanno una run vera) e per quelli di prima di W24
+        ensure_columns(conn, "artifacts", {"thread_id": "TEXT", "message_id": "TEXT", "task_id": "TEXT"})
 
         # Creazione indici (sicuri ora che le colonne esistono)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_auto_enabled ON automation_definitions(enabled)")
@@ -164,6 +167,7 @@ def init_automations_db(db_path: Optional[str] = None):
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(run_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_created ON artifacts(created_at DESC)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_fav ON artifacts(is_favorite)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_thread ON artifacts(thread_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_int_type ON service_integrations(service_type)")
 
         conn.commit()

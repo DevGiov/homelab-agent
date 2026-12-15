@@ -95,6 +95,7 @@ erDiagram
 2. **Tabella `artifacts`**:
    - `is_preserved INTEGER NOT NULL DEFAULT 0`: Se impostato, il file su disco e il record DB non vengono mai eliminati dalla retention.
    - `is_favorite INTEGER NOT NULL DEFAULT 0`: Preferito / segnalibro.
+   - `thread_id`, `message_id`, `task_id` (nullable, W24): la conversazione, il messaggio dell'assistente e il task in cui un artefatto è stato salvato da `save_artifact` fuori da una run. Restano `NULL` per gli artefatti delle automazioni; la loro `run_id` è quella vera. Per quelli di chat vale `manual_or_direct` (una run virtuale `system_manual`, che tiene valida la chiave esterna).
 3. **Tabella `automation_definitions`**:
    - `retention_days INTEGER DEFAULT NULL`: Giorni di retention specifici per l'automazione (sovrascrive il default globale di 14 giorni).
    - `settings_json TEXT DEFAULT '{}'`: Impostazioni personalizzate dedicate (es. override integrazioni, mapping account, parametri avanzati).
@@ -109,11 +110,14 @@ erDiagram
 
 | Metodo | Endpoint | Descrizione |
 | :--- | :--- | :--- |
-| `GET` | `/v1/automations/artifacts` | Elenco paginato di tutti gli artefatti con filtri (`automation_id`, `type`, `search`, `starred_only`, `preserved_only`, `limit`, `offset`). |
+| `GET` | `/v1/automations/artifacts` | Elenco paginato di tutti gli artefatti con filtri (`automation_id`, `type`, `search`, `starred_only`, `preserved_only`, `limit`, `offset`, e dal W24 `thread_id` e `source=chat\|automation`). Ogni riga ha `source`, `size`, `thread_id`, `message_id`, `task_id`. |
+| `GET` | `/v1/automations/artifacts/{artifact_id}` | Metadati e `content` dell'artefatto (con `include_content=false` senza il testo). |
 | `GET` | `/v1/automations/{id}/latest-artifact` | Restituisce il contenuto e i metadati dell'ultimo artefatto generato da una specifica automazione. |
 | `PATCH` | `/v1/automations/artifacts/{artifact_id}/favorite` | Toggle dello stato preferito (`is_favorite`). |
 | `PATCH` | `/v1/automations/artifacts/{artifact_id}/preserve` | Toggle del lucchetto di conservazione (`is_preserved`). |
 | `DELETE` | `/v1/automations/artifacts/{artifact_id}` | Eliminazione definitiva dell'artefatto dal DB e dal filesystem (`storage_uri`). |
+
+Gli artefatti salvati in una chat o in un task (W24) sono mostrati anche sotto la risposta, con anteprima e download; l'archivio li distingue con il filtro "Da chat / Da automazioni" e rimanda alla conversazione. L'HTML si vede solo in un frame isolato (`sandbox="allow-scripts"` e una Content-Security-Policy senza rete). Vedi [ISS-71 in docs/status/11-USAGE-2026-12-15.md](../status/11-USAGE-2026-12-15.md#iss-71).
 
 ### 3.2 Layout & User Experience Frontend
 
