@@ -81,6 +81,8 @@ VIEW_TOOLS = {
     # Calendario ed Eventi
     "calendar_list_calendars", "calendar_list_events", "calendar_get_event",
     "calendar_create_event", "calendar_update_event", "calendar_check_availability",
+    # Etichette (W20): come create/update dell'evento (si annullano), tranne l'eliminazione, che chiede conferma
+    "calendar_list_labels", "calendar_create_label", "calendar_update_label", "calendar_label_events",
 
     # Progetti (T4A_CONTRACT, punto 5)
     "project_list", "project_read",
@@ -109,6 +111,9 @@ TOOL_CATEGORIES = {
     "calendar_get_event": "calendar.read", "calendar_check_availability": "calendar.read",
     "calendar_create_event": "calendar.write", "calendar_update_event": "calendar.write",
     "calendar_delete_event": "calendar.destructive",
+    "calendar_list_labels": "calendar.read", "calendar_create_label": "calendar.write",
+    "calendar_update_label": "calendar.write", "calendar_label_events": "calendar.write",
+    "calendar_delete_label": "calendar.destructive",
     "calendar_create_calendar": "calendar.write", "calendar_update_calendar": "calendar.write",
     "calendar_delete_calendar": "calendar.destructive", "calendar_import_feed": "calendar.write",
     "start_external_task": "executors.exec",

@@ -334,6 +334,45 @@ def _format_event_row(d: Dict[str, Any]) -> Dict[str, Any]:
     return d
 
 
+def _event_filters(
+    start_dt: Optional[str], end_dt: Optional[str], calendar_ids: Optional[List[str]], category: Optional[str],
+    query: Optional[str], start_date: Optional[str], end_date: Optional[str], calendar_id: Optional[str],
+    start_after: Optional[str], start_before: Optional[str], label_id: Optional[str],
+) -> Tuple[str, List[Any]]:
+    """La clausola WHERE (con i suoi parametri) dei filtri di `list_events` e `count_events`."""
+    effective_start = start_dt or start_date or start_after
+    effective_end = end_dt or end_date or start_before
+
+    # Normalizzazione calendar_ids
+    target_cals = list(calendar_ids) if calendar_ids else []
+    if calendar_id and calendar_id not in target_cals:
+        target_cals.append(calendar_id)
+
+    clauses: List[str] = []
+    params: List[Any] = []
+    if effective_start:
+        clauses.append("dtend >= ?")
+        params.append(effective_start)
+    if effective_end:
+        clauses.append("dtstart <= ?")
+        params.append(effective_end)
+    if target_cals:
+        placeholders = ",".join("?" for _ in target_cals)
+        clauses.append(f"e.calendar_id IN ({placeholders})")
+        params.extend(target_cals)
+    if category:
+        clauses.append("e.category = ?")
+        params.append(category)
+    if label_id:
+        clauses.append("e.label_id = ?")
+        params.append(label_id)
+    if query:
+        clauses.append("(e.summary LIKE ? OR e.description LIKE ? OR e.location LIKE ?)")
+        like_q = f"%{query}%"
+        params.extend([like_q, like_q, like_q])
+    return (f"WHERE {' AND '.join(clauses)}" if clauses else ""), params
+
+
 def list_events(
     start_dt: Optional[str] = None,
     end_dt: Optional[str] = None,
@@ -348,44 +387,13 @@ def list_events(
     start_after: Optional[str] = None,
     start_before: Optional[str] = None,
     label_id: Optional[str] = None,
+    offset: int = 0,
 ) -> List[Dict[str, Any]]:
-    """Recupera gli eventi filtrati per data, calendario, categoria, etichetta o testo."""
-    effective_start = start_dt or start_date or start_after
-    effective_end = end_dt or end_date or start_before
-
-    # Normalizzazione calendar_ids
-    target_cals = list(calendar_ids) if calendar_ids else []
-    if calendar_id and calendar_id not in target_cals:
-        target_cals.append(calendar_id)
-
+    """Recupera gli eventi filtrati per data, calendario, categoria, etichetta o testo (`offset`: salta i primi)."""
+    where_sql, params = _event_filters(start_dt, end_dt, calendar_ids, category, query, start_date, end_date,
+                                       calendar_id, start_after, start_before, label_id)
     conn = get_db_connection(db_path)
     try:
-        cursor = conn.cursor()
-        clauses = []
-        params = []
-
-        if effective_start:
-            clauses.append("dtend >= ?")
-            params.append(effective_start)
-        if effective_end:
-            clauses.append("dtstart <= ?")
-            params.append(effective_end)
-        if target_cals:
-            placeholders = ",".join("?" for _ in target_cals)
-            clauses.append(f"e.calendar_id IN ({placeholders})")
-            params.extend(target_cals)
-        if category:
-            clauses.append("e.category = ?")
-            params.append(category)
-        if label_id:
-            clauses.append("e.label_id = ?")
-            params.append(label_id)
-        if query:
-            clauses.append("(e.summary LIKE ? OR e.description LIKE ? OR e.location LIKE ?)")
-            like_q = f"%{query}%"
-            params.extend([like_q, like_q, like_q])
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"""
             SELECT e.*, c.name as calendar_name, c.color as calendar_color, c.source as calendar_source,
                    l.name as label_name, l.color as label_color
@@ -393,13 +401,35 @@ def list_events(
             JOIN calendars c ON e.calendar_id = c.id
             LEFT JOIN calendar_labels l ON e.label_id = l.id
             {where_sql}
-            ORDER BY e.dtstart ASC
-            LIMIT ?;
+            ORDER BY e.dtstart ASC, e.uid ASC
+            LIMIT ? OFFSET ?;
         """
-        params.append(limit)
-        cursor.execute(sql, params)
-        rows = cursor.fetchall()
+        rows = conn.execute(sql, [*params, limit, max(0, offset)]).fetchall()
         return [_format_event_row(dict(r)) for r in rows]
+    finally:
+        conn.close()
+
+
+def count_events(
+    start_dt: Optional[str] = None,
+    end_dt: Optional[str] = None,
+    calendar_ids: Optional[List[str]] = None,
+    category: Optional[str] = None,
+    query: Optional[str] = None,
+    db_path: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    calendar_id: Optional[str] = None,
+    start_after: Optional[str] = None,
+    start_before: Optional[str] = None,
+    label_id: Optional[str] = None,
+) -> int:
+    """Quanti eventi corrispondono agli stessi filtri di `list_events`, senza il limite."""
+    where_sql, params = _event_filters(start_dt, end_dt, calendar_ids, category, query, start_date, end_date,
+                                       calendar_id, start_after, start_before, label_id)
+    conn = get_db_connection(db_path)
+    try:
+        return conn.execute(f"SELECT COUNT(*) FROM calendar_events e {where_sql};", params).fetchone()[0]
     finally:
         conn.close()
 

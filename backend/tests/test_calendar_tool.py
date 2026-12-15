@@ -77,7 +77,7 @@ class TestCalendarTool(unittest.TestCase):
             "end_date": "2026-09-27",
         })
         self.assertEqual(list_res["status"], "success")
-        self.assertEqual(list_res["count"], 1)
+        self.assertEqual((list_res["total"], list_res["returned"]), (1, 1))
         uid = list_res["events"][0]["uid"]
 
         get_res = self.registry.execute_tool("calendar_get_event", {"event_id": uid})

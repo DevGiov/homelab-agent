@@ -67,6 +67,7 @@ TOOL_CLASSES: Dict[str, str] = {
     "calendar_create_calendar": "infra_light", "calendar_import_feed": "infra_light",
     "calendar_create_event": "light_write", "calendar_update_event": "light_write",
     "calendar_update_calendar": "light_write",
+    "calendar_create_label": "light_write", "calendar_update_label": "light_write", "calendar_label_events": "light_write",
     "project_create": "light_write", "project_write_file": "light_write", "project_restore_file": "light_write",
     "project_set_phase": "light_write",
     # Una definizione decide modalità di sicurezza, tool e trigger di tutte le esecuzioni future: mai approvata dal
@@ -77,6 +78,7 @@ TOOL_CLASSES: Dict[str, str] = {
     "stop_container": "destructive", "rollback_lxc_snapshot": "destructive", "release_ip": "destructive",
     "delete_pihole_dns_record": "destructive", "delete_npm_proxy_host": "destructive",
     "calendar_delete_event": "destructive", "calendar_delete_calendar": "destructive",
+    "calendar_delete_label": "destructive",
 }
 # Server MCP le cui azioni sono modifiche leggere (richieste di download, sessioni delle app, il bot di gioco); le loro
 # azioni con una parola distruttiva nel nome (cancel_download, unfollow_series, session_stop...) restano distruttive
