@@ -58,7 +58,11 @@ export function useModelCatalog() {
 
   const loadedModel = modelDetails.find((d) => d.is_loaded)?.id ?? null;
 
-  return { providers, defaultModel, startModel, modelDetails, loadedModel, refreshModels, isVisionModel };
+  /** La finestra di contesto che il provider dichiara per il modello (W23); null se non la dichiara. */
+  const contextWindowOf = (ref: ModelRef | null): number | null =>
+    (ref && providers.find((p) => p.name === ref.provider)?.models.find((m) => m.id === ref.model)?.context_window) || null;
+
+  return { providers, defaultModel, startModel, modelDetails, loadedModel, refreshModels, isVisionModel, contextWindowOf };
 }
 
 export type ModelCatalog = ReturnType<typeof useModelCatalog>;

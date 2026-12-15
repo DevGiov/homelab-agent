@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { EyeOff, Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
@@ -9,10 +9,14 @@ import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useFeedback } from '../../hooks/useFeedback';
+import { useThreadContext } from '../../hooks/useThreadContext';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatComposer } from './ChatComposer';
 import { ChatErrorBanner } from './ChatErrorBanner';
 import { ChatHeader } from './ChatHeader';
+import { ContextGauge } from './ContextGauge';
+import { FeedbackToast } from '../FeedbackToast';
 import { ProjectThreadLabel } from '../projects/ProjectThreadLabel';
 import { TasksButton } from '../tasks/TasksButton';
 import type { MessageActions } from './ChatMessage';
@@ -25,6 +29,8 @@ import { useSensitivityBarVisibility } from '../sensitivity/useSensitivityBarVis
 import { useConversationLevel } from '../sensitivity/useConversationLevel';
 import { lastAssistant } from '../../utils/chatMessages';
 import { swapFor, swapRequest } from '../../utils/modelSwap';
+import { usageOf } from '../../utils/contextUsage';
+import { runSlashCommand } from '../../utils/slashCommands';
 import { joinTags, type SensitivityLevel } from '../../utils/sensitivity';
 
 interface ChatProps {
@@ -61,6 +67,8 @@ interface ChatProps {
   onInspectMessage?: (assistantMsgId: string) => void;
   /** Un task della conversazione è finito: se ne rilegge la cronologia. */
   onTaskFinished?: () => void;
+  /** "Nuova chat dal riepilogo": la conversazione creata va aperta. */
+  onOpenNewThread?: (threadId: string, title: string) => void;
 }
 
 export const Chat: React.FC<ChatProps> = ({
@@ -91,12 +99,29 @@ export const Chat: React.FC<ChatProps> = ({
   onOpenMobileToolLog,
   onInspectMessage,
   onTaskFinished,
+  onOpenNewThread,
 }) => {
   const models = useModelCatalog();
   const options = useChatOptions(currentThreadId, models.startModel, threadModel);
   const { confirm, dialog: swapDialog } = useConfirm();
   const attachments = useImageAttachments();
   const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved);
+  // Il contesto (W23): il misuratore, il riepilogo, le note di ripiegamento e il comando /compact
+  const { feedback, notify } = useFeedback();
+  const threadContext = useThreadContext(currentThreadId, { isLoading, incognito: options.incognito, notify });
+  const contextUsage = useMemo(() => usageOf(messages), [messages]);
+  const openNewChat = async () => {
+    const created = await threadContext.newChat();
+    if (created) onOpenNewThread?.(created.threadId, created.title);
+  };
+  const runCommand = (text: string) =>
+    runSlashCommand(text, {
+      compact: async () => {
+        if (!currentThreadId) notify('error', 'Non c\'è ancora una conversazione da compattare.');
+        else await threadContext.compact();
+      },
+      say: (help) => notify('success', help),
+    });
   // Etichetta mostrata: il livello scelto, unito a quella dell'ultima risposta (motivi compresi)
   const levelTag = conversation.level === 'public'
     ? null
@@ -206,10 +231,28 @@ export const Chat: React.FC<ChatProps> = ({
         scrollKey={attachments.images}
         queued={queuedMessages}
         onRemoveQueued={onRemoveQueued}
+        compactions={threadContext.context?.compactions}
       />
 
       <div className="p-3 sm:p-4 border-t border-border glass-input-bar shrink-0 flex flex-col gap-2">
-        <ChatOptionsBar options={options} models={models} level={conversation.level} onLevelChange={conversation.requestChange} />
+        <ChatOptionsBar
+          options={options}
+          models={models}
+          level={conversation.level}
+          onLevelChange={conversation.requestChange}
+          contextGauge={
+            <ContextGauge
+              usage={contextUsage}
+              modelWindow={models.contextWindowOf(options.selection ?? models.startModel)}
+              threadId={currentThreadId}
+              thread={threadContext}
+              incognito={options.incognito}
+              turnRunning={isLoading}
+              onNewChat={openNewChat}
+              confirm={confirm}
+            />
+          }
+        />
         <ChatComposer
           attachments={attachments}
           isLoading={isLoading}
@@ -221,8 +264,11 @@ export const Chat: React.FC<ChatProps> = ({
           onPause={onPause}
           onResume={onResume}
           onOpenImage={setLightboxUrl}
+          onCommand={runCommand}
         />
       </div>
+
+      <FeedbackToast feedback={feedback} />
 
       {lightboxUrl && <ImageLightbox url={lightboxUrl} onClose={() => setLightboxUrl(null)} />}
     </div>

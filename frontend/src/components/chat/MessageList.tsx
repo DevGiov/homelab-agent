@@ -5,11 +5,14 @@ import type { ModelRef } from '../../api/providers';
 import type { TaskSummary } from '../../api/tasks';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
+import type { CompactionNote as Note } from '../../api/threadContext';
 import { ChatMessage, type MessageActions } from './ChatMessage';
+import { CompactionNote } from './CompactionNote';
 import { QueuedMessages } from './QueuedMessages';
 import { TaskBlock } from './TaskBlock';
 import { ThinkingIndicator } from './ThinkingIndicator';
 import { groupTaskMessages } from '../../utils/taskBlocks';
+import { placeCompactions } from '../../utils/compactionPlacement';
 import { scrollBehavior } from '../../utils/motion';
 
 interface MessageListProps {
@@ -27,6 +30,8 @@ interface MessageListProps {
   /** Messaggi in coda, mostrati dopo la conversazione. */
   queued?: QueuedMessage[];
   onRemoveQueued?: (queueId: string) => void;
+  /** I ripiegamenti nel riassunto (W23): ognuno si mostra subito dopo il messaggio che era l'ultimo in quel momento. */
+  compactions?: Note[];
 }
 
 const EmptyState = () => (
@@ -57,13 +62,16 @@ export const MessageList: React.FC<MessageListProps> = ({
   scrollKey,
   queued = [],
   onRemoveQueued,
+  compactions = [],
 }) => {
   const endRef = useRef<HTMLDivElement>(null);
   const items = useMemo(() => groupTaskMessages(messages, taskSummaries), [messages, taskSummaries]);
 
+  const notes = useMemo(() => placeCompactions(messages, items, compactions), [messages, items, compactions]);
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: scrollBehavior() });
-  }, [messages, isLoading, scrollKey, queued.length]);
+  }, [messages, isLoading, scrollKey, queued.length, compactions.length]);
 
   return (
     // Regione con focus: chi usa la tastiera può scorrere i messaggi anche quando non contengono controlli
@@ -74,7 +82,8 @@ export const MessageList: React.FC<MessageListProps> = ({
     >
       {messages.length === 0 && queued.length === 0 && !isLoading && <EmptyState />}
 
-      {items.map((item) =>
+      {items.map((item, at) => {
+        const block =
         item.kind === 'task' ? (
           <TaskBlock
             key={`task:${item.block.taskId}`}
@@ -99,8 +108,21 @@ export const MessageList: React.FC<MessageListProps> = ({
             models={models}
             editDefaults={editDefaults}
           />
-        )
-      )}
+        );
+        // Sempre un frammento con la stessa chiave: una nota che arriva non rimonta il messaggio
+        return (
+          <React.Fragment key={item.kind === 'task' ? `task:${item.block.taskId}` : item.message.id}>
+            {block}
+            {notes.after.get(at)?.map((note) => (
+              <CompactionNote key={`compaction:${note.id}`} note={note} />
+            ))}
+          </React.Fragment>
+        );
+      })}
+
+      {notes.stray.map((note) => (
+        <CompactionNote key={`compaction:${note.id}`} note={note} />
+      ))}
 
       {onRemoveQueued && <QueuedMessages messages={queued} onRemove={onRemoveQueued} />}
 

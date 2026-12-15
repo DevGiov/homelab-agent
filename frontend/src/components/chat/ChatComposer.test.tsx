@@ -137,3 +137,46 @@ describe('ChatComposer: invio rifiutato e accessibilità', () => {
     expect(screen.getByRole('button', { name: "Rimuovi l'immagine foto.png" })).toBeTruthy();
   });
 });
+
+describe('ChatComposer: comandi con la barra', () => {
+  afterEach(cleanup);
+
+  const renderWithCommand = (onCommand: (text: string) => boolean) => {
+    const onSend = vi.fn();
+    render(
+      <ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={onSend} onOpenImage={vi.fn()} onCommand={onCommand} />,
+    );
+    return { onSend, box: screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement };
+  };
+
+  it('un comando eseguito non diventa un messaggio e svuota il campo', () => {
+    const onCommand = vi.fn().mockReturnValue(true);
+    const { onSend, box } = renderWithCommand(onCommand);
+    fireEvent.change(box, { target: { value: '/compact' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onCommand).toHaveBeenCalledWith('/compact');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.value).toBe('');
+  });
+
+  it('un testo che non è un comando va avanti come messaggio, col campo che si svuota', () => {
+    const onCommand = vi.fn().mockReturnValue(false);
+    const { onSend, box } = renderWithCommand(onCommand);
+    fireEvent.change(box, { target: { value: '/etc/hosts cos\'è?' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith("/etc/hosts cos'è?");
+    expect(box.value).toBe('');
+  });
+
+  it('con un\'immagine allegata il testo non è mai un comando', () => {
+    const onCommand = vi.fn().mockReturnValue(true);
+    const withImage = { ...attachments, images: [{ id: '1', name: 'a.png', dataUrl: 'data:image/png;base64,AA' }] } as unknown as ImageAttachments;
+    const onSend = vi.fn();
+    render(<ChatComposer attachments={withImage} isLoading={false} isPaused={false} textOnlyModel={null} onSend={onSend} onOpenImage={vi.fn()} onCommand={onCommand} />);
+    const box = screen.getByRole('textbox', { name: 'Messaggio' });
+    fireEvent.change(box, { target: { value: '/compact' } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onSend).toHaveBeenCalledWith('/compact');
+  });
+});

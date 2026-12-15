@@ -115,6 +115,8 @@ interface ChatOptionsBarProps {
   /** Livello minimo della conversazione e chi lo cambia (useConversationLevel). */
   level?: SensitivityLevel;
   onLevelChange?: (level: SensitivityLevel) => void;
+  /** Accanto al modello: il misuratore del contesto. */
+  contextGauge?: React.ReactNode;
 }
 
 interface Change {
@@ -156,7 +158,7 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
  * Opzioni del prossimo invio: sicurezza, livello dei dati, ricerca web, task in background, incognito e ragionamento in un pannello; fuori
  * restano il modello e, come chip, solo le scelte diverse dal default.
  */
-export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange }) => {
+export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange, contextGauge }) => {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const budgetId = useId();
@@ -186,7 +188,7 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
   }, [open]);
 
   return (
-    <div className="max-w-4xl mx-auto w-full flex items-center gap-1.5 flex-wrap">
+    <div className="relative max-w-4xl mx-auto w-full flex items-center gap-1.5 flex-wrap">
       <div className="relative">
         <button
           ref={buttonRef}
@@ -268,7 +270,8 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
         </button>
       ))}
 
-      <div className="ml-auto min-w-0">
+      <div className="ml-auto min-w-0 flex items-center gap-1.5">
+        {contextGauge}
         <ModelSelector
           selected={options.selection}
           onSelect={options.setSelection}

@@ -17,6 +17,8 @@ interface ChatComposerProps {
   onPause?: () => void;
   onResume?: () => void;
   onOpenImage: (url: string) => void;
+  /** Un comando con la barra scritto da solo (`/compact`): `true` se l'ha eseguito, e allora il testo non è un messaggio. */
+  onCommand?: (text: string) => boolean;
 }
 
 /** Campo di input con anteprima delle immagini allegate e controlli di invio, pausa e stop. */
@@ -31,6 +33,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onPause,
   onResume,
   onOpenImage,
+  onCommand,
 }) => {
   const [input, setInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -45,6 +48,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     // Il campo si svuota alla partenza dell'invio, non prima: se chi manda dice di no, chi scrive non perde il testo.
     // Un secondo invio mentre il primo aspetta una conferma non parte.
     if (pendingRef.current) return;
+    // Un comando (`/compact`) lo esegue la chat: non diventa un messaggio, e il campo si svuota
+    if (images.length === 0 && onCommand?.(input.trim())) {
+      setInput('');
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      return;
+    }
     pendingRef.current = true;
     const text = input.trim();
     try {

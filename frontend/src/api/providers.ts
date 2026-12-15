@@ -118,6 +118,8 @@ export interface ModelDetail {
   id: string;
   is_vision: boolean;
   input_modalities: string[];
+  /** Finestra di contesto del modello in token, se il provider la dichiara. */
+  context_window?: number | null;
   status?: string;
   is_loaded?: boolean;
   is_loading?: boolean;
