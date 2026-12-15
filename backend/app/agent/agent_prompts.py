@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional
 
 from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY
 
-# Regola in più delle risposte per la Web UI (e solo per la Web UI: Telegram e la voce non disegnano questi blocchi). La aggiunge
+# Regola in più delle risposte per la Web UI (e solo per la Web UI: Telegram e la voce non disegnano questi blocchi né le schede
+# dei risultati dei tool). La aggiunge
 # llm_calls alle chiamate con ruolo `answer` quando il turno non viene da un canale. Formato dei grafici: frontend/README.md
 RICH_ANSWER_RULE = (
     "RICH BLOCKS (this chat shows them): when numbers read better as a chart (time series, comparisons, shares of a total), "
@@ -20,7 +21,9 @@ RICH_ANSWER_RULE = (
     '{"type":"line","title":"Spesa mensile","unit":"€","labels":["Gen","Feb","Mar"],"series":[{"name":"Cibo","values":[310,290,350]}]}\n'
     "```\n"
     "`type` is line, bar, area, pie (one series) or scatter (no `labels`; `values` are [x,y] pairs). Optional: x_label, y_label, unit. "
-    "One finite number per label; use only real data, never invent it. For flows, timelines and plans write a ```mermaid block."
+    "One finite number per label; use only real data, never invent it. For flows, timelines and plans write a ```mermaid block. "
+    "Calendar events and container status you read with tools appear as cards under your answer: summarise and highlight "
+    "what matters, do not list every item again."
 )
 
 
