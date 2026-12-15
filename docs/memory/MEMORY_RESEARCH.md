@@ -166,6 +166,8 @@ Fine-tuning e LoRA per "ricordare" non sono applicabili: modelli condivisi tra s
 | Procedurale | prompt nel codice, `ModePolicy`, catalogo tool, compensazioni dichiarate | solo sviluppo | sempre | nessun apprendimento; nessuna nota sui tool |
 | Audit | `audit_log` | operazioni sensibili | UI e API | non è memoria dell'agente |
 
+> **Aggiornamento del 15/12/2026 (W23):** la riga "Di lavoro" descrive lo stato di ottobre. Oggi il riassunto sta in `thread_summaries` (non più su file), i limiti fissi di 20 messaggi e 6000 token valgono solo quando la finestra del modello non è nota, e con la finestra nota si ripiega al 80% di essa (impostabile, e spegnibile) con budget dei messaggi recenti che crescono con la finestra. Il misuratore, "Compatta ora", `/compact` e le note in chat sono descritti in [11-USAGE, W23](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context).
+
 Va anche ricordato quello che l'agente **non deve ricordare**: lo stato dell'infrastruttura (container accesi, IP assegnati, record DNS) cambia fuori dall'agente ed è interrogabile con i tool. Un fatto come "CT 125 ha IP 192.168.1.185" è utile come suggerimento su dove guardare, ma in act va sempre verificato prima di agire.
 
 ---

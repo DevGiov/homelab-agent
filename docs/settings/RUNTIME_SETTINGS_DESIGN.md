@@ -32,6 +32,7 @@ Decisione del maintainer del 27/11/2026:
 | Servizi: `WATCHDOG_URL`, `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | UI, subito | R2 |
 | Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` | UI; il campionatore e lo scheduler si riavviano da soli, se non si può: "dal prossimo riavvio" | R2 |
 | MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` | UI, con riconnessione del client MCP | R3 |
+| Contesto della conversazione: `MEMORY_AUTOCOMPACT` (acceso), `MEMORY_AUTOCOMPACT_THRESHOLD` (0,8; da 0,5 a 0,95) (sezione `memory`, scheda "Memoria") | UI, subito (vale dal turno successivo) | W23 ([11-USAGE](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)) |
 | Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
 
 Una variabile nuova si classifica qui quando si aggiunge (anche "solo `.env`", con il motivo).
@@ -118,3 +119,11 @@ Precisazioni rispetto a 5 (le forme delle risposte non cambiano):
 - **Valori**: il token deve avere la forma `<id>:<segreto>` (422 altrimenti, anche nella bozza di "Prova il bot"); `allowed_users` torna ordinata e senza ripetizioni, al massimo 100 id; `reply_timeout_seconds` è un intero; `web_ui_url` perde la barra finale, e `""` dalla UI vuol dire "nessun link" (diverso da `null`, che torna al `.env`). `enabled` ha origine `default` finché la UI non lo imposta.
 - **`restart`** esiste in `Field` ma non è nelle risposte: nessun campo di R1 vuole un riavvio. R2 lo aggiunge al contratto quando serve.
 
+## 9. La sezione `memory` (W23, 15/12/2026)
+
+Il contesto della conversazione ([11-USAGE, W23](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)). Dichiarata in [`memory/context_config.py`](../../backend/app/memory/context_config.py), mostrata nella scheda "Memoria" delle impostazioni, stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/memory`).
+
+- **Campi:** `autocompact` (bool, predefinito acceso; `.env`: `MEMORY_AUTOCOMPACT`) e `autocompact_threshold` (quota della finestra del modello, 0,5-0,95, predefinita 0,8; `.env`: `MEMORY_AUTOCOMPACT_THRESHOLD`). Un valore fuori intervallo è un 422 dalla UI, e dal `.env` vale il predefinito (con il motivo in `env_errors`).
+- **Quando valgono:** `retrieve_memory.conversation_window` li legge a ogni turno (`context_config.autocompact_settings()`, che ricade sui predefiniti se la lettura fallisce). Nessuna credenziale, nessuna conferma, nessun `apply`.
+- **Cosa fanno:** con `autocompact` acceso e la finestra del modello nota, si ripiega quando i messaggi non riassunti con le parti fisse del prompt supererebbero `autocompact_threshold` della finestra; senza finestra restano i limiti fissi (20 messaggi, circa 6000 token); spento, non si ripiega mai da solo.
+- **UI:** interruttore, soglia in percentuale (50-95) con il pulsante "torna al .env" per campo e "Ripristina il .env" per la sezione.
