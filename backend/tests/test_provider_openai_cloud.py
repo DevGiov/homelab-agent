@@ -192,3 +192,60 @@ def test_an_upstream_reason_replaces_the_generic_message_of_an_intermediary():
     assert reason == "HTTP 429: limite di richieste o quota raggiunto (z-ai/glm-5.3:free is temporarily rate-limited upstream.)"
     plain = '{"error": {"message": "chiave non valida", "code": 401}}'
     assert llm_errors.parse_http_error(401, plain).message == "chiave non valida"
+
+
+# --- Sforzo di ragionamento --------------------------------------------------------------------------
+
+REASONING_LISTING = {"data": [
+    {"id": "muse", "reasoning": {"mandatory": True, "supported_efforts": ["max", "high", "low", "minimal"],
+                                 "default_effort": "max"}},
+    {"id": "glm", "reasoning": {"mandatory": True, "supported_efforts": ["max", "high", "low"]}},
+    {"id": "flint", "reasoning": {"mandatory": True}},
+    {"id": "optional-on", "reasoning": {"mandatory": False, "default_enabled": True}},
+    {"id": "gemma", "reasoning": {"mandatory": False, "default_enabled": False}},
+    {"id": "plain"},
+]}
+
+
+@pytest.mark.parametrize("entry, floor", list(zip(
+    REASONING_LISTING["data"], ["minimal", "low", None, "none", None, None], strict=True)))
+def test_the_effort_floor_comes_from_the_listing(entry, floor):
+    assert providers.declared_effort_floor(entry) == floor
+
+
+def test_a_call_without_reasoning_asks_the_lowest_effort_the_model_accepts(monkeypatch):
+    import json as _json
+
+    from app.llm.reasoning import resolve
+    from app.security.flows import PUBLIC_TAG
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=REASONING_LISTING)
+        body = "data: " + _json.dumps({"choices": [{"delta": {"content": "ok"}}]}) + "\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, content=body.encode(), headers={"content-type": "text/event-stream"})
+
+    sent = []
+    Service(monkeypatch, handler)
+    real_build = CloudOpenAIProvider._build_payload
+
+    def spy(self, *a, **kw):
+        payload = real_build(self, *a, **kw)
+        sent.append(payload.get("reasoning"))
+        return payload
+
+    monkeypatch.setattr(CloudOpenAIProvider, "_build_payload", spy)
+    router = CloudOpenAIProvider(BASE, ["muse", "glm", "flint", "optional-on", "gemma", "plain"], "router",
+                                 api_key=SECRET, lists_models=True)
+    for model in ("muse", "glm", "flint", "optional-on", "gemma", "plain"):
+        router.chat([{"role": "user", "content": "ciao"}], tag=PUBLIC_TAG, role="answer", model=model,
+                    reasoning=resolve(model, "off"))
+    assert sent == [{"effort": "minimal"}, {"effort": "low"}, None, {"effort": "none"}, None, None]
+
+
+def test_bedrock_never_gets_the_reasoning_field(monkeypatch):
+    from app.llm.reasoning import resolve
+    bedrock = CloudOpenAIProvider("https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1", ["m"], "bedrock",
+                                  api_key="k", capability_reader=lambda: {})
+    payload = bedrock._build_payload([{"role": "user", "content": "x"}], "m", 100, resolve("m", "off"))
+    assert "reasoning" not in payload

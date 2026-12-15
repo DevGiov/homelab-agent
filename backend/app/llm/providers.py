@@ -379,6 +379,30 @@ def listing_tools(entries: List[Mapping[str, Any]]) -> Dict[str, bool]:
     return {model: flag for model, flag in declared.items() if flag is not None}
 
 
+# Dal più leggero al più pesante: i valori di `reasoning.effort` di OpenRouter
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+
+
+def declared_effort_floor(entry: Mapping[str, Any]) -> Optional[str]:
+    """Lo sforzo di ragionamento più basso da chiedere a un modello che non deve ragionare, da come una voce di
+    `GET /v1/models` descrive il suo ragionamento (`reasoning`: `mandatory`, `supported_efforts`, `default_enabled`,
+    come lo dichiara OpenRouter). `none` se il ragionamento si può spegnere ed è acceso di base; il più basso tra gli
+    sforzi dichiarati se è obbligatorio; None se non c'è niente da chiedere (spento di base, o non regolabile)."""
+    reasoning = entry.get("reasoning")
+    if not isinstance(reasoning, dict):
+        return None
+    if reasoning.get("mandatory") is True:
+        efforts = reasoning.get("supported_efforts")
+        known = [e for e in REASONING_EFFORTS if isinstance(efforts, list) and e in efforts and e != "none"]
+        return known[0] if known else None
+    return "none" if reasoning.get("default_enabled") is True else None
+
+
+def listing_effort_floors(entries: List[Mapping[str, Any]]) -> Dict[str, str]:
+    floors = {m["id"]: declared_effort_floor(m) for m in entries if m.get("id")}
+    return {model: effort for model, effort in floors.items() if effort}
+
+
 def listing_vision(entries: List[Mapping[str, Any]]) -> Dict[str, Optional[bool]]:
     """Se ogni modello di una lista di `GET /v1/models` accetta immagini. Un server che dichiara le capacità di almeno un
     modello (llama-swap lo fa per quelli con `--mmproj`) le dichiara per tutti: un modello senza dichiarazione lì è solo
@@ -453,6 +477,7 @@ class _Capabilities:
         self._entries: Dict[Tuple[str, str], Tuple[bool, Optional[float]]] = {}  # → (vision, scadenza o None)
         self._windows: Dict[Tuple[str, str], Tuple[int, Optional[float]]] = {}  # → (token, scadenza o None)
         self._tools: Dict[Tuple[str, str], Tuple[bool, float]] = {}  # → (tool calling nativo, scadenza)
+        self._efforts: Dict[Tuple[str, str], Tuple[str, float]] = {}  # → (sforzo minimo di ragionamento, scadenza)
         self._retry_at: Dict[str, float] = {}
         self._warned: set = set()
 
@@ -481,8 +506,16 @@ class _Capabilities:
                 return None
             return entry[0]
 
+    def effort_floor(self, provider: str, model: str) -> Optional[str]:
+        with self._lock:
+            entry = self._efforts.get((provider, model))
+            if entry is None or entry[1] <= self._clock():
+                return None
+            return entry[0]
+
     def store_listing(self, provider: str, declared: Mapping[str, Optional[bool]],
-                      windows: Optional[Mapping[str, int]] = None, tools: Optional[Mapping[str, bool]] = None) -> None:
+                      windows: Optional[Mapping[str, int]] = None, tools: Optional[Mapping[str, bool]] = None,
+                      efforts: Optional[Mapping[str, str]] = None) -> None:
         """Una lista appena letta sostituisce le voci del provider; i modelli senza dichiarazione non hanno voce.
         `windows`: la finestra di contesto dei modelli che la dichiarano; `tools`: il tool calling nativo, idem."""
         with self._lock:
@@ -497,6 +530,9 @@ class _Capabilities:
             self._tools = {k: v for k, v in self._tools.items() if k[0] != provider}
             for model, flag in (tools or {}).items():
                 self._tools[(provider, model)] = (flag, now + CAPABILITY_TTL)
+            self._efforts = {k: v for k, v in self._efforts.items() if k[0] != provider}
+            for model, effort in (efforts or {}).items():
+                self._efforts[(provider, model)] = (effort, now + CAPABILITY_TTL)
             self._retry_at[provider] = now + CAPABILITY_TTL
             self._warned.discard(provider)
 
@@ -528,6 +564,7 @@ class _Capabilities:
             self._windows = {k: v for k, v in self._windows.items()
                              if k[0] != provider or (v[1] is None and not everything)}
             self._tools = {k: v for k, v in self._tools.items() if k[0] != provider}
+            self._efforts = {k: v for k, v in self._efforts.items() if k[0] != provider}
 
 
 _CAPABILITIES = _Capabilities()
@@ -580,7 +617,8 @@ def record_declared_context_windows(provider: str, windows: Mapping[str, int]) -
 def record_listing(provider: str, entries: List[Mapping[str, Any]]) -> None:
     """Una lista di `GET /v1/models` appena letta dall'indirizzo salvato del provider (la ricerca dei modelli): vale
     come la lettura del provider stesso, che così non la ripete."""
-    _CAPABILITIES.store_listing(provider, listing_vision(entries), listing_windows(entries), listing_tools(entries))
+    _CAPABILITIES.store_listing(provider, listing_vision(entries), listing_windows(entries), listing_tools(entries),
+                                listing_effort_floors(entries))
 
 
 def record_declared_vision(provider: str, declared: Mapping[str, bool]) -> None:
@@ -1057,7 +1095,8 @@ class OpenAICompatProvider(LLMProvider):
                 entries = [m for m in res.json().get("data", []) if m.get("id")]
                 vision = listing_vision(entries)
                 windows = listing_windows(entries)
-                _CAPABILITIES.store_listing(self.name, vision, windows, listing_tools(entries))
+                _CAPABILITIES.store_listing(self.name, vision, windows, listing_tools(entries),
+                                            listing_effort_floors(entries))
                 details = []
                 for m in entries:
                     m_id = m["id"]
@@ -1099,7 +1138,8 @@ class OpenAICompatProvider(LLMProvider):
         except Exception as e:
             self._capabilities_unreadable(e)
             return
-        _CAPABILITIES.store_listing(self.name, listing_vision(entries), listing_windows(entries), listing_tools(entries))
+        _CAPABILITIES.store_listing(self.name, listing_vision(entries), listing_windows(entries), listing_tools(entries),
+                                    listing_effort_floors(entries))
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Modelli del server; se non risponde, una sola voce con il modello predefinito."""
@@ -1193,7 +1233,16 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         """Solo il campionamento che il modello accetta (app.llm.cloud_rules): i profili locali non valgono."""
         effective = model or self.default_model
         sampling = sampling_for(effective, reasoning.sampling.params(), self._rejected.get(effective, ()))
-        return self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema, tools, tool_choice)
+        payload = self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema, tools, tool_choice)
+        if self.lists_models and not reasoning.enabled:
+            # Un modello che ragiona di base (OpenRouter: spesso con sforzo `max`) spende in ragionamento anche una
+            # classificazione: si chiede lo sforzo più basso che il suo elenco dichiara
+            if _CAPABILITIES.is_stale(self.name):
+                self._refresh_capabilities()
+            effort = _CAPABILITIES.effort_floor(self.name, effective)
+            if effort:
+                payload["reasoning"] = {"effort": effort}
+        return payload
 
     def _request_kwargs(self, payload: dict) -> Dict[str, Any]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

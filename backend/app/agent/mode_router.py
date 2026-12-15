@@ -291,7 +291,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
 # llama.cpp) può ragionare prima di rispondere, e quei token si contano nello stesso tetto: con il tetto breve un modello
 # che ragiona lo esaurisce senza scrivere il JSON (visto con i modelli gratuiti di OpenRouter, 384 token su 384)
 ROUTER_MAX_TOKENS = 384
-ROUTER_MAX_TOKENS_WITH_REASONING = 2048
+ROUTER_MAX_TOKENS_WITH_REASONING = 1024
 
 PLAN_INTENTS = ("automation", "plan")
 
