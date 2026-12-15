@@ -391,7 +391,8 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     initial_state["tag"] = input_tag.to_dict()
 
     # Salva immediatamente il messaggio dell'utente nello store SQLite
-    title_prompt = task.strip() if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
+    # Il titolo generato nasce dal testo dell'utente: un messaggio di sole immagini tiene quello provvisorio
+    title_prompt = (task or "").strip()
     needs_title_generation = False
     if not incognito:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key)
@@ -399,7 +400,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
             thread_store.set_thread_title(effective_thread_id, provisional_title)
-            needs_title_generation = True
+            needs_title_generation = bool(title_prompt)
 
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     current_session_var.set(sess)
@@ -537,7 +538,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     initial_state["tag"] = input_tag.to_dict()
 
     # Salva immediatamente il messaggio dell'utente nello store SQLite
-    title_prompt = task.strip() if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
+    # Il titolo generato nasce dal testo dell'utente: un messaggio di sole immagini tiene quello provvisorio
+    title_prompt = (task or "").strip()
     needs_title_generation = False
     if not incognito:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key,
@@ -546,7 +548,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
             thread_store.set_thread_title(effective_thread_id, provisional_title)
-            needs_title_generation = True
+            needs_title_generation = bool(title_prompt)
 
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
     _begin_turn(effective_thread_id, sess)

@@ -203,9 +203,13 @@ def generate_and_save_title(thread_id: str, user_prompt: str, model: Optional[st
     """Genera via LLM un titolo conciso in italiano (3-5 parole) e lo salva in SQLite.
 
     `tag`: sensibilità del testo da cui nasce il titolo; senza, quella del thread. `provider`: quello del turno, passato
-    esplicito perché il titolo si genera in un thread a parte (senza, quello del turno corrente o il predefinito)."""
-    if not thread_id or not user_prompt:
+    esplicito perché il titolo si genera in un thread a parte (senza, quello del turno corrente o il predefinito).
+
+    Senza testo (un messaggio di sole immagini) non chiede niente al modello: resta il titolo che c'è già."""
+    if not thread_id:
         return "Nuova Conversazione"
+    if not user_prompt or not user_prompt.strip():
+        return get_thread_title(thread_id) or "Nuova Conversazione"
     try:
         from app.llm import providers
         chosen = providers.get_provider(provider)

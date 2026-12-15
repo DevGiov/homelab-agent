@@ -185,6 +185,20 @@ def test_discovery_keeps_usable_models_and_text_profiles_with_their_scope(keyed,
     assert by_id["eu.anthropic.claude-sonnet-4-v1:0"]["vision"] is True
 
 
+def test_discovery_remembers_which_models_accept_images(keyed, aws):
+    """L'elenco ufficiale dice le immagini: da lì in poi il selettore e i turni usano quello, non il nome del modello."""
+    from app.llm import providers
+    aws(Aws())
+    _create_bedrock(keyed)
+    _discover(keyed)
+    assert providers.accepts_images("nuvola", "amazon.nova-lite-v1:0") is True
+    assert providers.accepts_images("nuvola", "eu.anthropic.claude-sonnet-4-v1:0") is True
+    assert providers.accepts_images("nuvola", "meta.llama3-70b-instruct-v1:0") is False
+    # Un modello che l'elenco dice solo testo non torna visivo per via del nome (qui il nome direbbe "claude")
+    providers.record_declared_vision("nuvola", {"anthropic.claude-text-only": False})
+    assert providers.accepts_images("nuvola", "anthropic.claude-text-only") is False
+
+
 def test_profiles_of_every_page_are_collected(keyed, aws):
     fake = aws(Aws())
     _create_bedrock(keyed)
@@ -355,3 +369,4 @@ def test_the_bedrock_test_reports_a_timeout(keyed, aws):
     aws(Aws(error=httpx.ReadTimeout("lento")))
     _create_bedrock(keyed, models=["a"])
     assert keyed.post("/v1/providers/nuvola/test").json()["error"] == "timeout"
+

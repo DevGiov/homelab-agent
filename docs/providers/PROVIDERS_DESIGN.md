@@ -323,6 +323,19 @@ Decisione del maintainer del 26/11/2026, come il livello (decisione 8): una cred
 - **Interfaccia:** "Cerca modelli" sotto il campo dei modelli; elenco con filtro, raggruppato per ambito ("Solo questa regione", "Area geografica", "Globale" con l'avviso che quei profili possono instradare la richiesta in qualunque regione), produttore e segno "visione". "Usa i selezionati" cambia solo la bozza; i modelli già configurati che la ricerca non trova restano in un gruppo a parte, spuntati.
 - **Permessi IAM** per un utente dedicato: `bedrock:InvokeModel` e `bedrock:InvokeModelWithResponseStream` sui modelli e sui profili ammessi (per un profilo tra regioni, sul profilo e sul modello in ogni regione di destinazione), più `bedrock:ListFoundationModels` e `bedrock:ListInferenceProfiles` su `*` per la ricerca. Con la chiave API serve anche `bedrock:CallWithBearerToken`.
 
+#### 5.8.11 Se un modello accetta immagini (W21, 15/12/2026)
+
+Lo dice il server che serve il modello, non il suo nome. Prima del 15/12/2026 `is_vision_model()` cercava parole chiave nel nome ("vl", "vision", "qwen3.6", "gemma-4"): un modello come `Qwen4-35B-A3B-GSQ-IQ3_XXS` non ne ha, e l'agente rispondeva che non vede le immagini quando invece le vede.
+
+- **Un solo punto:** `providers.accepts_images(provider, model)`, con il provider stesso, il suo nome o `None` (quello del turno, `turn_provider_var`). Ogni chiamante lo usa col provider giusto: `call_llm` (l'immagine nel prompt o la nota "il modello non vede"), l'elenco dei modelli per il selettore (`list_models_with_details`, il segno "visione"), la ricerca dei modelli `openai_cloud`. Il vecchio `is_vision_model()` non esiste più; l'ipotesi dal nome è `guess_vision_from_name()`, usata solo come ultima risorsa.
+- **Fonti, in ordine:**
+  1. **llama-swap / llama-server (e ogni endpoint OpenAI-compatibile con metadati):** `GET /v1/models` dichiara per modello `capabilities.vision` e `architecture.input_modalities`. Il modello accetta immagini se uno dei due lo dice (`true` o `image` tra le modalità); se uno dei due dichiara e nessuno dice sì, no. La voce `input_modalities` va com'è all'interfaccia (compresi eventuali `video` o `audio`).
+  2. **Bedrock:** non ha `GET /models`; la ricerca dei modelli (5.8.8) legge `inputModalities` di ListFoundationModels. Quando gira, il risultato (`IMAGE` presente o no) resta in memoria per provider e modello e non scade finché il provider non è eliminato. Prima della prima ricerca, o dopo un riavvio, vale il nome.
+  3. **Il nome:** per un modello che il server non dichiara (voce senza metadati, modello non elencato), per Ollama, per un server che non risponde.
+- **Nessuna richiesta in più:** la lista che l'interfaccia già legge (`_fetch_models`) aggiorna la cache. Se un turno trova la cache vecchia fa una sola `GET /models`, con timeout di 3 secondi, mai `/upstream/<modello>/props` e mai un caricamento. La cache vale 5 minuti (`CAPABILITY_TTL`) per provider, con una voce per modello; dopo un errore non si riprova per 60 secondi (`CAPABILITY_RETRY`), così un server spento non costa un timeout a ogni chiamata, e l'ultima lettura buona vale finché non scade.
+- **Fail-safe:** se il server non si legge, si decide dal nome e il log lo dice una volta (si riarma alla prossima lettura riuscita). Modificare o eliminare un provider svuota le sue letture.
+- **Titolo:** un messaggio di sole immagini non genera un titolo (la richiesta al modello partiva da un testo vuoto e tornava un titolo inventato): resta quello provvisorio "Analisi immagine".
+
 ## 6. Ordine di costruzione
 
 Ogni fase lascia il sistema funzionante; le prime due non chiedono nessuna chiave.
@@ -336,6 +349,8 @@ Ogni fase lascia il sistema funzionante; le prime due non chiedono nessuna chiav
 | **P3. Misura** | Le suite di valutazione su uno o due modelli cloud, confronto con la tabella locale; quante volte scatta il ripiego | Sì (costa crediti) |
 | **P4. OpenRouter** | Le sue variabili; preferenze sulla conservazione dei dati impostate in modo esplicito | Sì: la chiave |
 | **P5. Preferenza per ruolo** | Solo se P3 lo giustifica | No |
+
+- **Un modello elencato senza dichiarazione:** llama-swap dichiara `vision` solo per i modelli con il proiettore (`--mmproj`). Se il server dichiara le capacità di almeno un modello, un modello che elenca senza dichiarazione è solo testo; decide il nome solo se il server non dichiara niente per nessun modello (`listing_vision`).
 
 ### 6.1 P0 e P1 come sono state costruite
 

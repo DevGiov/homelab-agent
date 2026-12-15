@@ -14,7 +14,7 @@ import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
 from urllib.parse import quote
 
 import httpx
@@ -269,7 +269,25 @@ class LLMProvider(ABC):
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Lista dettagliata dei modelli con capability (es. vision)."""
-        return [{"id": m, "is_vision": is_vision_model(m)} for m in self.list_models()]
+        return [{"id": m, "is_vision": self.accepts_images(m)} for m in self.list_models()]
+
+    # Vero se il server dichiara per modello cosa accetta e `_refresh_capabilities` sa leggerlo
+    reads_model_metadata: bool = False
+
+    def accepts_images(self, model: Optional[str] = None) -> bool:
+        """Se il modello accetta immagini. Prima di tutto quello che il server ne dichiara (senza mai caricare un
+        modello); solo se non lo dichiara, o non risponde, l'ipotesi dal nome."""
+        model = model or self.default_model
+        if not model:
+            return False
+        if self.reads_model_metadata and _CAPABILITIES.is_stale(self.name):
+            self._refresh_capabilities()
+        declared = _CAPABILITIES.get(self.name, model)
+        return declared if declared is not None else guess_vision_from_name(model)
+
+    def _refresh_capabilities(self) -> None:
+        """Rilegge cosa il server dichiara dei suoi modelli: ce l'ha chi ha `reads_model_metadata`."""
+        raise NotImplementedError
 
     def load_model(self, model: str) -> Dict[str, Any]:
         """Carica un modello in memoria (se supportato dal provider)."""
@@ -292,14 +310,134 @@ _VISION_MODEL_KEYWORDS = (
 _VISION_VL_RE = re.compile(r'(?<![a-z])vl(?![a-z])|vlm', re.IGNORECASE)
 
 
-def is_vision_model(model_name: Optional[str]) -> bool:
-    """Rileva se il modello specificato supporta input multimodale / immagini."""
+def guess_vision_from_name(model_name: Optional[str]) -> bool:
+    """Ipotesi dal nome del modello: l'ultima risorsa, per chi non dichiara cosa accetta (vedi `accepts_images`)."""
     if not model_name:
         return False
     m = model_name.lower()
     if any(kw in m for kw in _VISION_MODEL_KEYWORDS):
         return True
     return bool(_VISION_VL_RE.search(m))
+
+
+# Cosa dice il server dei suoi modelli: validità di una lista letta, attesa prima di riprovare dopo un errore, tempo
+# massimo della lettura fatta durante un turno
+CAPABILITY_TTL = 300.0
+CAPABILITY_RETRY = 60.0
+CAPABILITY_TIMEOUT = 3.0
+
+
+def declared_input_modalities(entry: Mapping[str, Any]) -> Optional[List[str]]:
+    """Le modalità di ingresso che una voce di `GET /v1/models` dichiara (`architecture.input_modalities`), o None."""
+    architecture = entry.get("architecture")
+    modalities = architecture.get("input_modalities") if isinstance(architecture, dict) else None
+    if isinstance(modalities, list) and modalities:
+        return [str(x).lower() for x in modalities]
+    return None
+
+
+def declared_vision(entry: Mapping[str, Any]) -> Optional[bool]:
+    """Se una voce di `GET /v1/models` dichiara che il modello accetta immagini: `capabilities.vision` o la modalità
+    `image` tra quelle di ingresso. None se la voce non dichiara niente (lo decide il nome, in `accepts_images`)."""
+    caps = entry.get("capabilities")
+    flag = caps.get("vision") if isinstance(caps, dict) else None
+    modalities = declared_input_modalities(entry)
+    verdicts = [flag] if isinstance(flag, bool) else []
+    if modalities is not None:
+        verdicts.append("image" in modalities)
+    return any(verdicts) if verdicts else None
+
+
+def listing_vision(entries: List[Mapping[str, Any]]) -> Dict[str, Optional[bool]]:
+    """Se ogni modello di una lista di `GET /v1/models` accetta immagini. Un server che dichiara le capacità di almeno un
+    modello (llama-swap lo fa per quelli con `--mmproj`) le dichiara per tutti: un modello senza dichiarazione lì è solo
+    testo, non un caso da decidere dal nome. Solo se nessuna voce dichiara niente resta None (decide il nome)."""
+    declared = {m["id"]: declared_vision(m) for m in entries if m.get("id")}
+    if any(v is not None for v in declared.values()):
+        return {k: bool(v) for k, v in declared.items()}
+    return declared
+
+
+class _Capabilities:
+    """Quali modelli accettano immagini secondo il server che li serve, per provider e modello.
+
+    Una lista letta vale CAPABILITY_TTL secondi (le voci spariscono da sole); dopo un errore non si riprova per
+    CAPABILITY_RETRY secondi, così un server spento non costa un timeout a ogni chiamata. Le voci `permanent` vengono da
+    un elenco che non si rilegge a ogni turno (la ricerca dei modelli Bedrock) e non scadono."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: Dict[Tuple[str, str], Tuple[bool, Optional[float]]] = {}  # → (vision, scadenza o None)
+        self._retry_at: Dict[str, float] = {}
+        self._warned: set = set()
+
+    def get(self, provider: str, model: str) -> Optional[bool]:
+        with self._lock:
+            entry = self._entries.get((provider, model))
+            if entry is None or (entry[1] is not None and entry[1] <= self._clock()):
+                return None
+            return entry[0]
+
+    def is_stale(self, provider: str) -> bool:
+        with self._lock:
+            return self._retry_at.get(provider, 0.0) <= self._clock()
+
+    def store_listing(self, provider: str, declared: Mapping[str, Optional[bool]]) -> None:
+        """Una lista appena letta sostituisce le voci del provider; i modelli senza dichiarazione non hanno voce."""
+        with self._lock:
+            now = self._clock()
+            self._entries = {k: v for k, v in self._entries.items() if k[0] != provider or v[1] is None}
+            for model, vision in declared.items():
+                if vision is not None:
+                    self._entries[(provider, model)] = (vision, now + CAPABILITY_TTL)
+            self._retry_at[provider] = now + CAPABILITY_TTL
+            self._warned.discard(provider)
+
+    def store_permanent(self, provider: str, declared: Mapping[str, bool]) -> None:
+        with self._lock:
+            for model, vision in declared.items():
+                self._entries[(provider, model)] = (vision, None)
+
+    def mark_failed(self, provider: str) -> bool:
+        """Registra una lettura fallita; True la prima volta dopo l'ultima riuscita (chi chiama la scrive nel log)."""
+        with self._lock:
+            self._retry_at[provider] = self._clock() + CAPABILITY_RETRY
+            first = provider not in self._warned
+            self._warned.add(provider)
+            return first
+
+    def invalidate(self, provider: str, *, everything: bool = False) -> None:
+        """Il provider è cambiato: la prossima richiesta rilegge la lista. `everything` toglie anche le voci permanenti."""
+        with self._lock:
+            self._retry_at.pop(provider, None)
+            self._warned.discard(provider)
+            self._entries = {k: v for k, v in self._entries.items()
+                             if k[0] != provider or (v[1] is None and not everything)}
+
+
+_CAPABILITIES = _Capabilities()
+
+
+def accepts_images(provider: Union[str, "LLMProvider", None], model: Optional[str]) -> bool:
+    """Se il modello di quel provider accetta immagini. L'unico punto che lo decide.
+
+    `provider`: il provider stesso, il suo nome, o None per quello del turno (`turn_provider_var`). Risponde il server
+    (`LLMProvider.accepts_images`); un provider che non si può usare (la ricerca dei modelli gira prima che ne abbia)
+    vale quello che un elenco ufficiale ne ha detto, altrimenti il nome del modello."""
+    if provider is None or isinstance(provider, str):
+        name = provider or turn_provider_name()
+        try:
+            provider = get_provider(name)
+        except ProviderUnavailableError:
+            declared = _CAPABILITIES.get(name, model or "")
+            return declared if declared is not None else guess_vision_from_name(model)
+    return bool(provider.accepts_images(model))
+
+
+def record_declared_vision(provider: str, declared: Mapping[str, bool]) -> None:
+    """Ricorda cosa un elenco ufficiale dei modelli dice delle immagini (per Bedrock, ListFoundationModels)."""
+    _CAPABILITIES.store_permanent(provider, declared)
 
 
 # Ragionamento scritto dentro il testo: <think> (Ollama, llama.cpp senza parser) e <reasoning> (Bedrock, gpt-oss e altri)
@@ -409,6 +547,8 @@ class OpenAICompatProvider(LLMProvider):
 
     # Il server gira su una GPU che il processo condivide col modello: un 502 durante un'immagine è la VRAM esaurita
     local_gpu = True
+    # `GET /models` dichiara per modello se accetta immagini (`capabilities.vision`, `architecture.input_modalities`)
+    reads_model_metadata = True
 
     def __init__(self, base_url: str, default_model: str, name: str = "openai-compat", timeout: float = 120.0, *,
                  api_key: str = "", llama_cpp: bool = True):
@@ -751,7 +891,7 @@ class OpenAICompatProvider(LLMProvider):
 
     def _fetch_models(self) -> List[Dict[str, Any]]:
         """Modelli di llama-swap, lista vuota se il server non risponde. Lo stato viene da /running: /models dice
-        `loaded` già durante il caricamento."""
+        `loaded` già durante il caricamento. La stessa lettura aggiorna cosa il server dichiara delle immagini."""
         try:
             with httpx.Client(timeout=5.0) as client:
                 res = client.get(f"{self.base_url}/models", **self._get_kwargs())
@@ -762,27 +902,50 @@ class OpenAICompatProvider(LLMProvider):
                 if running is not None and running.status_code == 200:
                     states = {r["model"]: r.get("state") for r in running.json().get("running", [])}
 
+                entries = [m for m in res.json().get("data", []) if m.get("id")]
+                vision = listing_vision(entries)
+                _CAPABILITIES.store_listing(self.name, vision)
                 details = []
-                for m in res.json().get("data", []):
-                    m_id = m.get("id")
-                    if not m_id:
-                        continue
-                    input_mods = (m.get("architecture") or {}).get("input_modalities") or []
-                    is_vis = is_vision_model(m_id) or "image" in input_mods
+                for m in entries:
+                    m_id = m["id"]
+                    declared = vision.get(m_id)
+                    is_vis = declared if declared is not None else guess_vision_from_name(m_id)
+                    input_mods = declared_input_modalities(m) or (["text", "image"] if is_vis else ["text"])
                     status_val = model_status(states.get(m_id)) if self.llama_cpp else "loaded"
                     details.append({
                         "id": m_id,
                         "is_vision": is_vis,
-                        "input_modalities": input_mods or (["text", "image"] if is_vis else ["text"]),
+                        "input_modalities": input_mods,
                         "status": status_val,
                         "is_loaded": (status_val == "loaded"),
                         "is_loading": (status_val == "loading"),
                         **(availability_fields(m_id) if self.llama_cpp else {}),
                     })
                 return details
+            self._capabilities_unreadable(f"HTTP {res.status_code}")
         except Exception as e:
             logger.warning(f"[{self.name}] Failed to list models with details: {e}")
+            self._capabilities_unreadable(e)
         return []
+
+    def _capabilities_unreadable(self, reason: Any) -> None:
+        """La lista dei modelli non si legge: per un po' non si riprova e vale il nome; lo dice il log, una volta."""
+        if _CAPABILITIES.mark_failed(self.name):
+            logger.warning(f"[{self.name}] Capacità dei modelli non leggibili ({reason}): le immagini si decidono dal "
+                           f"nome del modello finché il server non risponde")
+
+    def _refresh_capabilities(self) -> None:
+        # Una sola richiesta breve a `GET /models`: legge soltanto, non carica nessun modello
+        try:
+            with httpx.Client(timeout=CAPABILITY_TIMEOUT) as client:
+                res = client.get(f"{self.base_url}/models", **self._get_kwargs())
+            if res.status_code != 200:
+                raise RuntimeError(f"HTTP {res.status_code}")
+            entries = [m for m in res.json().get("data", []) if m.get("id")]
+        except Exception as e:
+            self._capabilities_unreadable(e)
+            return
+        _CAPABILITIES.store_listing(self.name, listing_vision(entries))
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Modelli del server; se non risponde, una sola voce con il modello predefinito."""
@@ -790,10 +953,13 @@ class OpenAICompatProvider(LLMProvider):
         if details:
             return details
         fallback_id = self.default_model or "default"
+        # Il server non risponde: vale l'ultima lettura ancora valida, altrimenti il nome (nessuna nuova richiesta)
+        declared = _CAPABILITIES.get(self.name, fallback_id)
+        vision = declared if declared is not None else guess_vision_from_name(fallback_id)
         return [{
             "id": fallback_id,
-            "is_vision": is_vision_model(fallback_id),
-            "input_modalities": ["text", "image"] if is_vision_model(fallback_id) else ["text"],
+            "is_vision": vision,
+            "input_modalities": ["text", "image"] if vision else ["text"],
             "status": "loaded",
             "is_loaded": True,
             "is_loading": False,
@@ -831,6 +997,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     si ripete una volta senza quel parametro e il modello lo ricorda (finché il provider non viene ricostruito).
     Un 403 segna il modello come non disponibile per l'account, finché non risponde di nuovo.
     """
+
+    # L'endpoint non ha `GET /models`: le immagini si sanno dall'elenco ufficiale (record_declared_vision) o dal nome
+    reads_model_metadata = False
 
     _HTTP_HINTS = {
         401: "chiave o credenziali non valide",
@@ -920,10 +1089,11 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         # Un modello cloud non sta nella VRAM del homelab: `remote`, mai "caricato" (il badge "In VRAM" è dei locali)
+        vision = {m: self.accepts_images(m) for m in self.models}
         return [{
             "id": m,
-            "is_vision": is_vision_model(m),
-            "input_modalities": ["text", "image"] if is_vision_model(m) else ["text"],
+            "is_vision": vision[m],
+            "input_modalities": ["text", "image"] if vision[m] else ["text"],
             "status": "remote",
             "is_loaded": False,
             "is_loading": False,
@@ -1099,6 +1269,7 @@ def register_provider(provider: LLMProvider) -> None:
 
 def replace_provider(name: str, provider: Optional[LLMProvider], clearance: Label, unavailable: Optional[str]) -> None:
     """Mette nel registro la nuova versione di un provider (None = non utilizzabile, con il motivo)."""
+    _CAPABILITIES.invalidate(name)  # indirizzo o credenziali possono essere cambiati: si rilegge cosa dichiara il server
     with _REGISTRY_LOCK:
         _CLEARANCES[name] = clearance
         if provider is None:
@@ -1111,6 +1282,7 @@ def replace_provider(name: str, provider: Optional[LLMProvider], clearance: Labe
 
 def forget_provider(name: str) -> None:
     """Toglie un provider eliminato: le richieste che lo nominano rispondono che non esiste."""
+    _CAPABILITIES.invalidate(name, everything=True)
     with _REGISTRY_LOCK:
         _PROVIDERS.pop(name, None)
         _CLEARANCES.pop(name, None)

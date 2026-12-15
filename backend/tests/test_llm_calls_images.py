@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 from PIL import Image
 
 from app.agent import llm_calls
-from app.llm import roles
+from app.llm import providers, roles
 from app.security import flows
 
 _TAG = flows.tag_of(flows.Label.PUBLIC, "test")
@@ -18,9 +18,16 @@ def _photo(width: int, height: int) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _send(monkeypatch, images, history=None, model="Vision-Test", **kwargs):
+def _provider(model):
+    """Un provider finto che decide le immagini dal nome (come un server senza metadati)."""
     provider = MagicMock()
     provider.effective_model.return_value = model
+    provider.accepts_images.side_effect = providers.guess_vision_from_name
+    return provider
+
+
+def _send(monkeypatch, images, history=None, model="Vision-Test", **kwargs):
+    provider = _provider(model)
     provider.chat.return_value = {"content": "ok", "reasoning_content": "", "metrics": {}}
     monkeypatch.setattr(llm_calls, "get_provider", lambda *a: provider)
     llm_calls.call_llm("descrivi", images=images, history=history, tag=_TAG, role=roles.ANSWER, **kwargs)
@@ -75,8 +82,7 @@ def test_a_model_without_vision_still_gets_the_note_when_there_is_history(monkey
 
 
 def test_the_agent_loop_native_call_sends_the_attached_image_with_the_step_history(monkeypatch):
-    provider = MagicMock()
-    provider.effective_model.return_value = "Vision-Test"
+    provider = _provider("Vision-Test")
     provider.chat.return_value = {"content": "ok", "reasoning_content": "", "metrics": {}}
     monkeypatch.setattr(llm_calls, "get_provider", lambda *a: provider)
     fns = llm_calls.agent_loop_llm_fns(None, "Vision-Test", [_photo(64, 48)])
