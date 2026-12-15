@@ -278,7 +278,14 @@ describe('misuratore: soglia e numeri dopo una compattazione', () => {
     const panel = await open();
     const tick = await within(panel).findByTestId('context-threshold');
     expect(tick.style.left).toBe('80%');
-    expect(within(panel).getByTestId('context-autocompact').textContent).toContain('al 80%');
+    expect(within(panel).getByTestId('context-autocompact').textContent).toContain("all'80%");
+  });
+
+  it('una soglia del 70% si scrive "al 70%"', async () => {
+    mockBackend({ 'GET /v1/threads/t1/context': () => jsonResponse({ ...CONTEXT, autocompact: { enabled: true, threshold: 0.7 } }) });
+    render(<Harness />);
+    const panel = await open();
+    expect((await within(panel).findByTestId('context-autocompact')).textContent).toContain('al 70%');
   });
 
   it('con la compattazione automatica spenta non c\'è la tacca e lo dice', async () => {

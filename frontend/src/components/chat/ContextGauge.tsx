@@ -38,6 +38,9 @@ const LEVEL_STYLE: Record<ContextLevel, { text: string; bar: string }> = {
   critical: { text: 'text-rose-400', bar: 'bg-rose-500' },
 };
 
+/** "al 50%", ma "all'80%": nella soglia ammessa (50-95%) solo gli ottanta iniziano per vocale. */
+const percentWithArticle = (percent: number) => (String(percent).startsWith('8') ? `all'${percent}%` : `al ${percent}%`);
+
 const RING_RADIUS = 9;
 const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
 
@@ -204,7 +207,7 @@ export const ContextGauge: React.FC<ContextGaugeProps> = ({
                 {windowTokens && autocompact && (
                   <p className="text-fg-muted" data-testid="context-autocompact">
                     {autocompact.enabled
-                      ? `Compattazione automatica al ${Math.round(autocompact.threshold * 100)}% della finestra.`
+                      ? `Compattazione automatica ${percentWithArticle(Math.round(autocompact.threshold * 100))} della finestra.`
                       : 'Compattazione automatica spenta.'}
                   </p>
                 )}
