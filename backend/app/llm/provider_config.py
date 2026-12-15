@@ -384,6 +384,9 @@ def resolve(name: str, row: Optional[Row]) -> Resolved:
         else:
             default = defaults.get(f.name, f.default)
             fields[f.name] = (list(default) if isinstance(default, tuple) else default, "default")
+    if "base_url" in fields:
+        # Anche un valore salvato prima della forma canonica, o scritto nel .env: il provider e la UI usano la base
+        fields["base_url"] = (canonical_base_url(fields["base_url"][0]), fields["base_url"][1])
     env_secrets = env.secrets() if env else {}
     ui_secrets = row.secrets if row else {}
     secrets: Dict[str, Tuple[str, Optional[str]]] = {}
@@ -415,9 +418,6 @@ def build(r: Resolved) -> Optional[LLMProvider]:
     if r.unavailable:
         return None
     v = {name: value for name, (value, _) in r.fields.items()}
-    if "base_url" in v:
-        # Anche un valore salvato prima della forma canonica, o scritto nel .env
-        v["base_url"] = canonical_base_url(v["base_url"])
     if r.kind == "openai_compat":
         return OpenAICompatProvider(v["base_url"], v["default_model"], name=r.name, api_key=r.secret("api_key"),
                                     llama_cpp=bool(v["llama_cpp"]))

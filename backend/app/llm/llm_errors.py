@@ -34,7 +34,14 @@ def parse_http_error(status: int, body: str) -> HttpError:
         return HttpError(status)
     error = data.get("error")
     fields = error if isinstance(error, dict) else data
-    return HttpError(status, *(str(fields[k]) if fields.get(k) else None for k in ("message", "param", "code")))
+    message, param, code = (str(fields[k]) if fields.get(k) else None for k in ("message", "param", "code"))
+    metadata = fields.get("metadata")
+    raw = metadata.get("raw") if isinstance(metadata, dict) else None
+    if isinstance(raw, str) and raw.strip():
+        # Un intermediario (OpenRouter) mette in `metadata.raw` l'errore del servizio a valle: il suo `message` è
+        # generico («Provider returned error»), il motivo vero è lì
+        message = raw.strip()
+    return HttpError(status, message, param, code)
 
 
 def kind_of(error: HttpError) -> Optional[str]:

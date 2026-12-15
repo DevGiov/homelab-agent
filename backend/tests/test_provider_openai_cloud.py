@@ -175,3 +175,20 @@ def test_the_search_shows_names_vendors_and_tool_support(keyed, monkeypatch):
         {"id": "~z-ai/glm-latest:free", "name": "Z.ai: GLM (free)", "vendor": "z-ai", "kind": "model", "scope": None,
          "vision": False, "tools": False, "configured": False},
     ]
+
+
+def test_a_saved_endpoint_is_shown_as_the_base():
+    old = provider_config.resolve("router", Row(kind="openai_cloud", fields={"base_url": f"{BASE}/responses",
+                                                                             "models": ["m"]}))
+    assert old.fields["base_url"] == (BASE, "ui")
+
+
+def test_an_upstream_reason_replaces_the_generic_message_of_an_intermediary():
+    from app.llm import llm_errors
+    body = ('{"error": {"message": "Provider returned error", "code": 429, "metadata": '
+            '{"raw": "z-ai/glm-5.3:free is temporarily rate-limited upstream.", "provider_name": "X"}}}')
+    assert llm_errors.parse_http_error(429, body).message == "z-ai/glm-5.3:free is temporarily rate-limited upstream."
+    reason = providers.cloud_http_error_reason(429, body, CloudOpenAIProvider._HTTP_HINTS)
+    assert reason == "HTTP 429: limite di richieste o quota raggiunto (z-ai/glm-5.3:free is temporarily rate-limited upstream.)"
+    plain = '{"error": {"message": "chiave non valida", "code": 401}}'
+    assert llm_errors.parse_http_error(401, plain).message == "chiave non valida"
