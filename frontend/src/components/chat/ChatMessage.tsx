@@ -15,6 +15,7 @@ import { AssistantDetails } from './AssistantDetails';
 import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
 import { TaskCard } from './TaskCard';
+import { MessageToolCards } from './ToolCards';
 import { ThinkingIndicator } from './ThinkingIndicator';
 
 export interface MessageActions {
@@ -172,6 +173,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
           ) : (
             <>
               {assistantContent}
+              {/* I dati che il turno ha letto (W25): eventi del calendario, stato dei container. Prima dei file: sono la risposta, i file ne sono un prodotto */}
+              {!isWaiting && <MessageToolCards trace={msg.execution_trace} />}
               {/* I file che il turno ha salvato (W24): una scheda ciascuno, con anteprima e download */}
               {!isWaiting && <MessageArtifacts trace={msg.execution_trace} />}
               <AssistantDetails

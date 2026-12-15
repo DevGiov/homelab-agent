@@ -244,7 +244,8 @@ def test_a_channel_turn_gets_its_style_and_not_the_rich_blocks_rule():
     thread = f"t-channel-norule-{time.time_ns()}"
     graph = _AnsweringGraph()
     _start(graph, thread, channel="fake", style_hint="Rispondi in breve.")
-    assert all(RICH_ANSWER_RULE not in (prompt or "") and "```chart" not in (prompt or "") for prompt in _system_prompts(graph))
+    assert all(RICH_ANSWER_RULE not in (prompt or "") and "```chart" not in (prompt or "") and "cards under your answer" not in (prompt or "")
+               for prompt in _system_prompts(graph))
     remove_session(thread)
 
 
@@ -252,6 +253,8 @@ def test_the_rich_blocks_rule_is_short_and_has_the_exact_format():
     """Il prompt costa: la regola sta sotto i 900 caratteri e porta il formato che il frontend legge (frontend/README.md)."""
     from app.agent.agent_prompts import RICH_ANSWER_RULE
     assert len(RICH_ANSWER_RULE) < 900
+    # Le schede dei risultati dei tool (W25): il modello sa che gli eventi e lo stato dei container li vede l'utente sotto la risposta
+    assert "cards under your answer" in RICH_ANSWER_RULE and "do not list every item again" in RICH_ANSWER_RULE
     example = RICH_ANSWER_RULE.split("```chart\n")[1].split("\n```")[0]
     spec = json.loads(example)
     assert spec["type"] in ("line", "bar", "area", "pie", "scatter") and len(spec["labels"]) == len(spec["series"][0]["values"])
