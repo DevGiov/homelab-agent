@@ -1,12 +1,13 @@
 import React, { Suspense, lazy, useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Copy, Check, ExternalLink, Calendar } from 'lucide-react';
+import { Copy, Check, ExternalLink, Calendar, ImageOff } from 'lucide-react';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { RehypePlugins } from './highlightPlugins';
 import { shallowestHeading } from '../utils/headings';
 import { navigate } from '../hooks/useRoute';
 import { formatRoute, isPlainClick } from '../utils/route';
+import { imageHost, isLocalImageSource } from '../utils/imageSource';
 
 const AutomationProposalCard = lazy(() =>
   import('./automations/AutomationProposalCard').then((m) => ({ default: m.AutomationProposalCard })),
@@ -128,6 +129,30 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
                 {children}
                 <ExternalLink size={11} className="inline ml-0.5 align-[-1px]" aria-hidden="true" />
               </a>
+            );
+          },
+
+          // Immagini: solo quelle che non escono dall'app. Un'immagine esterna si caricherebbe da sola e porterebbe al suo
+          // host quello che c'è nell'URL (anche dati privati scritti dal modello su istruzione di una pagina letta):
+          // al suo posto l'host e un link che l'utente può scegliere di aprire
+          img: ({ src, alt }) => {
+            const source = typeof src === 'string' ? src : undefined;
+            if (isLocalImageSource(source)) {
+              return <img src={source} alt={alt ?? ''} loading="lazy" className="max-w-full h-auto rounded-lg my-2" />;
+            }
+            return (
+              <span
+                className="inline-flex items-center gap-1.5 flex-wrap px-2 py-1 my-1 rounded-lg border border-border bg-panel/50 text-xs text-fg-muted"
+                data-testid="blocked-image"
+              >
+                <ImageOff size={12} className="shrink-0" aria-hidden="true" />
+                <span>Immagine esterna non caricata{alt ? `: ${alt}` : ''}</span>
+                {source && (
+                  <a href={source} target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">
+                    apri da {imageHost(source)}
+                  </a>
+                )}
+              </span>
             );
           },
 

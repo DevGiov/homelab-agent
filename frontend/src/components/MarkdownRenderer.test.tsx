@@ -106,3 +106,32 @@ describe('link agli eventi del calendario', () => {
     expect(window.location.pathname).toBe('/c/thr-1');
   });
 });
+
+describe('immagini nella risposta', () => {
+  afterEach(cleanup);
+
+  it("non carica un'immagine esterna: mostra l'host e un link da aprire", () => {
+    const { container, getByTestId } = render(
+      <MarkdownRenderer content={'Ecco: ![grafico](https://evil.example/p.png?d=segreto)'} />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    const chip = getByTestId('blocked-image');
+    expect(chip.textContent).toContain('Immagine esterna non caricata: grafico');
+    const link = chip.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://evil.example/p.png?d=segreto');
+    expect(link?.textContent).toContain('evil.example');
+    expect(link?.getAttribute('rel')).toContain('noopener');
+  });
+
+  it("carica un'immagine dello stesso host", () => {
+    const { container } = render(<MarkdownRenderer content={'![logo](/v1/media/logo.png)'} />);
+    const img = container.querySelector('img');
+    expect(img?.getAttribute('src')).toBe('/v1/media/logo.png');
+    expect(img?.getAttribute('alt')).toBe('logo');
+  });
+
+  it("anche un'immagine senza schema verso un altro host resta fuori", () => {
+    const { container } = render(<MarkdownRenderer content={'![x](//evil.example/x.png)'} />);
+    expect(container.querySelector('img')).toBeNull();
+  });
+});
