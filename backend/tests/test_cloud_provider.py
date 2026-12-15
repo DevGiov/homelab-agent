@@ -834,6 +834,9 @@ def test_the_router_falls_back_like_every_other_call(two_providers):
     assert len(two_providers.local_calls.calls) == 1 and len(two_providers.remote_calls.calls) == 1
     assert [r["fallback"] for r in rows()] == ["label", None]
     assert [r["role"] for r in rows()] == ["route", "route"]
+    # Il cloud non sa spegnere il ragionamento: il tetto lascia spazio per ragionare e poi scrivere il JSON
+    assert two_providers.local_calls.calls[0]["max_tokens"] == mode_router.ROUTER_MAX_TOKENS
+    assert two_providers.remote_calls.calls[0]["max_tokens"] == mode_router.ROUTER_MAX_TOKENS_WITH_REASONING
 
 
 def test_the_title_falls_back_like_every_other_call(two_providers, monkeypatch):

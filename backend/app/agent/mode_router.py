@@ -287,6 +287,12 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
     )
 
 
+# La risposta del router è un JSON breve. Un provider che non sa spegnere il ragionamento (un cloud, un motore non
+# llama.cpp) può ragionare prima di rispondere, e quei token si contano nello stesso tetto: con il tetto breve un modello
+# che ragiona lo esaurisce senza scrivere il JSON (visto con i modelli gratuiti di OpenRouter, 384 token su 384)
+ROUTER_MAX_TOKENS = 384
+ROUTER_MAX_TOKENS_WITH_REASONING = 2048
+
 PLAN_INTENTS = ("automation", "plan")
 
 
@@ -336,7 +342,8 @@ def _ask_router_model(system_prompt: str, user_prompt: str, model: Optional[str]
         role=roles.ROUTE,
         model=choice.model,
         **({"fallback": choice.fallback} if choice.fallback else {}),
-        max_tokens=384,
+        max_tokens=ROUTER_MAX_TOKENS if getattr(choice.provider, "reasoning_controls", True)
+        else ROUTER_MAX_TOKENS_WITH_REASONING,
         temperature=0.0,
         json_mode=True,
     )
