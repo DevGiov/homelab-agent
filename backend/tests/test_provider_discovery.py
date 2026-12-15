@@ -327,13 +327,15 @@ def test_openai_cloud_lists_models_with_its_bearer_key(keyed, aws):
     res = keyed.post("/v1/providers", json={"name": "nuvola", "kind": "openai_cloud", "secrets": {"api_key": API_KEY},
                                             "fields": {"base_url": "https://api.example.com/v1", "models": ["gpt-x"]}})
     assert res.status_code == 201
+    seen.clear()  # la risposta della creazione prova già la salute del servizio (`GET /models`)
     body = _discover(keyed).json()
     assert seen == [("api.example.com", "/v1/models", f"Bearer {API_KEY}")]
     assert body["error"] is None
     assert body["models"] == [
-        {"id": "gpt-x", "name": "gpt-x", "vendor": None, "kind": "model", "scope": None, "vision": False, "configured": True},
+        {"id": "gpt-x", "name": "gpt-x", "vendor": None, "kind": "model", "scope": None, "vision": False, "tools": None,
+         "configured": True},
         {"id": "vision-vl-1", "name": "vision-vl-1", "vendor": "acme", "kind": "model", "scope": None, "vision": True,
-         "configured": False}]
+         "tools": None, "configured": False}]
 
 
 def test_openai_cloud_error_is_a_reason(keyed, aws):

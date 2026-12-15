@@ -575,6 +575,28 @@ describe('scheda Provider: ricerca dei modelli', () => {
     expect(screen.getByText(/Non tutti i modelli rispondono all'API compatibile OpenAI di Bedrock/)).toBeTruthy();
   });
 
+  it('un servizio generico mostra «senza tool» solo per i modelli che lo dichiarano', async () => {
+    const openaiCloud: ProviderConfig = {
+      ...cloud,
+      name: 'router',
+      display_name: 'OpenRouter',
+      kind: 'openai_cloud',
+      fields: { base_url: { value: 'https://openrouter.ai/api/v1', source: 'ui' }, models: { value: ['a/uno'], source: 'ui' } },
+      secrets: { api_key: { set: true, source: 'ui' } },
+    };
+    const listed = [
+      { id: 'a/uno', name: 'Uno', vendor: 'a', kind: 'model', scope: null, vision: false, tools: true, configured: true },
+      { id: 'b/due', name: 'Due', vendor: 'b', kind: 'model', scope: null, vision: false, tools: false, configured: false },
+      { id: 'c/tre', name: 'Tre', vendor: 'c', kind: 'model', scope: null, vision: false, tools: null, configured: false },
+    ];
+    setup({ providers: [openaiCloud], discover: () => jsonResponse({ models: listed, error: null }) });
+    await openCard('router', 'OpenRouter');
+    fireEvent.click(screen.getByRole('button', { name: 'Cerca modelli' }));
+    const list = await screen.findByRole('group', { name: 'Modelli trovati' });
+    expect(within(list).getAllByText('senza tool')).toHaveLength(1);
+    expect(within(list).getByText('senza tool').closest('label')?.textContent).toContain('b/due');
+  });
+
   it('il filtro restringe l\'elenco per id, nome o fornitore', async () => {
     setup({ providers: [cloud], discover: found });
     await openCard('bedrock', 'AWS Bedrock');

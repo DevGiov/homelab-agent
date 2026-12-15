@@ -99,6 +99,8 @@ export interface DiscoveredModel {
   /** Dove può girare la richiesta; `null` per i servizi che non lo dicono. */
   scope: 'region' | 'geo' | 'global' | null;
   vision: boolean;
+  /** Tool calling nativo secondo l'elenco del servizio (OpenRouter lo dichiara); assente o `null` se non lo dice. */
+  tools?: boolean | null;
   /** Già nell'elenco dei modelli del provider (quello salvato, o la bozza inviata). */
   configured: boolean;
 }

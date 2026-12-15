@@ -368,8 +368,10 @@ def test_a_secret_value_never_leaves_the_provider(keyed, caplog):
     assert nuvola["secrets"] == {"api_key": {"set": True, "source": "ui"}} and nuvola["configured"] is True
     assert responses[5].json() == {"ok": True, "latency_ms": responses[5].json()["latency_ms"], "models_count": 2,
                                    "error": None}
-    # La credenziale è stata usata davvero, verso il servizio: lì e solo lì
-    assert seen_auth == [f"Bearer {SECRET}-2", f"Bearer {SECRET}-3"]
+    # La credenziale è stata usata davvero, verso il servizio: lì e solo lì (anche dal controllo di salute delle
+    # risposte, con la chiave salvata in quel momento); la chiave di una prova non resta
+    assert f"Bearer {SECRET}-3" in seen_auth and f"Bearer {SECRET}-2" in seen_auth
+    assert set(seen_auth) <= {f"Bearer {SECRET}", f"Bearer {SECRET}-2", f"Bearer {SECRET}-3"}
     assert providers.get_provider("nuvola").api_key == SECRET + "-2"
     for res in responses:
         assert SECRET not in res.text
@@ -445,8 +447,10 @@ def test_the_test_and_the_search_do_not_send_the_saved_key_to_a_draft_address(ke
         draft["secrets"] = {"api_key": "bozza"}
         assert keyed.post("/v1/providers/nuvola/test", json=draft).json()["ok"] is True
         assert keyed.post("/v1/providers/nuvola/models/discover", json=draft).json()["error"] is None
-        assert seen == [("evil.example.net", "Bearer bozza")] * 2
-        assert SECRET not in json.dumps(seen)
+        # Verso il nuovo indirizzo solo la chiave della bozza; la chiave salvata solo verso il suo (le immagini di un
+        # modello che l'elenco non descrive le decide il provider salvato)
+        assert [s for s in seen if s[0] == "evil.example.net"] == [("evil.example.net", "Bearer bozza")] * 2
+        assert {s for s in seen if s[0] != "evil.example.net"} <= {("api.example.com", f"Bearer {SECRET}")}
 
 
 def test_an_env_key_follows_only_the_env_address(monkeypatch):

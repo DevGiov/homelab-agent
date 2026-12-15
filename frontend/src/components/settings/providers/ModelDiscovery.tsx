@@ -153,6 +153,14 @@ export const ModelDiscovery: React.FC<Props> = ({ provider, kind, getDraft, curr
                             visione
                           </span>
                         )}
+                        {m.tools === false && (
+                          <span
+                            title="Il modello non fa tool calling nativo: l'agent sceglie i tool con una richiesta strutturata, più lenta"
+                            className="px-1.5 py-0.5 rounded-sm text-xs font-medium border bg-amber-500/10 text-amber-300 border-amber-500/25"
+                          >
+                            senza tool
+                          </span>
+                        )}
                       </label>
                     </li>
                   ))}

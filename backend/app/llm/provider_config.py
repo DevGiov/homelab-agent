@@ -99,8 +99,25 @@ KINDS: Dict[str, KindSpec] = {
 }
 
 
+# Le parti finali che nominano una chiamata, non la base: chi incolla l'indirizzo di una chiamata
+# (`https://openrouter.ai/api/v1/responses`) intende la base, a cui l'adapter aggiunge `/chat/completions` e `/models`
+_ENDPOINT_SUFFIXES = ("/chat/completions", "/completions", "/responses", "/models", "/embeddings")
+
+
+def canonical_base_url(value: Any) -> str:
+    """L'indirizzo base: senza `/` in fondo né una parte finale di `_ENDPOINT_SUFFIXES` (tolta una volta sola).
+    Resta sullo stesso server e su un prefisso dello stesso percorso: il livello e le credenziali legati all'indirizzo
+    valgono per entrambe le forme."""
+    text = str(value or "").strip().rstrip("/")
+    lower = text.lower()
+    for suffix in _ENDPOINT_SUFFIXES:
+        if lower.endswith(suffix) and len(text) > len(suffix):
+            return text[: -len(suffix)].rstrip("/")
+    return text
+
+
 def _normalize_address(value: Any) -> str:
-    return str(value or "").strip().rstrip("/").lower()
+    return canonical_base_url(value).lower()
 
 
 def _validate_field(spec: FieldSpec, value: Any) -> Any:
@@ -122,7 +139,7 @@ def _validate_field(spec: FieldSpec, value: Any) -> Any:
     if spec.type == "url":
         if not re.match(r"^https?://[^\s/?#]+[^\s?#]*$", value):
             raise _invalid(f"Il campo '{spec.name}' vuole un indirizzo http:// o https://.")
-        return value.rstrip("/")
+        return canonical_base_url(value)
     if spec.type == "region":
         # La regione entra nell'indirizzo di Bedrock: solo la forma di una regione AWS (es. eu-west-1)
         if not REGION_RE.match(value):
@@ -398,6 +415,9 @@ def build(r: Resolved) -> Optional[LLMProvider]:
     if r.unavailable:
         return None
     v = {name: value for name, (value, _) in r.fields.items()}
+    if "base_url" in v:
+        # Anche un valore salvato prima della forma canonica, o scritto nel .env
+        v["base_url"] = canonical_base_url(v["base_url"])
     if r.kind == "openai_compat":
         return OpenAICompatProvider(v["base_url"], v["default_model"], name=r.name, api_key=r.secret("api_key"),
                                     llama_cpp=bool(v["llama_cpp"]))
@@ -410,7 +430,7 @@ def build(r: Resolved) -> Optional[LLMProvider]:
             api_key=r.secret("api_key"), access_key=r.secret("access_key_id"), secret_key=r.secret("secret_access_key"),
             session_token=r.secret("session_token"), region=region, service="bedrock",
             capability_reader=lambda: _bedrock_vision(r))
-    return CloudOpenAIProvider(v["base_url"], v["models"], r.name, api_key=r.secret("api_key"))
+    return CloudOpenAIProvider(v["base_url"], v["models"], r.name, api_key=r.secret("api_key"), lists_models=True)
 
 
 def _rebuild(name: str, r: Resolved) -> None:
@@ -835,7 +855,9 @@ def _probe(r: Resolved, provider: LLMProvider) -> Tuple[bool, Optional[int], Opt
         else:
             res = client.get(f"{provider.base_url}/models", **provider._get_kwargs())
             count = len(res.json().get("data", [])) if res.status_code == 200 else None
-    return res.status_code == 200, count, None if res.status_code == 200 else f"HTTP {res.status_code}"
+    if res.status_code == 200:
+        return True, count, None
+    return False, count, cloud_http_error_reason(res.status_code, res.text, _ADDRESS_HINTS)
 
 
 # --- Ricerca dei modelli -----------------------------------------------------------------------------
@@ -846,6 +868,10 @@ _MAX_PROFILE_PAGES = 20  # una guardia: ogni pagina ha fino a 1000 profili
 _BEDROCK_DENIED = "accesso negato: servono bedrock:ListFoundationModels e bedrock:ListInferenceProfiles"
 _BEDROCK_KEY_DENIED = "la chiave API non permette di elencare i modelli: usa le credenziali AWS o scrivi i modelli a mano"
 _MODEL_ARN_RE = re.compile(r"foundation-model/(.+)$")
+# Una prova o una ricerca su `GET /models` che risponde 404 ha quasi sempre l'indirizzo sbagliato
+_ADDRESS_HINTS = {**CloudOpenAIProvider._HTTP_HINTS,
+                  404: "indirizzo non trovato: serve l'indirizzo base, quello prima di /chat/completions "
+                       "(per esempio https://openrouter.ai/api/v1)"}
 
 
 class _DiscoveryFailed(Exception):
@@ -927,23 +953,34 @@ def _bedrock_vision(r: Resolved) -> Dict[str, bool]:
         return {m["id"]: bool(m["vision"]) for m in _discover_bedrock(client, r)}
 
 
-def _discover_openai_cloud(client: httpx.Client, r: Resolved) -> List[Dict[str, Any]]:
-    res = client.get(f"{str(r.value('base_url')).rstrip('/')}/models", headers={"authorization": f"Bearer {r.secret('api_key')}"})
+def _discover_openai_cloud(client: httpx.Client, r: Resolved, saved: bool = False) -> List[Dict[str, Any]]:
+    """`saved`: la ricerca usa la configurazione salvata, e la lista letta vale come quella del provider."""
+    res = client.get(f"{canonical_base_url(r.value('base_url'))}/models", headers={"authorization": f"Bearer {r.secret('api_key')}"})
     if res.status_code != 200:
-        raise _DiscoveryFailed(cloud_http_error_reason(res.status_code, res.text, CloudOpenAIProvider._HTTP_HINTS))
+        raise _DiscoveryFailed(cloud_http_error_reason(res.status_code, res.text, _ADDRESS_HINTS))
     try:
         data = res.json().get("data")
     except (ValueError, AttributeError):
         raise _DiscoveryFailed("risposta non valida") from None
     found = []
+    listed = data if isinstance(data, list) else []
+    entries = [m for m in listed if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]]
     # Chi dichiara la finestra di contesto nell'elenco (`context_length`): la ricordiamo con la stessa lettura
-    providers.record_declared_context_windows(
-        r.name, providers.listing_windows([m for m in data if isinstance(m, dict)] if isinstance(data, list) else []))
-    for m in data if isinstance(data, list) else []:
-        if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]:
-            owner = m.get("owned_by")
-            found.append({"id": m["id"], "name": m["id"], "vendor": owner if isinstance(owner, str) and owner else None,
-                          "kind": "model", "scope": None, "vision": providers.accepts_images(r.name, m["id"])})
+    providers.record_declared_context_windows(r.name, providers.listing_windows(entries))
+    if saved:
+        providers.record_listing(r.name, entries)
+    # Le immagini dall'elenco appena letto, se le dichiara; altrimenti decide `accepts_images`, come ovunque
+    declared_vision = providers.listing_vision(entries)
+    for m in entries:
+        owner = m.get("owned_by")
+        if not (isinstance(owner, str) and owner) and "/" in m["id"]:
+            owner = m["id"].split("/", 1)[0].lstrip("~")  # OpenRouter: `google/gemma-…`, `~z-ai/glm-latest`
+        vision = declared_vision.get(m["id"])
+        name = m.get("name")
+        found.append({"id": m["id"], "name": name if isinstance(name, str) and name else m["id"],
+                      "vendor": owner if isinstance(owner, str) and owner else None, "kind": "model", "scope": None,
+                      "vision": vision if vision is not None else providers.accepts_images(r.name, m["id"]),
+                      "tools": providers.declared_tools(m)})
     return found
 
 
@@ -951,7 +988,8 @@ def discover_models(name: str, overrides: Optional[Mapping[str, Any]] = None) ->
     """I modelli che un provider cloud offre, con la configurazione salvata o con quella inviata (senza salvarla).
 
     Basta la regione (o l'indirizzo) e la credenziale: non servono modelli già scelti. Ogni voce è
-    `{id, name, vendor, kind: model|profile, scope: region|geo|global|None, vision, configured}`, con i modelli già
+    `{id, name, vendor, kind: model|profile, scope: region|geo|global|None, vision, configured}`, più `tools` (vero,
+    falso o None se l'elenco non lo dice) per i servizi generici, con i modelli già
     configurati per primi. Un fallimento è una risposta `{models: [], error}`, con un motivo breve e mai il corpo
     della risposta né una credenziale. Gli altri tipi elencano già i modelli dal vivo: 422."""
     overrides = overrides or {}
@@ -976,7 +1014,8 @@ def discover_models(name: str, overrides: Optional[Mapping[str, Any]] = None) ->
         return _discovery_result([], f"Servono {what} e le credenziali.")
     try:
         with httpx.Client(timeout=DISCOVER_TIMEOUT) as client:
-            found = _discover_bedrock(client, r) if r.kind == "bedrock" else _discover_openai_cloud(client, r)
+            saved = not overrides.get("fields") and not overrides.get("secrets")
+            found = _discover_bedrock(client, r) if r.kind == "bedrock" else _discover_openai_cloud(client, r, saved)
     except _DiscoveryFailed as e:
         return _discovery_result([], e.reason)
     except httpx.TimeoutException:

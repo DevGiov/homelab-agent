@@ -364,6 +364,21 @@ def declared_vision(entry: Mapping[str, Any]) -> Optional[bool]:
     return any(verdicts) if verdicts else None
 
 
+def declared_tools(entry: Mapping[str, Any]) -> Optional[bool]:
+    """Se una voce di `GET /v1/models` dichiara il tool calling nativo: `tools` tra i `supported_parameters` (OpenRouter
+    li elenca per modello). None se la voce non ha l'elenco."""
+    params = entry.get("supported_parameters")
+    if isinstance(params, list):
+        return "tools" in params
+    return None
+
+
+def listing_tools(entries: List[Mapping[str, Any]]) -> Dict[str, bool]:
+    """Quali modelli di una lista di `GET /v1/models` fanno tool calling nativo, per quelli che lo dichiarano."""
+    declared = {m["id"]: declared_tools(m) for m in entries if m.get("id")}
+    return {model: flag for model, flag in declared.items() if flag is not None}
+
+
 def listing_vision(entries: List[Mapping[str, Any]]) -> Dict[str, Optional[bool]]:
     """Se ogni modello di una lista di `GET /v1/models` accetta immagini. Un server che dichiara le capacità di almeno un
     modello (llama-swap lo fa per quelli con `--mmproj`) le dichiara per tutti: un modello senza dichiarazione lì è solo
@@ -437,6 +452,7 @@ class _Capabilities:
         self._lock = threading.Lock()
         self._entries: Dict[Tuple[str, str], Tuple[bool, Optional[float]]] = {}  # → (vision, scadenza o None)
         self._windows: Dict[Tuple[str, str], Tuple[int, Optional[float]]] = {}  # → (token, scadenza o None)
+        self._tools: Dict[Tuple[str, str], Tuple[bool, float]] = {}  # → (tool calling nativo, scadenza)
         self._retry_at: Dict[str, float] = {}
         self._warned: set = set()
 
@@ -458,10 +474,17 @@ class _Capabilities:
                 return None
             return entry[0]
 
+    def tools(self, provider: str, model: str) -> Optional[bool]:
+        with self._lock:
+            entry = self._tools.get((provider, model))
+            if entry is None or entry[1] <= self._clock():
+                return None
+            return entry[0]
+
     def store_listing(self, provider: str, declared: Mapping[str, Optional[bool]],
-                      windows: Optional[Mapping[str, int]] = None) -> None:
+                      windows: Optional[Mapping[str, int]] = None, tools: Optional[Mapping[str, bool]] = None) -> None:
         """Una lista appena letta sostituisce le voci del provider; i modelli senza dichiarazione non hanno voce.
-        `windows`: la finestra di contesto dei modelli che la dichiarano."""
+        `windows`: la finestra di contesto dei modelli che la dichiarano; `tools`: il tool calling nativo, idem."""
         with self._lock:
             now = self._clock()
             self._entries = {k: v for k, v in self._entries.items() if k[0] != provider or v[1] is None}
@@ -471,6 +494,9 @@ class _Capabilities:
             self._windows = {k: v for k, v in self._windows.items() if k[0] != provider or v[1] is None}
             for model, window in (windows or {}).items():
                 self._windows[(provider, model)] = (window, now + CAPABILITY_TTL)
+            self._tools = {k: v for k, v in self._tools.items() if k[0] != provider}
+            for model, flag in (tools or {}).items():
+                self._tools[(provider, model)] = (flag, now + CAPABILITY_TTL)
             self._retry_at[provider] = now + CAPABILITY_TTL
             self._warned.discard(provider)
 
@@ -501,6 +527,7 @@ class _Capabilities:
                              if k[0] != provider or (v[1] is None and not everything)}
             self._windows = {k: v for k, v in self._windows.items()
                              if k[0] != provider or (v[1] is None and not everything)}
+            self._tools = {k: v for k, v in self._tools.items() if k[0] != provider}
 
 
 _CAPABILITIES = _Capabilities()
@@ -548,6 +575,12 @@ def context_window(provider: Union[str, "LLMProvider", None], model: Optional[st
 def record_declared_context_windows(provider: str, windows: Mapping[str, int]) -> None:
     """Ricorda le finestre che un elenco ufficiale dei modelli dichiara (la ricerca dei modelli di un provider cloud)."""
     _CAPABILITIES.store_permanent_windows(provider, windows)
+
+
+def record_listing(provider: str, entries: List[Mapping[str, Any]]) -> None:
+    """Una lista di `GET /v1/models` appena letta dall'indirizzo salvato del provider (la ricerca dei modelli): vale
+    come la lettura del provider stesso, che così non la ripete."""
+    _CAPABILITIES.store_listing(provider, listing_vision(entries), listing_windows(entries), listing_tools(entries))
 
 
 def record_declared_vision(provider: str, declared: Mapping[str, bool]) -> None:
@@ -686,7 +719,11 @@ class OpenAICompatProvider(LLMProvider):
         return {"headers": headers} if headers else {}
 
     def supports_tools(self, model: Optional[str] = None) -> bool:
-        return (self.name, model or self.default_model) not in _TOOLS_REJECTED
+        """Vero salvo un rifiuto già visto o un elenco dei modelli che lo dichiara senza tool (`supported_parameters`)."""
+        model = model or self.default_model
+        if (self.name, model) in _TOOLS_REJECTED:
+            return False
+        return _CAPABILITIES.tools(self.name, model) is not False
 
     def _common_payload(self, messages, model, max_tokens, sampling: Dict[str, Any], json_mode=False, json_schema=None,
                         tools=None, tool_choice=None) -> dict:
@@ -1020,7 +1057,7 @@ class OpenAICompatProvider(LLMProvider):
                 entries = [m for m in res.json().get("data", []) if m.get("id")]
                 vision = listing_vision(entries)
                 windows = listing_windows(entries)
-                _CAPABILITIES.store_listing(self.name, vision, windows)
+                _CAPABILITIES.store_listing(self.name, vision, windows, listing_tools(entries))
                 details = []
                 for m in entries:
                     m_id = m["id"]
@@ -1062,7 +1099,7 @@ class OpenAICompatProvider(LLMProvider):
         except Exception as e:
             self._capabilities_unreadable(e)
             return
-        _CAPABILITIES.store_listing(self.name, listing_vision(entries), listing_windows(entries))
+        _CAPABILITIES.store_listing(self.name, listing_vision(entries), listing_windows(entries), listing_tools(entries))
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Modelli del server; se non risponde, una sola voce con il modello predefinito."""
@@ -1102,21 +1139,22 @@ def cloud_http_error_reason(status: int, body: str, hints: Mapping[int, str]) ->
 
 
 class CloudOpenAIProvider(OpenAICompatProvider):
-    """Endpoint OpenAI-compatible di un servizio cloud (primo: AWS Bedrock, `bedrock-runtime`).
+    """Endpoint OpenAI-compatible di un servizio cloud: AWS Bedrock (`bedrock-runtime`) o un servizio generico
+    (OpenRouter, OpenAI e simili).
 
     Rispetto al server locale: si autentica con una chiave `Authorization: Bearer` oppure firma la richiesta con
     SigV4 (la chiave, se c'è, ha la precedenza); non manda i campi di llama.cpp (`return_progress`,
     `chat_template_kwargs`, `reasoning_budget_tokens`) né i parametri di campionamento fuori dallo standard OpenAI; non
-    carica modelli e non consulta il watchdog; i modelli vengono dalla configurazione, perché l'endpoint non ha
-    `GET /models`; il ragionamento resta spento (nessun modello cloud ha ancora un profilo in app.llm.reasoning).
+    carica modelli e non consulta il watchdog; i modelli vengono dalla configurazione; il ragionamento resta spento (nessun modello cloud ha ancora un profilo in app.llm.reasoning).
     Gli errori HTTP diventano un risultato fallito con il motivo, senza ritentare: un nuovo tentativo di una richiesta
     arrivata al server potrebbe essere pagato due volte. Fa eccezione un 400 che nomina un parametro di campionamento:
     si ripete una volta senza quel parametro e il modello lo ricorda (finché il provider non viene ricostruito).
     Un 403 segna il modello come non disponibile per l'account, finché non risponde di nuovo.
     """
 
-    # L'endpoint di inferenza non ha `GET /models`: le immagini si sanno dall'elenco ufficiale del servizio, letto da
-    # `capability_reader` (per Bedrock, ListFoundationModels), da una ricerca dei modelli, oppure dal nome
+    # Cosa i modelli accettano (immagini, finestra, tool): l'endpoint di Bedrock non ha `GET /models` e lo legge da
+    # `capability_reader` (ListFoundationModels); un servizio generico (`lists_models`) lo dichiara nel suo `GET /models`.
+    # Senza nessuno dei due vale il nome del modello
     reads_model_metadata = False
     # La finestra di contesto: da un elenco che la dichiara (record_declared_context_windows) o dalla tabella delle famiglie
     known_context_windows = True
@@ -1124,19 +1162,21 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     _HTTP_HINTS = {
         401: "chiave o credenziali non valide",
         403: "accesso negato (permessi o modello non abilitato)",
+        404: "indirizzo o modello non trovato",
         429: "limite di richieste o quota raggiunto",
     }
 
     def __init__(self, base_url: str, models: List[str], name: str, *, api_key: str = "", access_key: str = "",
                  secret_key: str = "", session_token: str = "", region: str = "", service: str = "bedrock",
                  timeout: float = 120.0, clock=None,
-                 capability_reader: Optional[Callable[[], Mapping[str, bool]]] = None):
+                 capability_reader: Optional[Callable[[], Mapping[str, bool]]] = None, lists_models: bool = False):
         if not models:
             raise ValueError(f"Provider '{name}': nessun modello configurato.")
         super().__init__(base_url, models[0], name=name, timeout=timeout, api_key=api_key, llama_cpp=False)
         # modello → accetta immagini, dall'elenco ufficiale; con la stessa scadenza e attesa dopo un errore di `/models`
         self._capability_reader = capability_reader
-        self.reads_model_metadata = capability_reader is not None
+        self.lists_models = lists_models and capability_reader is None
+        self.reads_model_metadata = capability_reader is not None or self.lists_models
         self.models = list(models)
         self.access_key = access_key
         self.secret_key = secret_key
@@ -1171,6 +1211,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         return cloud_http_error_reason(status, body, self._HTTP_HINTS)
 
     def _refresh_capabilities(self) -> None:
+        if self.lists_models:
+            super()._refresh_capabilities()
+            return
         try:
             declared = dict(self._capability_reader())
         except Exception as e:
@@ -1209,9 +1252,19 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     def _server_model(self) -> str:
         return self.models[0]
 
+    def supports_tools(self, model: Optional[str] = None) -> bool:
+        # Un servizio generico dichiara per modello se fa tool calling (OpenRouter rifiuta con 404 una richiesta con
+        # `tools` per un modello che non lo fa): l'elenco si rilegge quando è scaduto
+        if self.lists_models and _CAPABILITIES.is_stale(self.name):
+            self._refresh_capabilities()
+        return super().supports_tools(model)
+
     def health(self) -> bool:
-        # Nessun endpoint da interrogare gratis (`GET /models` risponde 404): configurato vale come raggiungibile
-        return True
+        if not self.lists_models:
+            # L'endpoint di Bedrock non ha niente da interrogare gratis: configurato vale come raggiungibile
+            return True
+        # Un servizio generico ha `GET /models`, gratuito: risponde se l'indirizzo e la chiave sono giusti
+        return super().health()
 
     def load_model(self, model: str) -> Dict[str, Any]:
         return {"status": "ok", "detail": "already_loaded"}

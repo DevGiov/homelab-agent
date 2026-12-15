@@ -59,7 +59,14 @@ export const PROVIDER_KINDS: Record<ProviderKind, KindDef> = {
   },
   openai_cloud: {
     label: 'Servizio cloud compatibile OpenAI',
-    fields: [BASE_URL, MODELS],
+    fields: [
+      {
+        ...BASE_URL,
+        placeholder: 'https://openrouter.ai/api/v1',
+        hint: "L'indirizzo base, senza /chat/completions o /responses in fondo (se ci sono, vengono tolti).",
+      },
+      MODELS,
+    ],
     secrets: [{ key: 'api_key', label: 'Chiave API', required: true }],
     addressField: 'base_url',
     discoverable: true,
