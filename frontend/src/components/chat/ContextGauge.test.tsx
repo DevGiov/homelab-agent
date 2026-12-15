@@ -35,16 +35,17 @@ interface Props {
   turnRunning?: boolean;
   threadId?: string | null;
   onNewChat?: () => void;
+  stale?: boolean;
 }
 
 /** Il misuratore con il suo hook e il dialogo di conferma, come li monta la chat. */
-function Harness({ usage = USAGE, modelWindow = null, incognito = false, turnRunning = false, threadId = 't1', onNewChat = () => {} }: Props) {
+function Harness({ usage = USAGE, modelWindow = null, incognito = false, turnRunning = false, threadId = 't1', onNewChat = () => {}, stale = false }: Props) {
   const { notify, feedback } = useFeedback();
   const thread = useThreadContext(threadId, { isLoading: turnRunning, incognito, notify });
   const { confirm, dialog } = useConfirm();
   return (
     <>
-      <ContextGauge usage={usage} modelWindow={modelWindow} threadId={threadId} thread={thread} incognito={incognito} turnRunning={turnRunning} onNewChat={onNewChat} confirm={confirm} />
+      <ContextGauge usage={usage} modelWindow={modelWindow} threadId={threadId} thread={thread} incognito={incognito} turnRunning={turnRunning} onNewChat={onNewChat} confirm={confirm} stale={stale} />
       <ConfirmDialog {...dialog} />
       {feedback && <p data-testid="toast">{feedback.text}</p>}
     </>
@@ -269,3 +270,32 @@ describe('azioni', () => {
     expect(onNewChat).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('misuratore: soglia e numeri dopo una compattazione', () => {
+  it('segna la soglia della compattazione automatica sulla barra e la scrive', async () => {
+    mockBackend({ 'GET /v1/threads/t1/context': () => jsonResponse(CONTEXT) });
+    render(<Harness />);
+    const panel = await open();
+    const tick = await within(panel).findByTestId('context-threshold');
+    expect(tick.style.left).toBe('80%');
+    expect(within(panel).getByTestId('context-autocompact').textContent).toContain('al 80%');
+  });
+
+  it('con la compattazione automatica spenta non c\'è la tacca e lo dice', async () => {
+    mockBackend({ 'GET /v1/threads/t1/context': () => jsonResponse({ ...CONTEXT, autocompact: { enabled: false, threshold: 0.8 } }) });
+    render(<Harness />);
+    const panel = await open();
+    expect((await within(panel).findByTestId('context-autocompact')).textContent).toContain('spenta');
+    expect(within(panel).queryByTestId('context-threshold')).toBeNull();
+  });
+
+  it('dopo una compattazione a mano i numeri sono attenuati e il pannello dice che si aggiornano al prossimo messaggio', async () => {
+    mockBackend({ 'GET /v1/threads/t1/context': () => jsonResponse(CONTEXT) });
+    render(<Harness stale />);
+    expect(gauge().getAttribute('data-stale')).toBe('true');
+    expect(gauge().getAttribute('aria-label')).toContain('si aggiornano al prossimo messaggio');
+    const panel = await open();
+    expect(within(panel).getByTestId('context-stale').textContent).toContain('appena compattata');
+  });
+});
+

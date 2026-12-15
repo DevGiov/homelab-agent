@@ -80,3 +80,22 @@ export function clockOf(iso: string | null | undefined): string {
   const date = new Date(iso);
   return Number.isNaN(date.getTime()) ? '' : date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+/**
+ * Se i numeri dell'ultimo turno sono di prima di una compattazione a mano: allora il prompt del prossimo turno è più
+ * piccolo e il misuratore lo dice finché non arriva un messaggio. Due segnali, perché nella chat aperta i messaggi hanno
+ * ancora gli id del client: la nota viene subito dopo l'ultimo messaggio salvato (conversazione ricaricata), oppure la
+ * nota è comparsa adesso e da allora il numero di messaggi non è cambiato. Una compattazione automatica avviene prima
+ * della risposta e i suoi numeri la contano già.
+ */
+export function usageBeforeCompaction(
+  latest: { trigger: string; after_message_id: string | null } | undefined,
+  lastMessageId: string | undefined,
+  messagesAtCompaction: number | null,
+  messageCount: number,
+): boolean {
+  if (!latest || latest.trigger !== 'manual') return false;
+  if (latest.after_message_id && latest.after_message_id === lastMessageId) return true;
+  return messagesAtCompaction !== null && messagesAtCompaction === messageCount;
+}
+

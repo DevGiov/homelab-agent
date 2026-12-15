@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { EyeOff, Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
@@ -29,7 +29,7 @@ import { useSensitivityBarVisibility } from '../sensitivity/useSensitivityBarVis
 import { useConversationLevel } from '../sensitivity/useConversationLevel';
 import { lastAssistant } from '../../utils/chatMessages';
 import { swapFor, swapRequest } from '../../utils/modelSwap';
-import { usageOf } from '../../utils/contextUsage';
+import { usageBeforeCompaction, usageOf } from '../../utils/contextUsage';
 import { runSlashCommand } from '../../utils/slashCommands';
 import { joinTags, type SensitivityLevel } from '../../utils/sensitivity';
 
@@ -110,6 +110,29 @@ export const Chat: React.FC<ChatProps> = ({
   const { feedback, notify } = useFeedback();
   const threadContext = useThreadContext(currentThreadId, { isLoading, incognito: options.incognito, notify });
   const contextUsage = useMemo(() => usageOf(messages), [messages]);
+  // Una compattazione a mano rende vecchi i numeri dell'ultimo turno: si ricorda quanti messaggi c'erano quando è comparsa
+  const compactions = threadContext.context?.compactions;
+  const latestCompaction = compactions?.[compactions.length - 1];
+  const seenCompaction = useRef<{ thread: string | null; id: number | null }>({ thread: null, id: null });
+  const [compactedAt, setCompactedAt] = useState<{ thread: string | null; count: number } | null>(null);
+  const contextLoaded = threadContext.context !== null;
+  useEffect(() => {
+    // Finché il contesto della conversazione aperta non è arrivato, le sue note non sono "nuove": si aspetta
+    if (!contextLoaded) return;
+    const previous = seenCompaction.current;
+    const id = latestCompaction?.id ?? null;
+    seenCompaction.current = { thread: currentThreadId, id };
+    if (latestCompaction?.trigger === 'manual' && previous.thread === currentThreadId && previous.id !== id) {
+      setCompactedAt({ thread: currentThreadId, count: messages.length });
+    }
+    // Solo quando compare una nota nuova: il numero di messaggi è quello di quel momento
+  }, [latestCompaction, currentThreadId, contextLoaded]); // eslint-disable-line react-hooks/exhaustive-deps
+  const usageStale = usageBeforeCompaction(
+    latestCompaction,
+    messages[messages.length - 1]?.id,
+    compactedAt && compactedAt.thread === currentThreadId ? compactedAt.count : null,
+    messages.length,
+  );
   const openNewChat = async () => {
     const created = await threadContext.newChat();
     if (created) onOpenNewThread?.(created.threadId, created.title);
@@ -250,6 +273,7 @@ export const Chat: React.FC<ChatProps> = ({
               turnRunning={isLoading}
               onNewChat={openNewChat}
               confirm={confirm}
+              stale={usageStale}
             />
           }
         />

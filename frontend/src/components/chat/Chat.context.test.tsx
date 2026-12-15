@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FormattedMessage } from '../../api/chat';
 import type { CatalogProvider } from '../../api/providers';
-import type { ThreadContext } from '../../api/threadContext';
+import type { CompactionNote, ThreadContext } from '../../api/threadContext';
 import { jsonResponse, mockBackend } from '../../test/backend';
 import { ThemeProvider } from '../../theme/ThemeContext';
 import { Chat } from './Chat';
@@ -116,6 +116,44 @@ describe('Chat: misuratore del contesto', () => {
     rerender({ messages: [ask('u1'), reply('a1', 9_000), ask('u2'), reply('a2', 12_000)], isLoading: false });
     const note = await screen.findByTestId('compaction-note');
     expect(note.textContent).toContain('Conversazione riassunta: 34 messaggi');
+  });
+});
+
+const NOTE: CompactionNote = { id: 1, at: '2026-12-15T10:40:00Z', trigger: 'manual', folded: 20, covered: 44, after_message_id: 'a1', summary: 'nuovo' };
+
+describe('Chat: il misuratore dopo una compattazione a mano', () => {
+  it('dopo /compact i numeri sono attenuati; il turno dopo li aggiorna', async () => {
+    const backend = mockBackend({
+      'GET /v1/models': () => jsonResponse(CATALOG),
+      'GET /v1/threads/t1/context': () => jsonResponse(CONTEXT),
+      'POST /v1/threads/t1/compact': () =>
+        jsonResponse({ compacted: true, folded: 20, covered: 44, summary: 'nuovo', compaction: NOTE, context: { ...CONTEXT, compactions: [{ ...NOTE, after_message_id: 'msg_server_a1' }] } }),
+    });
+    void backend;
+    const view = (messages: FormattedMessage[]) => (
+      <ThemeProvider>
+        <Chat currentThreadId="t1" messages={messages} onSendMessage={vi.fn()} isLoading={false} error={null} onClearError={() => {}} />
+      </ThemeProvider>
+    );
+    // Nella chat aperta i messaggi hanno ancora gli id del client: la nota non li nomina
+    const rendered = render(view([ask('u1'), reply('a1', 9_000)]));
+    await waitFor(() => expect(screen.getByTestId('context-gauge').getAttribute('data-stale')).toBeNull());
+    type('/compact');
+    await waitFor(() => expect(screen.getByTestId('context-gauge').getAttribute('data-stale')).toBe('true'));
+    rendered.rerender(view([ask('u1'), reply('a1', 9_000), ask('u2'), reply('a2', 4_000)]));
+    await waitFor(() => expect(screen.getByTestId('context-gauge').getAttribute('data-stale')).toBeNull());
+    expect(screen.getByTestId('context-gauge-text').textContent).toBe('4k / 57k');
+  });
+
+  it('riaprendo una conversazione compattata dopo la sua ultima risposta i numeri sono attenuati; una nota più vecchia no', async () => {
+    setup([ask('u1'), reply('a1', 9_000)], { context: { ...CONTEXT, compactions: [NOTE] } });
+    await waitFor(() => expect(screen.getByTestId('context-gauge').getAttribute('data-stale')).toBe('true'));
+    cleanup();
+    setup([ask('u1'), reply('a1', 9_000), ask('u2'), reply('a2', 5_000)], { context: { ...CONTEXT, compactions: [NOTE] } });
+    await screen.findByTestId('compaction-note');
+    // Le note arrivano dopo l'apertura: non sono una compattazione appena fatta
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByTestId('context-gauge').getAttribute('data-stale')).toBeNull();
   });
 });
 

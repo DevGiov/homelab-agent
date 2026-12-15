@@ -27,6 +27,8 @@ interface ContextGaugeProps {
   turnRunning: boolean;
   /** Crea la conversazione dal riepilogo e la apre. */
   onNewChat: () => void;
+  /** I numeri sono di prima di una compattazione a mano: si aggiornano al prossimo messaggio. */
+  stale?: boolean;
   confirm: Confirm;
 }
 
@@ -56,6 +58,7 @@ export const ContextGauge: React.FC<ContextGaugeProps> = ({
   turnRunning,
   onNewChat,
   confirm,
+  stale = false,
 }) => {
   const [open, setOpen] = useState(false);
   const [view, setView] = useState<'main' | 'summary'>('main');
@@ -74,6 +77,8 @@ export const ContextGauge: React.FC<ContextGaugeProps> = ({
   const history = usage?.history;
   const omitted = history ? Math.max(history.unsummarized - history.in_prompt, 0) : 0;
   const blocked = thread.busy || incognito || !threadId;
+  const autocompact = thread.context?.autocompact ?? null;
+  const staleNote = 'numeri di prima della compattazione: si aggiornano al prossimo messaggio';
 
   useEffect(() => {
     if (!open) return;
@@ -136,13 +141,14 @@ export const ContextGauge: React.FC<ContextGaugeProps> = ({
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
-        aria-label={usage || windowTokens ? gaugeAriaLabel(used, windowTokens) : 'Contesto della conversazione'}
-        title={usage || windowTokens ? gaugeAriaLabel(used, windowTokens) : 'Contesto della conversazione'}
+        aria-label={usage || windowTokens ? gaugeAriaLabel(used, windowTokens) + (stale ? `; ${staleNote}` : '') : 'Contesto della conversazione'}
+        title={usage || windowTokens ? gaugeAriaLabel(used, windowTokens) + (stale ? `; ${staleNote}` : '') : 'Contesto della conversazione'}
         data-testid="context-gauge"
         data-level={level}
+        data-stale={stale || undefined}
         className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-medium transition cursor-pointer ${
           open ? 'bg-accent/15 border-accent/40' : 'glass-card border-border hover:border-accent/40'
-        } ${style.text}`}
+        } ${style.text} ${stale ? 'opacity-60' : ''}`}
       >
         <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true" className="shrink-0 -rotate-90">
           <circle cx="11" cy="11" r={RING_RADIUS} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="3" />
@@ -183,9 +189,29 @@ export const ContextGauge: React.FC<ContextGaugeProps> = ({
                   </span>
                 </div>
                 {share !== null && (
-                  <div className="h-1.5 rounded-full bg-border/60 overflow-hidden" aria-hidden="true">
+                  <div className="relative h-1.5 rounded-full bg-border/60" aria-hidden="true">
                     <div className={`h-full rounded-full ${style.bar}`} style={{ width: `${Math.min(share, 1) * 100}%` }} />
+                    {autocompact?.enabled && (
+                      // La soglia della compattazione automatica: superata, il turno dopo riassume i messaggi più vecchi
+                      <span
+                        data-testid="context-threshold"
+                        className="absolute -top-0.5 -bottom-0.5 w-0.5 rounded-full bg-fg/70"
+                        style={{ left: `${autocompact.threshold * 100}%` }}
+                      />
+                    )}
                   </div>
+                )}
+                {windowTokens && autocompact && (
+                  <p className="text-fg-muted" data-testid="context-autocompact">
+                    {autocompact.enabled
+                      ? `Compattazione automatica al ${Math.round(autocompact.threshold * 100)}% della finestra.`
+                      : 'Compattazione automatica spenta.'}
+                  </p>
+                )}
+                {stale && (
+                  <p className="text-fg-muted" data-testid="context-stale">
+                    Conversazione appena compattata: {staleNote}.
+                  </p>
                 )}
                 {!windowTokens && <p className="text-fg-muted">Il provider non dichiara la finestra di contesto di questo modello.</p>}
                 {usage?.estimated && <p className="text-fg-muted">Il provider non conta i token: il totale è una stima.</p>}

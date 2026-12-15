@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FormattedMessage } from '../api/chat';
-import { clockOf, contextLevel, contextShare, formatTokens, gaugeAriaLabel, gaugeText, partsOf, usageOf } from './contextUsage';
+import { clockOf, contextLevel, contextShare, formatTokens, gaugeAriaLabel, gaugeText, partsOf, usageBeforeCompaction, usageOf } from './contextUsage';
 
 describe('formatTokens', () => {
   it.each([
@@ -72,5 +72,21 @@ describe('clockOf', () => {
     expect(clockOf('2026-12-15T10:32:00Z')).toMatch(/\d{1,2}[:.]\d{2}/);
     expect(clockOf('boh')).toBe('');
     expect(clockOf(null)).toBe('');
+  });
+});
+
+describe('usageBeforeCompaction', () => {
+  const manual = { trigger: 'manual', after_message_id: 'msg_9' };
+  it('una compattazione a mano subito dopo l\'ultimo messaggio salvato rende vecchi i numeri', () => {
+    expect(usageBeforeCompaction(manual, 'msg_9', null, 10)).toBe(true);
+  });
+  it('nella chat aperta: la nota è comparsa e i messaggi sono ancora quelli di allora', () => {
+    expect(usageBeforeCompaction(manual, 'client-42', 10, 10)).toBe(true);
+    expect(usageBeforeCompaction(manual, 'client-44', 10, 12)).toBe(false);
+  });
+  it('dopo un messaggio nuovo, o per una compattazione automatica, i numeri valgono', () => {
+    expect(usageBeforeCompaction(manual, 'msg_11', null, 12)).toBe(false);
+    expect(usageBeforeCompaction({ trigger: 'auto', after_message_id: 'msg_9' }, 'msg_9', 10, 10)).toBe(false);
+    expect(usageBeforeCompaction(undefined, 'msg_9', 10, 10)).toBe(false);
   });
 });
