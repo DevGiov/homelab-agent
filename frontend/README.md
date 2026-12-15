@@ -67,6 +67,33 @@ Vista e conversazione stanno nella URL, che è la fonte di verità: `src/utils/r
 
 Le correzioni automatiche sostituiscono la voce invece di aggiungerne una: un percorso sconosciuto torna a `/`, la conversazione nuova diventa `/c/<id>` al primo messaggio, una conversazione eliminata o inesistente torna a `/`, un evento chiuso o inesistente torna a `/calendario`. I link diretti richiedono che il server risponda con `index.html` a ogni percorso dell'app (vedi *Routing SPA* sotto); `vite` e `vite preview` lo fanno già.
 
+### Grafici e diagrammi nella risposta
+
+`MarkdownRenderer` disegna due blocchi di codice speciali, ovunque venga usato (chat, pagina del task, anteprima degli artefatti). Il blocco si disegna quando il recinto di chiusura è arrivato; durante lo streaming resta il codice.
+
+**`chart`**: un oggetto JSON. Si valida in `src/utils/chartSpec.ts` (mai un'eccezione) e si disegna in SVG con i colori del tema (`src/components/charts/AnswerChart.tsx`, serie in `--chart-cat-1…12` di `index.css`). Niente viene valutato: i testi restano testo.
+
+```chart
+{"type": "line", "title": "Spesa mensile", "unit": "€", "x_label": "Mese", "y_label": "Costo",
+ "labels": ["Gen", "Feb", "Mar"],
+ "series": [{"name": "Cibo", "values": [310, 290, 350]}, {"name": "Casa", "values": [800, 800, 820]}]}
+```
+
+| Campo | Significato |
+|---|---|
+| `type` | `line`, `bar` (barre raggruppate), `area` (non impilata), `pie`, `scatter` |
+| `title`, `x_label`, `y_label`, `unit` | opzionali; testi brevi (titolo 120 caratteri, il resto 60, unità 12) |
+| `labels` | le categorie dell'asse x (testi o numeri); non serve per `scatter` |
+| `series` | `[{name, values}]`; `name` opzionale. `line`, `bar`, `area`: un numero per etichetta. `pie`: una sola serie (le altre si ignorano), valori >= 0 con somma > 0. `scatter`: `values` sono coppie `[x, y]` |
+
+- I valori sono numeri finiti (niente `null`, stringhe, `NaN`).
+- Limiti: 12 serie, 5000 punti in tutto (divisi fra le serie), 24 fette per la torta, 500 righe nella tabella dei dati. Quando taglia, il grafico lo dice sotto.
+- Un JSON non valido o una specifica che non passa la validazione mostra il blocco di codice com'è e una nota con il motivo.
+- Il tasto **Dati** mostra gli stessi dati in una tabella; il tooltip compare al passaggio del mouse o al tocco; la legenda c'è con più di una serie (e per la torta); il grafico ha un nome accessibile.
+- Lato agente: la regola del prompt è `RICH_ANSWER_RULE` in `backend/app/agent/agent_prompts.py` (solo Web UI); per i canali, `rich_blocks_to_text` in `backend/app/channels/render.py` trasforma il grafico in tabella.
+
+**`mermaid`**: un diagramma Mermaid (flussi, sequenze, tempi, Gantt, torte…). `mermaid` si carica con `import()` solo quando compare un blocco (`src/components/charts/mermaidRender.ts`), quindi non pesa sul bundle principale. Impostazioni di sicurezza (il testo del diagramma non è attendibile): `securityLevel: 'strict'`, `startOnLoad: false`, `htmlLabels: false`, e le direttive `%%{init}%%` non possono cambiare `securityLevel`, `htmlLabels`, `dompurifyConfig` né `themeCSS` (elenco `secure`). Nella pagina entra solo l'SVG restituito da Mermaid, ripulito di nuovo da `sanitizeSvg` (niente script, attributi `on*`, URL `javascript:`). Il tema è quello dell'app (scuro o chiaro); ogni testo si disegna una volta e il risultato resta in una cache. Un errore di sintassi mostra il codice con una nota; il tasto **Codice** mostra il sorgente.
+
 ### Colori e temi
 
 - Stile con **Tailwind CSS 4**, collegato a Vite dal plugin `@tailwindcss/vite` (nessun PostCSS, nessun `tailwind.config.js`): tutta la configurazione sta in [src/index.css](src/index.css) e [src/palette.css](src/palette.css). `@source` dice dove cercare le classi (`index.html` e i sorgenti JS/TS, test compresi).

@@ -225,6 +225,19 @@
   --chart-grid: color-mix(in srgb, var(--fg) 10%, transparent);
   --chart-axis: color-mix(in srgb, var(--fg) 25%, transparent);
   --chart-hover: color-mix(in srgb, var(--fg) 6%, transparent);
+  /* Grafici nella risposta: dodici colori per le serie, distinguibili anche senza il colore (legenda, tooltip e tabella dei dati) */
+  --chart-cat-1: #3987e5;
+  --chart-cat-2: #f0883e;
+  --chart-cat-3: #2fb594;
+  --chart-cat-4: #d1559b;
+  --chart-cat-5: #e5c235;
+  --chart-cat-6: #8e6bd8;
+  --chart-cat-7: #6dbb3b;
+  --chart-cat-8: #e0604f;
+  --chart-cat-9: #4cc3e0;
+  --chart-cat-10: #b58a5c;
+  --chart-cat-11: #8aa0b8;
+  --chart-cat-12: #d3a5e6;
   /* Blocchi di codice: la tavolozza scura di theme/codeColors.ts, che il tema sostituisce all'avvio */
   --code-bg: #0d1117;
   --code-fg: #c9d1d9;
@@ -245,6 +258,18 @@
 
 body:not(.dark) {
   --chart-1: #2a78d6;
+  --chart-cat-1: #2a78d6;
+  --chart-cat-2: #d9650f;
+  --chart-cat-3: #178a6e;
+  --chart-cat-4: #b83a7f;
+  --chart-cat-5: #b8921a;
+  --chart-cat-6: #6f4cc0;
+  --chart-cat-7: #4a9422;
+  --chart-cat-8: #c6402f;
+  --chart-cat-9: #1a8fae;
+  --chart-cat-10: #8c6535;
+  --chart-cat-11: #5f7893;
+  --chart-cat-12: #a56bc4;
 }
 
 @layer base {

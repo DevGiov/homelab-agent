@@ -1,16 +1,21 @@
-import React, { Suspense, lazy, useEffect, useState } from 'react';
+import React, { Suspense, createContext, lazy, useContext, useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Copy, Check, ExternalLink, Calendar } from 'lucide-react';
 import { ErrorBoundary } from './ErrorBoundary';
 import type { RehypePlugins } from './highlightPlugins';
 import { shallowestHeading } from '../utils/headings';
+import { fenceIsClosed } from '../utils/fence';
 import { navigate } from '../hooks/useRoute';
 import { formatRoute, isPlainClick } from '../utils/route';
 
 const AutomationProposalCard = lazy(() =>
   import('./automations/AutomationProposalCard').then((m) => ({ default: m.AutomationProposalCard })),
 );
+
+// Grafici e diagrammi si caricano solo quando la risposta ne ha uno: Mermaid pesa centinaia di kB
+const ChartBlock = lazy(() => import('./charts/ChartBlock'));
+const MermaidDiagram = lazy(() => import('./charts/MermaidDiagram'));
 
 let loadedHighlight: RehypePlugins | null = null;
 let highlightRequest: Promise<RehypePlugins> | null = null;
@@ -61,6 +66,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
     // overflow-wrap:anywhere: URL e parole senza spazi vanno a capo dentro il fumetto; i blocchi di codice no (white-space: pre),
     // scorrono nel loro riquadro. Le tabelle no: le loro celle tengono una larghezza minima e la tabella scorre di lato
     <div className={`markdown-body stack-y-2 text-fg [overflow-wrap:anywhere] ${className}`}>
+      <ContentContext.Provider value={content}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={rehypePlugins}
@@ -170,57 +176,90 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
             </td>
           ),
 
-          // Custom Code Blocks (Inline vs Fenced with Copy Button)
-          code: ({ node: _node, className, children, ...props }) => {
-            const match = /language-(\w+)/.exec(className || '');
-            const rawText = extractText(children).replace(/\n$/, '');
-
-            if (!match && !rawText.includes('\n')) {
-              // Inline code snippet
-              return (
-                <code
-                  className="bg-panel/80 border border-border text-accent-text px-1.5 py-0.5 rounded-sm font-mono text-xs"
-                  {...props}
-                >
-                  {children}
-                </code>
-              );
-            }
-
-            const lang = match ? match[1] : '';
-            const isAutomationProposal =
-              lang === 'automation_proposal' ||
-              lang === 'automation' ||
-              Boolean(className?.includes('automation_proposal') || className?.includes('automation-proposal'));
-
-            if (isAutomationProposal) {
-              const rawBlock = (
-                <CodeBlock language="json" rawCode={rawText}>
-                  {children}
-                </CodeBlock>
-              );
-              return (
-                <ErrorBoundary title="Errore anteprima automazione" fallback={rawBlock}>
-                  <Suspense fallback={rawBlock}>
-                    <AutomationProposalCard rawJson={rawText} />
-                  </Suspense>
-                </ErrorBoundary>
-              );
-            }
-
-            return (
-              <CodeBlock language={lang} rawCode={rawText}>
-                {children}
-              </CodeBlock>
-            );
-          },
+          // Blocchi di codice, grafici e diagrammi: componenti a identità stabile (fuori da questa funzione), così durante lo
+          // streaming il resto della risposta non li rimonta a ogni token (si perderebbe, per esempio, il tasto "Dati")
+          code: MarkdownCode,
+          pre: MarkdownPre,
         }}
       >
         {content}
       </ReactMarkdown>
+      </ContentContext.Provider>
     </div>
   );
 };
+
+
+/** Il testo intero della risposta, per sapere se il recinto di un blocco è chiuso. */
+const ContentContext = createContext('');
+
+const RICH_LANGUAGES = ['chart', 'mermaid'];
+
+/** `pre` nativo, salvo per grafici e diagrammi: non stanno in un blocco a spaziatura fissa. */
+function MarkdownPre({ node: _node, children, ...props }: React.ComponentProps<'pre'> & { node?: unknown }) {
+  const className = React.isValidElement(children) ? String((children.props as { className?: string }).className ?? '') : '';
+  if (RICH_LANGUAGES.some((lang) => className.includes(`language-${lang}`))) return <>{children}</>;
+  return <pre {...props}>{children}</pre>;
+}
+
+function MarkdownCode({ node, className, children, ...props }: React.ComponentProps<'code'> & { node?: { position?: { start: { offset?: number }; end: { offset?: number } } } }) {
+  const content = useContext(ContentContext);
+  const match = /language-(\w+)/.exec(className || '');
+  const rawText = extractText(children).replace(/\n$/, '');
+
+  if (!match && !rawText.includes('\n')) {
+    // Inline code snippet
+    return (
+      <code
+        className="bg-panel/80 border border-border text-accent-text px-1.5 py-0.5 rounded-sm font-mono text-xs"
+        {...props}
+      >
+        {children}
+      </code>
+    );
+  }
+
+  const lang = match ? match[1] : '';
+  const isAutomationProposal =
+    lang === 'automation_proposal' ||
+    lang === 'automation' ||
+    Boolean(className?.includes('automation_proposal') || className?.includes('automation-proposal'));
+
+  if (isAutomationProposal) {
+    const rawBlock = (
+      <CodeBlock language="json" rawCode={rawText}>
+        {children}
+      </CodeBlock>
+    );
+    return (
+      <ErrorBoundary title="Errore anteprima automazione" fallback={rawBlock}>
+        <Suspense fallback={rawBlock}>
+          <AutomationProposalCard rawJson={rawText} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  const rawBlock = (
+    <CodeBlock language={lang} rawCode={rawText}>
+      {children}
+    </CodeBlock>
+  );
+
+  // Grafici e diagrammi solo a recinto chiuso: durante lo streaming resta il codice
+  if ((lang === 'chart' || lang === 'mermaid') && fenceIsClosed(content, node?.position?.start.offset, node?.position?.end.offset)) {
+    const Block = lang === 'chart' ? ChartBlock : MermaidDiagram;
+    return (
+      <ErrorBoundary title="Errore nel disegno" fallback={rawBlock}>
+        <Suspense fallback={rawBlock}>
+          <Block code={rawText} source={rawBlock} />
+        </Suspense>
+      </ErrorBoundary>
+    );
+  }
+
+  return rawBlock;
+}
 
 // Helper to extract text recursively from React nodes (avoids [object Object] from rehype AST)
 function extractText(node: React.ReactNode): string {
