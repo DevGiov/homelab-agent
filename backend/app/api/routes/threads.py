@@ -21,6 +21,7 @@ from app.api.schemas import (
 from app.core.config import settings
 from app.memory import thread_store
 from app.tasks import store as task_store
+from app.tasks.manager import KEY_PREFIX as TASK_KEY_PREFIX
 from app.tasks.manager import is_task_key
 
 logger = logging.getLogger("api")
@@ -234,15 +235,28 @@ def _cancel_tasks(thread_id: Optional[str]) -> None:
             logger.warning(f"Task '{task['task_id']}' non annullato con la conversazione: {e}")
 
 
+def _delete_checkpoints(cursor: sqlite3.Cursor, thread_ids: List[str]) -> int:
+    """Checkpoint e scritture in sospeso (`writes`) di LangGraph per quei thread; quanti checkpoint ha tolto. Senza le
+    scritture, ogni conversazione eliminata lascerebbe nel database i risultati intermedi dei suoi passi."""
+    deleted = 0
+    for tid in thread_ids:
+        cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (tid,))
+        deleted += cursor.rowcount
+        cursor.execute("DELETE FROM writes WHERE thread_id = ?", (tid,))
+    return deleted
+
+
 @router.delete("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def delete_single_thread(thread_id: str):
     agent_runner.clear_queue(thread_id)
     _cancel_tasks(thread_id)
+    # Anche i thread dei suoi task (`task:<id>`): la loro storia non ha più una conversazione a cui tornare
+    task_threads = [f"{TASK_KEY_PREFIX}{t['task_id']}" for t in task_store.list_tasks("all", thread_id)]
     try:
         conn = sqlite3.connect(settings.checkpoint_db_path)
         cursor = conn.cursor()
-        cursor.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread_id,))
-        deleted_rows = cursor.rowcount
+        deleted_rows = _delete_checkpoints(cursor, [thread_id])
+        _delete_checkpoints(cursor, task_threads)
         cursor.execute("DELETE FROM thread_metadata WHERE thread_id = ?", (thread_id,))
         conn.commit()
         conn.close()
@@ -262,6 +276,7 @@ async def delete_all_threads():
         cursor = conn.cursor()
         cursor.execute("DELETE FROM checkpoints")
         deleted_rows = cursor.rowcount
+        cursor.execute("DELETE FROM writes")
         cursor.execute("DELETE FROM thread_metadata")
         conn.commit()
         conn.close()

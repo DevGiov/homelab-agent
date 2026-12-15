@@ -47,3 +47,49 @@ def test_thread_without_messages_is_not_rebuilt_from_checkpoints(client):
 
     assert body["messages"] == []
     assert thread_store.get_thread_messages("t_incognito") == []
+
+
+def _add_write(thread_id):
+    with sqlite3.connect(settings.checkpoint_db_path) as conn:
+        conn.execute(
+            "INSERT INTO writes (thread_id, checkpoint_ns, checkpoint_id, task_id, idx, channel, type, value) "
+            "VALUES (?, '', ?, 'step', 0, 'messages', 'json', '{}')",
+            (thread_id, f"cp_{thread_id}"),
+        )
+
+
+def _rows(table, thread_id):
+    with sqlite3.connect(settings.checkpoint_db_path) as conn:
+        return conn.execute(f"SELECT COUNT(*) FROM {table} WHERE thread_id = ?", (thread_id,)).fetchone()[0]
+
+
+def test_deleting_a_thread_removes_its_pending_writes_and_its_tasks_history(client):
+    from app.tasks import store as task_store
+
+    task = task_store.create("t_gone", "fai una cosa", "act", {}, None, None)
+    task_store.set_status(task["task_id"], "completed")
+    other = task_store.create("t_kept", "un'altra", "act", {}, None, None)
+    task_store.set_status(other["task_id"], "completed")
+    for tid in ("t_gone", f"task:{task['task_id']}", "t_kept", f"task:{other['task_id']}"):
+        _add_checkpoint(tid)
+        _add_write(tid)
+    thread_store.save_user_message("t_gone", "ciao")
+
+    res = client.delete("/v1/threads/t_gone")
+
+    assert res.status_code == 200 and res.json()["deleted_checkpoints"] == 1
+    for tid in ("t_gone", f"task:{task['task_id']}"):
+        assert _rows("checkpoints", tid) == 0 and _rows("writes", tid) == 0
+    for tid in ("t_kept", f"task:{other['task_id']}"):
+        assert _rows("checkpoints", tid) == 1 and _rows("writes", tid) == 1
+
+
+def test_deleting_every_thread_also_empties_the_pending_writes(client):
+    _add_checkpoint("t_a")
+    _add_write("t_a")
+    _add_write("t_orphan")  # una scrittura rimasta senza checkpoint
+
+    assert client.delete("/v1/threads").status_code == 200
+
+    with sqlite3.connect(settings.checkpoint_db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM writes").fetchone()[0] == 0
