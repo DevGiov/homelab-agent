@@ -104,6 +104,8 @@ class ModelDetail(BaseModel):
     id: str
     is_vision: bool = False
     input_modalities: Optional[List[str]] = None
+    # Finestra di contesto del modello in token, se il provider la dichiara (W23)
+    context_window: Optional[int] = None
     status: Optional[str] = None
     is_loaded: bool = False
     is_loading: bool = False

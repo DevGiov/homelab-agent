@@ -109,6 +109,21 @@ export interface RollbackAction {
   error?: string;
 }
 
+/** I blocchi del prompt che il backend stima (token): vedi `app/agent/context_usage.py`. */
+export type ContextPartKey = 'system_tools' | 'profile' | 'summary' | 'recent' | 'memory' | 'tool_results' | 'request';
+
+/** Quanto contesto usa il turno (W23): il prompt più grande contro la finestra del modello, e i blocchi stimati. */
+export interface ContextUsage {
+  /** Finestra di contesto del modello in token; null se il provider non la dichiara. */
+  window: number | null;
+  /** Il prompt più grande del turno (token del server, o la somma delle parti se `estimated`). */
+  used: number;
+  estimated?: boolean;
+  parts: Partial<Record<ContextPartKey, number>>;
+  /** Messaggi non ancora riassunti, quanti stanno nel prompt, e se il riassunto si aggiorna da solo. */
+  history?: { in_prompt: number; unsummarized: number; autocompact: boolean };
+}
+
 export interface StreamMetrics {
   prompt_tokens?: number;
   completion_tokens?: number;
@@ -116,6 +131,7 @@ export interface StreamMetrics {
   duration_s?: number;
   llm_duration_s?: number;
   tok_per_s?: number;
+  context_usage?: ContextUsage;
 }
 
 /** Una chiamata del turno è andata al modello locale invece che al provider scelto (`budget`: tetto di spesa, `label`: dati non ammessi). */

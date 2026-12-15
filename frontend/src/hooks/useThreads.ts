@@ -12,10 +12,10 @@ const TITLE_REFRESH_MS = 6000;
 const LOCAL_TITLE_CHARS = 60;
 
 /** Voce locale di una conversazione appena nata, finché l'elenco del backend non la porta: il titolo è l'inizio del primo messaggio. */
-function localThread(threadId: string, firstMessage?: string): ThreadItem {
+function localThread(threadId: string, firstMessage?: string, active = true): ThreadItem {
   const text = (firstMessage ?? '').replace(/\s+/g, ' ').trim();
   const title = text.length > LOCAL_TITLE_CHARS ? `${text.slice(0, LOCAL_TITLE_CHARS - 1)}…` : text;
-  return { thread_id: threadId, title: title || undefined, last_message: null, checkpoint_count: 0, is_active: true };
+  return { thread_id: threadId, title: title || undefined, last_message: null, checkpoint_count: 0, is_active: active };
 }
 
 /** Elenco delle conversazioni e salute del backend. Quale conversazione è aperta lo dice la URL (useRoute). */
@@ -80,8 +80,8 @@ export function useThreads() {
   }, [verifyHealth, loadThreads]);
 
   /** Una conversazione appena creata da questa pagina esiste anche se l'elenco non la mostra ancora. */
-  const registerThread = useCallback((threadId: string, firstMessage?: string) => {
-    setCreated((prev) => (prev.some((t) => t.thread_id === threadId) ? prev : [localThread(threadId, firstMessage), ...prev]));
+  const registerThread = useCallback((threadId: string, firstMessage?: string, active = true) => {
+    setCreated((prev) => (prev.some((t) => t.thread_id === threadId) ? prev : [localThread(threadId, firstMessage, active), ...prev]));
     setError(null);
   }, []);
 

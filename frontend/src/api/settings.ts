@@ -164,7 +164,22 @@ export interface SearchSettingsPatch {
   secrets?: { brave_api_key?: string | null };
 }
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode';
+/** La sezione `memory` (W23): il riassunto della conversazione si aggiorna da solo, e a che quota della finestra del modello. */
+export interface MemorySettings {
+  autocompact: SettingField<boolean>;
+  /** Quota della finestra del modello, 0,5-0,95. */
+  autocompact_threshold: SettingField<number>;
+  can_store_secrets: boolean;
+}
+
+export const MEMORY_THRESHOLD_MIN = 0.5;
+export const MEMORY_THRESHOLD_MAX = 0.95;
+
+export interface MemorySettingsPatch {
+  fields?: { autocompact?: boolean | null; autocompact_threshold?: number | null };
+}
+
+export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);

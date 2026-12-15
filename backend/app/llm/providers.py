@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 import httpx
 
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_llm_role_var, current_session_var
 from app.llm import llm_errors, sigv4
 from app.llm.cloud_rules import SAMPLING_PARAMS, sampling_for
 from app.llm.costs import TOTAL_SCOPE
@@ -213,6 +213,14 @@ class LLMProvider(ABC):
         model = self.effective_model(model)
         if reasoning is None:
             reasoning = resolve(model, "off", temperature=temperature)
+        # Il contesto del turno (W23): la forma del prompt e il ruolo della chiamata, per `context_usage` delle metriche
+        sess = current_session_var.get()
+        if sess is not None:
+            try:
+                sess.context.note_prompt(role, messages, tools)
+            except Exception as e:
+                logger.debug(f"Forma del prompt non registrata: {e}")
+        role_token = current_llm_role_var.set(role)
         try:
             # Il provider locale serve una richiesta alla volta: la conversazione passa davanti ai task (app.tasks.gate).
             # La durata registrata è quella della chiamata, senza l'attesa al semaforo
@@ -228,11 +236,19 @@ class LLMProvider(ABC):
                                         **extra)
         except gate.GateAborted:
             result = _failed("task fermato prima della chiamata al modello")
+        finally:
+            current_llm_role_var.reset(role_token)
         if tools and result.get("error_param") in TOOL_PARAMS:
             # La struttura dell'errore dice che il rifiuto è dei tool: da qui in poi niente tool per questo modello
             mark_tools_unsupported(self.name, model)
             result["tools_unsupported"] = True
         metrics = result.get("metrics") or {}
+        if sess is not None and metrics.get("prompt_tokens"):
+            # Anche i provider che non passano le metriche dalla sessione (il massimo non cambia se già registrato)
+            try:
+                sess.context.note_prompt_tokens(metrics["prompt_tokens"], role)
+            except Exception as e:
+                logger.debug(f"Prompt della chiamata non registrato: {e}")
         record_llm_call(
             provider=self.name,
             model=model,
@@ -358,8 +374,59 @@ def listing_vision(entries: List[Mapping[str, Any]]) -> Dict[str, Optional[bool]
     return declared
 
 
+def _positive_int(value: Any) -> Optional[int]:
+    """Un numero intero positivo (anche un float senza decimali), altrimenti None: un booleano o un testo non sono finestre."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = int(value)
+    return number if number > 0 and number == value else None
+
+
+def declared_context_window(entry: Mapping[str, Any]) -> Optional[int]:
+    """La finestra di contesto che una voce di `GET /v1/models` dichiara, in token: `context_length`, altrimenti
+    `context_window`, altrimenti `meta.n_ctx` (llama-server). None se non la dichiara."""
+    meta = entry.get("meta")
+    for candidate in (entry.get("context_length"), entry.get("context_window"),
+                      meta.get("n_ctx") if isinstance(meta, dict) else None):
+        window = _positive_int(candidate)
+        if window:
+            return window
+    return None
+
+
+def listing_windows(entries: List[Mapping[str, Any]]) -> Dict[str, int]:
+    """La finestra di ogni modello di una lista di `GET /v1/models` che la dichiara."""
+    windows = {m["id"]: declared_context_window(m) for m in entries if m.get("id")}
+    return {model: window for model, window in windows.items() if window}
+
+
+# Finestre note per famiglia di modelli, per i provider cloud il cui elenco non le dà (Bedrock: ListFoundationModels non
+# ha la lunghezza del contesto). La prima regola che combacia col nome vince; un modello che non combacia con nessuna è
+# sconosciuto. Il nome può avere un prefisso di regione (`eu.`, `us.`, `global.`) e una versione (`-v1:0`)
+KNOWN_CONTEXT_WINDOWS: Tuple[Tuple["re.Pattern[str]", int], ...] = tuple(
+    (re.compile(pattern, re.IGNORECASE), window) for pattern, window in (
+        (r"claude", 200_000),
+        (r"nova-(?:pro|lite|premier)", 300_000),
+        (r"nova-micro", 128_000),
+        (r"llama-?3[-.]?[123](?!\d)", 128_000),  # Llama 3.1, 3.2 e 3.3; il Llama 3 di base ha 8k e resta sconosciuto
+        (r"mistral-large|pixtral-large", 128_000),
+        (r"deepseek", 128_000),
+        (r"gpt-oss", 128_000),
+        (r"command-r", 128_000),
+        (r"jamba", 256_000),
+    ))
+
+
+def known_context_window(model: Optional[str]) -> Optional[int]:
+    """La finestra nota della famiglia del modello (`KNOWN_CONTEXT_WINDOWS`), o None."""
+    if not model:
+        return None
+    return next((window for pattern, window in KNOWN_CONTEXT_WINDOWS if pattern.search(model)), None)
+
+
 class _Capabilities:
-    """Quali modelli accettano immagini secondo il server che li serve, per provider e modello.
+    """Quali modelli accettano immagini secondo il server che li serve, per provider e modello. Con la stessa lettura
+    della lista, e con la stessa scadenza, si ricorda anche la finestra di contesto di ogni modello.
 
     Una lista letta vale CAPABILITY_TTL secondi (le voci spariscono da sole); dopo un errore non si riprova per
     CAPABILITY_RETRY secondi, così un server spento non costa un timeout a ogni chiamata. Le voci `permanent` vengono da
@@ -369,6 +436,7 @@ class _Capabilities:
         self._clock = clock
         self._lock = threading.Lock()
         self._entries: Dict[Tuple[str, str], Tuple[bool, Optional[float]]] = {}  # → (vision, scadenza o None)
+        self._windows: Dict[Tuple[str, str], Tuple[int, Optional[float]]] = {}  # → (token, scadenza o None)
         self._retry_at: Dict[str, float] = {}
         self._warned: set = set()
 
@@ -383,14 +451,26 @@ class _Capabilities:
         with self._lock:
             return self._retry_at.get(provider, 0.0) <= self._clock()
 
-    def store_listing(self, provider: str, declared: Mapping[str, Optional[bool]]) -> None:
-        """Una lista appena letta sostituisce le voci del provider; i modelli senza dichiarazione non hanno voce."""
+    def window(self, provider: str, model: str) -> Optional[int]:
+        with self._lock:
+            entry = self._windows.get((provider, model))
+            if entry is None or (entry[1] is not None and entry[1] <= self._clock()):
+                return None
+            return entry[0]
+
+    def store_listing(self, provider: str, declared: Mapping[str, Optional[bool]],
+                      windows: Optional[Mapping[str, int]] = None) -> None:
+        """Una lista appena letta sostituisce le voci del provider; i modelli senza dichiarazione non hanno voce.
+        `windows`: la finestra di contesto dei modelli che la dichiarano."""
         with self._lock:
             now = self._clock()
             self._entries = {k: v for k, v in self._entries.items() if k[0] != provider or v[1] is None}
             for model, vision in declared.items():
                 if vision is not None:
                     self._entries[(provider, model)] = (vision, now + CAPABILITY_TTL)
+            self._windows = {k: v for k, v in self._windows.items() if k[0] != provider or v[1] is None}
+            for model, window in (windows or {}).items():
+                self._windows[(provider, model)] = (window, now + CAPABILITY_TTL)
             self._retry_at[provider] = now + CAPABILITY_TTL
             self._warned.discard(provider)
 
@@ -398,6 +478,11 @@ class _Capabilities:
         with self._lock:
             for model, vision in declared.items():
                 self._entries[(provider, model)] = (vision, None)
+
+    def store_permanent_windows(self, provider: str, windows: Mapping[str, int]) -> None:
+        with self._lock:
+            for model, window in windows.items():
+                self._windows[(provider, model)] = (window, None)
 
     def mark_failed(self, provider: str) -> bool:
         """Registra una lettura fallita; True la prima volta dopo l'ultima riuscita (chi chiama la scrive nel log)."""
@@ -413,6 +498,8 @@ class _Capabilities:
             self._retry_at.pop(provider, None)
             self._warned.discard(provider)
             self._entries = {k: v for k, v in self._entries.items()
+                             if k[0] != provider or (v[1] is None and not everything)}
+            self._windows = {k: v for k, v in self._windows.items()
                              if k[0] != provider or (v[1] is None and not everything)}
 
 
@@ -433,6 +520,34 @@ def accepts_images(provider: Union[str, "LLMProvider", None], model: Optional[st
             declared = _CAPABILITIES.get(name, model or "")
             return declared if declared is not None else guess_vision_from_name(model)
     return bool(provider.accepts_images(model))
+
+
+def context_window(provider: Union[str, "LLMProvider", None], model: Optional[str]) -> Optional[int]:
+    """La finestra di contesto del modello di quel provider, in token; None se non si conosce. L'unico punto che la decide.
+
+    Viene dalla lista dei modelli del server (`context_length`, `context_window` o `meta.n_ctx`), la stessa lettura e la
+    stessa cache delle capacità (`accepts_images`): nessuna richiesta in più e nessun modello caricato. Un provider
+    cloud che non la dà (Bedrock) vale la tabella delle famiglie note; un altro, o un modello sconosciuto, None."""
+    if provider is None or isinstance(provider, str):
+        name = provider or turn_provider_name()
+        try:
+            provider = get_provider(name)
+        except ProviderUnavailableError:
+            return _CAPABILITIES.window(name, model or "")
+    model = model or provider.default_model
+    if not model:
+        return None
+    if provider.reads_model_metadata and _CAPABILITIES.is_stale(provider.name):
+        provider._refresh_capabilities()
+    window = _CAPABILITIES.window(provider.name, model)
+    if window:
+        return window
+    return known_context_window(model) if getattr(provider, "known_context_windows", False) else None
+
+
+def record_declared_context_windows(provider: str, windows: Mapping[str, int]) -> None:
+    """Ricorda le finestre che un elenco ufficiale dei modelli dichiara (la ricerca dei modelli di un provider cloud)."""
+    _CAPABILITIES.store_permanent_windows(provider, windows)
 
 
 def record_declared_vision(provider: str, declared: Mapping[str, bool]) -> None:
@@ -904,7 +1019,8 @@ class OpenAICompatProvider(LLMProvider):
 
                 entries = [m for m in res.json().get("data", []) if m.get("id")]
                 vision = listing_vision(entries)
-                _CAPABILITIES.store_listing(self.name, vision)
+                windows = listing_windows(entries)
+                _CAPABILITIES.store_listing(self.name, vision, windows)
                 details = []
                 for m in entries:
                     m_id = m["id"]
@@ -916,6 +1032,7 @@ class OpenAICompatProvider(LLMProvider):
                         "id": m_id,
                         "is_vision": is_vis,
                         "input_modalities": input_mods,
+                        "context_window": windows.get(m_id),
                         "status": status_val,
                         "is_loaded": (status_val == "loaded"),
                         "is_loading": (status_val == "loading"),
@@ -945,7 +1062,7 @@ class OpenAICompatProvider(LLMProvider):
         except Exception as e:
             self._capabilities_unreadable(e)
             return
-        _CAPABILITIES.store_listing(self.name, listing_vision(entries))
+        _CAPABILITIES.store_listing(self.name, listing_vision(entries), listing_windows(entries))
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Modelli del server; se non risponde, una sola voce con il modello predefinito."""
@@ -1001,6 +1118,8 @@ class CloudOpenAIProvider(OpenAICompatProvider):
     # L'endpoint di inferenza non ha `GET /models`: le immagini si sanno dall'elenco ufficiale del servizio, letto da
     # `capability_reader` (per Bedrock, ListFoundationModels), da una ricerca dei modelli, oppure dal nome
     reads_model_metadata = False
+    # La finestra di contesto: da un elenco che la dichiara (record_declared_context_windows) o dalla tabella delle famiglie
+    known_context_windows = True
 
     _HTTP_HINTS = {
         401: "chiave o credenziali non valide",
@@ -1107,6 +1226,7 @@ class CloudOpenAIProvider(OpenAICompatProvider):
             "id": m,
             "is_vision": vision[m],
             "input_modalities": ["text", "image"] if vision[m] else ["text"],
+            "context_window": context_window(self, m),
             "status": "remote",
             "is_loaded": False,
             "is_loading": False,

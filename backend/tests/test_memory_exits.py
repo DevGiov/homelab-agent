@@ -137,7 +137,7 @@ def test_the_memory_node_marks_the_recalled_facts_and_not_the_procedures(monkeyp
 
 def test_the_memory_node_marks_profile_and_summary(monkeypatch):
     monkeypatch.setattr(memory_node.profile, "get_profile", lambda: {"content": "Profilo inventato: vive a Esempiopoli"})
-    monkeypatch.setattr(memory_node, "conversation_window", lambda thread, history, model: ("Riassunto inventato", []))
+    monkeypatch.setattr(memory_node, "conversation_window", lambda thread, history, model, **kw: ("Riassunto inventato", []))
     monkeypatch.setattr(memory_node.thread_store, "get_summary_sensitivity", lambda thread: "private")
     monkeypatch.setattr(memory_node.facts, "search_facts", lambda *a, **k: [])
     monkeypatch.setattr(memory_node.llm_calls, "recall_destination", lambda: None)

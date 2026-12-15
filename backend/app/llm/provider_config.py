@@ -936,6 +936,9 @@ def _discover_openai_cloud(client: httpx.Client, r: Resolved) -> List[Dict[str, 
     except (ValueError, AttributeError):
         raise _DiscoveryFailed("risposta non valida") from None
     found = []
+    # Chi dichiara la finestra di contesto nell'elenco (`context_length`): la ricordiamo con la stessa lettura
+    providers.record_declared_context_windows(
+        r.name, providers.listing_windows([m for m in data if isinstance(m, dict)] if isinstance(data, list) else []))
     for m in data if isinstance(data, list) else []:
         if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]:
             owner = m.get("owned_by")

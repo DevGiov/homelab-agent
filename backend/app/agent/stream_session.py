@@ -17,6 +17,7 @@ import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.agent import background_gate
+from app.agent.context_usage import ContextUsage
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +52,8 @@ class StreamSession:
         self.total_tokens = 0
         self.llm_duration_s = 0.0
         self.tok_per_s = 0.0
+        # Quanto contesto usa il turno (finestra, prompt più grande, blocchi del prompt): `context_usage` delle metriche
+        self.context = ContextUsage()
 
         self.reasoning_content = ""
         self.partial_content = ""
@@ -153,6 +156,7 @@ class StreamSession:
         self.llm_duration_s += m.get("duration_s", 0.0)
         if m.get("tok_per_s"):
             self.tok_per_s = float(m["tok_per_s"])
+        self.context.note_prompt_tokens(m.get("prompt_tokens", 0), current_llm_role_var.get())
 
     def get_metrics(self) -> Dict[str, Any]:
         end_time = self.completed_time or time.time()
@@ -161,7 +165,7 @@ class StreamSession:
         active_time = llm_duration_s if llm_duration_s > 0 else duration_s
         fallback_tok_per_s = round(self.completion_tokens / max(active_time, 0.001), 1)
         reported_tok_per_s = self.tok_per_s if getattr(self, "tok_per_s", 0) > 0 else fallback_tok_per_s
-        return {
+        metrics = {
             "prompt_tokens": self.prompt_tokens,
             "completion_tokens": self.completion_tokens,
             "total_tokens": self.total_tokens,
@@ -169,6 +173,10 @@ class StreamSession:
             "llm_duration_s": llm_duration_s,
             "tok_per_s": round(reported_tok_per_s, 1),
         }
+        usage = self.context.snapshot()
+        if usage is not None:
+            metrics["context_usage"] = usage
+        return metrics
 
     def put(self, event: Any) -> None:
         """
@@ -365,6 +373,9 @@ async def iter_sse(sess: StreamSession, is_disconnected: Callable[[], Awaitable[
 _active_sessions: Dict[str, StreamSession] = {}
 _sessions_lock = threading.Lock()
 current_session_var: contextvars.ContextVar[Optional[StreamSession]] = contextvars.ContextVar("current_session_var", default=None)
+# Il ruolo della chiamata al modello in corso (`LLMProvider.chat`): le metriche del prompt lo leggono per sapere se contano
+# per il contesto del turno (la chiamata che riassume la conversazione no)
+current_llm_role_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_llm_role_var", default=None)
 
 
 def create_session(thread_id: str, task: str = "", mode: Optional[str] = None) -> StreamSession:
