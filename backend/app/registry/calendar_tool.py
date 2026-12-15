@@ -9,11 +9,14 @@ Fornisce:
 - calendar_update_event: aggiornamento di eventi esistenti
 - calendar_delete_event: eliminazione di eventi con tracciamento tombstone
 - calendar_check_availability: ricerca deterministica di slot orari liberi
+- calendar_list_labels / calendar_create_label / calendar_update_label / calendar_delete_label: etichette degli eventi
+- calendar_label_events: mette (o toglie) un'etichetta a molti eventi in una chiamata sola (W20)
 
-Tool interno, non esposto al modello: `calendar_restore_event` ricrea un evento eliminato con lo stesso uid (lo usa solo
-il ritorno indietro, T3_CONTRACT).
+Tool interni, non esposti al modello: `calendar_restore_event` ricrea un evento eliminato con lo stesso uid e
+`calendar_restore_label` un'etichetta eliminata con i suoi eventi (li usa solo il ritorno indietro, T3_CONTRACT).
 """
 
+import json
 import logging
 import re
 from datetime import date, datetime, timedelta
@@ -24,6 +27,37 @@ from app.calendar import labels as calendar_labels
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.calendar")
+
+# calendar_list_events per il modello (W20): pochi campi per evento e una pagina alla volta. L'API REST della UI non cambia
+LIST_LIMIT_DEFAULT = 200
+LIST_LIMIT_MAX = 500
+DESCRIPTION_MAX = 120
+# Il ciclo dell'agente taglia i risultati di un turno a TRUNCATION_LIMIT (40.000 caratteri) e il modello prende un
+# elenco tagliato per incompleto: la lista si ferma prima, con `truncated`, invece di farsi tagliare
+LIST_CHAR_BUDGET = 28000
+# calendar_label_events: eventi per chiamata
+LABEL_EVENTS_MAX = 500
+UNKNOWN_IDS_SHOWN = 20
+
+
+def compact_event(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """L'evento come lo legge il modello: senza colori, id doppi, campi di sincronizzazione. I campi vuoti mancano."""
+    out: Dict[str, Any] = {"uid": ev["uid"], "summary": ev.get("summary"), "start": ev.get("dtstart"),
+                           "end": ev.get("dtend"), "all_day": bool(ev.get("all_day"))}
+    if ev.get("location"):
+        out["location"] = ev["location"]
+    label = ev.get("label")
+    if label and label.get("name"):
+        out["label"] = label["name"]
+    out["calendar"] = ev.get("calendar_name")
+    if ev.get("status") and ev["status"] != "confirmed":
+        out["status"] = ev["status"]
+    if ev.get("rrule"):
+        out["recurring"] = True
+    description = " ".join(str(ev.get("description") or "").split())
+    if description:
+        out["description"] = description if len(description) <= DESCRIPTION_MAX else description[:DESCRIPTION_MAX - 1] + "…"
+    return out
 
 
 def _normalize_iso_datetime(dt_str: str, default_date: Optional[date] = None) -> str:
@@ -61,7 +95,7 @@ class CalendarRegistry(BaseToolRegistry):
         return [
             {
                 "name": "calendar_list_calendars",
-                "description": "Elenca i calendari (ID, nome, colore, sorgente, conteggio eventi) e le etichette degli eventi (nome, colore).",
+                "description": "Elenca i calendari (ID, nome, colore, sorgente, conteggio eventi) e le etichette (nome, colore; le gestisci con calendar_list_labels e gli altri calendar_*_label).",
                 "parameters": {
                     "type": "object",
                     "properties": {},
@@ -69,7 +103,7 @@ class CalendarRegistry(BaseToolRegistry):
             },
             {
                 "name": "calendar_list_events",
-                "description": "Recupera la lista degli eventi dal calendario in un intervallo temporale specificato, con filtri opzionali per categoria o testo.",
+                "description": "Recupera gli eventi in un intervallo (campi essenziali, al massimo 'limit' per volta: se 'truncated' restringi le date o usa 'offset'). Filtri opzionali per categoria o testo.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -95,8 +129,13 @@ class CalendarRegistry(BaseToolRegistry):
                         },
                         "limit": {
                             "type": "integer",
-                            "description": "Numero massimo di eventi da restituire (default 100).",
-                            "default": 100,
+                            "description": f"Numero massimo di eventi da restituire (default {LIST_LIMIT_DEFAULT}, massimo {LIST_LIMIT_MAX}).",
+                            "default": LIST_LIMIT_DEFAULT,
+                        },
+                        "offset": {
+                            "type": "integer",
+                            "description": "Eventi da saltare, per leggere la pagina successiva (default 0).",
+                            "default": 0,
                         },
                     },
                 },
@@ -152,7 +191,7 @@ class CalendarRegistry(BaseToolRegistry):
                         },
                         "label": {
                             "type": "string",
-                            "description": "Nome di un'etichetta esistente (colore dell'evento), senza badare alle maiuscole. Le etichette sono in calendar_list_calendars.",
+                            "description": "Nome di un'etichetta esistente (colore dell'evento), senza badare alle maiuscole. Si crea con calendar_create_label.",
                         },
                         "calendar_id": {
                             "type": "string",
@@ -191,7 +230,7 @@ class CalendarRegistry(BaseToolRegistry):
                         "location": {"type": "string", "description": "Nuovo luogo o link virtuale"},
                         "description": {"type": "string", "description": "Nuova descrizione o note"},
                         "category": {"type": "string", "description": "Nuova categoria"},
-                        "label": {"type": "string", "description": "Nome di un'etichetta esistente; stringa vuota per toglierla"},
+                        "label": {"type": "string", "description": "Nome di un'etichetta esistente; stringa vuota per toglierla. Molti eventi: calendar_label_events"},
                         "status": {"type": "string", "description": "Stato ('confirmed', 'tentative', 'cancelled')"},
                     },
                     "required": ["event_id"],
@@ -306,6 +345,57 @@ class CalendarRegistry(BaseToolRegistry):
                 },
             },
             {
+                "name": "calendar_list_labels",
+                "description": "Elenca le etichette degli eventi (nome, colore, numero di eventi) e le chiavi dei colori ammessi.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+            {
+                "name": "calendar_create_label",
+                "description": "Crea un'etichetta con un colore della tavolozza (chiave o nome, es. 'blue', 'Rosso'). Poi si assegna con calendar_label_events.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": f"Nome dell'etichetta (massimo {calendar_labels.LABEL_NAME_MAX} caratteri, unico senza badare alle maiuscole)."},
+                        "color": {"type": "string", "description": "Colore: chiave o nome della tavolozza (default blue)."},
+                    },
+                    "required": ["name"],
+                },
+            },
+            {
+                "name": "calendar_update_label",
+                "description": "Rinomina o ricolora un'etichetta esistente (la riconosce per nome, senza badare alle maiuscole).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "Nome attuale dell'etichetta."},
+                        "name": {"type": "string", "description": "Nuovo nome (opzionale)."},
+                        "color": {"type": "string", "description": "Nuovo colore: chiave o nome della tavolozza (opzionale)."},
+                    },
+                    "required": ["label"],
+                },
+            },
+            {
+                "name": "calendar_delete_label",
+                "description": "Elimina un'etichetta per nome; i suoi eventi restano, senza etichetta.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"label": {"type": "string", "description": "Nome dell'etichetta da eliminare."}},
+                    "required": ["label"],
+                },
+            },
+            {
+                "name": "calendar_label_events",
+                "description": f"Mette un'etichetta a molti eventi in una chiamata (al massimo {LABEL_EVENTS_MAX} uid); label vuota la toglie. Meglio di un calendar_update_event per evento.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "Nome di un'etichetta esistente; stringa vuota per toglierla agli eventi."},
+                        "event_ids": {"type": "array", "items": {"type": "string"}, "description": "UID degli eventi (da calendar_list_events)."},
+                    },
+                    "required": ["label", "event_ids"],
+                },
+            },
+            {
                 "name": "calendar_import_feed",
                 "description": "Sottoscrive o importa un feed esterno iCal o Google Calendar tramite URL.",
                 "parameters": {
@@ -334,14 +424,32 @@ class CalendarRegistry(BaseToolRegistry):
             "name": "calendar_restore_event",
             "description": "Ricrea un evento eliminato, con lo stesso uid e gli stessi campi.",
             "parameters": {"type": "object", "properties": {"event": {"type": "object"}}, "required": ["event"]},
+        }, {
+            "name": "calendar_restore_label",
+            "description": "Ricrea un'etichetta eliminata (nome e colore) e la rimette agli eventi che l'avevano.",
+            "parameters": {"type": "object", "properties": {"name": {"type": "string"}, "color": {"type": "string"},
+                                                            "event_ids": {"type": "array", "items": {"type": "string"}}},
+                           "required": ["name"]},
         }]
 
     def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         try:
             if tool_name == "calendar_restore_event":
                 return self._restore_event(args)
+            if tool_name == "calendar_restore_label":
+                return self._restore_label(args)
             if tool_name == "calendar_list_calendars":
                 return self._list_calendars()
+            elif tool_name == "calendar_list_labels":
+                return self._list_labels()
+            elif tool_name == "calendar_create_label":
+                return self._create_label(args)
+            elif tool_name == "calendar_update_label":
+                return self._update_label(args)
+            elif tool_name == "calendar_delete_label":
+                return self._delete_label(args)
+            elif tool_name == "calendar_label_events":
+                return self._label_events(args)
             elif tool_name == "calendar_create_calendar":
                 return self._create_calendar(args)
             elif tool_name == "calendar_update_calendar":
@@ -389,6 +497,141 @@ class CalendarRegistry(BaseToolRegistry):
             return {"label_id": found["id"]}
         existing = ", ".join(f"'{lab['name']}'" for lab in calendar_labels.list_labels())
         return {"error": f"Etichetta '{clean}' non trovata. " + (f"Etichette esistenti: {existing}." if existing else "Non esiste alcuna etichetta.")}
+
+    @staticmethod
+    def _label_view(label: Dict[str, Any]) -> Dict[str, Any]:
+        """L'etichetta come la legge il modello: nome, colore (chiave della tavolozza) e numero di eventi."""
+        return {"name": label["name"], "color": calendar_labels.color_key(label["color"]) or label["color"],
+                "events": label.get("event_count", 0)}
+
+    @staticmethod
+    def _unknown_label(clean: str) -> Dict[str, Any]:
+        existing = ", ".join(f"'{lab['name']}'" for lab in calendar_labels.list_labels())
+        return {"status": "error", "error": f"Etichetta '{clean}' non trovata. "
+                + (f"Etichette esistenti: {existing}." if existing else "Non esiste alcuna etichetta.")}
+
+    @staticmethod
+    def _bad_color(color: Any) -> Dict[str, Any]:
+        palette = ", ".join(f"{e['key']} ({e['name']})" for e in calendar_labels.PALETTE)
+        return {"status": "error", "error": f"Colore '{color}' non nella tavolozza. Colori ammessi: {palette}."}
+
+    def _list_labels(self) -> Dict[str, Any]:
+        labels = calendar_labels.list_labels()
+        return {"status": "success", "count": len(labels), "labels": [self._label_view(lab) for lab in labels],
+                "palette": calendar_labels.palette_keys()}
+
+    def _create_label(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return {"status": "error", "error": "Parametro 'name' obbligatorio"}
+        color = args.get("color")
+        if color and not calendar_labels.resolve_color(str(color)):
+            return self._bad_color(color)
+        try:
+            label = calendar_labels.create_label(name, str(color) if color else None)
+        except calendar_labels.LabelError as err:
+            return {"status": "error", "error": str(err)}
+        return {"status": "created", "label": self._label_view({**label, "event_count": 0}),
+                "message": f"Etichetta '{label['name']}' creata."}
+
+    def _update_label(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        clean = str(args.get("label") or "").strip()
+        if not clean:
+            return {"status": "error", "error": "Parametro 'label' obbligatorio"}
+        found = calendar_labels.find_label_by_name(clean)
+        if not found:
+            return self._unknown_label(clean)
+        new_name, new_color = args.get("name"), args.get("color")
+        if new_name is None and new_color is None:
+            return {"status": "error", "error": "Indica almeno 'name' o 'color' da cambiare."}
+        if new_color is not None and not calendar_labels.resolve_color(str(new_color)):
+            return self._bad_color(new_color)
+        try:
+            updated = calendar_labels.update_label(found["id"], name=new_name, color=new_color)
+        except calendar_labels.LabelError as err:
+            return {"status": "error", "error": str(err)}
+        if not updated:
+            return self._unknown_label(clean)
+        return {"status": "updated", "label": self._label_view({**updated, "event_count": found["event_count"]}),
+                "message": f"Etichetta '{updated['name']}' aggiornata."}
+
+    def _delete_label(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        clean = str(args.get("label") or "").strip()
+        if not clean:
+            return {"status": "error", "error": "Parametro 'label' obbligatorio"}
+        found = calendar_labels.find_label_by_name(clean)
+        if not found:
+            return self._unknown_label(clean)
+        if not calendar_labels.delete_label(found["id"]):
+            return {"status": "error", "error": f"Impossibile eliminare l'etichetta '{found['name']}'"}
+        return {"status": "deleted", "label": found["name"], "events_cleared": found["event_count"],
+                "message": f"Etichetta '{found['name']}' eliminata; {found['event_count']} eventi restano senza etichetta."}
+
+    @staticmethod
+    def _event_id_list(raw: Any) -> Optional[List[str]]:
+        """Gli uid distinti, nell'ordine dato; None se non è una lista (una stringa si divide su virgole e spazi)."""
+        if isinstance(raw, str):
+            raw = [part for part in re.split(r"[\s,;]+", raw) if part]
+        if not isinstance(raw, list):
+            return None
+        return list(dict.fromkeys(str(item).strip() for item in raw if str(item).strip()))
+
+    def _label_events(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        uids = self._event_id_list(args.get("event_ids"))
+        if not uids:
+            return {"status": "error", "error": "Parametro 'event_ids' obbligatorio: la lista degli uid degli eventi"}
+        if len(uids) > LABEL_EVENTS_MAX:
+            return {"status": "error", "error": f"Al massimo {LABEL_EVENTS_MAX} eventi per chiamata (ne hai dati {len(uids)}): dividi in più chiamate."}
+        if "label" not in args or args["label"] is None:
+            return {"status": "error", "error": "Parametro 'label' obbligatorio: il nome dell'etichetta, o \"\" per toglierla"}
+        label = self._resolve_label(args.get("label"))
+        if "error" in label:
+            return {"status": "error", "error": label["error"]}
+        target = calendar_labels.get_label(label["label_id"]) if label["label_id"] else None
+        current = calendar_labels.labels_of_events(uids)
+        unknown = [uid for uid in uids if uid not in current]
+        if len(unknown) == len(uids):
+            return {"status": "error", "error": "Nessuno degli eventi esiste.", "unknown_ids": unknown[:UNKNOWN_IDS_SHOWN]}
+        changed = unchanged = 0
+        for uid in uids:
+            if uid not in current:
+                continue
+            same = (current[uid] or "").casefold() == (target["name"].casefold() if target else "")
+            if same:
+                unchanged += 1
+                continue
+            calendar_db.update_event(uid, {"label_id": label["label_id"]})
+            changed += 1
+        result: Dict[str, Any] = {"status": "success", "label": target["name"] if target else "", "changed": changed,
+                                  "unchanged": unchanged}
+        if unknown:
+            result["unknown"] = len(unknown)
+            result["unknown_ids"] = unknown[:UNKNOWN_IDS_SHOWN]
+        parts = [(f"Etichetta '{target['name']}' messa a" if target else "Etichetta tolta a") + f" {changed} eventi"]
+        if unchanged:
+            parts.append(f"{unchanged} l'avevano già")
+        if unknown:
+            parts.append(f"{len(unknown)} uid non trovati")
+        result["message"] = "; ".join(parts) + "."
+        return result
+
+    def _restore_label(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Interno (ritorno indietro): l'etichetta eliminata torna con nome e colore, poi si rimette agli eventi."""
+        name = str(args.get("name") or "").strip()
+        if not name:
+            return {"error": "Parametro 'name' obbligatorio"}
+        found = calendar_labels.find_label_by_name(name)
+        if not found:
+            try:
+                found = calendar_labels.create_label(name, args.get("color"))
+            except calendar_labels.LabelError as err:
+                return {"error": str(err)}
+        restored = 0
+        for uid in self._event_id_list(args.get("event_ids")) or []:
+            if calendar_db.update_event(uid, {"label_id": found["id"]}):
+                restored += 1
+        return {"status": "restored", "label": found["name"], "events": restored,
+                "message": f"Etichetta '{found['name']}' ripristinata su {restored} eventi."}
 
     def _find_calendar_id(self, cal_id_or_name: str) -> Optional[str]:
         if not cal_id_or_name:
@@ -498,26 +741,41 @@ class CalendarRegistry(BaseToolRegistry):
             end_d += "T23:59:59"
 
         cal_id = args.get("calendar_id")
-        cal_ids = [cal_id] if cal_id else None
-        category = args.get("category")
-        query = args.get("query")
-        limit = int(args.get("limit", 100))
+        filters = {"start_dt": start_d, "end_dt": end_d, "calendar_ids": [cal_id] if cal_id else None,
+                   "category": args.get("category"), "query": args.get("query")}
+        try:
+            limit = int(args.get("limit") or LIST_LIMIT_DEFAULT)
+            offset = int(args.get("offset") or 0)
+        except (TypeError, ValueError):
+            return {"status": "error", "error": "'limit' e 'offset' devono essere numeri interi"}
+        limit = max(1, min(limit, LIST_LIMIT_MAX))
+        offset = max(0, offset)
 
-        events = calendar_db.list_events(
-            start_dt=start_d,
-            end_dt=end_d,
-            calendar_ids=cal_ids,
-            category=category,
-            query=query,
-            limit=limit,
-        )
-
-        return {
+        events = calendar_db.list_events(**filters, limit=limit, offset=offset)
+        total = calendar_db.count_events(**filters)
+        result: Dict[str, Any] = {
             "status": "success",
             "range": {"start": start_d, "end": end_d},
-            "count": len(events),
-            "events": events,
+            "total": total,
+            "returned": len(events),
+            "events": [],
         }
+        used = 0
+        for ev in events:
+            item = compact_event(ev)
+            used += len(json.dumps(item, ensure_ascii=False, default=str)) + 2
+            if result["events"] and used > LIST_CHAR_BUDGET:
+                break
+            result["events"].append(item)
+        result["returned"] = len(result["events"])
+        if offset:
+            result["offset"] = offset
+        shown = offset + result["returned"]
+        if shown < total:
+            result["truncated"] = True
+            result["hint"] = (f"Ci sono altri {total - shown} eventi: restringi start_date/end_date "
+                              f"o leggi la pagina successiva con offset={shown}.")
+        return result
 
     def _get_event(self, args: Dict[str, Any]) -> Dict[str, Any]:
         uid = args.get("event_id") or args.get("uid")

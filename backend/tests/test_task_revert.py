@@ -17,6 +17,7 @@ from app.agent import tool_catalog
 from app.agent.execution_log import _PlanRun
 from app.api.main import api
 from app.calendar import db as calendar_db
+from app.calendar import labels as calendar_labels
 from app.channels import hub as hub_module
 from app.channels.base import Capabilities
 from app.channels.hub import GONE, REVERT_KEPT, REVERTING, ChannelHub
@@ -286,6 +287,42 @@ def test_revert_runs_the_inverses_last_to_first_and_restores_the_calendar(env, c
     lines = msg["content"].split("\n")
     assert lines[0] == REVERT_UNDONE and len([line for line in lines[1:4] if line.startswith("- calendar_")]) == 3
     assert lines[-2:] == [REVERT_MANUAL, '- frob_widget("id": 1)']
+
+
+def test_a_task_that_organises_labels_is_reverted_with_the_label_tools(env, client):
+    """W20: creare etichette, assegnarle a molti eventi, ricolorarne una ed eliminarne un'altra si annulla dal task."""
+    evs = [create(env, f"Turno {i}", f"2026-12-{10 + i:02d}T20:00:00")["uid"] for i in range(4)]
+    run(env, "calendar_create_label", {"name": "Vecchia", "color": "gray"})
+    run(env, "calendar_label_events", {"label": "Vecchia", "event_ids": evs[:2]})
+    task = new_task()
+    with in_task(task["task_id"]):
+        run(env, "calendar_create_label", {"name": "Assenze", "color": "red"})
+        run(env, "calendar_label_events", {"label": "assenze", "event_ids": evs})
+        run(env, "calendar_update_label", {"label": "Assenze", "name": "Assenze 2026", "color": "blue"})
+        run(env, "calendar_delete_label", {"label": "Vecchia"})
+        run(env, "calendar_list_labels", {})  # una lettura non è un effetto
+    finish(task["task_id"])
+
+    recorded = effects(task["task_id"])
+    assert [e["tool"] for e in recorded] == ["calendar_create_label", "calendar_label_events", "calendar_label_events",
+                                             "calendar_update_label", "calendar_delete_label"]
+    assert all(e["reversible"] for e in recorded)
+    # Un'inversa per ogni etichetta di prima: i primi due eventi tornano a "Vecchia", gli altri senza etichetta
+    assert [(e["inverse"]["tool"], e["inverse"]["args"]) for e in recorded] == [
+        ("calendar_delete_label", {"label": "Assenze"}),
+        ("calendar_label_events", {"label": "Vecchia", "event_ids": evs[:2]}),
+        ("calendar_label_events", {"label": "", "event_ids": evs[2:]}),
+        ("calendar_update_label", {"label": "Assenze 2026", "name": "Assenze", "color": "red"}),
+        (tool_catalog.CALENDAR_RESTORE_LABEL, {"name": "Vecchia", "color": "#6b7280", "event_ids": []})]
+
+    assert client.post(f"/v1/tasks/{task['task_id']}/revert").status_code == 202
+    revert_message(task["thread_id"])
+    # Dall'ultimo al primo: prima torna "Vecchia", poi si può rimetterla agli eventi; "Assenze" si elimina per ultima
+    assert [(r["tool"], r["ok"]) for r in reverts(task["task_id"])] == [
+        (tool_catalog.CALENDAR_RESTORE_LABEL, True), ("calendar_update_label", True), ("calendar_label_events", True),
+        ("calendar_label_events", True), ("calendar_delete_label", True)]
+    assert {lab["name"]: lab["color"] for lab in calendar_labels.list_labels()} == {"Vecchia": "#6b7280"}
+    assert [(calendar_db.get_event(u)["label"] or {}).get("name") for u in evs] == ["Vecchia", "Vecchia", None, None]
 
 
 def test_the_users_revert_confirms_the_inverses_in_normal_mode(env, client):

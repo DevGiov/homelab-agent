@@ -46,6 +46,16 @@ def resolve_color(value: Optional[str]) -> Optional[str]:
     return None
 
 
+def color_key(color: Optional[str]) -> Optional[str]:
+    """La chiave della tavolozza di un colore esadecimale (o di un nome), `None` se non è nella tavolozza."""
+    resolved = resolve_color(color)
+    return next((e["key"] for e in PALETTE if e["color"] == resolved), None) if resolved else None
+
+
+def palette_keys() -> List[str]:
+    return [e["key"] for e in PALETTE]
+
+
 def _clean_name(name: Optional[str]) -> str:
     clean = (name or "").strip()
     if not clean:
@@ -98,6 +108,35 @@ def find_label_by_name(name: Optional[str], db_path: Optional[str] = None) -> Op
         if label["name"].casefold() == needle:
             return label
     return None
+
+
+def labels_of_events(uids: List[str], db_path: Optional[str] = None) -> Dict[str, Optional[str]]:
+    """Il nome dell'etichetta di ciascun evento che esiste (`None` se non ne ha); gli uid che non esistono mancano."""
+    found: Dict[str, Optional[str]] = {}
+    if not uids:
+        return found
+    conn = get_db_connection(db_path)
+    try:
+        for start in range(0, len(uids), 400):
+            chunk = uids[start:start + 400]
+            marks = ",".join("?" for _ in chunk)
+            for row in conn.execute(f"""
+                SELECT e.uid, l.name FROM calendar_events e LEFT JOIN calendar_labels l ON e.label_id = l.id
+                WHERE e.uid IN ({marks});
+            """, chunk):
+                found[row[0]] = row[1]
+        return found
+    finally:
+        conn.close()
+
+
+def event_ids_of_label(label_id: str, db_path: Optional[str] = None) -> List[str]:
+    """Gli uid degli eventi che hanno quell'etichetta."""
+    conn = get_db_connection(db_path)
+    try:
+        return [r[0] for r in conn.execute("SELECT uid FROM calendar_events WHERE label_id = ? ORDER BY uid;", (label_id,))]
+    finally:
+        conn.close()
 
 
 def _check_unique(name: str, except_id: Optional[str], db_path: Optional[str]) -> None:

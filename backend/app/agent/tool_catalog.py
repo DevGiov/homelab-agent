@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from app.calendar import db as calendar_db
+from app.calendar import labels as calendar_labels
 from app.mcp.hub import get_mcp_hub
 
 logger = logging.getLogger("tool_catalog")
@@ -28,6 +29,7 @@ Call = Dict[str, Any]
 MANUAL_NOTE = "da annullare a mano"
 # Tool interni, non esposti al modello: li usa solo chi annulla (rollback dei piani, ritorno indietro dei task)
 CALENDAR_RESTORE = "calendar_restore_event"
+CALENDAR_RESTORE_LABEL = "calendar_restore_label"
 PROJECT_RESTORE = "project_restore_file"
 PROJECT_RESTORE_PLAN = "project_restore_plan"
 
@@ -169,6 +171,70 @@ def _deleted_event(args: Dict[str, Any], result: Any, before: Any) -> List[Call]
     return [{"tool": CALENDAR_RESTORE, "args": {"event": before}}]
 
 
+# Etichette (W20). Il nome di prima di un'etichetta si legge prima di eseguire; un'etichetta si trova per nome
+
+def _label_named(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    return calendar_labels.find_label_by_name(str((args or {}).get("label") or ""))
+
+
+def _label_before(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """L'etichetta di prima (nome, colore) e gli uid dei suoi eventi."""
+    label = _label_named(args)
+    if not label:
+        return None
+    return {"name": label["name"], "color": label["color"], "event_ids": calendar_labels.event_ids_of_label(label["id"])}
+
+
+def _created_label(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`calendar_delete_label` dell'etichetta creata (appena creata non ha eventi, il nome basta)."""
+    label = (result or {}).get("label") if isinstance(result, dict) else None
+    if not isinstance(label, dict) or not label.get("name"):
+        raise ValueError("risultato senza il nome dell'etichetta creata")
+    return [{"tool": "calendar_delete_label", "args": {"label": label["name"]}}]
+
+
+def _updated_label(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`calendar_update_label` col nome e il colore di prima, sull'etichetta come si chiama adesso."""
+    label = (result or {}).get("label") if isinstance(result, dict) else None
+    if not isinstance(before, dict) or not before.get("name") or not isinstance(label, dict) or not label.get("name"):
+        raise ValueError("stato di prima dell'etichetta non disponibile")
+    return [{"tool": "calendar_update_label", "args": {
+        "label": label["name"], "name": before["name"], "color": calendar_labels.color_key(before["color"]) or before["color"]}}]
+
+
+def _deleted_label(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """L'etichetta ricreata con nome e colore di prima e rimessa ai suoi eventi (`calendar_restore_label`, interno)."""
+    if not isinstance(before, dict) or not before.get("name"):
+        raise ValueError("stato di prima dell'etichetta non disponibile")
+    return [{"tool": CALENDAR_RESTORE_LABEL, "args": {"name": before["name"], "color": before["color"],
+                                                      "event_ids": before.get("event_ids") or []}}]
+
+
+def _labels_before(args: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """L'etichetta di prima di ogni evento dato (nome, o None se non ne aveva); gli uid che non esistono mancano."""
+    raw = (args or {}).get("event_ids")
+    if isinstance(raw, str):
+        raw = [p for p in raw.replace(",", " ").replace(";", " ").split() if p]
+    uids = list(dict.fromkeys(str(u).strip() for u in raw if str(u).strip())) if isinstance(raw, list) else []
+    found = calendar_labels.labels_of_events(uids)
+    return {uid: found[uid] for uid in uids if uid in found}  # nell'ordine dato
+
+
+def _labelled_events(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """Un `calendar_label_events` per ogni etichetta di prima (o per "nessuna"), solo per gli eventi cambiati: ognuno
+    torna com'era. Gli eventi che l'avevano già non si toccano."""
+    if not isinstance(before, dict):
+        raise ValueError("etichette di prima degli eventi non disponibili")
+    if isinstance(result, dict) and not result.get("changed"):
+        return []
+    target = str((result or {}).get("label") or "").casefold() if isinstance(result, dict) else ""
+    groups: Dict[str, List[str]] = {}
+    for uid, name in before.items():
+        if (name or "").casefold() != target:
+            groups.setdefault(name or "", []).append(uid)
+    return [{"tool": "calendar_label_events", "args": {"label": name, "event_ids": uids}} for name, uids in groups.items()]
+
+
 # --- Progetti ----------------------------------------------------------------------------------------
 
 def _project_file_before(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -215,6 +281,10 @@ REVERSALS: Dict[str, Reversal] = {
     "calendar_create_event": Reversal(True, _created_events),
     "calendar_update_event": Reversal(True, _updated_event, _event_before),
     "calendar_delete_event": Reversal(True, _deleted_event, _event_before),
+    "calendar_create_label": Reversal(True, _created_label),
+    "calendar_update_label": Reversal(True, _updated_label, _label_before),
+    "calendar_delete_label": Reversal(True, _deleted_label, _label_before),
+    "calendar_label_events": Reversal(True, _labelled_events, _labels_before),
     # Esecutori esterni: la chiamata affida il lavoro e non modifica nulla da sola. L'effetto (il ramo del job) lo
     # registra il lavoratore del task esterno quando il job finisce, con `external_delete_branch` come inversa
     "start_external_task": Reversal(True, lambda args, result, before: []),
