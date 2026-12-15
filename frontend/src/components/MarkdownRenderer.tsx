@@ -8,8 +8,9 @@ import { shallowestHeading } from '../utils/headings';
 import { fenceIsClosed } from '../utils/fence';
 import { navigate } from '../hooks/useRoute';
 import { formatRoute, isPlainClick } from '../utils/route';
-import { imageHost, isLocalImageSource } from '../utils/imageSource';
+import { isLocalImageSource } from '../utils/imageSource';
 
+const ProxiedImage = lazy(() => import('./ProxiedImage').then((m) => ({ default: m.ProxiedImage })));
 const AutomationProposalCard = lazy(() =>
   import('./automations/AutomationProposalCard').then((m) => ({ default: m.AutomationProposalCard })),
 );
@@ -138,13 +139,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
             );
           },
 
-          // Immagini: solo quelle che non escono dall'app. Un'immagine esterna si caricherebbe da sola e porterebbe al suo
-          // host quello che c'è nell'URL (anche dati privati scritti dal modello su istruzione di una pagina letta):
-          // al suo posto l'host e un link che l'utente può scegliere di aprire
+          // Immagini: quelle dell'app si caricano; quelle di un altro host le scarica il backend, solo da un host ammesso
+          // (W25), perché un'immagine caricata dal browser porterebbe al suo host l'indirizzo dell'utente e quello che c'è
+          // nell'URL, anche dati privati scritti dal modello su istruzione di una pagina letta (ISS-74)
           img: ({ src, alt }) => {
             const source = typeof src === 'string' ? src : undefined;
             if (isLocalImageSource(source)) {
               return <img src={source} alt={alt ?? ''} loading="lazy" className="max-w-full h-auto rounded-lg my-2" />;
+            }
+            if (source && /^https?:\/\//i.test(source.trim())) {
+              return (
+                <Suspense fallback={null}>
+                  <ProxiedImage src={source.trim()} alt={alt} />
+                </Suspense>
+              );
             }
             return (
               <span
@@ -152,12 +160,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, cla
                 data-testid="blocked-image"
               >
                 <ImageOff size={12} className="shrink-0" aria-hidden="true" />
-                <span>Immagine esterna non caricata{alt ? `: ${alt}` : ''}</span>
-                {source && (
-                  <a href={source} target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">
-                    apri da {imageHost(source)}
-                  </a>
-                )}
+                <span>Immagine non caricata{alt ? `: ${alt}` : ''}</span>
               </span>
             );
           },
