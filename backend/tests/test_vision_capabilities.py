@@ -109,11 +109,13 @@ def test_input_modalities_alone_are_enough(monkeypatch, clock):
     assert llama().accepts_images("Only-Modalities") is True
 
 
-def test_without_metadata_the_name_decides(monkeypatch, clock):
+def test_on_a_declaring_server_a_listed_model_without_metadata_is_text_only(monkeypatch, clock):
+    """Il server dichiara le capacità di altri modelli: chi non le ha è solo testo, anche con un nome da modello visivo.
+    Un modello che il server non elenca resta al nome."""
     Server(monkeypatch)
     p = llama()
     assert p.accepts_images("Strata-Qwen4-35B-A3B-Compact") is False
-    assert p.accepts_images("Llava-No-Metadata") is True
+    assert p.accepts_images("Llava-No-Metadata") is False
     assert p.accepts_images("Model-Not-Listed") is False
 
 
@@ -124,7 +126,7 @@ def test_the_model_list_sent_to_the_ui_uses_the_server_declaration(monkeypatch, 
     assert details["Mystery-VL-8B"]["is_vision"] is False and details["Mystery-VL-8B"]["input_modalities"] == ["text"]
     assert details["Only-Modalities"]["input_modalities"] == ["text", "image", "video"]
     assert details["Strata-Qwen4-35B-A3B-Compact"]["is_vision"] is False
-    assert details["Llava-No-Metadata"]["is_vision"] is True
+    assert details["Llava-No-Metadata"]["is_vision"] is False
 
 
 # --- Cache, richieste, TTL -----------------------------------------------------------------------------
@@ -397,3 +399,17 @@ def test_a_turn_with_text_still_generates_its_title():
         assert done.wait(timeout=5)
     assert titles.call_args.args[1] == "come installo docker"
 
+
+
+def test_a_server_that_declares_some_models_declares_all_of_them():
+    """llama-swap dichiara `vision` solo per i modelli con il proiettore: lì un modello senza dichiarazione è solo testo,
+    anche se il nome sembra di un modello visivo. Un server che non dichiara niente lascia decidere al nome."""
+    from app.llm.providers import listing_vision
+    entries = [
+        {"id": "Qwen4-35B-A3B-GSQ-IQ3_XXS", "capabilities": {"vision": True}},
+        {"id": "Strata-Qwen4-35B-A3B-Compact"},
+        {"id": "Something-VL-7B"},
+    ]
+    assert listing_vision(entries) == {"Qwen4-35B-A3B-GSQ-IQ3_XXS": True, "Strata-Qwen4-35B-A3B-Compact": False,
+                                       "Something-VL-7B": False}
+    assert listing_vision([{"id": "Something-VL-7B"}, {"id": "plain"}]) == {"Something-VL-7B": None, "plain": None}

@@ -348,6 +348,16 @@ def declared_vision(entry: Mapping[str, Any]) -> Optional[bool]:
     return any(verdicts) if verdicts else None
 
 
+def listing_vision(entries: List[Mapping[str, Any]]) -> Dict[str, Optional[bool]]:
+    """Se ogni modello di una lista di `GET /v1/models` accetta immagini. Un server che dichiara le capacità di almeno un
+    modello (llama-swap lo fa per quelli con `--mmproj`) le dichiara per tutti: un modello senza dichiarazione lì è solo
+    testo, non un caso da decidere dal nome. Solo se nessuna voce dichiara niente resta None (decide il nome)."""
+    declared = {m["id"]: declared_vision(m) for m in entries if m.get("id")}
+    if any(v is not None for v in declared.values()):
+        return {k: bool(v) for k, v in declared.items()}
+    return declared
+
+
 class _Capabilities:
     """Quali modelli accettano immagini secondo il server che li serve, per provider e modello.
 
@@ -893,11 +903,12 @@ class OpenAICompatProvider(LLMProvider):
                     states = {r["model"]: r.get("state") for r in running.json().get("running", [])}
 
                 entries = [m for m in res.json().get("data", []) if m.get("id")]
-                _CAPABILITIES.store_listing(self.name, {m["id"]: declared_vision(m) for m in entries})
+                vision = listing_vision(entries)
+                _CAPABILITIES.store_listing(self.name, vision)
                 details = []
                 for m in entries:
                     m_id = m["id"]
-                    declared = declared_vision(m)
+                    declared = vision.get(m_id)
                     is_vis = declared if declared is not None else guess_vision_from_name(m_id)
                     input_mods = declared_input_modalities(m) or (["text", "image"] if is_vis else ["text"])
                     status_val = model_status(states.get(m_id)) if self.llama_cpp else "loaded"
@@ -934,7 +945,7 @@ class OpenAICompatProvider(LLMProvider):
         except Exception as e:
             self._capabilities_unreadable(e)
             return
-        _CAPABILITIES.store_listing(self.name, {m["id"]: declared_vision(m) for m in entries})
+        _CAPABILITIES.store_listing(self.name, listing_vision(entries))
 
     def list_models_with_details(self) -> List[Dict[str, Any]]:
         """Modelli del server; se non risponde, una sola voce con il modello predefinito."""

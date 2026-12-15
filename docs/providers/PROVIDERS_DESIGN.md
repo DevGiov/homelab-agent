@@ -350,6 +350,8 @@ Ogni fase lascia il sistema funzionante; le prime due non chiedono nessuna chiav
 | **P4. OpenRouter** | Le sue variabili; preferenze sulla conservazione dei dati impostate in modo esplicito | Sì: la chiave |
 | **P5. Preferenza per ruolo** | Solo se P3 lo giustifica | No |
 
+- **Un modello elencato senza dichiarazione:** llama-swap dichiara `vision` solo per i modelli con il proiettore (`--mmproj`). Se il server dichiara le capacità di almeno un modello, un modello che elenca senza dichiarazione è solo testo; decide il nome solo se il server non dichiara niente per nessun modello (`listing_vision`).
+
 ### 6.1 P0 e P1 come sono state costruite
 
 Il 15/11/2026, su `dev`.
