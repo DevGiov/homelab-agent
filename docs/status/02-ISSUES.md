@@ -37,8 +37,8 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-31](#iss-31) | Nei piani un'approvazione è trattata come un errore e annulla i passi fatti | S1 | agente/piani | ✅ Risolto 2026-11-02 |
 | [ISS-32](#iss-32) | Nelle run l'approvazione non esegue il tool, o lascia la run ferma | S1 | automazioni | ✅ Risolto 2026-11-02 |
 | [ISS-33](#iss-33) | `normalize_proposal`: comportamenti dubbi fissati dai test | S3 | backend/automations | 🟡 Da decidere caso per caso |
-| [ISS-34](#iss-34) | Lo `sync` di un turno in corso manda sempre vuoti tool, traccia e piano | S3 | backend/streaming | 🟡 Aperto |
-| [ISS-35](#iss-35) | La Web UI ignora gli eventi `approval_required` e `status` | S4 | frontend | 🟡 Aperto |
+| [ISS-34](#iss-34) | Lo `sync` di un turno in corso manda sempre vuoti tool, traccia e piano | S3 | backend/streaming | 🟢 Tool in corso e traccia fatti (T1, 2026-11-30); restano vuoti `plan_steps` e `plan_structure` |
+| [ISS-35](#iss-35) | La Web UI ignora gli eventi `approval_required` e `status` | S4 | frontend | 🟢 `status` e `step` gestiti da `consumeStream`; resta senza caso `approval_required` |
 | [ISS-36](#iss-36) | Le sessioni di streaming finite restano in memoria | S3 | backend/streaming | 🟡 Aperto |
 | [ISS-37](#iss-37) | `POST /v1/chat/stop` su un turno già finito salva comunque "interrotta" | S4 | backend/api | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-38](#iss-38) | La ricerca web non porta nel contesto i prodotti che Bing non indicizza | S2 | ricerca web | 🟢 Parte nel codice fatta (2026-11-26); resta un motore in più in SearXNG |
@@ -65,6 +65,24 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-59](06-USAGE-2026-12-06.md#iss-59) | Una richiesta con "tool" ed "elenco" riceve il catalogo dei tool invece di essere eseguita | S2 | agent loop | ✅ Risolto (2026-12-06) |
 | [ISS-60](06-USAGE-2026-12-06.md#iss-60) | Altri difetti del frontend: coda dopo lo stop, stream di un altro thread, accessibilità | S3 | frontend | ✅ Risolto (2026-12-06) |
 | [ISS-61](06-USAGE-2026-12-06.md#iss-61) | Task e Telegram: punti aperti dei contratti T0-T5b e difetti trovati in revisione | S2 | task/canali | 🟢 T-1…T-9 fatti (2026-12-06); restano T4c e i punti in 07 §4 |
+| [ISS-62](10-USAGE-2026-12-14.md#iss-62) | Ogni turno `act` o `plan` diventa un task in background, anche una domanda al calendario da 15 secondi: la delega è tutto o niente | — | backend/task | 🟢 Installato (W16, 2026-12-14): delega `auto`/`always`/`never` per canale e per messaggio |
+| [ISS-63](10-USAGE-2026-12-14.md#iss-63) | Un task in background non si può ispezionare: il link del pannello apre la conversazione, i passi salvati hanno solo il nome del tool | — | frontend/task | 🟢 Installato (W17, 2026-12-14): pagina del task con la timeline |
+| [ISS-64](10-USAGE-2026-12-14.md#iss-64) | Il testo che il modello scrive prima di chiamare i tool viene scartato: niente note di avanzamento | — | backend/agent loop | 🟢 Installato (W18, 2026-12-14): note di avanzamento |
+| [ISS-65](10-USAGE-2026-12-14.md#iss-65) | La chat tiene ogni pezzo di un task finito come messaggio a sé (scheda "Ci penso io", approvazioni anche scadute, risultato) | — | frontend/chat | 🟢 Installato (W18, 2026-12-14): un blocco per richiesta |
+| [ISS-66](10-USAGE-2026-12-14.md#iss-66) | Calendario su mobile: ogni evento è un puntino dello stesso colore, senza titolo; la UI non permette un colore per evento | — | frontend/calendario | 🟢 Installato (W19, 2026-12-14): etichette con colore, barre su mobile, corsie per le sovrapposizioni |
+| [ISS-67](11-USAGE-2026-12-15.md#iss-67) | L'agente non può creare né assegnare le etichette del calendario | — | backend/calendario | ✅ Risolto e verificato dal vivo (W20, 2026-12-15) |
+| [ISS-68](11-USAGE-2026-12-15.md#iss-68) | L'agente ripete "la lista è stata troncata": `calendar_list_events` restituisce 47 KB e il loop taglia a 40.000 caratteri | — | backend/agent loop | ✅ Risolto e verificato dal vivo (W20, 2026-12-15) |
+| [ISS-69](11-USAGE-2026-12-15.md#iss-69) | Il contesto non si vede né si controlla: riassunto progressivo invisibile, budget fissi che ignorano la finestra del modello | — | backend/frontend/contesto | ✅ Risolto e verificato dal vivo (W23, 2026-12-15); resta che llama-swap dichiara la finestra solo per il modello caricato |
+| [ISS-70](11-USAGE-2026-12-15.md#iss-70) | Qwen4 GSQ "non vede" le immagini: la visione si deduceva dal nome del modello | — | backend/vision | ✅ Risolto e verificato dal vivo (W21, 2026-12-15): la visione viene da ciò che il server dichiara |
+| [ISS-71](11-USAGE-2026-12-15.md#iss-71) | Un gioco fatto in chat si raggiunge solo da Automazioni → Artefatti e si scarica come `.md` | — | backend/frontend/artefatti | ✅ Risolto (download W22, artefatti in chat W24, 2026-12-15) |
+| [ISS-72](11-USAGE-2026-12-15.md#iss-72) | Le risposte sono solo Markdown: niente grafici, schede o immagini | — | frontend/risposte | 🟢 Costruiti grafici, diagrammi Mermaid, schede dai risultati dei tool e immagini dal backend (W25, 2026-12-15); restano le schede dei progressi di download; video rinviato per decisione |
+| [ISS-73](11-USAGE-2026-12-15.md#iss-73) | La sandbox del codice ripiega sull'esecuzione senza isolamento: l'API Firecracker risponde ma nessuna microVM parte | — | sicurezza/sandbox | 🟡 Aperto, fuori da questo repository; il codice cade nel ripiego con approvazione |
+| [ISS-74](11-USAGE-2026-12-15.md#iss-74) | Le immagini esterne nelle risposte erano un'uscita di dati (il browser le caricava subito) | — | sicurezza/frontend | ✅ Risolto e verificato dal vivo (2026-12-15) |
+| [ISS-75](11-USAGE-2026-12-15.md#iss-75) | Il backend girava in UTC: data e ora dell'agente, "oggi" del calendario e `HH:MM` dei messaggi sfasati | — | deploy/configurazione | ✅ Risolto con `TZ` e verificato dal vivo (2026-12-15) |
+| [ISS-76](11-USAGE-2026-12-15.md#iss-76-openrouter-added-from-the-ui-did-not-work-found-and-fixed-15122026) | OpenRouter aggiunto dalla UI non funzionava: indirizzo con il suffisso dell'endpoint, salute sempre "ok", capacità non lette, router che non decideva | — | provider cloud | ✅ Risolto e verificato dal vivo (2026-12-15); resta che alcuni modelli gratuiti ragionano senza limiti e hanno limiti di richieste a monte |
+| [ISS-77](11-USAGE-2026-12-15.md#iss-77-deleting-a-conversation-left-its-intermediate-data-found-and-fixed-15122026) | Eliminare una conversazione lasciava i dati intermedi (`writes` di LangGraph e checkpoint dei task) | — | backend/memoria | ✅ Risolto (2026-12-15); le righe già rimaste non si toccano: cancellarle aspetta l'utente |
+
+I documenti [10](10-USAGE-2026-12-14.md) e [11](11-USAGE-2026-12-15.md) non assegnano una severità a ISS-62…77: la colonna resta vuota (—) finché non la decide il maintainer.
 
 ---
 
@@ -369,18 +387,21 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 
 - **Evidenza** (trovato il 15/11/2026 leggendo il flusso per il design dei canali): `StreamSession` dichiara `tool_used`, `execution_trace`, `plan_steps` e `plan_structure` e li mette nello snapshot `sync` ([stream_session.py](../../backend/app/agent/stream_session.py)), ma nessun codice li scrive. Chi si riaggancia a un turno in corso (un altro dispositivo, dopo una ricarica) vede il testo accumulato ma non i passi già fatti.
 - **Da decidere**: scriverli dal loop e dal piano man mano, oppure toglierli dallo snapshot.
+- **Aggiornamento 2026-12-15 (parziale).** Dal passo T1 la sessione registra i passi: [`_record_step`](../../backend/app/agent/stream_session.py) (righe 280-296, chiamato alla riga 230 per ogni evento `step`) imposta `active_tool` (nello snapshot `tool_used`) e aggiunge a `execution_trace` ogni passo finito, con la sua nota di avanzamento; lo snapshot `sync` (`get_snapshot`, righe 319-336) li porta, insieme a `progress_note`. Contratto degli eventi in [step_events.py](../../backend/app/agent/step_events.py). **Restano vuoti `plan_steps` e `plan_structure`**: sono dichiarati (righe 61-62) e messi nello snapshot (righe 329-330), ma nessun codice li scrive. L'issue resta quindi aperta solo per il piano ([06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md), 3.1, lo diceva già).
 
 ## ISS-35
 **La Web UI ignora gli eventi `approval_required` e `status`** — S4
 
 - **Evidenza** (15/11/2026): il backend li emette durante il turno, ma `consumeStream` ([chat.ts](../../frontend/src/api/chat.ts)) non ha un caso per loro: la richiesta di approvazione si vede solo con `final`, e lo stato fermato/in pausa solo dalla risposta delle route di controllo.
 - **Effetto**: oggi nessuno visibile, perché `final` arriva subito dopo l'approvazione; conta per un client che resta agganciato a un turno ripreso o messo in pausa da un altro dispositivo.
+- **Aggiornamento 2026-12-15 (parziale).** Dal 2026-12-06 (`8c481f4`) `consumeStream` ([chat.ts](../../frontend/src/api/chat.ts)) ha un caso per `status` (riga 331, `onStatus`, usato da `useChat.ts`) e per `step` e `progress`. Non ha un caso per `approval_required`, che il backend emette ancora durante il turno (`agent_loop.py`, riga 1185): la scheda arriva solo con `final`.
 
 ## ISS-36
 **Le sessioni di streaming finite restano in memoria** — S3
 
 - **Evidenza** (15/11/2026, durante C0): una `StreamSession` finita resta nel dizionario delle sessioni attive ([stream_session.py](../../backend/app/agent/stream_session.py)) finché lo stesso thread non avvia un turno nuovo: il dizionario cresce con il numero di conversazioni, con il testo accumulato di ognuna.
 - **Da fare**: togliere la sessione qualche minuto dopo la fine (serve ancora a chi si riaggancia subito).
+- **Controllo 2026-12-15**: ancora aperto. `remove_session` ([stream_session.py](../../backend/app/agent/stream_session.py), riga 400) è chiamato solo dai turni sincroni (`api/agent_runner.py`, riga 366) e dai lavoratori dei task (`tasks/manager.py`, righe 325 e 338); una sessione di un turno in streaming resta in `_active_sessions` finché lo stesso thread non ne avvia un'altra. Confermato anche da [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md) (3.1).
 
 ## ISS-37
 **`POST /v1/chat/stop` su un turno già finito salva comunque "interrotta"** — S4

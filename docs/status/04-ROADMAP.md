@@ -5,9 +5,14 @@ Sostituisce [ROADMAP.md](../../ROADMAP.md) (fasi 0–9, storico). Le fasi sono s
 ```
 A. Consolidamento ──► B. Refactor ──► C. Frontend ──► D. Funzionalità ──► E. Memoria ──► F. Agente affidabile ──► G. Rilascio e misure
        ✅                 🟡             ✅             ✅ (D5 solo se serve)   ✅            ✅                    🟡 (G1 ✅)
+
+H. Interfaccia ──► P. Provider ──► R. Impostazioni ──► C. Canali ──► T. Task e progetti ──► W. Uso reale e modalità auto
+       ✅              🟡 (P3–P5 aperti)   🟡 (R2, R3 aperti)   🟡 (C4, C5 aperti)   🟡 (T4c, T6 aperti)      ✅ in corso (sempre aperta)
 ```
 
-Stato al 2026-11-02: fuori dalla roadmap sono stati fatti anche la correzione di [ISS-28](02-ISSUES.md#iss-28), la selezione del modello caricato nelle chat, la scelta del modello nelle automazioni (default, caricato al momento, preciso) e la programmazione del consolidamento dalla UI (orario e modello). Le attività su host e CT 100 stanno nel backlog infrastrutturale delle docs dell'homelab (`docs/infrastructure-backlog.md`).
+Stato al 2026-12-15: le fasi A, C (Frontend), D (senza D5), E, F e H sono chiuse. B e G restano parziali: G2 (matrice dei modelli) va rifatta sui modelli in uso, G3 ha ancora 17 funzioni sopra le 100 righe. P, R, Canali e T sono costruite fino a dove dicono le loro tabelle. Il lavoro nato dall'uso reale (W7–W25, modalità auto) è nella [fase W](#fase-w--uso-reale-e-modalità-auto). Ultimo deploy: `dev` @ `aa51cd4` il 2026-12-15.
+
+Stato al 2026-11-02 (storico): fuori dalla roadmap sono stati fatti anche la correzione di [ISS-28](02-ISSUES.md#iss-28), la selezione del modello caricato nelle chat, la scelta del modello nelle automazioni (default, caricato al momento, preciso) e la programmazione del consolidamento dalla UI (orario e modello). Le attività su host e CT 100 stanno nel backlog infrastrutturale delle docs dell'homelab (`docs/infrastructure-backlog.md`).
 
 ## Fase A — Consolidamento
 
@@ -53,8 +58,8 @@ Valutazione dei file sopra 600 righe (2026-10-27): `calendar/db.py`, `registry/c
 | # | Attività | Issue |
 | :--- | :--- | :--- |
 | C1 | ~~Code-splitting con `React.lazy` per le viste Automations, Calendar, Knowledge e Settings; highlight.js caricato on demand~~ ✅ 2026-10-27 (chunk iniziale 947 → 291 kB; in più: card delle proposte lazy, chunk vendor `react`, header di cache in nginx) | ISS-11 |
-| C2 | ~~**Approvazioni** con i pulsanti, scadenza del canale~~ ✅ 2026-11-30 (con T2): Approva, Per questa chat, Rifiuta; anteprima solo se il livello del canale lo permette; il turno ripreso si consegna come un turno normale | Provate con il canale finto dei test; la prova con il bot vero si fa con il maintainer |
-| C3 | ~~**Notifiche**: `NotificationPolicy` letta dal runner delle automazioni~~ ✅ 2026-11-30 (con T2): esito della run secondo `on_success`/`on_failure`, approvazioni con `on_approval_needed`, niente per le prove; destinatario: il primo utente ammesso del canale | Come C2 |
+| C2 | ~~`api.ts` diviso per dominio (`api/chat.ts`, `api/automations.ts`, …)~~ ✅ 2026-10-27 (in più: client `fetch` con `ApiError` al posto di axios, parser SSE unico in `api/sse.ts`, rimosse 8 funzioni inutilizzate) | ISS-11 |
+| C3 | ~~`Chat.tsx`, `AutomationsView.tsx`, `CalendarView.tsx` divisi in sotto-componenti con hook dedicati~~ ✅ 2026-10-27 (in più: `useChat` 830 → 436 righe; restano 6 componenti tra 504 e 938 righe fuori dall'elenco) | ISS-11 |
 | C4 | ~~Test frontend minimi (Vitest) per `useChat` (parsing SSE) e per i client API~~ ✅ 2026-10-27 (58 test, ~1 s; in CI e in `make test`) | — |
 | C5 | ~~Divisione dei 6 componenti rimasti sopra le 500 righe~~ ✅ 2026-10-28 (8 bug corretti, vedi [ISS-11](02-ISSUES.md#iss-11); test a 81) | ISS-11 |
 
@@ -103,7 +108,7 @@ Verificata il 2026-11-02 con prove reali su CT 125 (Qwen3.8-27B-Atomic-Vision-64
 | # | Passo | Note |
 | :--- | :--- | :--- |
 | G1 | ~~**Rilascio `dev` → `main`** con un nuovo tag, verificando la CI~~ ✅ 2026-11-11 (`v0.10.0`, 98 commit dopo `v0.9.0`, fast-forward; CI verde; in più: `make test` non dipende più dalla cache in `/tmp`) | Dopo F |
-| G2 | **Matrice dei modelli**: tutte le suite su Qwen3.8 e Gemma 4, `multistep` a 20 casi su Qwen3.6, le suite vecchie di LFM2.5-Fast | Con Purpur spento (circa 4 ore a modello). Verifica anche ISS-28 sui report |
+| G2 | **Matrice dei modelli**: tutte le suite su Qwen3.8 e Gemma 4, `multistep` a 20 casi su Qwen3.6, le suite vecchie di LFM2.5-Fast | **Da rifare sui modelli in uso**, non da eseguire così com'è: il modello di uso reale dal dicembre 2026 è Strata-Qwen4-35B-A3B ([06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md), ISS-47 e ISS-54) e i modelli elencati qui non sono più quelli usati. Con Purpur spento (circa 4 ore a modello). Verifica anche ISS-28 sui report |
 | G3 | **Criterio di uscita della fase B**: funzioni sopra le 100 righe ([ISS-09](02-ISSUES.md#iss-09)). ~~`normalize_proposal`~~ ✅ 2026-11-14: da 327 righe a un ingresso di 19 che chiama passi con nome in `automations/proposal_normalization.py` (il più lungo 22 righe), comportamento invariato (287 casi fissati prima della divisione, 20 mutazioni colte su 20, stesso risultato su 60.000 payload casuali) | Restano 17 funzioni, da dividere quando si toccano quei file. I comportamenti dubbi fissati dai test sono in [ISS-33](02-ISSUES.md#iss-33) |
 | G4 | ~~**`confirm()` nativi** rimasti: migrazione a `ConfirmDialog`~~ ✅ 2026-11-14, con H2d: erano 10, e un test fallisce se ne torna uno | |
 
@@ -160,9 +165,9 @@ Raggiungere l'agente fuori dalla Web UI (Telegram per primo) e permettergli di s
 | # | Passo | Note |
 | :--- | :--- | :--- |
 | C0 | ~~**Interfaccia**: `start_turn` estratto dalla route di streaming, pacchetto `channels`, tabella `channel_threads`, destinazione `channel:*`, un canale finto nei test~~ ✅ 2026-11-15 ([7](../channels/CHANNELS_DESIGN.md#7-c0-come-è-stata-costruita)) | |
-| C1 | ~~**Telegram, testo**: long polling, utenti ammessi, controllo della risposta con il pulsante per `private`, `/nuova`, `/stop`, `/link`~~ ✅ costruita 2026-11-27 ([8](../channels/CHANNELS_DESIGN.md#8-c1-come-è-stata-costruita)) | Non ancora provata dal vivo: la prova vera chiede il token e l'id utente del maintainer |
-| C2 | **Approvazioni** con i pulsanti, scadenza del canale | |
-| C3 | **Notifiche**: `NotificationPolicy` letta dal runner delle automazioni | |
+| C1 | ~~**Telegram, testo**: long polling, utenti ammessi, controllo della risposta con il pulsante per `private`, `/nuova`, `/stop`, `/link`~~ ✅ costruita 2026-11-27 ([8](../channels/CHANNELS_DESIGN.md#8-c1-come-è-stata-costruita)) | In uso dall'utente (dai log, [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md) 3.2). Resta da fare la prova dei pulsanti (task, approvazioni, notifiche) al telefono |
+| C2 | ~~**Approvazioni** con i pulsanti, scadenza del canale~~ ✅ 2026-11-30 (con T2): Approva, Per questa chat, Rifiuta; anteprima solo se il livello del canale lo permette; il turno ripreso si consegna come un turno normale | Provate con il canale finto dei test; la prova con il bot vero al telefono è ancora da fare (come C1) |
+| C3 | ~~**Notifiche**: `NotificationPolicy` letta dal runner delle automazioni~~ ✅ 2026-11-30 (con T2): esito della run secondo `on_success`/`on_failure`, approvazioni con `on_approval_needed`, niente per le prove; destinatario: il primo utente ammesso del canale | Come C2 |
 | C4 | **Foto e note vocali** (Whisper) | |
 | C5 | **Altri canali** (push self-hosted, endpoint per Home Assistant, voce) | Dopo una misura dei tempi della voce |
 
@@ -177,9 +182,26 @@ La conversazione resta libera mentre il lavoro agentico gira in background: task
 | T1 | ~~**Task del nostro loop**: tabelle `tasks` e `task_events`, `act` e `plan` delegati, risposta immediata, scheda e pannello "Attività", precedenza alla conversazione sulla GPU ([ISS-45](02-ISSUES.md#iss-45), ISS-34)~~ ✅ 2026-11-30 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)); in più [ISS-46](02-ISSUES.md#iss-46). Provato dal vivo sul modello locale: il turno `act` diventa un task con la risposta in 0,2 s, una domanda in chat durante il task risponde in 1,0 s, il task finisce in 44 s con 2 passi e il risultato compare nella conversazione; Web UI a 1280 e 390 px, axe 0 | Due slot sul server dei modelli: da decidere con il maintainer (misura in TASKS_DESIGN 5.2) |
 | T2 | ~~**Comandi sui task** da Web UI e Telegram, notifiche di fine task~~ ✅ 2026-11-30 ([T2_CONTRACT.md](../tasks/T2_CONTRACT.md)): note per un task in corso (lette prima del passo successivo; in un piano registrate come non applicate), pulsanti Pausa/Riprendi/Annulla su Telegram, risposta a un messaggio del task come nota, `/task` | Il riconoscimento in linguaggio naturale dei comandi resta fuori |
 | T3 | ~~**Effetti e ritorno indietro**: inverse dichiarate dai tool, rollback tramite registry ([ISS-43](02-ISSUES.md#iss-43))~~ ✅ 2026-11-30 ([T3_CONTRACT.md](../tasks/T3_CONTRACT.md)): ogni modifica di un task è un effetto con la sua inversa (calendario: crea, modifica, cancella), "Annulla quello che ha fatto" nella Web UI e su Telegram; la conferma dell'utente vale come approvazione delle inverse (2.1) | |
-| T4 | **Progetti**: fasi, grafo dei task, cartella di contesto nel workspace, sezione "Progetti" | Design in [T5_DESIGN.md](../tasks/T5_DESIGN.md) (sezione 5) |
-| T5 | **Esecutori esterni in abbonamento** (Claude Code, agy, Grok) attraverso un runner sulla macchina del workspace, con gli stessi wrapper delle deleghe di oggi | Design: [T5_DESIGN.md](../tasks/T5_DESIGN.md); servono i login del maintainer e quattro decisioni (sezione 8) |
+| T4a | ~~**Progetti**: cartella di contesto nel repository dei progetti del runner, file attraverso il runner, fasi (`draft`…`done`), tool dell'agente, sezione "Progetti"~~ ✅ 2026-12-01 ([T4A_CONTRACT.md](../tasks/T4A_CONTRACT.md)): costruito e verificato dal vivo | Design in [T5_DESIGN.md](../tasks/T5_DESIGN.md) (sezione 5) |
+| T4b | ~~**Il piano che si esegue**: conversazione del progetto, piano con dipendenze e un esecutore per lavoro, esecuzione dopo l'approvazione dell'utente~~ ✅ 2026-12-01 ([T4B_CONTRACT.md](../tasks/T4B_CONTRACT.md)): costruito e verificato dal vivo | Niente parte senza `/approve`; il piano si chiude all'approvazione |
+| T4c | **Ricerca automatica** per le domande aperte; stato e notifiche dei progetti su Telegram | Non costruito ([T5_DESIGN.md](../tasks/T5_DESIGN.md), [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md) 3.2) |
+| T5a | ~~**Esecutori esterni in abbonamento** (Claude Code, agy, Grok) attraverso un runner sulla macchina del workspace, con gli stessi wrapper delle deleghe di oggi~~ ✅ 2026-12-01 ([T5A_CONTRACT.md](../tasks/T5A_CONTRACT.md)): il runner (`runner/`, servizio REST) e il lato agente (tool, task esterni, ramo `agent/<job_id>`), verificati dal vivo | Design: [T5_DESIGN.md](../tasks/T5_DESIGN.md) |
+| T5b | ~~**Pubblicare il ramo** di un lavoro esterno~~ ✅ 2026-12-01 ([T5B_CONTRACT.md](../tasks/T5B_CONTRACT.md)): pubblica solo l'utente dalla Web UI, con conferma; mai `--force`, mai il ramo principale | Costruito e verificato dal vivo |
 | T6 | **Voce**: conferma immediata e annuncio a fine task | Con C5 |
+
+## Fase W — Uso reale e modalità auto
+
+Il lavoro nato dall'uso reale dell'utente dopo il 6/12/2026: diagnosi, piani e cosa è stato costruito stanno nei documenti 08–11 di questa cartella e nel design della modalità auto, non qui. Una riga per gruppo.
+
+| Gruppo | Cosa | Dove |
+| :--- | :--- | :--- |
+| W7–W10 | Selezione con il tool calling nativo, approvazioni e ricordi, ultime euristiche a parole chiave, ricerca web | [08-ROUND2-2026-12-06.md](08-ROUND2-2026-12-06.md) |
+| W11–W14 | Provider Brave Search dalla UI, etichette decise dal modello, latenza (lavoro in background e avvio a freddo), meno contesto scelto dal modello | [09-ROUND3-2026-12-07.md](09-ROUND3-2026-12-07.md) |
+| W15 | Modalità auto: il modello decide approva, rifiuta o chiedi (ruolo `auto_review`); decisa il 13/12/2026 | [AUTO_MODE_DESIGN.md](../security/AUTO_MODE_DESIGN.md) |
+| W16–W19 | Delega `auto`/`always`/`never`, pagina del task, chat pulita con note di avanzamento, etichette del calendario e barre su mobile; installati il 14/12/2026 | [10-USAGE-2026-12-14.md](10-USAGE-2026-12-14.md) |
+| W20–W25 | Tool delle etichette del calendario, visione dal server dei modelli, artefatti in chat, contesto visibile e `/compact`, grafici, diagrammi, schede e immagini nelle risposte | [11-USAGE-2026-12-15.md](11-USAGE-2026-12-15.md) |
+
+Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02-ISSUES.md). Aperti oggi (secondo i documenti 10 e 11): la sandbox Firecracker (ISS-73, fuori da questo repository), le schede per i progressi di download, e il video, rinviato per decisione.
 
 ## Storico
 
