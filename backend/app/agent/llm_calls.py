@@ -14,9 +14,9 @@ from app.llm.providers import (
     LLMProvider,
     LLMUnavailableError,
     ProviderUnavailableError,
+    accepts_images,
     fallback_provider_name,
     get_provider,
-    is_vision_model,
 )
 from app.llm.reasoning import Level, interleaved_for, resolve
 from app.security.flows import Destination, Label, Tag, can_flow
@@ -186,11 +186,12 @@ def call_llm(
 
     # Multimodal image handling. Il messaggio con l'immagine è l'ultimo: una chiamata con `history` (i passi del turno
     # dopo il messaggio utente) non porta i pixel, vedono l'immagine solo le chiamate che la guardano
-    if images and history and not images_with_history and is_vision_model(effective_model):
+    sees_images = bool(images) and accepts_images(provider, effective_model)
+    if sees_images and history and not images_with_history:
         logger.warning(f"Chiamata '{role}' con immagini e cronologia: le immagini non vengono inviate")
         images = None
     if images and len(images) > 0:
-        if is_vision_model(effective_model):
+        if sees_images:
             user_content_parts = [{"type": "text", "text": prompt}]
             for img in images:
                 try:

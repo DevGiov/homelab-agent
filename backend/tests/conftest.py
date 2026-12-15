@@ -93,6 +93,14 @@ def _restore_provider_registry():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_model_capabilities():
+    """Cosa i server dichiarano dei loro modelli (immagini) è stato del processo: ogni test parte da una cache vuota."""
+    from app.llm import providers
+    providers._CAPABILITIES = providers._Capabilities()
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _fresh_search_state():
     """La cache delle chiamate di ricerca e i motori SearXNG sospesi sono stato del processo: ogni test parte da zero."""
     from app.registry import search_cache, search_providers

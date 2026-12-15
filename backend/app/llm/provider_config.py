@@ -35,7 +35,6 @@ from app.llm.providers import (
     OllamaProvider,
     OpenAICompatProvider,
     cloud_http_error_reason,
-    is_vision_model,
 )
 from app.security import secret_box
 from app.security.flows import USER_LEVELS, Label
@@ -932,7 +931,7 @@ def _discover_openai_cloud(client: httpx.Client, r: Resolved) -> List[Dict[str, 
         if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]:
             owner = m.get("owned_by")
             found.append({"id": m["id"], "name": m["id"], "vendor": owner if isinstance(owner, str) and owner else None,
-                          "kind": "model", "scope": None, "vision": is_vision_model(m["id"])})
+                          "kind": "model", "scope": None, "vision": providers.accepts_images(r.name, m["id"])})
     return found
 
 
@@ -972,6 +971,9 @@ def discover_models(name: str, overrides: Optional[Mapping[str, Any]] = None) ->
         return _discovery_result([], "timeout")
     except Exception:
         return _discovery_result([], "connessione fallita")
+    if r.kind == "bedrock":
+        # L'elenco ufficiale dice quali modelli accettano immagini: il selettore dei modelli lo usa al posto del nome
+        providers.record_declared_vision(name, {m["id"]: bool(m["vision"]) for m in found})
     configured = set(r.value("models"))
     for m in found:
         m["configured"] = m["id"] in configured
