@@ -61,6 +61,21 @@ def init_db():
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Ogni ripiegamento dei messaggi vecchi nel riassunto (automatico o a mano), per la nota nella chat (W23). Non è un
+        # messaggio: `get_history` e `get_thread_messages` non lo vedono, quindi non arriva mai al modello
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS thread_compactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                thread_id TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                trigger TEXT NOT NULL,
+                folded INTEGER NOT NULL,
+                covered INTEGER NOT NULL,
+                after_message_id TEXT,
+                summary TEXT NOT NULL
+            )
+        """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_thread_compactions_thread ON thread_compactions (thread_id)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS thread_consolidation (
                 thread_id TEXT PRIMARY KEY,
@@ -687,6 +702,68 @@ def save_summary(thread_id: str, summary: str, covered: int, sensitivity: Option
         conn.close()
 
 
+def get_summary_updated_at(thread_id: str) -> Optional[str]:
+    """Quando il riassunto è stato salvato l'ultima volta (UTC, `YYYY-MM-DD HH:MM:SS`), None se non c'è."""
+    conn = _get_conn()
+    try:
+        row = conn.execute("SELECT updated_at FROM thread_summaries WHERE thread_id = ?", (thread_id,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def clear_summary(thread_id: str) -> bool:
+    """Toglie il riassunto: i messaggi che copriva tornano nella finestra. False se non c'era."""
+    conn = _get_conn()
+    try:
+        deleted = conn.execute("DELETE FROM thread_summaries WHERE thread_id = ?", (thread_id,)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return bool(deleted)
+
+
+def last_message_id(thread_id: str) -> Optional[str]:
+    """L'id dell'ultimo messaggio salvato del thread (di qualunque tipo): dove si ancora una nota di ripiegamento."""
+    conn = _get_conn()
+    try:
+        row = conn.execute("SELECT message_id FROM thread_messages WHERE thread_id = ? ORDER BY rowid DESC LIMIT 1",
+                           (thread_id,)).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
+def add_compaction(thread_id: str, trigger: str, folded: int, covered: int, summary: str) -> Dict[str, Any]:
+    """Registra un ripiegamento (`trigger`: auto | manual) con il riassunto che ne è uscito, ancorato all'ultimo
+    messaggio salvato adesso. Restituisce la nota."""
+    created_at = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+    anchor = last_message_id(thread_id)
+    conn = _get_conn()
+    try:
+        cursor = conn.execute(
+            "INSERT INTO thread_compactions (thread_id, created_at, trigger, folded, covered, after_message_id, summary) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)", (thread_id, created_at, trigger, folded, covered, anchor, summary))
+        conn.commit()
+        note_id = cursor.lastrowid
+    finally:
+        conn.close()
+    return {"id": note_id, "at": created_at, "trigger": trigger, "folded": folded, "covered": covered,
+            "after_message_id": anchor, "summary": summary}
+
+
+def get_compactions(thread_id: str) -> List[Dict[str, Any]]:
+    """Le note di ripiegamento del thread, dalla più vecchia."""
+    conn = _get_conn()
+    try:
+        rows = conn.execute("SELECT id, created_at, trigger, folded, covered, after_message_id, summary "
+                            "FROM thread_compactions WHERE thread_id = ? ORDER BY id ASC", (thread_id,)).fetchall()
+    finally:
+        conn.close()
+    return [{"id": r[0], "at": r[1], "trigger": r[2], "folded": r[3], "covered": r[4], "after_message_id": r[5],
+             "summary": r[6]} for r in rows]
+
+
 def get_consolidated(thread_id: str) -> int:
     """Quanti messaggi della cronologia sono già stati consolidati nella memoria a lungo termine."""
     conn = _get_conn()
@@ -748,6 +825,7 @@ def delete_thread_messages(thread_id: str):
         cursor = conn.cursor()
         cursor.execute("DELETE FROM thread_messages WHERE thread_id = ?", (thread_id,))
         cursor.execute("DELETE FROM thread_summaries WHERE thread_id = ?", (thread_id,))
+        cursor.execute("DELETE FROM thread_compactions WHERE thread_id = ?", (thread_id,))
         cursor.execute("DELETE FROM thread_consolidation WHERE thread_id = ?", (thread_id,))
         conn.commit()
         conn.close()
@@ -762,6 +840,7 @@ def clear_all_thread_messages():
         cursor = conn.cursor()
         cursor.execute("DELETE FROM thread_messages")
         cursor.execute("DELETE FROM thread_summaries")
+        cursor.execute("DELETE FROM thread_compactions")
         cursor.execute("DELETE FROM thread_consolidation")
         conn.commit()
         conn.close()

@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from app.agent import turn_checkpoints
+from app.agent import context_usage, turn_checkpoints
 from app.agent.graph import build_graph
 from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
 from app.agent.nodes.respond import respond_node
@@ -315,6 +315,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
         current_session_var.set(sess)
         turn_instruction_var.set(project_execution.thread_instruction(thread_id))
         providers.turn_provider_var.set(provider)
+        context_usage.begin_turn(sess, model, meta.get("task", ""))
         try:
             with observe_turn(thread_id, "chat", stopped=sess.is_stopped) as turn:
                 turn.mode = mode
@@ -405,6 +406,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     current_session_var.set(sess)
     provider_token = providers.turn_provider_var.set(provider)
+    context_usage.begin_turn(sess, model, graph_task)
     instruction_token = turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
     try:
         with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
@@ -570,6 +572,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         channel_style_var.set(style_hint or None)
         turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)
+        context_usage.begin_turn(sess, model, graph_task)
         try:
             with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
                 final_state = get_app_graph().invoke(initial_state, config=cfg)

@@ -86,6 +86,11 @@ class Settings(BaseSettings):
     # Quanti task girano insieme sui provider cloud (sul provider locale, quello di ripiego, sempre uno alla volta)
     tasks_cloud_parallel: int = Field(default=2, alias="TASKS_CLOUD_PARALLEL")
 
+    # --- Contesto della conversazione (app.memory.context_config, W23) ---
+    # Base della sezione `memory`: ripiegare da soli i messaggi vecchi nel riassunto, e a quale quota della finestra del modello
+    memory_autocompact: bool = Field(default=True, alias="MEMORY_AUTOCOMPACT")
+    memory_autocompact_threshold: float = Field(default=0.8, alias="MEMORY_AUTOCOMPACT_THRESHOLD")
+
     # --- Esecutori esterni (app.executors, docs/tasks/T5A_CONTRACT.md) ---
     # Base della sezione `executors`: il runner sulla macchina del workspace, dove girano Claude Code, agy e Grok con gli
     # abbonamenti dell'utente. Indirizzo e token sono dell'installazione: vivono solo in .env o nelle impostazioni

@@ -9,8 +9,16 @@ L'ordine va dal più stabile al più variabile, così llama.cpp riusa da un turn
 il profilo cambia di rado, il riassunto a ogni ripiegamento, i messaggi si accodano; fatti, episodi e piani dipendono dalla richiesta.
 
 La cronologia esclude il messaggio corrente (salvato prima dell'esecuzione del grafo, arriva come `task`). Quando i
-messaggi non ancora riassunti superano `RECENT_MAX` o `CONTEXT_TOKEN_BUDGET`, i più vecchi vengono aggiunti al
-riassunto del thread, che ricorda quanti messaggi copre: la finestra recente riparte da lì, senza buchi.
+messaggi non ancora riassunti superano il limite, i più vecchi vengono aggiunti al riassunto del thread, che ricorda
+quanti messaggi copre: la finestra recente riparte da lì, senza buchi. Il limite dipende dal modello (W23):
+
+- con la finestra di contesto nota (`providers.context_window`) e `autocompact` acceso (sezione `memory`), si ripiega
+  quando i messaggi non riassunti, con le parti fisse del prompt, supererebbero `autocompact_threshold` della finestra;
+  il budget dei messaggi recenti di ogni modalità cresce con la finestra (`recent_budget`);
+- con la finestra sconosciuta valgono i limiti fissi `RECENT_MAX` e `CONTEXT_TOKEN_BUDGET`;
+- con `autocompact` spento non si ripiega mai da soli: la finestra dei messaggi recenti resta tagliata al suo budget.
+
+Ogni ripiegamento, da solo o a mano (`compact_thread`), lascia una nota nella conversazione (`thread_store.add_compaction`).
 """
 import logging
 import time
@@ -20,8 +28,9 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from app.agent import llm_calls
 from app.agent.mode_policy import MemoryPolicy, get_mode_policy
 from app.agent.state import AgentState
+from app.agent.stream_session import current_session_var
 from app.llm import roles
-from app.memory import episodes, facts, procedures, profile, thread_store
+from app.memory import context_config, episodes, facts, procedures, profile, thread_store
 from app.memory.recall_relevance import RecallJudge
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import detectors, flows
@@ -32,7 +41,18 @@ logger = logging.getLogger("graph")
 CONTEXT_TOKEN_BUDGET = 6000  # token stimati dei messaggi non riassunti oltre i quali si aggiorna il riassunto
 RECENT_MAX = 20  # messaggi non riassunti oltre i quali si aggiorna il riassunto
 RECENT_KEEP = 10  # messaggi che restano nella finestra dopo l'aggiornamento
+MANUAL_KEEP = 4  # messaggi che restano fuori dal riassunto dopo "Compatta ora" (gli ultimi due scambi)
 ROUTING_MESSAGES = 4  # messaggi recenti visti dal router
+# Con la finestra nota: token riservati alle parti del prompt che non sono la cronologia (system prompt e schemi dei
+# tool, ricordi richiamati), per modalità; la richiesta e il profilo si contano per davvero
+SYSTEM_RESERVE_TOKENS = {"chat": 1500}
+DEFAULT_SYSTEM_RESERVE_TOKENS = 5000
+RECALL_RESERVE_TOKENS = 1500
+# Quota della finestra che i messaggi recenti di una modalità possono occupare (il budget di `MemoryPolicy` è il minimo)
+RECENT_SHARE = {"chat": 0.25}
+DEFAULT_RECENT_SHARE = 1.0
+MIN_UNSUMMARIZED_TOKENS = 1500  # sotto questa soglia non si ripiega, per piccola che sia la finestra
+SUMMARY_CHUNK_SHARE = 0.5  # quota della finestra che una chiamata di riassunto può leggere: oltre, si ripiega a pezzi
 RECALL_MIN_SCORE = 0.35
 WITHHELD_NOTICE_SCORE = 0.55  # somiglianza dalla quale un ricordo escluso conta come pertinente (design 9.7)
 
@@ -114,31 +134,108 @@ When a later message changes something, keep only the current value."""
     return (result.get("content") or "").strip() if isinstance(result, dict) else ""
 
 
-def conversation_window(thread_id: str, history: List[Dict[str, Any]], model: Optional[str]) -> Tuple[str, List[Dict[str, Any]]]:
-    """Riassunto e messaggi recenti da mettere nel prompt, aggiornando il riassunto salvato se serve."""
+def _chunks(messages: List[Dict[str, Any]], max_tokens: Optional[int]) -> List[List[Dict[str, Any]]]:
+    """I messaggi divisi in gruppi che una chiamata di riassunto può leggere (almeno un messaggio per gruppo)."""
+    if not max_tokens:
+        return [messages]
+    groups: List[List[Dict[str, Any]]] = []
+    current: List[Dict[str, Any]] = []
+    size = 0
+    for message in messages:
+        tokens = _estimate_tokens([message])
+        if current and size + tokens > max_tokens:
+            groups.append(current)
+            current, size = [], 0
+        current.append(message)
+        size += tokens
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _fold(thread_id: str, summary: str, covered: int, folded: List[Dict[str, Any]], model: Optional[str],
+          window: Optional[int], trigger: str) -> Tuple[str, int, int]:
+    """Aggiunge `folded` (i messaggi subito dopo i `covered` già riassunti) al riassunto, a pezzi se non stanno nella
+    finestra di una chiamata. Salva il riassunto a ogni pezzo e, se qualcosa è stato ripiegato, la nota della
+    conversazione. Restituisce (riassunto, messaggi coperti, messaggi ripiegati adesso): un pezzo che non riesce ferma il
+    lavoro, il resto resta nella finestra e si riprova al turno dopo."""
+    done = 0
+    for chunk in _chunks(folded, int(window * SUMMARY_CHUNK_SHARE) if window else None):
+        # Il riassunto contiene i messaggi che copre: ne prende l'etichetta più alta
+        summary_tag = flows.join(flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"),
+                                 _messages_tag(chunk))
+        updated = _update_summary(summary, chunk, model, summary_tag)
+        if not updated:
+            logger.warning(f"Riassunto del thread '{thread_id}' non aggiornato: {len(folded) - done} messaggi fuori dalla finestra")
+            break
+        summary, covered, done = updated, covered + len(chunk), done + len(chunk)
+        thread_store.save_summary(thread_id, summary, covered, summary_tag.label.key)
+        logger.info(f"Riassunto del thread '{thread_id}' aggiornato ({trigger}): copre {covered} messaggi")
+    if done:
+        thread_store.add_compaction(thread_id, trigger, done, covered, summary)
+    return summary, covered, done
+
+
+def available_tokens(window: int, threshold: float, fixed_tokens: int) -> int:
+    """I token che la cronologia non riassunta può occupare con le parti fisse del prompt, sotto `threshold` della finestra."""
+    return max(int(window * threshold) - fixed_tokens, MIN_UNSUMMARIZED_TOKENS)
+
+
+def recent_budget(policy_tokens: int, mode: str, window: Optional[int], threshold: float, fixed_tokens: int) -> int:
+    """Il budget dei messaggi recenti: quello della modalità (`MemoryPolicy.context_tokens`) è il minimo; con la finestra
+    nota cresce con lei, senza superare ciò che sta sotto la soglia."""
+    if not window:
+        return policy_tokens
+    scaled = int(window * RECENT_SHARE.get(mode, DEFAULT_RECENT_SHARE))
+    return max(policy_tokens, min(scaled, available_tokens(window, threshold, fixed_tokens)))
+
+
+def conversation_window(thread_id: str, history: List[Dict[str, Any]], model: Optional[str], *,
+                        window: Optional[int] = None, fixed_tokens: int = 0) -> Tuple[str, List[Dict[str, Any]]]:
+    """Riassunto e messaggi recenti da mettere nel prompt, aggiornando il riassunto salvato se serve.
+
+    `window`: la finestra del modello, se nota; `fixed_tokens`: le parti del prompt che non sono la cronologia (system
+    prompt e tool, profilo, richiesta, ricordi). Vedi il docstring del modulo per quando si ripiega."""
     summary, covered = thread_store.get_summary(thread_id)
     if covered > len(history):  # messaggi eliminati dopo il riassunto
         summary, covered = "", 0
-    window = history[covered:]
-    if len(window) <= RECENT_MAX and _estimate_tokens(window) <= CONTEXT_TOKEN_BUDGET:
-        return summary, window
+    unsummarized = history[covered:]
+    autocompact, threshold = context_config.autocompact_settings()
+    if window:
+        limit = available_tokens(window, threshold, fixed_tokens + len(summary) // 4)
+        needs_fold = _estimate_tokens(unsummarized) > limit
+        keep_tokens = max(CONTEXT_TOKEN_BUDGET, limit // 4)
+    else:
+        needs_fold = len(unsummarized) > RECENT_MAX or _estimate_tokens(unsummarized) > CONTEXT_TOKEN_BUDGET
+        keep_tokens = CONTEXT_TOKEN_BUDGET
+    if not needs_fold or not autocompact:
+        return summary, unsummarized
 
     keep = RECENT_KEEP
-    while keep > 4 and _estimate_tokens(window[-keep:]) > CONTEXT_TOKEN_BUDGET:
+    while keep > 4 and _estimate_tokens(unsummarized[-keep:]) > keep_tokens:
         keep = max(4, keep // 2)
-    folded = window[:-keep]
-    if folded:
-        # Il riassunto contiene i messaggi che copre: ne prende l'etichetta più alta
-        summary_tag = flows.join(flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"),
-                                 _messages_tag(folded))
-        updated = _update_summary(summary, folded, model, summary_tag)
-        if updated:
-            summary, covered = updated, covered + len(folded)
-            thread_store.save_summary(thread_id, summary, covered, summary_tag.label.key)
-            logger.info(f"Riassunto del thread '{thread_id}' aggiornato: copre {covered} messaggi")
-        else:
-            logger.warning(f"Riassunto del thread '{thread_id}' non aggiornato: {len(folded)} messaggi fuori dalla finestra")
-    return summary, window[-keep:]
+    folded = unsummarized[:-keep]
+    if not folded:
+        return summary, unsummarized
+    summary, covered, done = _fold(thread_id, summary, covered, folded, model, window, "auto")
+    return summary, unsummarized[done:] if done else unsummarized[-keep:]
+
+
+def compact_thread(thread_id: str, model: Optional[str], window: Optional[int] = None,
+                   keep: int = MANUAL_KEEP) -> Dict[str, Any]:
+    """"Compatta ora": ripiega nel riassunto tutti i messaggi tranne gli ultimi `keep`, con lo stesso codice del
+    ripiegamento automatico. Restituisce `{folded, covered, summary}`; `folded` è 0 se non c'era niente da ripiegare o se
+    la chiamata di riassunto non ha risposto (`failed`: vero in quel caso)."""
+    history = thread_store.get_history(thread_id)
+    summary, covered = thread_store.get_summary(thread_id)
+    if covered > len(history):
+        summary, covered = "", 0
+    unsummarized = history[covered:]
+    folded = unsummarized[:-keep] if keep else unsummarized
+    if not folded:
+        return {"folded": 0, "covered": covered, "summary": summary, "failed": False}
+    summary, covered, done = _fold(thread_id, summary, covered, folded, model, window, "manual")
+    return {"folded": done, "covered": covered, "summary": summary, "failed": done == 0}
 
 
 def context_thread(state: AgentState) -> Optional[str]:
@@ -351,8 +448,19 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     policy = get_mode_policy(mode).memory
     task = state.get("task", "")
     history = _history(state)
-    summary, window = conversation_window(thread_id, history, state.get("model"))
-    recent = _tail_within(window, max(policy.context_tokens - len(summary) // 4, 0))
+    sess = current_session_var.get()
+    # La finestra del modello l'ha letta l'inizio del turno (`context_usage.begin_turn`); le parti fisse del prompt, oltre
+    # alla cronologia: system prompt e tool, profilo, ricordi richiamati e richiesta
+    context_window = getattr(getattr(sess, "context", None), "window", None)
+    if not isinstance(context_window, int) or isinstance(context_window, bool):
+        context_window = None
+    user_profile = profile.get_profile()["content"]
+    fixed_tokens = (SYSTEM_RESERVE_TOKENS.get(mode, DEFAULT_SYSTEM_RESERVE_TOKENS) + len(user_profile) // 4
+                    + len(task) // 4 + (RECALL_RESERVE_TOKENS if policy.facts_k or policy.episodes_k or policy.templates_k else 0))
+    summary, window = conversation_window(thread_id, history, state.get("model"), window=context_window, fixed_tokens=fixed_tokens)
+    autocompact, threshold = context_config.autocompact_settings()
+    recent = _tail_within(window, max(recent_budget(policy.context_tokens, mode, context_window, threshold, fixed_tokens)
+                                      - len(summary) // 4, 0))
 
     # Con un provider che non riceve `private` la memoria di altri contesti entra solo se può riceverla (design 9.7);
     # conversazione e riassunto no: sono la conversazione che l'utente fa con quel provider
@@ -361,20 +469,23 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
 
     parts = []
     tags = [state.get("tag"), state.get("routing_tag")]
-    user_profile = profile.get_profile()["content"]
+    profile_text = ""
     if user_profile:
         profile_tag = _recalled("profilo", flows.tag_of(flows.Label.PRIVATE, "memoria:profilo"), user_profile)
         if destination is not None and not flows.can_flow(profile_tag, destination).allowed:
             withheld.add(profile_tag, 1.0)  # il profilo conta come un solo elemento, sempre pertinente
         else:
-            parts.append(f"### Profilo dell'utente (scritto dall'utente):\n{user_profile}")
+            profile_text = f"### Profilo dell'utente (scritto dall'utente):\n{user_profile}"
+            parts.append(profile_text)
             tags.append(profile_tag)
+    summary_text = f"### Riepilogo conversazione precedente:\n{summary}" if summary else ""
     if summary:
-        parts.append(f"### Riepilogo conversazione precedente:\n{summary}")
+        parts.append(summary_text)
         tags.append(_recalled("riassunto", flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"),
                               summary))
+    recent_text = "### Messaggi recenti:\n" + _transcript(recent) if recent else ""
     if recent:
-        parts.append("### Messaggi recenti:\n" + _transcript(recent))
+        parts.append(recent_text)
         tags.append(_messages_tag(recent))
     # I ricordi richiamati passano da un modello locale che tiene solo quelli utili alla richiesta (W14). La richiesta
     # va a un modello solo se il suo livello lo permette, come per il router
@@ -394,6 +505,14 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
         parts.append(templates)
         tags.append(templates_tag)
     turn_tag = flows.join(*tags)
+
+    if sess is not None:
+        try:
+            sess.context.set_memory_parts(profile=profile_text, summary=summary_text, recent=recent_text,
+                                          memory="\n\n".join(b for b in (recalled, executions, templates) if b))
+            sess.context.set_history(in_prompt=len(recent), unsummarized=len(window), autocompact=autocompact)
+        except Exception as e:
+            logger.debug(f"Parti del contesto non registrate: {e}")
 
     logger.info(
         f"Memoria [{mode}] del thread '{thread_id}': {len(history)} messaggi, profilo={'sì' if user_profile else 'no'}, "
