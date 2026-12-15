@@ -11,7 +11,9 @@ export type Route =
   | { view: 'projects'; slug: string | null }
   /** La pagina di un task in background (W17): `taskId` è sempre presente. */
   | { view: 'task'; taskId: string }
-  | { view: 'automations' | 'memory' | 'metrics' };
+  /** `artifactId`: l'artefatto aperto nell'archivio da un link (la scheda di una chat, W24). */
+  | { view: 'automations'; artifactId?: string }
+  | { view: 'memory' | 'metrics' };
 
 export const APP_TITLE = 'Main-Agent UI';
 
@@ -40,6 +42,7 @@ const SLUG_VIEWS = new Map<string, Exclude<AppView, 'chat'>>(
 const THREAD_SEGMENT = 'c';
 const TASK_SEGMENT = 'attivita';
 const EVENT_PARAM = 'evento';
+const ARTIFACT_PARAM = 'artefatto';
 
 /** La pagina iniziale: la chat su una conversazione nuova. */
 export const HOME: Route = { view: 'chat', threadId: null };
@@ -90,6 +93,10 @@ export function parseRoute(url: string): Route {
     const view = SLUG_VIEWS.get(segments[0]);
     if (view === 'calendar') return { view, eventUid: new URLSearchParams(query).get(EVENT_PARAM) || null };
     if (view === 'projects') return { view, slug: null };
+    if (view === 'automations') {
+      const artifactId = new URLSearchParams(query).get(ARTIFACT_PARAM);
+      return artifactId ? { view, artifactId } : { view };
+    }
     if (view) return { view };
   }
   return HOME;
@@ -108,6 +115,10 @@ export function formatRoute(route: Route): string {
       return route.slug ? `/${VIEW_SLUGS.projects}/${encodeURIComponent(route.slug)}` : `/${VIEW_SLUGS.projects}`;
     case 'task':
       return `/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
+    case 'automations':
+      return route.artifactId
+        ? `/${VIEW_SLUGS.automations}?${new URLSearchParams({ [ARTIFACT_PARAM]: route.artifactId })}`
+        : `/${VIEW_SLUGS.automations}`;
     default:
       return `/${VIEW_SLUGS[route.view]}`;
   }

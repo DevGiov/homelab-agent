@@ -99,3 +99,24 @@ describe('AutomationsView, eliminazione delle esecuzioni', () => {
     expect(nativeConfirm).not.toHaveBeenCalled();
   });
 });
+
+describe('AutomationsView, link a un artefatto (W24)', () => {
+  it('con un artefatto da aprire parte dalla scheda Artefatti e lo seleziona; poi chiede di ripulire la URL', async () => {
+    const art = { artifact_id: 'art_x', name: 'Gioco', title: 'Gioco', type: 'game', mime_type: 'text/plain', storage_uri: '/d/art_x.txt', run_id: 'manual_or_direct',
+      is_preserved: false, is_favorite: false, created_at: '2026-12-15T10:00:00Z', source: 'chat', thread_id: 't1' };
+    const { requests } = mockBackend({
+      'GET /v1/automations': () => jsonResponse([]),
+      'GET /v1/automations/runs': () => jsonResponse([]),
+      'GET /v1/automations/approvals': () => jsonResponse([]),
+      'GET /v1/automations/templates': () => jsonResponse([]),
+      'GET /v1/automations/scheduler/jobs': () => jsonResponse({ running: true, jobs: [] }),
+      'GET /v1/automations/artifacts': () => jsonResponse([art]),
+      'GET /v1/automations/artifacts/art_x': () => jsonResponse({ ...art, content: 'testo del file' }),
+    });
+    const cleared = vi.fn();
+    render(<AutomationsView initialArtifactId="art_x" onClearInitialArtifact={cleared} />);
+    expect(await screen.findByText('testo del file')).toBeTruthy();
+    expect(requests.some((r) => r.path === '/v1/automations/artifacts/art_x')).toBe(true);
+    expect(cleared).toHaveBeenCalled();
+  });
+});

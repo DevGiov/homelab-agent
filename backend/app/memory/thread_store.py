@@ -396,12 +396,24 @@ def save_assistant_message(
             task_json,
         ))
         conn.commit()
+        _link_saved_artifacts(thread_id, msg_id, execution_trace)
         return msg_id
     except Exception as e:
         logger.error(f"Errore salvataggio risposta assistente thread '{thread_id}': {e}")
         return ""
     finally:
         conn.close()
+
+
+def _link_saved_artifacts(thread_id: str, message_id: str, execution_trace: Any) -> None:
+    """Gli artefatti che la risposta ha salvato (W24) ricevono l'id del messaggio. Non blocca mai il salvataggio."""
+    if not execution_trace:
+        return
+    try:
+        from app.automations.db import artifacts as artifacts_db
+        artifacts_db.link_artifacts_to_message(thread_id, message_id, execution_trace, db_path=settings.automations_db_path)
+    except Exception as e:
+        logger.warning(f"Artefatti della risposta '{message_id}' non collegati al messaggio: {e}")
 
 
 def update_message_version(thread_id: str, message_id: str, version_index: int):

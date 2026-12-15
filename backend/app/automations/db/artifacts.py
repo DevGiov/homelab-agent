@@ -8,10 +8,33 @@ from app.automations.db.connection import get_db_connection
 
 logger = logging.getLogger("automations.db")
 
+# La run virtuale degli artefatti che non vengono da una run: quelli salvati in chat o da un task
+DIRECT_RUN_ID = "manual_or_direct"
+SOURCE_CHAT = "chat"
+SOURCE_AUTOMATION = "automation"
+# Gli artefatti "da chat": legati a una conversazione o a un task, o salvati fuori da ogni run (anche prima di W24)
+_CHAT_SQL = f"(a.thread_id IS NOT NULL OR a.task_id IS NOT NULL OR a.run_id = '{DIRECT_RUN_ID}')"
+# I nomi con cui il modello chiama il tool che salva un artefatto
+SAVE_TOOL_NAMES = frozenset({"save_artifact", "save_report", "file_write", "write_file", "save_file", "save_briefing_artifact"})
+
+
+def artifact_source(art: Dict[str, Any]) -> str:
+    """`chat` per un artefatto salvato in una conversazione o in un task, `automation` per quello di una run vera."""
+    if art.get("thread_id") or art.get("task_id") or art.get("run_id") == DIRECT_RUN_ID:
+        return SOURCE_CHAT
+    return SOURCE_AUTOMATION
+
+
+def _file_size(storage_uri: Optional[str]) -> int:
+    try:
+        return os.path.getsize(storage_uri) if storage_uri and os.path.isfile(storage_uri) else 0
+    except OSError:
+        return 0
+
 
 def save_artifact(artifact_data: Dict[str, Any], db_path: Optional[str] = None) -> Dict[str, Any]:
     conn = get_db_connection(db_path)
-    run_id = artifact_data.get("run_id") or "manual_or_direct"
+    run_id = artifact_data.get("run_id") or DIRECT_RUN_ID
     try:
         cursor = conn.cursor()
         cursor.execute("SELECT 1 FROM automation_runs WHERE run_id = ?", (run_id,))
@@ -30,8 +53,8 @@ def save_artifact(artifact_data: Dict[str, Any], db_path: Optional[str] = None) 
         cursor.execute("""
             INSERT INTO artifacts (
                 artifact_id, run_id, step_run_id, name, type, mime_type, storage_uri, checksum_sha256,
-                is_preserved, is_favorite, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                is_preserved, is_favorite, created_at, thread_id, message_id, task_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(artifact_id) DO UPDATE SET
                 name = excluded.name,
                 type = excluded.type,
@@ -39,7 +62,10 @@ def save_artifact(artifact_data: Dict[str, Any], db_path: Optional[str] = None) 
                 storage_uri = excluded.storage_uri,
                 checksum_sha256 = excluded.checksum_sha256,
                 is_preserved = excluded.is_preserved,
-                is_favorite = excluded.is_favorite
+                is_favorite = excluded.is_favorite,
+                thread_id = COALESCE(excluded.thread_id, artifacts.thread_id),
+                message_id = COALESCE(excluded.message_id, artifacts.message_id),
+                task_id = COALESCE(excluded.task_id, artifacts.task_id)
         """, (
             artifact_data["artifact_id"],
             run_id,
@@ -51,7 +77,10 @@ def save_artifact(artifact_data: Dict[str, Any], db_path: Optional[str] = None) 
             artifact_data.get("checksum_sha256"),
             1 if artifact_data.get("is_preserved") else 0,
             1 if artifact_data.get("is_favorite") else 0,
-            artifact_data.get("created_at", datetime.now(timezone.utc).isoformat())
+            artifact_data.get("created_at", datetime.now(timezone.utc).isoformat()),
+            artifact_data.get("thread_id"),
+            artifact_data.get("message_id"),
+            artifact_data.get("task_id"),
         ))
         conn.commit()
     finally:
@@ -59,7 +88,8 @@ def save_artifact(artifact_data: Dict[str, Any], db_path: Optional[str] = None) 
     return artifact_data
 
 
-def get_artifact(artifact_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+def get_artifact(artifact_id: str, db_path: Optional[str] = None, include_content: bool = True) -> Optional[Dict[str, Any]]:
+    """L'artefatto con i dati della run; `content` è il testo del file (vuoto con `include_content=False`, per le schede)."""
     conn = get_db_connection(db_path)
     try:
         cursor = conn.cursor()
@@ -82,7 +112,11 @@ def get_artifact(artifact_id: str, db_path: Optional[str] = None) -> Optional[Di
             art["title"] = art["name"]
         art["is_preserved"] = bool(art.get("is_preserved", 0))
         art["is_favorite"] = bool(art.get("is_favorite", 0))
-        if "content" not in art or not art["content"]:
+        art["source"] = artifact_source(art)
+        art["size"] = _file_size(art.get("storage_uri"))
+        if not include_content:
+            art["content"] = ""
+        elif "content" not in art or not art["content"]:
             storage_uri = art.get("storage_uri", "")
             if storage_uri and os.path.isfile(storage_uri):
                 try:
@@ -119,8 +153,11 @@ def list_all_artifacts(automation_id: Optional[str] = None, type: Optional[str] 
                        query: Optional[str] = None, search: Optional[str] = None,
                        favorite_only: bool = False, starred_only: bool = False,
                        preserved_only: bool = False, limit: int = 50, offset: int = 0,
+                       thread_id: Optional[str] = None, source: Optional[str] = None,
                        db_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Elenca tutti gli artefatti del sistema con filtri, unendo informazioni sull'automazione associata."""
+    """Elenca tutti gli artefatti del sistema con filtri, unendo informazioni sull'automazione associata.
+
+    `thread_id`: solo quelli salvati in quella conversazione (anche da un suo task). `source`: `chat` o `automation`."""
     conn = get_db_connection(db_path)
     try:
         cursor = conn.cursor()
@@ -128,6 +165,7 @@ def list_all_artifacts(automation_id: Optional[str] = None, type: Optional[str] 
             SELECT
                 a.artifact_id, a.run_id, a.step_run_id, a.name, a.type, a.mime_type,
                 a.storage_uri, a.checksum_sha256, a.is_preserved, a.is_favorite, a.created_at,
+                a.thread_id, a.message_id, a.task_id,
                 r.automation_id,
                 d.name as automation_name,
                 r.status as run_status
@@ -143,6 +181,13 @@ def list_all_artifacts(automation_id: Optional[str] = None, type: Optional[str] 
         if type:
             where.append("a.type = ?")
             params.append(type)
+        if thread_id:
+            where.append("a.thread_id = ?")
+            params.append(thread_id)
+        if source == SOURCE_CHAT:
+            where.append(_CHAT_SQL)
+        elif source == SOURCE_AUTOMATION:
+            where.append(f"NOT {_CHAT_SQL}")
         search_term = query or search
         if search_term:
             where.append("(a.name LIKE ? OR d.name LIKE ?)")
@@ -165,8 +210,42 @@ def list_all_artifacts(automation_id: Optional[str] = None, type: Optional[str] 
             art["title"] = art["name"]
             art["is_preserved"] = bool(art.get("is_preserved", 0))
             art["is_favorite"] = bool(art.get("is_favorite", 0))
+            art["source"] = artifact_source(art)
+            art["size"] = _file_size(art.get("storage_uri"))
             results.append(art)
         return results
+    finally:
+        conn.close()
+
+
+def saved_artifact_ids(trace: Any) -> List[str]:
+    """Gli id degli artefatti che i passi `save_artifact` di una traccia hanno salvato (dal risultato di ogni passo)."""
+    ids: List[str] = []
+    for step in trace if isinstance(trace, list) else []:
+        if not isinstance(step, dict) or step.get("tool_name") not in SAVE_TOOL_NAMES:
+            continue
+        result = step.get("result")
+        art_id = result.get("artifact_id") if isinstance(result, dict) else None
+        if isinstance(art_id, str) and art_id and art_id not in ids:
+            ids.append(art_id)
+    return ids
+
+
+def link_artifacts_to_message(thread_id: str, message_id: str, trace: Any, db_path: Optional[str] = None) -> int:
+    """Scrive `message_id` sugli artefatti salvati dai passi della traccia di un messaggio dell'assistente, se sono
+    della stessa conversazione (o di un suo task). Restituisce quanti ne ha collegati."""
+    ids = saved_artifact_ids(trace)
+    if not ids or not thread_id or not message_id:
+        return 0
+    conn = get_db_connection(db_path)
+    try:
+        marks = ",".join("?" for _ in ids)
+        cursor = conn.execute(
+            f"UPDATE artifacts SET message_id = ? WHERE thread_id = ? AND artifact_id IN ({marks})",
+            (message_id, thread_id, *ids),
+        )
+        conn.commit()
+        return cursor.rowcount
     finally:
         conn.close()
 

@@ -1,8 +1,17 @@
 import React from 'react';
 import { Lock, RefreshCw, Search, Star } from 'lucide-react';
 
+export type SourceFilter = 'all' | 'chat' | 'automation';
+
+const SOURCE_OPTIONS: ReadonlyArray<{ value: SourceFilter; label: string }> = [
+  { value: 'all', label: 'Tutti' },
+  { value: 'chat', label: 'Da chat' },
+  { value: 'automation', label: 'Da automazioni' },
+];
+
 export interface ArtifactFilterState {
   query: string;
+  source: SourceFilter;
   automationId: string;
   favoriteOnly: boolean;
   preservedOnly: boolean;
@@ -44,6 +53,22 @@ export const ArtifactFilters: React.FC<ArtifactFiltersProps> = ({ filters, onCha
     </div>
 
     <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap text-xs">
+      <div role="group" aria-label="Origine degli artefatti" className="bg-panel border border-border/80 rounded-xl p-0.5 flex shrink-0">
+        {SOURCE_OPTIONS.map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            aria-pressed={filters.source === value}
+            onClick={() => onChange({ source: value })}
+            className={`px-2 py-1 rounded-lg transition cursor-pointer whitespace-nowrap ${
+              filters.source === value ? 'bg-accent text-accent-contrast font-medium shadow-xs' : 'text-fg-muted hover:text-fg'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       <select
         value={filters.automationId}
         onChange={(e) => onChange({ automationId: e.target.value })}
