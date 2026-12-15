@@ -4,10 +4,13 @@
   un blocco troppo lungo si divide per righe, chiudendo il blocco in fondo a ogni pezzo e riaprendolo nel successivo;
 - `strip_markdown`: la versione per i canali di solo testo, senza i segni del Markdown;
 - `to_telegram_html`: l'HTML ristretto di Telegram (tutto il testo con l'escape, codice in `<pre>`, tabelle in monospazio);
+- `rich_blocks_to_text`: i blocchi `chart` e `mermaid` della Web UI in testo che un canale sa mostrare;
 - `render_chunks`: l'insieme, secondo le capacità del canale;
 - `literal`: un testo fisso del hub (avvisi, comandi) nel formato del canale.
 """
 import html
+import json
+import math
 import re
 from typing import List, Optional, Tuple
 
@@ -88,6 +91,110 @@ def strip_markdown(text: str) -> str:
         else:
             out.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+# --- Blocchi della Web UI ------------------------------------------------------------------------------
+# Il modello può scrivere un blocco `chart` (JSON) o `mermaid`, che solo la Web UI disegna (docs: frontend/README.md). La
+# regola nel prompt c'è solo per la Web UI, ma un canale può riceverli lo stesso (una conversazione iniziata nell'app, un
+# modello che li scrive di suo): qui diventano testo, così Telegram non mostra JSON grezzo.
+
+CHART_NOTE = "(grafico non leggibile: si vede nell'app)"
+MERMAID_NOTE = "Diagramma (si vede nell'app, qui il codice):"
+_CHART_ROWS = 30
+_CHART_SERIES = 12
+
+
+def _num(value: object, unit: str = "") -> str:
+    """Un numero leggibile (al massimo 2 decimali) con l'unità; ValueError se non è un numero finito."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError("valore non numerico")
+    text = f"{value:.2f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
+    if text == "-0":
+        text = "0"
+    if not unit:
+        return text
+    return f"{text}{unit}" if unit == "%" else f"{text} {unit}"
+
+
+def _cell(value: object) -> str:
+    return re.sub(r"\s+", " ", str(value)).replace("|", "/").strip()[:60]
+
+
+def _chart_rows(spec: dict) -> Tuple[List[str], List[List[str]]]:
+    """Intestazione e righe del grafico, già come testo. ValueError/TypeError/KeyError se la specifica non è leggibile."""
+    unit = str(spec.get("unit") or "").strip()[:12]
+    series = spec["series"]
+    if not isinstance(series, list) or not series:
+        raise ValueError("serie")
+    series = series[:_CHART_SERIES]
+    names = [_cell(s.get("name") or f"Serie {i + 1}") for i, s in enumerate(series)]
+    kind = spec.get("type")
+    if kind == "scatter":
+        rows = [[names[i], _num(p[0]), _num(p[1], unit)] for i, s in enumerate(series) for p in s["values"]]
+        return ["Serie", _cell(spec.get("x_label") or "x"), _cell(spec.get("y_label") or "y")], rows
+    labels = spec["labels"]
+    if not isinstance(labels, list) or not labels:
+        raise ValueError("etichette")
+    if kind == "pie":
+        values = series[0]["values"]
+        total = sum(v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool))
+        rows = [[_cell(label), _num(v, unit), _num(round(v / total * 100, 1), "%") if total > 0 else "-"]
+                for label, v in zip(labels, values, strict=False)]
+        return ["Voce", names[0], "Quota"], rows
+    if kind not in ("line", "bar", "area"):
+        raise ValueError("tipo")
+    rows = [[_cell(label), *[_num(s["values"][i], unit) for s in series]] for i, label in enumerate(labels)]
+    return [_cell(spec.get("x_label") or ""), *names], rows
+
+
+def _chart_text(body: List[str], tabular: bool) -> List[str]:
+    """Il blocco `chart` come testo: il titolo e una tabella Markdown (canali che la rendono), o una riga per voce."""
+    try:
+        spec = json.loads("\n".join(body))
+        if not isinstance(spec, dict):
+            raise ValueError("oggetto")
+        head, rows = _chart_rows(spec)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+        return [CHART_NOTE]
+    title = _cell(spec.get("title") or "Grafico")
+    hidden = len(rows) - _CHART_ROWS
+    rows = rows[:_CHART_ROWS]
+    out = [f"**{title}**"]
+    if tabular:
+        out += ["", f"| {' | '.join(head)} |", f"| {' | '.join('---' for _ in head)} |", *[f"| {' | '.join(r)} |" for r in rows]]
+    else:
+        out += [f"- {r[0]}: " + (", ".join(f"{h} {v}" if h else v for h, v in zip(head[1:], r[1:], strict=False))) for r in rows]
+    if hidden > 0:
+        out.append(f"(altre {hidden} righe nell'app)")
+    return out
+
+
+def rich_blocks_to_text(text: str, tabular: bool = True) -> str:
+    """I blocchi `chart` diventano il titolo e una tabella (`tabular`) o un elenco; i blocchi `mermaid` restano codice, con una
+    riga che dice dove si vedono. Gli altri blocchi di codice non cambiano."""
+    lines = text.splitlines()
+    out: List[str] = []
+    i = 0
+    while i < len(lines):
+        opened = _FENCE_OPEN.match(lines[i])
+        if not opened:
+            out.append(lines[i])
+            i += 1
+            continue
+        marker = opened.group(2)
+        language = (opened.group(3).strip().split() or [""])[0].lower()
+        end = i + 1
+        while end < len(lines) and not _closes(lines[end], marker):
+            end += 1
+        block_end = min(end + 1, len(lines))  # compresa la riga di chiusura, se c'è
+        if language == "chart":
+            out += ["", *_chart_text(lines[i + 1:end], tabular), ""]
+        elif language == "mermaid":
+            out += [MERMAID_NOTE, *lines[i:block_end]]
+        else:
+            out += lines[i:block_end]
+        i = block_end
+    return "\n".join(out)
 
 
 # --- Divisione -------------------------------------------------------------------------------------
@@ -372,6 +479,7 @@ def literal(text: str, capabilities: Capabilities) -> str:
 def render_chunks(text: str, capabilities: Capabilities) -> List[str]:
     """La risposta in pezzi nel formato del canale. Vuota se non c'è testo."""
     limit = capabilities.max_message_length
+    text = rich_blocks_to_text(text, tabular=capabilities.text_format != "plain")
     if capabilities.text_format == "html":
         return _html_pieces(text, limit, limit)
     if capabilities.text_format == "plain":

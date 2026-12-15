@@ -884,6 +884,29 @@ def test_a_task_from_a_channel_notifies_the_chat_with_the_flow_check(world, chan
     remove_session(task["thread_id"])
 
 
+def test_the_rich_blocks_rule_reaches_the_answers_of_a_web_task_and_not_those_of_a_channel_task(world, thread, channel_env):
+    """Il lavoratore del task imposta la regola sui blocchi `chart` e `mermaid` come quello del turno: solo senza canale."""
+    from app.agent.llm_calls import rich_answer_var
+
+    seen = {}
+
+    def behaviour(state):
+        seen[state["task"]] = rich_answer_var.get()
+        return {"final_response": "ok", "tag": PRIVATE}
+
+    world.routes["dal web"] = world.routes["da telegram"] = "act"
+    world.behaviours["dal web"] = world.behaviours["da telegram"] = behaviour
+    _finished(_turn("dal web", thread)["task"]["task_id"])
+
+    hub, _channel = channel_env
+    hub.handle_inbound(InboundMessage("fake", f"chat-{uuid.uuid4().hex[:8]}", "u1", "da telegram"))
+    task = [t for t in store.list_tasks("all") if t["request"] == "da telegram"][0]
+    _finished(task["task_id"])
+
+    assert seen == {"dal web": True, "da telegram": False}
+    remove_session(task["thread_id"])
+
+
 # --- API -------------------------------------------------------------------------------------------------
 
 def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detail(world, thread, client):

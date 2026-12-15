@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import Any, List, Optional
 
+from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.stream_session import current_session_var
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
@@ -28,6 +29,9 @@ stream_reasoning_phase_count = contextvars.ContextVar("stream_reasoning_phase_co
 # Riga di stile del canale da cui arriva il turno (Capabilities.style_hint): None per la Web UI. Impostata dal lavoratore
 # del turno (api.agent_runner.start_turn), la riceve ogni chiamata con ruolo `answer`
 channel_style_var = contextvars.ContextVar("channel_style_var", default=None)
+# True per i turni della Web UI (nessun canale): le risposte ricevono anche la regola sui blocchi `chart` e `mermaid`
+# (agent_prompts.RICH_ANSWER_RULE). Impostata dal lavoratore del turno e da quello del task, come `channel_style_var`
+rich_answer_var = contextvars.ContextVar("rich_answer_var", default=False)
 # Riga in più dei turni nella conversazione di un progetto (app.projects.execution.thread_instruction): None altrove.
 # La ricevono le risposte e anche la scelta dei tool e il piano, perché l'agente deve saperlo mentre lavora
 turn_instruction_var = contextvars.ContextVar("turn_instruction_var", default=None)
@@ -173,9 +177,10 @@ def call_llm(
             system_prompt = thinking_instruction
 
     # Una sola riga, aggiunta alla fine del system prompt di ogni risposta all'utente (chat, sintesi, risposta diretta)
-    style = channel_style_var.get()
-    if style and role == roles.ANSWER:
-        system_prompt = f"{system_prompt}\n\n{style}" if system_prompt else style
+    if role == roles.ANSWER:
+        for line in (channel_style_var.get(), RICH_ANSWER_RULE if rich_answer_var.get() else None):
+            if line:
+                system_prompt = f"{system_prompt}\n\n{line}" if system_prompt else line
 
     instruction = turn_instruction_var.get()
     if instruction and role in INSTRUCTION_ROLES:

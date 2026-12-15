@@ -11,6 +11,18 @@ from typing import Any, Dict, List, Optional
 
 from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY
 
+# Regola in più delle risposte per la Web UI (e solo per la Web UI: Telegram e la voce non disegnano questi blocchi). La aggiunge
+# llm_calls alle chiamate con ruolo `answer` quando il turno non viene da un canale. Formato dei grafici: frontend/README.md
+RICH_ANSWER_RULE = (
+    "RICH BLOCKS (this chat shows them): when numbers read better as a chart (time series, comparisons, shares of a total), "
+    "add a fenced block with language `chart` holding one JSON object, after the text that explains it:\n"
+    "```chart\n"
+    '{"type":"line","title":"Spesa mensile","unit":"€","labels":["Gen","Feb","Mar"],"series":[{"name":"Cibo","values":[310,290,350]}]}\n'
+    "```\n"
+    "`type` is line, bar, area, pie (one series) or scatter (no `labels`; `values` are [x,y] pairs). Optional: x_label, y_label, unit. "
+    "One finite number per label; use only real data, never invent it. For flows, timelines and plans write a ```mermaid block."
+)
+
 
 def current_time() -> str:
     """Data e ora del turno, al minuto: calcolata una volta e ripetuta identica in tutte le chiamate del turno."""

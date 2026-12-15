@@ -226,9 +226,33 @@ def test_the_style_hint_reaches_the_answer_prompts_only():
     remove_session(thread)
 
 
-def test_the_web_ui_gets_no_style_line():
+def test_the_web_ui_gets_the_rich_blocks_rule_in_the_answer_prompts_only():
+    """Solo la Web UI disegna i blocchi `chart` e `mermaid`: la regola va alle risposte, non alla scelta dei tool."""
+    from app.agent.agent_prompts import RICH_ANSWER_RULE
     thread = f"t-nostyle-{time.time_ns()}"
     graph = _AnsweringGraph()
     _start(graph, thread)
-    assert _system_prompts(graph) == ["Sei l'agente.", "Scegli il tool.", None]
+    answer, selection, no_system = _system_prompts(graph)
+    assert answer == f"Sei l'agente.\n\n{RICH_ANSWER_RULE}"
+    assert selection == "Scegli il tool."
+    assert no_system == RICH_ANSWER_RULE
     remove_session(thread)
+
+
+def test_a_channel_turn_gets_its_style_and_not_the_rich_blocks_rule():
+    from app.agent.agent_prompts import RICH_ANSWER_RULE
+    thread = f"t-channel-norule-{time.time_ns()}"
+    graph = _AnsweringGraph()
+    _start(graph, thread, channel="fake", style_hint="Rispondi in breve.")
+    assert all(RICH_ANSWER_RULE not in (prompt or "") and "```chart" not in (prompt or "") for prompt in _system_prompts(graph))
+    remove_session(thread)
+
+
+def test_the_rich_blocks_rule_is_short_and_has_the_exact_format():
+    """Il prompt costa: la regola sta sotto i 900 caratteri e porta il formato che il frontend legge (frontend/README.md)."""
+    from app.agent.agent_prompts import RICH_ANSWER_RULE
+    assert len(RICH_ANSWER_RULE) < 900
+    example = RICH_ANSWER_RULE.split("```chart\n")[1].split("\n```")[0]
+    spec = json.loads(example)
+    assert spec["type"] in ("line", "bar", "area", "pie", "scatter") and len(spec["labels"]) == len(spec["series"][0]["values"])
+    assert "```mermaid" in RICH_ANSWER_RULE

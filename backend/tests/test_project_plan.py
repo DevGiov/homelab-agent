@@ -41,6 +41,7 @@ from test_tasks_external import (
 
 from app.agent import graph as graph_module
 from app.agent import llm_calls, tool_catalog
+from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.mode_policy import get_mode_policy
 from app.api import agent_runner
 from app.core.config import settings
@@ -565,10 +566,11 @@ def test_the_turns_of_the_project_thread_have_the_extra_instruction_line(proj):
     _start(graph, thread_id)
 
     answer, selection, no_system = _system_prompts(graph)
-    # La riga arriva alle risposte, alla scelta dei tool e al piano; il contenuto dei file non c'è
-    assert answer == f"Sei l'agente.\n\n{INSTRUCTION}"
+    # La riga arriva alle risposte, alla scelta dei tool e al piano; il contenuto dei file non c'è. Le risposte della Web UI
+    # hanno prima la regola sui blocchi `chart` e `mermaid`
+    assert answer == f"Sei l'agente.\n\n{RICH_ANSWER_RULE}\n\n{INSTRUCTION}"
     assert selection == f"Scegli il tool.\n\n{INSTRUCTION}"
-    assert no_system == INSTRUCTION
+    assert no_system == f"{RICH_ANSWER_RULE}\n\n{INSTRUCTION}"
     assert execution.thread_instruction(thread_id) == INSTRUCTION
     pstore.update(SLUG, phase="running")
     assert "(fase running)" in execution.thread_instruction(thread_id)
@@ -580,7 +582,7 @@ def test_other_conversations_get_no_extra_line(proj):
 
     _start(graph, f"t-altra-{time.time_ns()}")
 
-    assert _system_prompts(graph) == ["Sei l'agente.", "Scegli il tool.", None]
+    assert _system_prompts(graph) == [f"Sei l'agente.\n\n{RICH_ANSWER_RULE}", "Scegli il tool.", RICH_ANSWER_RULE]
     assert execution.thread_instruction("t-altra") is None and execution.thread_instruction(None) is None
 
 

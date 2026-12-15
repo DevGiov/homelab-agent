@@ -49,7 +49,13 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from app.agent import tool_catalog, turn_checkpoints
-from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
+from app.agent.llm_calls import (
+    channel_style_var,
+    rich_answer_var,
+    stream_queue,
+    stream_reasoning_phase_count,
+    turn_instruction_var,
+)
 from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
 from app.core import runtime_settings
 from app.llm import providers
@@ -296,6 +302,7 @@ class TaskManager:
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(task["options"].get("style_hint") or None)
+        rich_answer_var.set(task["origin_channel"] is None)  # come nel turno: solo la Web UI disegna i blocchi `chart` e `mermaid`
         turn_instruction_var.set(project_execution.thread_instruction(task["thread_id"]))
         providers.turn_provider_var.set(task["provider"])
         gate.task_id_var.set(task_id)
