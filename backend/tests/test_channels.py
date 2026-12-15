@@ -517,6 +517,25 @@ def test_the_hub_starts_and_stops_its_channels_and_a_failing_one_does_not_block_
     assert hub.get("fine") is fine and hub.get("altro") is None
 
 
+class _IdleTaskManager:
+    """Il gestore dei task per i test di avvio: `startup.start()` non riprende i task che altri test hanno lasciato nel
+    DB di sessione (un task ripreso farebbe un turno vero e terrebbe occupato il gate della memoria per tutti i test dopo)."""
+
+    def recover(self):
+        return None
+
+    def watch_expiry(self):
+        return None
+
+    def stop_watching(self):
+        return None
+
+
+def _quiet_startup(monkeypatch):
+    monkeypatch.setattr(startup.task_manager, "get_manager", lambda: _IdleTaskManager())
+    monkeypatch.setattr(startup, "_warm_embeddings_async", lambda flag=None: None)
+
+
 def test_with_no_channel_registered_nothing_starts(monkeypatch):
     empty = ChannelHub()
     empty.start()
@@ -527,6 +546,7 @@ def test_with_no_channel_registered_nothing_starts(monkeypatch):
     monkeypatch.setattr(startup.health, "start_sampler", lambda: calls.append("sampler"))
     monkeypatch.setattr(startup.memory_consolidation, "start_scheduler", lambda: calls.append("consolidation"))
     monkeypatch.setattr(settings, "enable_automation_scheduler", False)
+    _quiet_startup(monkeypatch)
     startup.start()
     assert calls == ["sampler", "consolidation"]
 
@@ -542,6 +562,7 @@ def test_the_app_start_and_stop_reach_the_registered_channels(monkeypatch):
     monkeypatch.setattr(startup.memory_consolidation, "start_scheduler", lambda: None)
     monkeypatch.setattr(startup.memory_consolidation, "stop_scheduler", lambda: None)
     monkeypatch.setattr(settings, "enable_automation_scheduler", False)
+    _quiet_startup(monkeypatch)
     startup.start()
     assert channel.started == 1
     startup.stop()

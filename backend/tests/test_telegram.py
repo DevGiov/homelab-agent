@@ -642,6 +642,12 @@ def test_the_app_start_registers_and_starts_the_configured_channel(monkeypatch):
     monkeypatch.setattr(startup.memory_consolidation, "start_scheduler", lambda: None)
     monkeypatch.setattr(startup.memory_consolidation, "stop_scheduler", lambda: None)
     monkeypatch.setattr(settings, "enable_automation_scheduler", False)
+    # Nessun task ripreso dal DB di sessione e nessun modello di embedding caricato: solo i canali
+    manager = startup.task_manager.get_manager()
+    monkeypatch.setattr(manager, "recover", lambda: None)
+    monkeypatch.setattr(manager, "watch_expiry", lambda *a, **k: None)
+    monkeypatch.setattr(manager, "stop_watching", lambda: None)
+    monkeypatch.setattr(startup, "_warm_embeddings_async", lambda flag=None: None)
     startup.start()
     assert len(started) == 1 and hub.get("telegram") is started[0]
     startup.stop()
