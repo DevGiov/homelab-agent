@@ -16,7 +16,13 @@ from fastapi.responses import StreamingResponse
 
 from app.agent import context_usage, turn_checkpoints
 from app.agent.graph import build_graph
-from app.agent.llm_calls import channel_style_var, stream_queue, stream_reasoning_phase_count, turn_instruction_var
+from app.agent.llm_calls import (
+    channel_style_var,
+    rich_answer_var,
+    stream_queue,
+    stream_reasoning_phase_count,
+    turn_instruction_var,
+)
 from app.agent.nodes.respond import respond_node
 from app.agent.stream_session import (
     SSE_HEADERS,
@@ -570,6 +576,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(style_hint or None)
+        rich_answer_var.set(channel is None)  # i blocchi `chart` e `mermaid` si disegnano solo nella Web UI
         turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)
         context_usage.begin_turn(sess, model, graph_task)
