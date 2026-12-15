@@ -5,6 +5,7 @@ import { useCopyFeedback } from '../../../hooks/useCopyFeedback';
 import type { Notify } from '../../../hooks/useFeedback';
 import { useModalFocus } from '../../../hooks/useModalFocus';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
+import { artifactFileName } from '../../../utils/artifactFiles';
 
 interface ArtifactDetailProps {
   artifact: AutomationArtifact | null;
@@ -19,9 +20,10 @@ interface ArtifactDetailProps {
 const toolButton =
   'px-2.5 py-1.5 rounded-xl border border-border/80 bg-panel hover:bg-panel-header text-xs text-fg font-medium flex items-center gap-1 transition cursor-pointer';
 
-function downloadMarkdown(artifact: AutomationArtifact): string {
-  const filename = `${(artifact.name || 'report').replace(/\s+/g, '_')}.md`;
-  const url = URL.createObjectURL(new Blob([artifact.content || ''], { type: 'text/markdown;charset=utf-8;' }));
+function downloadArtifact(artifact: AutomationArtifact): string {
+  const filename = artifactFileName(artifact);
+  const type = `${artifact.mime_type || 'text/markdown'};charset=utf-8`;
+  const url = URL.createObjectURL(new Blob([artifact.content || ''], { type }));
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -134,7 +136,7 @@ export const ArtifactDetail: React.FC<ArtifactDetailProps> = ({ artifact, isLoad
               </button>
 
               <button
-                onClick={() => notify('success', `Scaricato ${downloadMarkdown(artifact)}`)}
+                onClick={() => notify('success', `Scaricato ${downloadArtifact(artifact)}`)}
                 className={toolButton}
                 title="Scarica file su disco locale"
               >
