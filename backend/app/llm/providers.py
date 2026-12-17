@@ -1059,7 +1059,9 @@ class OpenAICompatProvider(LLMProvider):
         metrics = {
             "prompt_tokens": p_tok,
             "completion_tokens": c_tok,
-            "reasoning_tokens": _reasoning_tokens(raw_usage, c_tok, reasoning_acc, content_acc),
+            # Anche gli argomenti delle chiamate di tool sono testo generato che non è ragionamento
+            "reasoning_tokens": _reasoning_tokens(raw_usage, c_tok, reasoning_acc,
+                                                  content_acc + "".join(c["name"] + c["arguments"] for c in tool_calls.values())),
             "total_tokens": tot_tok,
             "duration_s": duration_s,
             "tok_per_s": tok_per_s,

@@ -218,3 +218,14 @@ def test_a_model_already_marked_is_not_even_called_by_the_agent_helper(monkeypat
     assert res["tools_unsupported"] is True and not res.get("error")
     assert metrics.call_count == 1  # solo la chiamata senza tools: l'altra non è una chiamata al modello
     assert plain["content"] == "ok" and len([r for r in endpoint.requests if r.method == "POST"]) == 1
+
+
+def test_the_reasoning_estimate_does_not_count_the_tool_call_arguments(monkeypatch):
+    # Il server dà i token generati ma non quanti sono di ragionamento: 20 caratteri di ragionamento, 50 di chiamata
+    Endpoint(monkeypatch, lambda r: sse(
+        chunk(reasoning_content="cerco" * 4),
+        chunk(**call_delta(0, "call_1", "web_search", '{"query": "meteo a Torino oggi"}')),
+        {"choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 20}},
+    ))
+    res = chat(provider(), tools=TOOLS)
+    assert res["metrics"]["reasoning_tokens"] == 6

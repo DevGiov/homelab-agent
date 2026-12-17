@@ -221,7 +221,7 @@ Checked on 17/12/2026 on the template embedded in the model file of Qwen4-35B-A3
 - An act prompt is 25,000-55,000 tokens. Measured: 28,991 tokens without cache took 34.7 s, 31,809 tokens with 31,560 cached took 0.7 s.
 - One change of level inside a loop therefore costs 25-55 s.
 
-**The first step of a turn already misses the cache.** For `answer` calls the median share of cached prompt is 0, and only 35% of them reuse more than half. The probable cause: the server has one slot (`--parallel 1`) and a small host cache (`--cache-ram 1024`); the router and the other service calls in between replace the conversation's prompt. To be confirmed.
+**The first step of a turn already misses the cache.** For `answer` calls the median share of cached prompt is 0, and only 35% of them reuse more than half. Inside a turn the cache survives the service calls in between: in a live turn of 17/12 the answer after a tool step reused 7,323 of its 20,621 prompt tokens, with a reviewer call between the two. The loss is therefore between turns. Possible causes: a new thread, content that changes every turn near the start of the prompt (time, memory context, prefetched results), and a host cache too small for long prompts (`--cache-ram 1024`). To investigate.
 
 **Consequences for the design.**
 
@@ -232,6 +232,6 @@ Checked on 17/12/2026 on the template embedded in the model file of Qwen4-35B-A3
 
 **Options that change the model server.** These are changes to the model server, so the maintainer decides.
 
-- A larger host cache or a second slot, so that service calls do not evict the conversation. This would remove about 30 s from the first step of every act turn, independently of this design.
+- If the investigation points to the server: a larger host cache or a second slot. If it points to the prompt: move what changes every turn after the stable part. Either would save up to about 30 s on the first step of long turns, independently of this design.
 - A template variant that writes the level at the end of the prompt (in the generation prompt) instead of the first line. The cache would survive any change of level, but the model was trained with the line at the start, so the variant would need the eval suites before use.
 
