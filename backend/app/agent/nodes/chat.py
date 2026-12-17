@@ -1,8 +1,8 @@
 from app.agent import llm_calls
 from app.agent.agent_loop import user_message_for_llm_error
 from app.agent.agent_prompts import current_time
-from app.agent.mode_policy import get_mode_policy
 from app.agent.state import AgentState
+from app.agent.turn_reasoning import TurnReasoning
 from app.core.text_utils import clean_synthesis_content
 from app.llm import roles
 from app.security import flows
@@ -13,7 +13,6 @@ def chat_graph_node(state: AgentState) -> AgentState:
     task = state.get("task", "")
     memory_context = state.get("memory_context") or ""
 
-    policy = get_mode_policy("chat")
     model = state.get("model")
     prefetch_data = state.get("web_prefetch_data")
 
@@ -50,7 +49,7 @@ def chat_graph_node(state: AgentState) -> AgentState:
     prompt_sections.append(f"Richiesta Utente: '{task}'")
     user_prompt = "\n\n".join(prompt_sections)
 
-    ans_res = llm_calls.call_llm(user_prompt, system_prompt=system_prompt, max_tokens=4096, thinking=policy.thinking.answer, thinking_budget=state.get("reasoning_budget"), model=model, stream_mode="all", reasoning_phase="Elaborazione Risposta", images=state.get("images"),
+    ans_res = llm_calls.call_llm(user_prompt, system_prompt=system_prompt, max_tokens=4096, thinking=TurnReasoning.from_state(state, "chat").answer(), model=model, stream_mode="all", reasoning_phase="Elaborazione Risposta", images=state.get("images"),
                                 tag=flows.join(state.get("tag")), role=roles.ANSWER)
     error = None
     if isinstance(ans_res, dict) and ans_res.get("error"):

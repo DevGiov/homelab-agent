@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from app.agent import tool_groups
+from app.agent.turn_reasoning import service_level, valid_difficulty
 from app.llm import roles
 from app.llm.providers import get_provider
 from app.security.flows import Tag
@@ -35,6 +36,9 @@ class RouteDecision:
     # su più fonti, costruire o scrivere qualcosa di grosso). Serve a `delegation = auto` (agent.nodes.delegate).
     # None = non deciso (modalità forzata senza chiamata, chiamata fallita, valore non valido)
     effort: Optional[str] = None
+    # Deciso dal modello: quanto ragionamento chiede la richiesta, "easy" | "normal" | "hard". Sposta il livello di ogni
+    # fase del turno (app.agent.turn_reasoning). Diverso da `effort`, che misura la durata. None = non deciso (`normal`)
+    difficulty: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -46,6 +50,7 @@ class RouteDecision:
             "image_only": self.image_only,
             "tool_groups": self.tool_groups,
             "effort": self.effort,
+            "difficulty": self.difficulty,
         }
 
 
@@ -124,18 +129,8 @@ def route_turn(
 
     input_lower = user_input.strip().lower()
 
-    # 0. Fast shortcut: se la modalità è forzata manualmente e la ricerca web è disattivata ('off'),
-    # non serve chiamare l'LLM: modalità e stato web sono già determinati al 100% dall'utente (0ms latenza).
-    if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"] and (web_search_override is False or web_search_override == "off"):
-        logger.info(f"Fast shortcut: force_mode='{force_mode}' with web_search='off'. Returning directly without LLM call.")
-        return RouteDecision(
-            mode=force_mode.lower(),
-            web_search_needed=False,
-            web_search_query=None,
-            reasoning=f"User manually forced mode='{force_mode}' with web search disabled"
-        )
-
-    # Nessun'altra scorciatoia a parole chiave: saluti, richieste visive, piani espliciti, comandi sui container e domande
+    # Anche con la modalità e la ricerca web scelte dall'utente il router gira: la difficoltà e i gruppi di tool li decide
+    # lui (docs/reasoning/REASONING_EFFORT_DESIGN.md, decisione 3). Nessun'altra scorciatoia a parole chiave: saluti, richieste visive, piani espliciti, comandi sui container e domande
     # concettuali li decide il modello (sotto, il ripiego a parole serve solo se la sua chiamata fallisce)
 
     # 1. Classificazione via LLM con le capabilities dinamiche
@@ -195,6 +190,11 @@ Image Policy (only when the user message says that images are attached; otherwis
 Effort (how long the request takes to carry out):
 - 'quick': answered in about a minute with a few tool calls (read the calendar, status of a download, one command in a container, add one event, explain something).
 - 'long': many steps, a search across several sources, building or writing something large, many edits, or the user asks for it to run in the background.
+
+Difficulty (how much careful thinking the request needs, not how long it takes):
+- 'easy': one obvious tool or a known fact, a greeting, a simple lookup, a short direct answer.
+- 'normal': a few steps, choosing among tools, or summarising some results.
+- 'hard': careful reasoning: maths, code, debugging, comparing many sources, a plan, subtle or ambiguous requests, tools with many arguments.
 {groups_section}{user_directives}
 Reply EXCLUSIVELY with a JSON object matching this schema:
 {{
@@ -204,6 +204,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
   "intent": "automation" | "plan",
   "image_only": true | false,
   "effort": "quick" | "long",
+  "difficulty": "easy" | "normal" | "hard",
 {groups_schema}  "reasoning": "one short sentence, at most 15 words"
 }}"""
 
@@ -252,8 +253,9 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             image_only=parsed.get("image_only") if isinstance(parsed.get("image_only"), bool) and has_images else None,
             tool_groups=tool_groups.valid_groups(parsed.get("tool_groups"), group_names) if group_names else None,
             effort=_valid_effort(parsed.get("effort")),
+            difficulty=valid_difficulty(parsed.get("difficulty")),
         )
-        logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
+        logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, difficulty={decision.difficulty}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
         return decision
 
     # 2. Fallback semantico resiliente (LLM offline, timeout o risposta vuota)
@@ -342,7 +344,8 @@ def _ask_router_model(system_prompt: str, user_prompt: str, model: Optional[str]
         role=roles.ROUTE,
         model=choice.model,
         **({"fallback": choice.fallback} if choice.fallback else {}),
-        max_tokens=ROUTER_MAX_TOKENS if getattr(choice.provider, "reasoning_controls", True)
+        # Più spazio se il router ragiona: un provider che non sa spegnerlo, o il livello configurato per il suo ruolo
+        max_tokens=ROUTER_MAX_TOKENS if getattr(choice.provider, "reasoning_controls", True) and service_level(roles.ROUTE) == "off"
         else ROUTER_MAX_TOKENS_WITH_REASONING,
         temperature=0.0,
         json_mode=True,
@@ -379,6 +382,9 @@ def _salvage_router_fields(text: str) -> Dict[str, Any]:
         effort_key = re.search(r'"effort"\s*:\s*"(quick|long)"', lower)
         if effort_key:
             salvaged["effort"] = effort_key.group(1)
+        difficulty_key = re.search(r'"difficulty"\s*:\s*"(easy|normal|hard)"', lower)
+        if difficulty_key:
+            salvaged["difficulty"] = difficulty_key.group(1)
         intent_key = re.search(r'"intent"\s*:\s*"(automation|plan)"', lower)
         if intent_key:
             salvaged["intent"] = intent_key.group(1)

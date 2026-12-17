@@ -62,7 +62,13 @@ def model(*steps):
     return MagicMock(side_effect=[{"content": "", "reasoning_content": "", **step} for step in steps])
 
 
+# Ragionamento spento: risposta e scelta dei tool allo stesso livello, nessuna risposta richiesta una seconda volta
+# (quella regola ha i suoi test in test_turn_reasoning.py)
+SAME_LEVEL = {"reasoning": {"choice": "off"}}
+
+
 def loop(task="elenca i container", mode="act", native=None, select=None, llm=None, **kwargs):
+    kwargs.setdefault("meta", SAME_LEVEL)
     return run_agent_loop(task, mode, call_llm_fn=llm or MagicMock(return_value={"content": "sintesi"}),
                           call_llm_structured_fn=select or MagicMock(), call_llm_native_fn=native, **kwargs)
 
@@ -345,7 +351,7 @@ def _suspended(manager):
     native = model({"reasoning_content": "guardo", "tool_calls": [call("c1", "list_containers")]},
                    {"reasoning_content": "fermo", "tool_calls": [call("c2", "stop_container", vmid=101), call("c3", "web_search", query="x")]})
     res = run_agent_loop("ferma il 101", "act", call_llm_fn=MagicMock(), call_llm_structured_fn=MagicMock(),
-                         call_llm_native_fn=native, interleaved=True, thread_id="t-1", meta={"model": "m"})
+                         call_llm_native_fn=native, interleaved=True, thread_id="t-1", meta={"model": "m", **SAME_LEVEL})
     assert res["approval_required"] and res["request_id"] == pending["request_id"]
     manager.execute_tool.side_effect = None
     return res["request_id"], turn_checkpoints.load(res["request_id"])
@@ -448,7 +454,7 @@ def test_a_turn_through_the_provider_is_one_streamed_call_that_executes_the_tool
     sub, _ = session.attach(always=True)
 
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
-        res = run_agent_loop("elenca", "ask", **agent_loop_llm_fns(None, "model-a", None))
+        res = run_agent_loop("elenca", "ask", **agent_loop_llm_fns("model-a", None))
 
     assert len(requests) == 2 and all("response_format" not in r and r["tool_choice"] == "auto" for r in requests)
     assert [m["role"] for m in requests[1]["messages"]] == ["system", "user", "assistant", "tool"]
@@ -470,8 +476,8 @@ def test_a_tools_rejection_falls_back_to_the_structured_selection_and_is_remembe
 
     requests, provider = _fake_local(handler, monkeypatch)
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
-        first = run_agent_loop("spiegami", "ask", **agent_loop_llm_fns(None, "model-a", None))
-        second = run_agent_loop("spiegami ancora", "ask", **agent_loop_llm_fns(None, "model-a", None))
+        first = run_agent_loop("spiegami", "ask", **agent_loop_llm_fns("model-a", None))
+        second = run_agent_loop("spiegami ancora", "ask", **agent_loop_llm_fns("model-a", None))
 
     kinds = ["tools" if "tools" in r else "schema" if "response_format" in r else "answer" for r in requests]
     assert kinds == ["tools", "schema", "answer", "schema", "answer"]  # alla seconda volta nessun tentativo con `tools`

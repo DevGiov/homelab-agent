@@ -224,7 +224,9 @@ class LLMProvider(ABC):
         start = time.monotonic()
         model = self.effective_model(model)
         if reasoning is None:
-            reasoning = resolve(model, "off", temperature=temperature)
+            # Una chiamata diretta al provider è di servizio (il router): il livello configurato per il suo ruolo, se c'è
+            from app.agent.turn_reasoning import service_level
+            reasoning = resolve(model, service_level(role) if self.reasoning_controls else "off", temperature=temperature)
         # Il contesto del turno (W23): la forma del prompt e il ruolo della chiamata, per `context_usage` delle metriche
         sess = current_session_var.get()
         if sess is not None:

@@ -73,7 +73,7 @@ def _resume(ctx: StepContext) -> Outcome:
     meta = state["constructor"]["meta"]
     model = meta.get("model")
     with use_provider(meta.get("provider")):
-        fns = llm_calls.agent_loop_llm_fns(None, model, None)
+        fns = llm_calls.agent_loop_llm_fns(model, None)
         loop = AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"], fns.get("call_llm_native_fn"))
         result = loop.resume(request_id, ctx.resume["approved"])
     return _outcome(ctx, state["constructor"]["task"], model, result)
@@ -117,6 +117,6 @@ def _run(ctx: StepContext) -> Outcome:
               "review_source": "user" if written_by_user(ctx.automation) else "agent"},
         checkpoint_kind="automation_step",
         tag=ctx.data.get("tag"),
-        **llm_calls.agent_loop_llm_fns(None, model, None),
+        **llm_calls.agent_loop_llm_fns(model, None),
     )
     return _outcome(ctx, prompt, model, result)

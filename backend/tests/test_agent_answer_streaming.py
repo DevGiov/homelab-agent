@@ -71,7 +71,7 @@ def test_ask_answers_with_one_streamed_call_whose_pieces_arrive_while_it_runs(se
     provider = _streaming_provider(session, seen_while_generating, native=True)
     sub, _ = session.attach(always=True)
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
-        res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None, None))
+        res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None))
 
     assert seen_while_generating == ["Ecco "]
     assert res["final_response"] == "Ecco la risposta."
@@ -90,7 +90,7 @@ def test_ask_streams_content_before_the_answer_call_ends_with_the_structured_fal
     provider = _streaming_provider(session, seen_while_generating, native=False)
     sub, _ = session.attach(always=True)
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
-        res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None, None))
+        res = run_agent_loop("spiegami il DNS", "ask", **agent_loop_llm_fns(None, None))
 
     assert seen_while_generating == ["Ecco "]
     assert res["final_response"] == "Ecco la risposta."

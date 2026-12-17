@@ -83,7 +83,7 @@ def test_loop_functions_forward_the_role_chosen_at_each_call():
     provider.effective_model.return_value = "m"
     provider.chat.return_value = {"content": "{}"}
     with patch.object(llm_calls, "get_provider", return_value=provider):
-        fns = llm_calls.agent_loop_llm_fns(None, None, None)
+        fns = llm_calls.agent_loop_llm_fns(None, None)
         fns["call_llm_fn"]("x", tag=PUBLIC_TAG, role="eval")
         assert provider.chat.call_args.kwargs["role"] == "eval"
         fns["call_llm_structured_fn"]("x", "sys", ToolSelection, max_retries=1, tag=PUBLIC_TAG, role="rewrite_exit")

@@ -347,7 +347,3 @@ def test_reasoning_payload_follows_the_model_profile():
     phi = build(msgs, "Phi-4-15B-Q4", 120, resolve("Phi-4-15B-Q4", "high", temperature=0.3))
     assert "chat_template_kwargs" not in phi and "reasoning_budget_tokens" not in phi and phi["temperature"] == 0.3
 
-    # Il budget dell'utente vale solo per le fasi che ragionano
-    assert resolve("Qwen3.6-35B", "medium", budget_override=300).budget == 300
-    assert resolve("Qwen3.6-35B", "off", budget_override=300).enabled is False
-    assert resolve("Qwen3.6-35B", "medium", budget_override=0).enabled is False

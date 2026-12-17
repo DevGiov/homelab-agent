@@ -8,7 +8,9 @@ class ChatRequest(BaseModel):
     images: Optional[List[str]] = None
     thread_id: Optional[str] = None
     force_mode: Optional[Literal["chat", "ask", "act", "plan"]] = None
-    reasoning_budget: Optional[int] = None
+    # Ragionamento: `auto` lo decidono la modalità e la difficoltà; gli altri spostano ogni fase in basso o in alto
+    # (app/agent/turn_reasoning.py)
+    reasoning_effort: Optional[Literal["auto", "off", "low", "high", "max"]] = None
     execute: bool = False
     # Il modello si sceglie con il suo provider (docs/providers/PROVIDERS_DESIGN.md, 5.8.1). Vuoto = il predefinito
     provider: Optional[str] = None

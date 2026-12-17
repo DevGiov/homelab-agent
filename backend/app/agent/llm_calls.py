@@ -8,6 +8,7 @@ from typing import Any, List, Optional
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.stream_session import current_session_var
+from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
 from app.llm import costs, roles
@@ -127,7 +128,6 @@ def call_llm(
     max_tokens: int = 4096,
     temperature: Optional[float] = None,
     thinking: Level = "off",
-    thinking_budget: Optional[int] = None,
     model: Optional[str] = None,
     stream_mode: str = "all",  # "all" | "reasoning_only" | "content_only" | "none"
     reasoning_phase: Optional[str] = None,
@@ -156,15 +156,17 @@ def call_llm(
     quel caso fallisce con LLMUnavailableError."""
     messages = []
 
-    # `thinking` è il livello della fase, tradotto dal profilo del modello (app.llm.reasoning); `thinking_budget` è il
-    # budget in token scelto dall'utente per il turno, se c'è
+    # `thinking` è il livello della fase (app.agent.turn_reasoning), tradotto dal profilo del modello (app.llm.reasoning).
+    # Una chiamata di servizio che non ragiona riceve il livello configurato per il suo ruolo, se c'è
+    if thinking == "off":
+        thinking = service_level(role)
     choice = choose_provider(model, tag, allow_fallback=fallback)
     provider = choice.provider
     effective_model = provider.effective_model(choice.model)
     if not getattr(provider, "reasoning_controls", True):
         # Un provider senza profili di ragionamento riceve richieste che non ragionano: niente istruzione né budget
-        thinking, thinking_budget = "off", None
-    reasoning = resolve(effective_model, thinking, budget_override=thinking_budget, temperature=temperature)
+        thinking = "off"
+    reasoning = resolve(effective_model, thinking, temperature=temperature)
     if reasoning.enabled:
         thinking_instruction = (
             "IMPORTANTE: Il sistema di inferenza gestisce automaticamente il tuo processo di ragionamento tramite il meccanismo nativo di thinking. "
@@ -297,7 +299,6 @@ def call_llm_structured(
     temperature: Optional[float] = 0.10,
     max_retries: int = 3,
     thinking: Level = "off",
-    thinking_budget: Optional[int] = None,
     model: Optional[str] = None,
     reasoning_phase: Optional[str] = "Analisi e Selezione Tool",
     images: Optional[List[str]] = None,
@@ -344,7 +345,6 @@ def call_llm_structured(
             max_tokens=effective_max_tokens,
             temperature=temperature,
             thinking=thinking,
-            thinking_budget=thinking_budget,
             model=model,
             stream_mode="reasoning_only",
             reasoning_phase=reasoning_phase,
@@ -393,26 +393,27 @@ def call_llm_structured(
     return None
 
 
-def agent_loop_llm_fns(thinking_budget: Optional[int], model: Optional[str], state_images: Optional[List[str]]) -> dict:
+def agent_loop_llm_fns(model: Optional[str], state_images: Optional[List[str]]) -> dict:
     """Argomenti LLM per run_agent_loop: risposta in streaming, passo con il tool calling nativo, selezione tool
     strutturata (il ripiego del passo nativo e la riscrittura delle uscite) e se rimandare il pensiero dei passi
-    precedenti (profilo del modello). Il livello di ragionamento lo sceglie il loop per fase; `thinking_budget` è
-    l'eventuale budget dell'utente per il turno."""
+    precedenti (profilo del modello). Il livello di ragionamento lo sceglie il loop per fase (app.agent.turn_reasoning)."""
     # `tag`: il loop passa il proprio, che sale a ogni risultato letto; `role`: lo sceglie il loop a ogni chiamata
     def call_llm_fn(p, system_prompt=None, thinking="off", reasoning_phase=None, *, tag: Tag, role: str):
-        return call_llm(p, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, thinking_budget=thinking_budget,
-                        model=model, stream_mode="all", reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
+        return call_llm(p, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, model=model, stream_mode="all",
+                        reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
 
-    def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None, *, tag: Tag, role: str):
-        # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono
-        return call_llm(prompt, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, thinking_budget=thinking_budget,
-                        model=model, stream_mode="all", reasoning_phase=reasoning_phase, images=state_images, history=history,
+    def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None,
+                           stream_mode="all", *, tag: Tag, role: str):
+        # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono.
+        # `stream_mode` "reasoning_only": il testo non arriva all'utente (la risposta si riscrive a un livello più alto)
+        return call_llm(prompt, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, model=model,
+                        stream_mode=stream_mode, reasoning_phase=reasoning_phase, images=state_images, history=history,
                         tools=tools, images_with_history=True, tag=tag, role=role)
 
     def call_llm_structured_fn(prompt, system_prompt, schema_cls, max_tokens=4096, temperature=0.0, max_retries=2, thinking="off",
                                reasoning_phase="Analisi e Selezione Tool", images=None, history=None, *, tag: Tag, role: str):
         return call_llm_structured(prompt, system_prompt, schema_cls, max_tokens, temperature, max_retries, thinking=thinking,
-                                   thinking_budget=thinking_budget, model=model, reasoning_phase=reasoning_phase,
+                                   model=model, reasoning_phase=reasoning_phase,
                                    images=images if images is not None else state_images, history=history, tag=tag, role=role)
 
     effective_model = get_provider().effective_model(model)

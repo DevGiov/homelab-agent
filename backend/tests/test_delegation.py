@@ -108,13 +108,7 @@ def test_effort_survives_a_truncated_reply():
     assert decision.mode == "act" and decision.effort == "long"
 
 
-def test_effort_is_none_without_a_model_call():
-    # modalità forzata con ricerca web spenta: nessuna chiamata al modello
-    provider = MagicMock()
-    with patch("app.agent.mode_router.get_provider", return_value=provider):
-        decision = route_turn("fai qualcosa", force_mode="act", web_search_override="off", tag=PUBLIC_TAG)
-    provider.chat.assert_not_called()
-    assert decision.mode == "act" and decision.effort is None
+def test_effort_is_none_without_a_model_decision():
     # chiamata fallita: ripiego a parole chiave
     provider = MagicMock()
     provider.chat.return_value = {"content": ""}

@@ -28,7 +28,7 @@ def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None)
     if preset and preset.get("mode"):
         logger.info(f"Mode Router: decisione del turno che ha creato il task, mode='{preset['mode']}'")
         _announce_mode(preset["mode"])
-        return {"mode": preset["mode"], "route_decision": preset}
+        return {"mode": preset["mode"], "route_decision": preset, "difficulty": preset.get("difficulty")}
     task = state.get("task", "")
     force_mode = state.get("force_mode")
     model = state.get("model")
@@ -61,5 +61,7 @@ def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None)
                     f"setting={delegation['setting']}, effort={delegation['effort']}, delegated={delegation['delegated']}")
     return {
         "mode": decision.mode,
-        "route_decision": route_decision
+        "route_decision": route_decision,
+        # Sposta il livello di ragionamento di ogni fase del turno (app.agent.turn_reasoning)
+        "difficulty": decision.difficulty,
     }

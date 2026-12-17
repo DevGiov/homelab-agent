@@ -23,7 +23,7 @@ def ask_graph_node(state: AgentState) -> AgentState:
         tag=state.get("tag"),
         **clean_sources(state),
         **tool_scope(state),
-        **llm_calls.agent_loop_llm_fns(state.get("reasoning_budget"), model, state.get("images")),
+        **llm_calls.agent_loop_llm_fns(model, state.get("images")),
     )
 
     ans = loop_res.get("final_response", "")

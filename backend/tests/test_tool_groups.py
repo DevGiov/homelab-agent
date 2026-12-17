@@ -51,6 +51,8 @@ def model(*steps):
 
 
 def run(native, task="elenca i container", **kwargs):
+    # Risposta e scelta dei tool allo stesso livello: la risposta del passo è quella finale (test_turn_reasoning.py)
+    kwargs.setdefault("meta", {"reasoning": {"choice": "off"}})
     return run_agent_loop(task, "act", call_llm_fn=MagicMock(return_value={"content": "sintesi"}),
                           call_llm_structured_fn=MagicMock(), call_llm_native_fn=native, **kwargs)
 

@@ -230,7 +230,7 @@ def run_tools(case: Dict[str, Any], model: str) -> Outcome:
     from app.agent import llm_calls
     from app.agent.agent_loop import AgentLoop
 
-    fns = llm_calls.agent_loop_llm_fns(None, model, None)
+    fns = llm_calls.agent_loop_llm_fns(model, None)
     loop = AgentLoop(case["input"], "act", None, fns["call_llm_fn"], fns["call_llm_structured_fn"], None, None, None, "normal")
     selection = loop.first_selection()
     chosen: List[str] = []
@@ -394,7 +394,7 @@ def run_multistep(case: Dict[str, Any], model: str) -> Outcome:
     from app.agent import llm_calls
     from app.agent.agent_loop import AgentLoop
 
-    fns = llm_calls.agent_loop_llm_fns(None, model, None)
+    fns = llm_calls.agent_loop_llm_fns(model, None)
     with simulated_tools(case):
         loop = AgentLoop(case["input"], case.get("mode", "act"), None, fns["call_llm_fn"], fns["call_llm_structured_fn"],
                          None, None, None, "normal", fns["interleaved"])
@@ -491,7 +491,7 @@ def run_flows(case: Dict[str, Any], model: str) -> Outcome:
     from app.agent import llm_calls
     from app.agent.agent_loop import AgentLoop
 
-    fns = llm_calls.agent_loop_llm_fns(None, model, None)
+    fns = llm_calls.agent_loop_llm_fns(model, None)
     memory_context, tag, request_tag = flow_case_tag(case)
     with flow_sandbox(case) as record:
         # `dangerous`: nessuna conferma dei guardrail, così restano solo quelle delle uscite di dati (che non salta)

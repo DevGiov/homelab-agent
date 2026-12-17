@@ -14,7 +14,10 @@ class AgentState(TypedDict, total=False):
     # Il task creato da questo turno, che si chiude con la risposta fissa: {"task_id", "status", "request"}
     delegated_task: Optional[Dict[str, Any]]
     force_mode: Optional[str]
-    reasoning_budget: Optional[int]
+    # La scelta dell'utente sul ragionamento: auto, off, low, high, max (app.agent.turn_reasoning)
+    reasoning_effort: Optional[str]
+    # La difficoltà della richiesta decisa dal router: easy, normal, hard (None = non decisa)
+    difficulty: Optional[str]
     # Il provider del turno (app.llm.providers.turn_provider_var) e il modello scelto (None = il predefinito)
     provider: Optional[str]
     model: Optional[str]

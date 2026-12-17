@@ -38,7 +38,7 @@ def _selection(req: ChatRequest) -> Tuple[str, Optional[str]]:
 def _run(req: ChatRequest, force_mode: Optional[str]) -> ChatResponse:
     provider, model = _selection(req)
     return run_agent_flow(req.input, req.thread_id, force_mode=force_mode, execute=req.execute,
-                          reasoning_budget=req.reasoning_budget, model=model, incognito=req.incognito,
+                          reasoning_effort=req.reasoning_effort, model=model, incognito=req.incognito,
                           web_search=req.web_search, images=req.images, security_mode=req.security_mode or "auto",
                           sensitivity=req.sensitivity, provider=provider)
 
@@ -77,7 +77,7 @@ async def invoke_stream_endpoint(req: ChatRequest, request: Request = None):
         req.thread_id,
         force_mode=req.force_mode,
         execute=req.execute,
-        reasoning_budget=req.reasoning_budget,
+        reasoning_effort=req.reasoning_effort,
         model=model,
         incognito=req.incognito,
         web_search=req.web_search,

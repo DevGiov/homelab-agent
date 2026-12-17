@@ -169,18 +169,18 @@ class TestRouterAndPrefetch(unittest.TestCase):
         r4 = ChatRequest(input="test", web_search=True)
         self.assertEqual(r4.web_search, "on")
 
-    def test_route_turn_fast_shortcut_when_force_mode_and_web_off(self):
-        """Verifica che force_mode con web_search='off' ritorni istantaneamente senza chiamare l'LLM."""
-        with patch("app.agent.mode_router.get_provider") as get_provider:
+    def test_forced_mode_with_web_off_still_asks_the_router_for_the_difficulty(self):
+        """Con modalità e ricerca web scelte dall'utente il router gira comunque: decide la difficoltà; la modalità e la
+        ricerca restano quelle dell'utente (REASONING_EFFORT_DESIGN, decisione 3)."""
+        provider = MagicMock()
+        provider.chat.return_value = {"content": json.dumps({"mode": "ask", "web_search_needed": True, "web_search_query": "fisica",
+                                                             "difficulty": "hard"})}
+        with patch("app.agent.mode_router.get_provider", return_value=provider):
             decision = route_turn("Spiegami la fisica quantistica", force_mode="chat", web_search_override="off", tag=PUBLIC_TAG)
-            self.assertEqual(decision.mode, "chat")
-            self.assertFalse(decision.web_search_needed)
-            self.assertIsNone(decision.web_search_query)
-
-            decision_act = route_turn("Qualunque cosa", force_mode="act", web_search_override=False, tag=PUBLIC_TAG)
-            self.assertEqual(decision_act.mode, "act")
-            self.assertFalse(decision_act.web_search_needed)
-            get_provider.assert_not_called()
+        provider.chat.assert_called_once()
+        self.assertEqual(decision.mode, "chat")
+        self.assertFalse(decision.web_search_needed)
+        self.assertEqual(decision.difficulty, "hard")
 
     def test_route_turn_passes_selected_model(self):
         """Verifica che route_turn invii il modello specificato alla chiamata LLM."""

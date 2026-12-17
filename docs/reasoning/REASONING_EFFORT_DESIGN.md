@@ -1,6 +1,6 @@
 # Reasoning effort per phase: native levels, task difficulty, mode and the user's choice (design draft)
 
-**Status:** design approved on 17/12/2026, with the maintainer's decisions ([section 7](#7-decisions-of-the-maintainer-17122026)). Step 1 (observability, 3.5) is built; the prompt-cache check is done ([section 9](#9-prompt-cache-what-the-qwen4-template-does)). The new table and the UI wait for the measurements of section 6.
+**Status:** design approved on 17/12/2026, with the maintainer's decisions ([section 7](#7-decisions-of-the-maintainer-17122026)). Built on 17/12/2026: observability (3.5), the levels per phase with difficulty, user choice and turn corrections, the final re-ask, configurable service calls and the UI selector ([section 10](#10-as-built-17122026)). The prompt-cache check is done ([section 9](#9-prompt-cache-what-the-qwen4-template-does)). By the maintainer's choice (17/12) the measurements of section 6, the cache investigation and any change to the model presets come at the end: the starting table may change with them.
 
 Requested by the maintainer on 16-17/12/2026:
 
@@ -155,7 +155,7 @@ The sum moves every phase from its base (3.2), clamped to the floor and ceiling 
 ## 4. What this replaces
 
 - `ThinkingPolicy` (three fixed levels per mode) becomes the base table plus the shift and adjustments.
-- `reasoning_budget` in the API and the token options in the UI go; the API takes `reasoning_effort: auto | off | low | medium | high | max`.
+- `reasoning_budget` in the API and the token options in the UI go; the API takes `reasoning_effort: auto | off | low | high | max` (no `medium`: it would equal `auto`, 3.4).
 - `EFFORT_CAPS` stays as the anti-loop cap; `LEVEL_BUDGETS` stays only for models without levels.
 
 ## 5. Risks and how the design limits them
@@ -234,4 +234,15 @@ Checked on 17/12/2026 on the template embedded in the model file of Qwen4-35B-A3
 
 - If the investigation points to the server: a larger host cache or a second slot. If it points to the prompt: move what changes every turn after the stable part. Either would save up to about 30 s on the first step of long turns, independently of this design.
 - A template variant that writes the level at the end of the prompt (in the generation prompt) instead of the first line. The cache would survive any change of level, but the model was trained with the line at the start, so the variant would need the eval suites before use.
+
+## 10. As built (17/12/2026)
+
+- **Levels** (`app/llm/reasoning.py`): the scale `off/low/medium/high/max` with `shift()`; `max` maps to `xhigh` on Qwen4 and Qwen3.8; budgets for models without levels 8,192 / 16,384 / 32,768 / 32,768. The user's token budget (`budget_override`) is gone.
+- **Per phase** (`app/agent/turn_reasoning.py`, `TurnReasoning`): base of the mode (`mode_policy.ThinkingPolicy`, now the starting levels of 3.2: act answer `medium` and select `low`, plan answer and select `medium`) + difficulty + choice, clamped to `low`..`max`; `off` turns every phase off. Corrections: answer +1 with at least 4 tool results or about 6,000 tokens of results; select +1 after a failed step (invalid arguments, a tool outside the catalog, a tool error or block, tool calls written as text), kept until the end of the turn.
+- **Router**: `difficulty` (`easy|normal|hard`) in the same JSON, salvaged from a truncated reply; it runs also with a forced mode and web search off (the old shortcut is gone). A task created by a turn reuses its difficulty.
+- **Turn inputs** travel in the turn metadata (`meta["reasoning"]`), so a loop resumed after an approval keeps them, and the synthesis after an approval uses the answer level.
+- **Final re-ask**: after at least one tool result, when the answer level is above the selection level, the native step does not stream its text; if the step turns out to be the answer, the answer is asked again through the synthesis call at its level. If that call fails, the step's text is the answer. Without tool results (a direct answer) there is no re-ask.
+- **Service calls**: off; `REASONING_SERVICE_LEVELS` gives a level per role (`route`, `prefetch`, `summarize`, `consolidate`, `title`, `rewrite_exit`, `auto_review`, `rollback`, `plan`), for example `auto_review=low`. A reasoning router gets the larger output cap.
+- **UI**: selector Auto · Spento · Basso · Alto · Massimo; the request carries `reasoning_effort` only when it is not `auto`.
+- **Not yet**: the image description (`inspect_image`) keeps its fixed `medium` (it does not see the turn's inputs); the chip with the level used per phase (3.4) waits for the trace work; the measurements of section 6.
 

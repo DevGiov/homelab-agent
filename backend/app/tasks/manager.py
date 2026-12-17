@@ -261,7 +261,7 @@ class TaskManager:
             "task_id": task["task_id"],
             "force_mode": task["mode"],
             "preset_route": options.get("route_decision") or {"mode": task["mode"]},
-            "reasoning_budget": options.get("reasoning_budget"),
+            "reasoning_effort": options.get("reasoning_effort"),
             "provider": task["provider"],
             "model": options.get("model"),
             "execute": bool(options.get("execute")),

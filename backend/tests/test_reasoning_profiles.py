@@ -32,8 +32,8 @@ def test_every_preset_alias_gets_its_family_profile(alias, family, kind):
 def test_modes_think_only_in_the_phases_that_need_it():
     assert get_mode_policy("chat").thinking.model_dump() == {"answer": "low", "select": "off", "plan": "off"}
     assert get_mode_policy("ask").thinking.model_dump() == {"answer": "low", "select": "low", "plan": "off"}
-    assert get_mode_policy("act").thinking.model_dump() == {"answer": "low", "select": "medium", "plan": "off"}
-    assert get_mode_policy("plan").thinking.model_dump() == {"answer": "low", "select": "medium", "plan": "high"}
+    assert get_mode_policy("act").thinking.model_dump() == {"answer": "medium", "select": "low", "plan": "off"}
+    assert get_mode_policy("plan").thinking.model_dump() == {"answer": "medium", "select": "medium", "plan": "high"}
 
 
 def test_unknown_models_keep_the_caller_temperature_and_get_explicit_controls():
@@ -60,9 +60,20 @@ def test_models_without_levels_are_still_dosed_by_the_budget():
     assert resolve("Qwen3.6-35B", "medium").effort is None
 
 
-def test_the_user_budget_still_wins_over_the_level_cap():
-    assert resolve("Strata-Qwen4-35B-A3B-Compact", "high", budget_override=4096).budget == 4096
-    assert not resolve("Strata-Qwen4-35B-A3B-Compact", "high", budget_override=0).enabled
+def test_max_is_the_highest_level_each_template_has_and_a_wide_budget_elsewhere():
+    assert resolve("Strata-Qwen4-35B-A3B-Compact", "max").effort == "xhigh"
+    assert resolve("Qwen3.8-27B-GSQ-IQ3_S-64K", "max").effort == "xhigh"
+    # Senza livelli il budget non tronca: segue le lunghezze misurate (fino a 7,8K token con `low`)
+    assert resolve("Qwen3.6-35B", "low").budget >= 8192
+    assert resolve("gemma-4-26b", "max").budget == LEVEL_BUDGETS["max"]
+
+
+@pytest.mark.parametrize("level, steps, expected", [
+    ("low", 1, "medium"), ("medium", 2, "max"), ("high", 5, "max"), ("medium", -3, "low"), ("low", -1, "low"),
+])
+def test_shift_moves_along_the_scale_within_floor_and_ceiling(level, steps, expected):
+    from app.llm.reasoning import shift
+    assert shift(level, steps, "low", "max") == expected
 
 
 def test_quantized_qwen_models_keep_the_presence_penalty_while_thinking():
@@ -85,7 +96,9 @@ def test_call_llm_adds_the_reasoning_budget_to_the_answer_length():
         llm_calls.call_llm("ciao", max_tokens=1000, thinking="medium", stream_mode="none", tag=PUBLIC_TAG, role="answer")
         llm_calls.call_llm("ciao", max_tokens=1000, stream_mode="none", tag=PUBLIC_TAG, role="answer")
     with_thinking, without = (c.kwargs for c in provider.chat.call_args_list)
-    assert with_thinking["max_tokens"] == 1000 + LEVEL_BUDGETS["medium"] and with_thinking["reasoning"].enabled
+    budget = LEVEL_BUDGETS["medium"]
+    # La risposta ha almeno un terzo del budget oltre al budget stesso
+    assert with_thinking["max_tokens"] == max(1000, -(-budget // 3)) + budget and with_thinking["reasoning"].enabled
     assert without["max_tokens"] == 1000 and not without["reasoning"].enabled
 
 
@@ -117,7 +130,8 @@ def test_agent_loop_selects_with_the_select_level_and_answers_with_the_answer_le
     with patch("app.agent.agent_loop.get_registry_manager") as manager:
         manager.return_value.get_tools_for_mode.return_value = [{"name": "proxmox-mcp__list_containers", "description": "", "parameters": {}}]
         AgentLoop("elenca i container", "act", None, text, structured, None, None, None, "normal").run()
-    assert seen == {"select": "medium", "answer": "low"}
+    # Act: la scelta dei tool parte da `low`, la risposta da `medium` (difficoltà non decisa, scelta `auto`)
+    assert seen == {"select": "low", "answer": "medium"}
 
 
 @pytest.mark.parametrize("alias, interleaved", [

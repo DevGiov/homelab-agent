@@ -129,7 +129,7 @@ def test_provider_chat_records_the_requested_level_and_what_the_server_received(
 
     rows = llm_calls()
     assert [(r["effort"], r["effort_sent"]) for r in rows] == [
-        ("medium", "high"), ("low", "budget:512"), ("off", "off"), ("off", None)]
+        ("medium", "high"), ("low", "budget:8192"), ("off", "off"), ("off", None)]
     assert rows[0]["reasoning_tokens"] == 7
 
 

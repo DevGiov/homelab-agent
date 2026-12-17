@@ -346,7 +346,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
     return thread_id
 
 
-def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None) -> ChatResponse:
+def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None) -> ChatResponse:
     """Turno sincrono. `provider`: quello della richiesta (turn_selection); vale per tutte le chiamate del turno.
 
     Su un thread occupato (un turno in corso o messaggi in coda) risponde 409 `thread_busy`: una richiesta sincrona non si accoda."""
@@ -358,7 +358,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
         sess = create_session(effective_thread_id, task=task, mode=force_mode)
         _begin_turn(effective_thread_id, sess)
     try:
-        return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
+        return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                               web_search, images, security_mode, sensitivity, provider)
     finally:
         # Un turno sincrono non ha un `final` da consegnare: chiude la sessione come il lavoratore dello streaming
@@ -368,7 +368,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
 
 
 def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool,
-                   reasoning_budget: Optional[int], model: Optional[str], incognito: bool, web_search: Union[str, bool],
+                   reasoning_effort: Optional[str], model: Optional[str], incognito: bool, web_search: Union[str, bool],
                    images: Optional[List[str]], security_mode: str, sensitivity: Optional[str], provider: str) -> ChatResponse:
     graph_task = task.strip() if task else ""
     if not graph_task and images:
@@ -379,7 +379,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
         "images": images,
         "thread_id": effective_thread_id,
         "force_mode": force_mode,
-        "reasoning_budget": reasoning_budget,
+        "reasoning_effort": reasoning_effort,
         "provider": provider,
         "model": model,
         "execute": execute,
@@ -445,7 +445,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -471,7 +471,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     with _thread_lock(effective_thread_id):
         if _turn_in_progress(effective_thread_id):
             raise ThreadBusyError(effective_thread_id)
-        return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_budget, model, incognito,
+        return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                                   web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
                                   style_hint, provider, delegation)
 
@@ -507,7 +507,7 @@ def _launch_delegated(task_id: str, stopped: bool) -> None:
         logger.error(f"Task '{task_id}' non avviato: {e}", exc_info=True)
 
 
-def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool, reasoning_budget: Optional[int],
+def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool, reasoning_effort: Optional[str],
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
@@ -525,7 +525,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         "images": images,
         "thread_id": effective_thread_id,
         "force_mode": force_mode,
-        "reasoning_budget": reasoning_budget,
+        "reasoning_effort": reasoning_effort,
         "provider": provider,
         "model": model,
         "execute": execute,
@@ -565,7 +565,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         # Gli argomenti con cui il task rifarà il turno (agent.nodes.delegate); il config non resta nello stato salvato
         cfg["configurable"]["delegate"] = {
             "provider": provider, "model": model, "web_search": web_search, "images": images,
-            "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_budget": reasoning_budget,
+            "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_effort": reasoning_effort,
             "execute": execute, "style_hint": style_hint, "channel": channel, "channel_chat": channel_chat,
             "delegation": _delegation_setting(channel, delegation),
         }
@@ -641,10 +641,10 @@ def stop_turn(thread_id: str) -> bool:
     return True
 
 
-def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_budget: Optional[int] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):
+def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):
     """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
     occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
-    submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_budget=reasoning_budget, model=model,
+    submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_effort=reasoning_effort, model=model,
                              incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
                              sensitivity=sensitivity, provider=provider, delegation=delegation)
     if submission.queued is not None:

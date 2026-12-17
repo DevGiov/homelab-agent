@@ -53,6 +53,7 @@ from app.agent.step_events import emit_content_reset, emit_progress, emit_step, 
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
+from app.agent.turn_reasoning import TurnReasoning, above, large_results
 from app.core.config import settings
 from app.core.text_utils import clean_synthesis_content
 from app.llm import llm_errors, roles
@@ -182,7 +183,7 @@ def _llm_error_kind(res: Any) -> Optional[str]:
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
 _PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
                     "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
-                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names", "review_turn")
+                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names", "review_turn", "select_raised")
 
 # La chiamata che riscrive gli argomenti di un'uscita: un oggetto JSON piccolo, senza ragionamento
 CLEAN_MAX_TOKENS = 1024
@@ -253,6 +254,12 @@ class AgentLoop:
         self.now = prompts.current_time()
 
         self.policy = get_mode_policy(mode)
+        # Gli ingressi del livello di ragionamento (scelta dell'utente, difficoltà del router) vengono dal turno; la
+        # modalità è quella del loop (uno step di automazione non ha turno: auto e difficoltà non decisa)
+        self.reasoning = TurnReasoning.from_dict({**((meta or {}).get("reasoning") or {}), "mode": mode})
+        # Un passo del turno è fallito: la scelta dei tool ragiona un livello in più fino alla fine del turno (una sola
+        # volta: il livello è all'inizio del prompt e cambiarlo costa la rielaborazione di tutto il prompt)
+        self.select_raised = False
         self.manager = get_registry_manager()
         self.allowed_registries = allowed_registries if allowed_registries is not None else self.policy.allowed_registries
         self.allowed_tools = set(allowed_tools) if allowed_tools is not None else None
@@ -554,9 +561,24 @@ class AgentLoop:
         text = full if len(full) <= limit else f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters]"
         return f"{header} -> {_guarded(tool_name, text)}"
 
+    # --- livelli di ragionamento (app.agent.turn_reasoning) -----------------------
+
+    def _answer_level(self):
+        """La risposta o la sintesi: un livello in più quando i tool hanno restituito molto."""
+        return self.reasoning.answer(large=large_results(len(self.observations), sum(len(o) for o in self.observations)))
+
+    def _select_level(self):
+        return self.reasoning.select(raised=self.select_raised)
+
+    def _raise_select(self, step_id: int, why: str) -> None:
+        """Un passo è fallito: da qui alla fine del turno la scelta dei tool ragiona un livello in più."""
+        if not self.select_raised:
+            self.select_raised = True
+            logger.info(f"Step {step_id}: {why}, la scelta dei tool sale a '{self._select_level()}' fino alla fine del turno")
+
     def _ask_llm(self, prompt: str, system_prompt: str, phase: str) -> str:
         """Risposta testuale (fase `answer`); il ragionamento restituito entra nella traccia del turno con l'etichetta `phase`."""
-        res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self.policy.thinking.answer, reasoning_phase=phase,
+        res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self._answer_level(), reasoning_phase=phase,
                                tag=self.tag, role=roles.ANSWER)
         if isinstance(res, dict) and res.get("error"):
             raise LLMCallFailed(res["error"], _llm_error_kind(res))
@@ -685,11 +707,16 @@ class AgentLoop:
         phase = f"Step {step_id}: Analisi e Selezione Tool" if step_id > 1 else "Analisi e Selezione Tool"
         user_prompt = prompts.native_user_prompt(self.task, self.now, self.memory_context, self.prefetch_block, len(self.images or []))
         self._log_context_size(step_id, system_prompt, user_prompt, tools)
+        level = self._select_level()
+        # Dopo dei risultati, se la risposta va scritta più in alto della scelta dei tool, il testo del passo non si
+        # trasmette: se è la risposta, la si richiede al livello della risposta (decisione 4 del design)
+        reask = bool(self.observations) and above(self._answer_level(), level)
         res = self.call_llm_native_fn(
             user_prompt, system_prompt, tools,
             history=list(self.turn_messages),
-            thinking=self.policy.thinking.select,
+            thinking=level,
             reasoning_phase=phase,
+            stream_mode="reasoning_only" if reask else "all",
             tag=self.tag,
             role=roles.ANSWER,
         )
@@ -707,7 +734,7 @@ class AgentLoop:
             self.reasonings.append((phase, reasoning))
         calls = (res.get("tool_calls") if isinstance(res, dict) else None) or []
         if not calls:
-            return self._native_answer(step_id, content, reasoning)
+            return self._native_answer(step_id, content, reasoning, reask)
 
         note = None
         if content.strip():
@@ -828,9 +855,12 @@ class AgentLoop:
                 error = f"the arguments are not valid JSON ({e})"
         return {"id": call["id"], "tool_name": call["name"], "arguments": arguments, "error": error}
 
-    def _native_answer(self, step_id: int, content: str, reasoning: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    def _native_answer(self, step_id: int, content: str, reasoning: str,
+                       reask: bool = False) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Il passo non ha chiamato tool: il testo è la risposta, già trasmesso mentre il modello lo scriveva. Se è fatto di
-        chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta."""
+        chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta.
+        `reask`: il testo non è stato trasmesso e la risposta si richiede al livello della risposta, che è più alto;
+        se quella chiamata fallisce resta il testo del passo."""
         answer = clean_synthesis_content(content)
         if is_pseudo_tool_call(answer):
             emit_content_reset()
@@ -841,6 +871,14 @@ class AgentLoop:
             if self._retry_pseudo_call(step_id, answer):
                 return "next", None
             answer = ""
+        if reask:
+            try:
+                result = self._final_answer(step_id)
+            except LLMUnavailableError as e:
+                logger.warning(f"Step {step_id}: risposta al livello '{self._answer_level()}' non riuscita ({e}): "
+                               "resta quella del passo")
+            else:
+                return ("next", None) if result is None else ("answer", result)
         if not answer:
             answer = ("The model processed the information but did not produce a text response. Please retry or adjust mode."
                       if self.observations else
@@ -852,6 +890,7 @@ class AgentLoop:
         esegue la prima. Ogni chiamata ha il suo messaggio `tool`: quelle non eseguite lo dicono al modello, che le
         richiede se servono ancora."""
         for call in (c for c in calls if c["error"]):
+            self._raise_select(step_id, f"argomenti non validi per '{call['tool_name']}'")
             self._call_id = call["id"]
             self.execution_trace.append({"step_id": step_id, "tool_name": call["tool_name"], "args": {}, "reasoning": reasoning,
                                          "error": f"Argomenti non validi: {call['error']}"})
@@ -892,7 +931,7 @@ class AgentLoop:
             res = self.call_llm_fn(
                 prompts.no_tools_prompt(self.task, self.now, self.memory_context, self.prefetch_block),
                 system_prompt=prompts.no_tools_system_prompt(self.mode),
-                thinking=self.policy.thinking.answer,
+                thinking=self._answer_level(),
                 reasoning_phase=None,
                 tag=self.tag,
                 role=roles.ANSWER,
@@ -913,7 +952,7 @@ class AgentLoop:
         res = self.call_llm_fn(
             prompts.plain_answer_prompt(self.task, self.now, self.memory_context),
             system_prompt=prompts.plain_answer_system_prompt(self.mode),
-            thinking=self.policy.thinking.answer,
+            thinking=self._answer_level(),
             reasoning_phase="Elaborazione Risposta Finale",
             tag=self.tag,
             role=roles.ANSWER,
@@ -974,7 +1013,7 @@ class AgentLoop:
             max_tokens=SELECTION_MAX_TOKENS,
             temperature=0.10,
             max_retries=2,
-            thinking=self.policy.thinking.select,
+            thinking=self._select_level(),
             # I pixel restano sulla risposta che guarda l'immagine. Qui basta sapere che c'è un allegato
             images=[],
             tag=self.tag,
@@ -997,6 +1036,7 @@ class AgentLoop:
     def _retry_pseudo_call(self, step_id: int, text: str) -> bool:
         """Una volta per turno, una risposta fatta di chiamate a tool torna al modello come errore del passo."""
         logger.warning(f"Step {step_id}: risposta con chiamate a tool invece del testo: {text[:120]!r}")
+        self._raise_select(step_id, "chiamate a tool scritte come testo")
         if self.pseudo_call_retried:
             return False
         self.pseudo_call_retried = True
@@ -1090,9 +1130,12 @@ class AgentLoop:
             self._call_id = None
             emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res), arguments=arguments, result=res,
                       tag=self.tag, result_tag=self._result_tag(tool_name, arguments, res))
+            if not _step_ok(res):
+                self._raise_select(step_id, f"'{tool_name}' non riuscito")
 
     def _reject_tool(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str]) -> None:
         logger.warning(f"Step {step_id}: tool '{tool_name}' fuori dall'allowlist")
+        self._raise_select(step_id, f"'{tool_name}' fuori dal catalogo")
         self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "reasoning": reasoning,
                                      "error": "Tool non consentito"})
         self._note(f"Step {step_id}: '{tool_name}' is not allowed here: use only tools from the catalog.")
@@ -1102,6 +1145,7 @@ class AgentLoop:
         if not error:
             return True
         logger.warning(f"Step {step_id}: errore validazione argomenti per '{tool_name}': {error}")
+        self._raise_select(step_id, f"argomenti non validi per '{tool_name}'")
         self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments,
                                      "reasoning": reasoning, "error": f"Validazione fallita: {error}"})
         self._note(f"Step {step_id}: Chiamata a '{tool_name}' fallita la validazione -> {error}")
@@ -1214,6 +1258,8 @@ class AgentLoop:
         if isinstance(res, dict) and res.get("auto_denied"):
             entry["auto_denied"] = res["auto_denied"]
         self.execution_trace.append(entry)
+        if not _step_ok(res):
+            self._raise_select(step_id, f"'{tool_name}' non riuscito")
 
     # --- uscite di dati senza i dati riservati del turno ------------------------
 

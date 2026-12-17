@@ -226,7 +226,7 @@ def _vision_loop(monkeypatch, image, native_supported):
     monkeypatch.setattr("app.agent.llm_calls.get_provider", lambda: provider)
     from app.agent.llm_calls import agent_loop_llm_fns
 
-    res = run_agent_loop("descrivi", "act", images=[image], **agent_loop_llm_fns(None, "Vision-Test", [image]))
+    res = run_agent_loop("descrivi", "act", images=[image], **agent_loop_llm_fns("Vision-Test", [image]))
     return seen, res
 
 
@@ -390,7 +390,7 @@ def test_selection_failure_keeps_the_error_kind(manager):
                                   "error_kind": "model_unavailable"}
     with patch("app.agent.llm_calls.get_provider", return_value=provider):
         from app.agent.llm_calls import agent_loop_llm_fns
-        fns = agent_loop_llm_fns(None, None, None)
+        fns = agent_loop_llm_fns(None, None)
         res = run_agent_loop("ciao", "ask", **fns)
 
     assert "non è abilitato sull'account" in res["final_response"]

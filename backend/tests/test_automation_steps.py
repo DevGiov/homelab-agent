@@ -121,7 +121,7 @@ def test_agentic_step_uses_the_model_chosen_for_the_automation(choice, loaded, e
         manager.return_value.get_tools_for_mode.return_value = []
         fns.return_value = {"call_llm_fn": unittest.mock.MagicMock(return_value={"content": "Fatto."}), "call_llm_structured_fn": None}
         outcome = agentic.run(ctx)
-    assert fns.call_args.args[1] == expected
+    assert fns.call_args.args[0] == expected
     assert {k: outcome["output"][k] for k in ("text", "model")} == {"text": "Fatto.", "model": expected}
 
 
@@ -186,7 +186,7 @@ def test_agentic_step_runs_every_call_on_the_automation_provider():
 
     def fns(*args):
         seen["provider"] = providers.turn_provider_name()
-        seen["model"] = args[1]
+        seen["model"] = args[0]
         return {"call_llm_fn": unittest.mock.MagicMock(return_value={"content": "Fatto."}), "call_llm_structured_fn": None}
 
     with unittest.mock.patch.object(agentic.llm_calls, "agent_loop_llm_fns", side_effect=fns), \

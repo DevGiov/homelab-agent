@@ -83,13 +83,26 @@ def test_force_mode_still_wins_over_the_model():
     assert decision.mode == "plan"
 
 
-def test_forced_mode_with_web_off_skips_the_call():
-    # Nulla da decidere: modalità e ricerca web li ha scelti l'utente
-    provider = _provider({"mode": "chat"})
+def test_forced_mode_with_web_off_still_calls_the_router_but_keeps_the_user_choices():
+    # Modalità e ricerca web le ha scelte l'utente; la difficoltà la decide il router (REASONING_EFFORT_DESIGN, 3)
+    provider = _provider({"mode": "chat", "web_search_needed": True, "difficulty": "easy"})
     with patch("app.agent.mode_router.get_provider", return_value=provider):
         decision = route_turn("ciao", force_mode="act", web_search_override="off", tag=PUBLIC_TAG)
-    assert decision.mode == "act"
-    provider.chat.assert_not_called()
+    provider.chat.assert_called_once()
+    assert (decision.mode, decision.web_search_needed, decision.difficulty) == ("act", False, "easy")
+
+
+@pytest.mark.parametrize("value, expected", [("hard", "hard"), ("EASY", "easy"), ("difficile", None), (3, None), (None, None)])
+def test_difficulty_comes_from_the_model_and_an_invalid_value_is_no_decision(value, expected):
+    decision, _ = _route("calcola l'integrale", {"mode": "ask", "difficulty": value})
+    assert decision.difficulty == expected
+
+
+def test_difficulty_is_salvaged_from_a_truncated_reply():
+    provider = MagicMock()
+    provider.chat.return_value = {"content": '{"mode": "act", "difficulty": "hard", "tool_groups": ["cal'}
+    with patch("app.agent.mode_router.get_provider", return_value=provider):
+        assert route_turn("sposta tutti gli eventi", tag=PUBLIC_TAG).difficulty == "hard"
 
 
 # --- immagini ---

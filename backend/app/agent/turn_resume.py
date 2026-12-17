@@ -2,6 +2,7 @@
 from typing import Any, Dict
 
 from app.agent.state import AgentState
+from app.agent.turn_reasoning import TurnReasoning
 from app.security import flows
 
 
@@ -35,7 +36,8 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         "mode": state.get("mode"),
         "provider": state.get("provider"),
         "model": state.get("model"),
-        "thinking_budget": state.get("reasoning_budget"),
+        # Scelta dell'utente e difficoltà del router: il livello di ragionamento delle fasi, anche dopo una ripresa
+        "reasoning": TurnReasoning.from_state(state).to_dict(),
         "incognito": bool(state.get("incognito")),
         "security_mode": state.get("security_mode") or "auto",
         # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
@@ -58,5 +60,5 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
     if checkpoint["kind"] == "plan":
         return resume_plan(state, request_id, approved)
     meta = state["constructor"]["meta"]
-    fns = llm_calls.agent_loop_llm_fns(meta.get("thinking_budget"), meta.get("model"), state["constructor"]["images"])
+    fns = llm_calls.agent_loop_llm_fns(meta.get("model"), state["constructor"]["images"])
     return AgentLoop.restore(state, fns["call_llm_fn"], fns["call_llm_structured_fn"], fns.get("call_llm_native_fn")).resume(request_id, approved)

@@ -15,7 +15,8 @@ class MemoryPolicy(BaseModel):
 
 
 class ThinkingPolicy(BaseModel):
-    """Livello di ragionamento di ogni fase del turno; il profilo del modello lo traduce in parametri (app.llm.reasoning).
+    """Livello di partenza del ragionamento di ogni fase: la difficoltà del turno, la scelta dell'utente e le correzioni
+    lo spostano (app.agent.turn_reasoning); il profilo del modello lo traduce in parametri (app.llm.reasoning).
     Le chiamate di servizio (routing, memoria, titoli, piano strutturato) non ragionano."""
     answer: Level = "off"  # risposta diretta o sintesi dei risultati dei tool
     select: Level = "off"  # scelta del tool a ogni passo dell'agent loop
@@ -57,7 +58,8 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
         allow_react_loop=True,
         timeout_seconds=120,
-        thinking=ThinkingPolicy(answer="low", select="medium"),
+        # La sintesi di molti risultati parte più in alto della scelta dei tool, che gira a ogni passo
+        thinking=ThinkingPolicy(answer="medium", select="low"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5, verify_facts=True, episodes_k=3, templates_k=2)
     ),
     "plan": ModePolicy(
@@ -66,7 +68,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
         allow_react_loop=True,
         timeout_seconds=300,
-        thinking=ThinkingPolicy(answer="low", select="medium", plan="high"),
+        thinking=ThinkingPolicy(answer="medium", select="medium", plan="high"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5, verify_facts=True, episodes_k=5, templates_k=3)
     ),
 }

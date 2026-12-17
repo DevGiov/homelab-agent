@@ -85,7 +85,7 @@ def test_the_agent_loop_native_call_sends_the_attached_image_with_the_step_histo
     provider = _provider("Vision-Test")
     provider.chat.return_value = {"content": "ok", "reasoning_content": "", "metrics": {}}
     monkeypatch.setattr(llm_calls, "get_provider", lambda *a: provider)
-    fns = llm_calls.agent_loop_llm_fns(None, "Vision-Test", [_photo(64, 48)])
+    fns = llm_calls.agent_loop_llm_fns("Vision-Test", [_photo(64, 48)])
 
     fns["call_llm_native_fn"]("descrivi", "sistema", [{"type": "function", "function": {"name": "t"}}],
                               history=[{"role": "tool", "tool_call_id": "c", "content": "r"}], tag=_TAG, role=roles.ANSWER)

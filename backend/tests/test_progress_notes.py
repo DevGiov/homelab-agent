@@ -48,6 +48,8 @@ def model(*steps):
 
 
 def loop(native, mode="act", **kwargs):
+    # Risposta e scelta dei tool allo stesso livello: la risposta del passo è quella finale (test_turn_reasoning.py)
+    kwargs.setdefault("meta", {"reasoning": {"choice": "off"}})
     return run_agent_loop("elenca i container", mode, call_llm_fn=MagicMock(), call_llm_structured_fn=MagicMock(),
                           call_llm_native_fn=native, **kwargs)
 
@@ -157,7 +159,7 @@ def test_a_note_written_inside_a_task_is_kept_the_same_way(manager, session):
     sess, stored = session
     native = model({"content": "Elenco i container.", "tool_calls": [call("a", "list_containers")]}, {"content": "ok"})
 
-    res = loop(native, meta={"task_id": "tsk_1"})
+    res = loop(native, meta={"task_id": "tsk_1", "reasoning": {"choice": "off"}})
 
     assert res["execution_trace"][0]["note"] == "Elenco i container."
     assert [e["note"] for e in stored if e["phase"] == "end"] == ["Elenco i container."]

@@ -10,6 +10,7 @@ from app.agent.agent_prompts import current_time
 from app.agent.mode_policy import get_mode_policy
 from app.agent.nodes.act import execute_plan_node
 from app.agent.state import AgentState
+from app.agent.turn_reasoning import TurnReasoning
 from app.llm import roles
 from app.security import flows
 from app.security.flows import Tag
@@ -40,11 +41,13 @@ def plan_system_prompt() -> str:
     )
 
 
-def draft_plan(user_prompt: str, system_prompt: str, model: Optional[str] = None, thinking_budget: Optional[int] = None,
-               images: Optional[List[str]] = None, stream_mode: str = "all", *, tag: Tag) -> Dict[str, Any]:
-    """Piano in testo, al livello di ragionamento `plan` della modalità: è la fase che ragiona di più."""
+def draft_plan(user_prompt: str, system_prompt: str, model: Optional[str] = None,
+               reasoning: Optional[TurnReasoning] = None, images: Optional[List[str]] = None, stream_mode: str = "all",
+               *, tag: Tag) -> Dict[str, Any]:
+    """Piano in testo, al livello di ragionamento `plan`: è la fase che ragiona di più. `reasoning`: gli ingressi del
+    turno (difficoltà e scelta dell'utente); senza, il livello di partenza."""
     return llm_calls.call_llm(user_prompt, system_prompt=system_prompt, max_tokens=4096, temperature=0.2,
-                              thinking=get_mode_policy("plan").thinking.plan, thinking_budget=thinking_budget, model=model,
+                              thinking=(reasoning or TurnReasoning(mode="plan")).plan(), model=model,
                               stream_mode=stream_mode, reasoning_phase="Pianificazione Strategica", images=images, tag=tag, role=roles.PLAN)
 
 
@@ -203,7 +206,7 @@ def plan_graph_node(state: AgentState) -> AgentState:
     user_prompt = "\n\n".join(prompt_sections)
 
     turn_tag = flows.join(state.get("tag"))
-    llm_plan_res = draft_plan(user_prompt, system_prompt, model=model, thinking_budget=state.get("reasoning_budget"),
+    llm_plan_res = draft_plan(user_prompt, system_prompt, model=model, reasoning=TurnReasoning.from_state(state, "plan"),
                               images=state.get("images"), tag=turn_tag)
     if isinstance(llm_plan_res, dict) and llm_plan_res.get("error"):
         # Il modello non ha scritto il piano: il turno si chiude con la frase di errore, non con un piano vuoto

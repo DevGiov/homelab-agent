@@ -793,7 +793,7 @@ def test_structured_calls_fall_back_too(two_providers):
 
 
 def test_a_cloud_call_asks_for_no_reasoning_even_when_the_phase_wants_it(two_providers):
-    llm_calls.call_llm("ciao", system_prompt="Sei X.", tag=PUBLIC_TAG, role="plan", thinking="high", thinking_budget=4000,
+    llm_calls.call_llm("ciao", system_prompt="Sei X.", tag=PUBLIC_TAG, role="plan", thinking="high",
                        max_tokens=500)
     [call] = two_providers.remote_calls.calls
     assert call["reasoning"].enabled is False and call["max_tokens"] == 500

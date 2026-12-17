@@ -112,6 +112,10 @@ class Settings(BaseSettings):
     # Pensiero dei passi precedenti nell'agent loop: `auto` segue il profilo del modello (app/llm/reasoning.py), `on` e
     # `off` lo forzano (confronti nelle valutazioni)
     agent_interleaved_thinking: str = Field(default="auto", alias="AGENT_INTERLEAVED_THINKING")
+    # Ragionamento delle chiamate di servizio, che di base non ragionano: coppie `ruolo=livello` separate da virgole
+    # (ruoli: route, prefetch, summarize, consolidate, title, rewrite_exit, auto_review, rollback, plan; livelli: off, low,
+    # medium, high, max). Esempio: `auto_review=low` (app/agent/turn_reasoning.py)
+    reasoning_service_levels: str = Field(default="", alias="REASONING_SERVICE_LEVELS")
 
     # --- Ricerca web ---
     # Vuoto = ricerca web via SearXNG disattivata
