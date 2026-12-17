@@ -11,6 +11,7 @@ import {
   type ExecutionTraceItem,
   type FormattedMessage,
   type MessageVersion,
+  type ReasoningEffort,
   type SecurityMode,
   type DelegationMode,
   type StreamHandlers,
@@ -139,7 +140,7 @@ type Outcome = 'done' | 'dropped' | 'stopped';
 export interface SendOptions {
   mode?: AgentMode;
   execute: boolean;
-  reasoningBudget?: number;
+  reasoningEffort?: ReasoningEffort;
   provider?: string;
   model?: string;
   incognito?: boolean;
@@ -156,7 +157,7 @@ export interface PromptEdit {
   mode?: AgentMode;
   provider?: string;
   model?: string;
-  reasoningBudget?: number;
+  reasoningEffort?: ReasoningEffort;
 }
 
 type MessageUpdate = (fn: (msg: FormattedMessage) => FormattedMessage) => void;
@@ -689,7 +690,7 @@ export function useChat(
               thread_id: threadId,
               force_mode: (userMsg.mode as AgentMode) || undefined,
               execute: true,
-              reasoning_budget: userMsg.reasoningBudget,
+              reasoning_effort: userMsg.reasoningEffort,
               // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
               provider: override ? override.provider : userMsg.provider,
               model: override ? undefined : userMsg.model,
@@ -739,13 +740,13 @@ export function useChat(
 
       // Il prompt modificato diventa una nuova versione del messaggio utente
       const timestamp = nowTime();
-      const { content, mode, provider, model, reasoningBudget } = edit;
+      const { content, mode, provider, model, reasoningEffort } = edit;
       const versions: MessageVersion[] = [
         ...(userMsg.versions?.length ? userMsg.versions : [extractMessageVersion(userMsg)]),
-        { id: `user_edit_${Date.now()}`, content, timestamp, mode, provider, model, reasoningBudget, images: userMsg.images },
+        { id: `user_edit_${Date.now()}`, content, timestamp, mode, provider, model, reasoningEffort, images: userMsg.images },
       ];
       const versionIndex = versions.length - 1;
-      const editedMsg: FormattedMessage = { ...userMsg, content, mode, provider, model, reasoningBudget, timestamp, versions, versionIndex };
+      const editedMsg: FormattedMessage = { ...userMsg, content, mode, provider, model, reasoningEffort, timestamp, versions, versionIndex };
       messageUpdater(currentThreadId, userMsgId)(() => editedMsg);
       saveMessageVersions(currentThreadId, userMsgId, versions, versionIndex);
 
@@ -756,7 +757,7 @@ export function useChat(
         await handleSendMessage(content, {
           mode,
           execute: true,
-          reasoningBudget,
+          reasoningEffort,
           provider,
           model,
           images: userMsg.images,

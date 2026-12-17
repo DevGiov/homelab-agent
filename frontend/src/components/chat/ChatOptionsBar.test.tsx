@@ -18,8 +18,8 @@ function fakeOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
     setWebSearch: vi.fn(),
     incognito: false,
     setIncognito: vi.fn(),
-    reasoningBudget: undefined,
-    setReasoningBudget: vi.fn(),
+    reasoningEffort: 'auto',
+    setReasoningEffort: vi.fn(),
     selection: null,
     setSelection: vi.fn(),
     ...overrides,
@@ -42,10 +42,10 @@ describe('opzioni dell\'invio', () => {
   });
 
   it('le scelte diverse dal default restano visibili come chip, e una chip apre il pannello', () => {
-    const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', delegation: 'never', reasoningBudget: 8192 });
+    const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', delegation: 'never', reasoningEffort: 'high' });
     render(<ChatOptionsBar options={options} models={models} level="internal" onLevelChange={vi.fn()} />);
     const chips = screen.getAllByTestId(/^option-change-/).map((c) => c.textContent);
-    expect(chips).toEqual(['Dangerous', 'Dati interni', 'Incognito', 'Web: sempre', 'In background: mai', 'Ragionamento: 8192 token']);
+    expect(chips).toEqual(['Dangerous', 'Dati interni', 'Incognito', 'Web: sempre', 'In background: mai', 'Ragionamento: alto']);
     fireEvent.click(screen.getByTestId('option-change-security'));
     expect(screen.getByRole('dialog', { name: "Opzioni dell'invio" })).toBeTruthy();
   });
@@ -72,10 +72,30 @@ describe('opzioni dell\'invio', () => {
     expect(options.setWebSearch).toHaveBeenCalledWith('off');
     fireEvent.click(screen.getByRole('checkbox', { name: /Incognito/ }));
     expect(options.setIncognito).toHaveBeenCalledWith(true);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: '2048' } });
-    expect(options.setReasoningBudget).toHaveBeenCalledWith(2048);
-    fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'default' } });
-    expect(options.setReasoningBudget).toHaveBeenLastCalledWith(undefined);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'high' } });
+    expect(options.setReasoningEffort).toHaveBeenCalledWith('high');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'auto' } });
+    expect(options.setReasoningEffort).toHaveBeenLastCalledWith('auto');
+  });
+
+  it('"Ragionamento" offre Auto, Spento, Basso, Alto e Massimo; Auto è il default e non è una chip', () => {
+    render(<ChatOptionsBar options={fakeOptions()} models={models} level="public" onLevelChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Opzioni' }));
+    const select = screen.getByRole('combobox', { name: 'Ragionamento' }) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+      ['auto', 'Auto'],
+      ['off', 'Spento'],
+      ['low', 'Basso'],
+      ['high', 'Alto'],
+      ['max', 'Massimo'],
+    ]);
+    expect(select.value).toBe('auto');
+    expect(screen.queryByTestId('option-change-reasoning')).toBeNull();
+  });
+
+  it('ogni scelta diversa da Auto compare come chip col suo nome', () => {
+    render(<ChatOptionsBar options={fakeOptions({ reasoningEffort: 'max' })} models={models} level="public" onLevelChange={vi.fn()} />);
+    expect(screen.getByTestId('option-change-reasoning').textContent).toBe('Ragionamento: massimo');
   });
 
   it('"In background" offre Auto, Sempre e Mai, mostra la scelta attiva e la cambia', () => {

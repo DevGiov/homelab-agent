@@ -381,6 +381,17 @@ describe('useChat — modello come coppia (provider, modello)', () => {
     expect(streamRequests(requests)[0].body).toMatchObject({ provider: 'bedrock', model: 'claude' });
   });
 
+  it('scegliendo "Alto" la richiesta porta reasoning_effort; con Auto il campo manca', async () => {
+    const { requests } = setupBackend();
+    const { result } = await renderChatWithOptions();
+    await act(() => result.current.chat.handleSendMessage('uno', result.current.options.toSendOptions()));
+    expect(streamRequests(requests)[0].body).not.toHaveProperty('reasoning_effort');
+
+    act(() => result.current.options.setReasoningEffort('high'));
+    await act(() => result.current.chat.handleSendMessage('due', result.current.options.toSendOptions()));
+    expect(streamRequests(requests)[1].body).toMatchObject({ reasoning_effort: 'high' });
+  });
+
   it('aprendo una conversazione ne ripristina provider e modello, e l\'invio li usa', async () => {
     const { requests } = setupBackend({ thread_id: THREAD, messages: [], provider: 'bedrock', model: 'claude' });
     const { result } = await renderChatWithOptions();

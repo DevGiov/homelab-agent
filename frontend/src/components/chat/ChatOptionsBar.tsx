@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Bot, Brain, ChevronDown, Layers, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
-import type { DelegationMode, SecurityMode, WebSearchMode } from '../../api/chat';
+import type { DelegationMode, ReasoningEffort, SecurityMode, WebSearchMode } from '../../api/chat';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { ModelSelector } from '../ModelSelector';
@@ -63,13 +63,13 @@ const LEVEL_CHOICES: Choice<SensitivityLevel>[] = LEVELS.map((level) => ({
   tone: level === 'public' ? undefined : LABEL_CHIPS[level],
 }));
 
-// "Per fase": ogni fase del turno ragiona secondo la modalità; un numero sostituisce il budget delle fasi che ragionano
-const BUDGETS = [
-  { value: 'default', label: 'Per fase' },
-  { value: '0', label: 'Spento' },
-  { value: '2048', label: '2048 token' },
-  { value: '8192', label: '8192 token' },
-  { value: '32768', label: '32768 token' },
+// Auto lascia decidere la difficoltà del turno e la modalità; le altre scelte spostano ogni fase in giù o in su (backend docs/reasoning/REASONING_EFFORT_DESIGN.md, 3.4)
+const EFFORTS: { value: ReasoningEffort; label: string }[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'off', label: 'Spento' },
+  { value: 'low', label: 'Basso' },
+  { value: 'high', label: 'Alto' },
+  { value: 'max', label: 'Massimo' },
 ];
 
 const NEUTRAL_ACTIVE = 'bg-accent/15 border-accent/40 text-accent-text';
@@ -147,9 +147,9 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
     const delegation = DELEGATION_MODES.find((m) => m.value === options.delegation);
     changes.push({ key: 'delegation', text: `In background: ${delegation?.label.toLowerCase()}`, icon: Layers, tone: NEUTRAL_CHIP });
   }
-  if (options.reasoningBudget !== undefined) {
-    const budget = BUDGETS.find((b) => b.value === String(options.reasoningBudget));
-    changes.push({ key: 'reasoning', text: `Ragionamento: ${(budget?.label ?? `${options.reasoningBudget} token`).toLowerCase()}`, icon: Brain, tone: NEUTRAL_CHIP });
+  if (options.reasoningEffort !== 'auto') {
+    const effort = EFFORTS.find((e) => e.value === options.reasoningEffort);
+    changes.push({ key: 'reasoning', text: `Ragionamento: ${(effort?.label ?? options.reasoningEffort).toLowerCase()}`, icon: Brain, tone: NEUTRAL_CHIP });
   }
   return changes;
 }
@@ -161,7 +161,7 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
 export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange, contextGauge }) => {
   const [open, setOpen] = useState(false);
   const panelId = useId();
-  const budgetId = useId();
+  const effortId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const changes = changesOf(options, level);
@@ -236,16 +236,16 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
             </label>
 
             <div className="stack-y-1">
-              <label htmlFor={budgetId} className="block text-xs font-semibold text-fg-muted">
+              <label htmlFor={effortId} className="block text-xs font-semibold text-fg-muted">
                 Ragionamento
               </label>
               <select
-                id={budgetId}
-                value={options.reasoningBudget === undefined ? 'default' : String(options.reasoningBudget)}
-                onChange={(e) => options.setReasoningBudget(e.target.value === 'default' ? undefined : Number(e.target.value))}
+                id={effortId}
+                value={options.reasoningEffort}
+                onChange={(e) => options.setReasoningEffort(e.target.value as ReasoningEffort)}
                 className="w-full rounded-lg border border-border bg-input-bg px-2 py-1 text-xs text-fg cursor-pointer"
               >
-                {BUDGETS.map(({ value, label }) => (
+                {EFFORTS.map(({ value, label }) => (
                   <option key={value} value={value}>
                     {label}
                   </option>

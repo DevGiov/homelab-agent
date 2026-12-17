@@ -20,6 +20,6 @@ describe('PromptEditor', () => {
 
     fireEvent.change(screen.getByRole('textbox', { name: 'Prompt' }), { target: { value: '  Controlla il backup di oggi ' } });
     fireEvent.click(send);
-    expect(onSubmit).toHaveBeenCalledWith({ content: 'Controlla il backup di oggi', mode: undefined, provider: undefined, model: undefined, reasoningBudget: undefined });
+    expect(onSubmit).toHaveBeenCalledWith({ content: 'Controlla il backup di oggi', mode: undefined, provider: undefined, model: undefined, reasoningEffort: undefined });
   });
 });

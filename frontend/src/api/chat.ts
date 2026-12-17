@@ -34,12 +34,14 @@ export interface WebPrefetchData {
   label?: string;
 }
 
+export type ReasoningEffort = 'auto' | 'off' | 'low' | 'high' | 'max';
+
 export interface ChatRequest {
   input: string;
   thread_id?: string;
   force_mode?: AgentMode;
-  reasoning_budget?: number;
-  reasoning_budget_tokens?: number;
+  /** Assente = "auto": decidono la difficoltà del turno e la modalità. */
+  reasoning_effort?: ReasoningEffort;
   execute?: boolean;
   /** Il provider del modello scelto; vuoto = il provider predefinito. */
   provider?: string;
@@ -198,7 +200,7 @@ export interface MessageVersion {
   isError?: boolean;
   provider?: string;
   model?: string;
-  reasoningBudget?: number;
+  reasoningEffort?: ReasoningEffort;
   images?: string[];
   approval_required?: boolean;
   request_id?: string;

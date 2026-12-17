@@ -75,6 +75,16 @@ describe('useChatOptions: ricerca web', () => {
   });
 });
 
+describe('useChatOptions: ragionamento', () => {
+  it('Auto è il default e non si manda; una scelta diversa si manda', () => {
+    const { result } = renderHook(() => useChatOptions(null, null));
+    expect(result.current.reasoningEffort).toBe('auto');
+    expect(result.current.toSendOptions().reasoningEffort).toBeUndefined();
+    act(() => result.current.setReasoningEffort('max'));
+    expect(result.current.toSendOptions().reasoningEffort).toBe('max');
+  });
+});
+
 describe('useChatOptions: "In background"', () => {
   it('senza una scelta non manda niente (decide il predefinito della Web UI); una scelta diversa si manda e si salva', () => {
     localStorage.clear();

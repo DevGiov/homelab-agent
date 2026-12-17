@@ -30,7 +30,7 @@ export const PromptEditor: React.FC<PromptEditorProps> = ({ message, defaults, m
       mode: mode === 'auto' ? undefined : mode,
       provider: selection?.provider,
       model: selection?.model,
-      reasoningBudget: message.reasoningBudget,
+      reasoningEffort: message.reasoningEffort,
     });
   };
 
