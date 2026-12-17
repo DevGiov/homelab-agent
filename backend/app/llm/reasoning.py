@@ -130,6 +130,16 @@ class Reasoning:
     effort: Optional[str] = None
     sampling: Sampling = field(default_factory=Sampling)
     send_controls: bool = True  # False per i modelli senza ragionamento: nessun parametro di ragionamento
+    level: Optional[str] = None  # il livello astratto chiesto dalla fase (`off`, `low`, ...): finisce nelle metriche
+
+    def sent(self) -> Optional[str]:
+        """Cosa riceve un server llama.cpp, per le metriche: il livello del template, `budget:N` per i modelli che si
+        dosano col budget, `off`, o None se non riceve controlli di ragionamento."""
+        if not self.send_controls:
+            return None
+        if not self.enabled:
+            return "off"
+        return self.effort or f"budget:{self.budget}"
 
     def payload(self) -> Dict[str, Any]:
         """Parametri di ragionamento per llama.cpp (`/v1/chat/completions`)."""
@@ -158,14 +168,15 @@ def resolve(model: Optional[str], level: Level = "off", *, budget_override: Opti
     if level != "off" and budget_override is not None and budget_override >= 0:
         budget = budget_override
     if profile.kind == "none":
-        return Reasoning(False, 0, sampling=_with_temperature(profile.plain, temperature), send_controls=False)
+        return Reasoning(False, 0, sampling=_with_temperature(profile.plain, temperature), send_controls=False,
+                         level=level)
     if profile.kind == "always":
-        return Reasoning(True, max(budget, profile.min_budget), sampling=profile.thinking)
+        return Reasoning(True, max(budget, profile.min_budget), sampling=profile.thinking, level=level)
     if budget <= 0:
-        return Reasoning(False, 0, sampling=_with_temperature(profile.plain, temperature))
+        return Reasoning(False, 0, sampling=_with_temperature(profile.plain, temperature), level=level)
     effort = profile.efforts.get(level) if level != "off" else None
     sampling = profile.thinking if profile.thinking.params() else _with_temperature(profile.thinking, temperature)
-    return Reasoning(True, budget, effort=effort, sampling=sampling)
+    return Reasoning(True, budget, effort=effort, sampling=sampling, level=level)
 
 
 def _with_temperature(sampling: Sampling, temperature: Optional[float]) -> Sampling:

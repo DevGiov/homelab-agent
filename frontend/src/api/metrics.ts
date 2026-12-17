@@ -33,9 +33,13 @@ export interface RoleStats {
   prompt_tokens: number;
   cached_tokens: number;
   completion_tokens: number;
+  /** Token di ragionamento: dichiarati dal server o stimati dalla quota di testo del ragionamento. */
+  reasoning_tokens: number;
   p50_ms: number | null;
   cost_usd: number;
   fallbacks: FallbackCounts;
+  /** Chiamate per controllo di ragionamento inviato al server (`low`, `budget:8192`, `off`; `-` senza dato). */
+  efforts: Record<string, number>;
 }
 
 export interface ToolStats {

@@ -46,6 +46,14 @@ def _fallbacks(calls: Iterable[Dict[str, Any]]) -> Dict[str, int]:
     return dict(counts)
 
 
+def _efforts(calls: Iterable[Dict[str, Any]]) -> Dict[str, int]:
+    """Chiamate per controllo di ragionamento inviato (`low`, `budget:8192`, `off`; `-` senza controlli o senza dato)."""
+    counts: Dict[str, int] = defaultdict(int)
+    for c in calls:
+        counts[c.get("effort_sent") or "-"] += 1
+    return dict(counts)
+
+
 def _turns_block(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
     durations = [t["duration_ms"] for t in turns]
     by_status: Dict[str, int] = defaultdict(int)
@@ -121,9 +129,11 @@ def summary(hours: float) -> Dict[str, Any]:
             "prompt_tokens": sum(r["prompt_tokens"] for r in rows),
             "cached_tokens": sum(r["cached_tokens"] for r in rows),
             "completion_tokens": sum(r["completion_tokens"] for r in rows),
+            "reasoning_tokens": sum(r.get("reasoning_tokens") or 0 for r in rows),
             "p50_ms": percentile([r["duration_ms"] for r in rows], 0.5),
             "cost_usd": _cost(rows),
             "fallbacks": _fallbacks(rows),
+            "efforts": _efforts(rows),
         }
         for role, rows in sorted(by_role.items(), key=lambda item: -len(item[1]))
     ]

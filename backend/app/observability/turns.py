@@ -107,6 +107,9 @@ def record_llm_call(
     destination: Optional[str] = None,
     role: Optional[str] = None,
     fallback: Optional[str] = None,
+    effort: Optional[str] = None,
+    effort_sent: Optional[str] = None,
+    reasoning_tokens: Optional[int] = None,
 ) -> None:
     """Registra una chiamata LLM e la somma al turno in corso, se c'è (le chiamate in background non ne hanno)."""
     trace = _current_turn.get()
@@ -143,6 +146,9 @@ def record_llm_call(
                 "role": role,
                 "cost_usd": cost,
                 "fallback": fallback,
+                "effort": effort,
+                "effort_sent": effort_sent,
+                "reasoning_tokens": reasoning_tokens,
             }
         )
     except Exception as e:

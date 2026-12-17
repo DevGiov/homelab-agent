@@ -20,7 +20,7 @@ from urllib.parse import quote
 import httpx
 
 from app.agent.stream_session import current_llm_role_var, current_session_var
-from app.llm import llm_errors, sigv4
+from app.llm import llm_errors, roles, sigv4
 from app.llm.cloud_rules import SAMPLING_PARAMS, sampling_for
 from app.llm.costs import TOTAL_SCOPE
 from app.llm.model_availability import availability_fields, unavailable_reason
@@ -58,6 +58,18 @@ def mark_tools_unsupported(provider: str, model: str) -> None:
 
 class LLMUnavailableError(RuntimeError):
     """Il server LLM non ha completato la richiesta (timeout, errore HTTP, connessione)."""
+
+
+def _reasoning_tokens(usage: Optional[Dict[str, Any]], completion_tokens: int, reasoning: str, content: str) -> Optional[int]:
+    """Token di ragionamento della risposta: quelli dichiarati dal server (`completion_tokens_details`), altrimenti una
+    stima, la quota dei token generati pari alla quota di caratteri del ragionamento (llama.cpp non li separa)."""
+    details = (usage or {}).get("completion_tokens_details") or {}
+    declared = details.get("reasoning_tokens")
+    if isinstance(declared, int) and not isinstance(declared, bool):
+        return declared
+    if not reasoning:
+        return 0
+    return round(completion_tokens * len(reasoning) / (len(reasoning) + len(content)))
 
 
 def _reused_tokens(timings: Optional[Dict[str, Any]], usage: Optional[Dict[str, Any]]) -> int:
@@ -252,6 +264,12 @@ class LLMProvider(ABC):
         record_llm_call(
             provider=self.name,
             model=model,
+            # Una chiamata con i tool che ne chiede è un passo di selezione, anche quando il chiamante la fa con il
+            # ruolo della risposta (il passo nativo dell'agent loop scrive la risposta quando smette di chiedere tool)
+            role=roles.SELECT_TOOL if tools and result.get("tool_calls") else role,
+            effort=reasoning.level,
+            effort_sent=self.sent_reasoning(model, reasoning),
+            reasoning_tokens=metrics.get("reasoning_tokens"),
             duration_ms=int((time.monotonic() - start) * 1000),
             prompt_tokens=metrics.get("prompt_tokens", 0),
             cached_tokens=metrics.get("cached_tokens", 0),
@@ -261,10 +279,13 @@ class LLMProvider(ABC):
             error=result.get("error"),
             label=tag.label.key,
             destination=destination.id,
-            role=role,
             fallback=fallback,
         )
         return result
+
+    def sent_reasoning(self, model: Optional[str], reasoning: Reasoning) -> Optional[str]:
+        """Il controllo di ragionamento che la richiesta porta davvero al server, per le metriche (None: nessuno)."""
+        return reasoning.sent()
 
     @abstractmethod
     def _chat(self, messages: List[Dict[str, str]], *, model: Optional[str], max_tokens: int, reasoning: Reasoning,
@@ -1038,6 +1059,7 @@ class OpenAICompatProvider(LLMProvider):
         metrics = {
             "prompt_tokens": p_tok,
             "completion_tokens": c_tok,
+            "reasoning_tokens": _reasoning_tokens(raw_usage, c_tok, reasoning_acc, content_acc),
             "total_tokens": tot_tok,
             "duration_s": duration_s,
             "tok_per_s": tok_per_s,
@@ -1234,15 +1256,23 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         effective = model or self.default_model
         sampling = sampling_for(effective, reasoning.sampling.params(), self._rejected.get(effective, ()))
         payload = self._common_payload(messages, model, max_tokens, sampling, json_mode, json_schema, tools, tool_choice)
-        if self.lists_models and not reasoning.enabled:
-            # Un modello che ragiona di base (OpenRouter: spesso con sforzo `max`) spende in ragionamento anche una
-            # classificazione: si chiede lo sforzo più basso che il suo elenco dichiara
-            if _CAPABILITIES.is_stale(self.name):
-                self._refresh_capabilities()
-            effort = _CAPABILITIES.effort_floor(self.name, effective)
-            if effort:
-                payload["reasoning"] = {"effort": effort}
+        effort = self._effort_floor(effective, reasoning)
+        if effort:
+            payload["reasoning"] = {"effort": effort}
         return payload
+
+    def _effort_floor(self, model: Optional[str], reasoning: Reasoning) -> Optional[str]:
+        """Un modello che ragiona di base (OpenRouter: spesso con sforzo `max`) spende in ragionamento anche una
+        classificazione: senza ragionamento si chiede lo sforzo più basso che il suo elenco dichiara."""
+        if not self.lists_models or reasoning.enabled:
+            return None
+        if _CAPABILITIES.is_stale(self.name):
+            self._refresh_capabilities()
+        return _CAPABILITIES.effort_floor(self.name, model)
+
+    def sent_reasoning(self, model: Optional[str], reasoning: Reasoning) -> Optional[str]:
+        # I profili locali non valgono: arriva solo lo sforzo minimo dichiarato, se c'è
+        return self._effort_floor(model or self.default_model, reasoning)
 
     def _request_kwargs(self, payload: dict) -> Dict[str, Any]:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -1348,6 +1378,12 @@ class OllamaProvider(LLMProvider):
         self.default_model = default_model
         self.name = name
         self.timeout = timeout
+
+    def sent_reasoning(self, model: Optional[str], reasoning: Reasoning) -> Optional[str]:
+        # Ollama riceve solo l'interruttore `think`
+        if not reasoning.send_controls:
+            return None
+        return "on" if reasoning.enabled else "off"
 
     def _chat(self, messages, *, model=None, max_tokens=4096, reasoning: Reasoning,
               stream_callback=None, json_mode=False, json_schema=None) -> Dict[str, Any]:

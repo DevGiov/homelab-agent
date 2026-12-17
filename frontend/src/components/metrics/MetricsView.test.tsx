@@ -22,8 +22,8 @@ const summary: MetricsSummary = {
     { provider: 'cloud', model: 'big-model', calls: 3, errors: 0, p50_ms: 5000, completion_tokens: 500, cost_usd: 1.2345, prompt_tok_s: null, gen_tok_s: null, cache_hit_pct: null },
   ],
   roles: [
-    { role: 'select_tool', calls: 12, errors: 0, prompt_tokens: 30_000, cached_tokens: 25_000, completion_tokens: 900, p50_ms: 2000, cost_usd: 0.0042, fallbacks: { budget: 2 } },
-    { role: 'consolidate', calls: 8, errors: 0, prompt_tokens: 10_000, cached_tokens: 5000, completion_tokens: 2100, p50_ms: 4000, cost_usd: 0, fallbacks: {} },
+    { role: 'select_tool', calls: 12, errors: 0, prompt_tokens: 30_000, cached_tokens: 25_000, completion_tokens: 900, reasoning_tokens: 600, p50_ms: 2000, cost_usd: 0.0042, fallbacks: { budget: 2 }, efforts: { low: 3, high: 9, '-': 1 } },
+    { role: 'consolidate', calls: 8, errors: 0, prompt_tokens: 10_000, cached_tokens: 5000, completion_tokens: 2100, reasoning_tokens: 0, p50_ms: 4000, cost_usd: 0, fallbacks: {}, efforts: { off: 8 } },
   ],
   tools: [{ tool: 'web_search', calls: 8, errors: 1, avg_ms: 1500, p95_ms: 3000 }],
   health: [
@@ -122,7 +122,9 @@ describe('MetricsView', () => {
     const toolRow = within(roles).getByText('select_tool').closest('tr') as HTMLElement;
     expect(within(toolRow).getByText('$0,0042')).toBeTruthy();
     expect(within(toolRow).getByText('2 per tetto di spesa')).toBeTruthy();
-    expect(within(roles).getByText('consolidate')).toBeTruthy();
+    // Livelli di ragionamento inviati, dal più usato; le chiamate senza dato non compaiono
+    expect(within(toolRow).getByText('9 high, 3 low')).toBeTruthy();
+    expect(within(roles).getByText('consolidate').closest('tr')?.textContent).toContain('8 off');
   });
 
   it('ricarica le metriche sulla finestra scelta', async () => {

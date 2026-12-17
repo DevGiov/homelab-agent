@@ -1,6 +1,6 @@
 import React from 'react';
 import type { ModelStats, RoleStats, ToolStats, TurnRecord } from '../../api/metrics';
-import { fallbackSummary } from './fallbacks';
+import { effortSummary, fallbackSummary } from './fallbacks';
 import { formatCompact, formatDateTime, formatDuration, formatMoney, formatPct, formatRate } from '../../utils/metricsFormat';
 
 interface Column<T> {
@@ -86,6 +86,14 @@ export const RolesTable: React.FC<{ roles: RoleStats[] }> = ({ roles }) => (
       { label: 'Prompt', numeric: true, render: (r) => formatCompact(r.prompt_tokens) },
       { label: 'Cache', numeric: true, render: (r) => formatCompact(r.cached_tokens) },
       { label: 'Generati', numeric: true, render: (r) => formatCompact(r.completion_tokens) },
+      { label: 'Ragionamento', numeric: true, render: (r) => formatCompact(r.reasoning_tokens ?? 0) },
+      {
+        label: 'Livelli',
+        render: (r) => {
+          const text = effortSummary(r.efforts ?? {});
+          return text ? <span className="text-xs">{text}</span> : <span className="text-fg-muted">—</span>;
+        },
+      },
       { label: 'Durata p50', numeric: true, render: (r) => formatDuration(r.p50_ms) },
       { label: 'Costo', numeric: true, render: (r) => formatMoney(r.cost_usd) },
       {

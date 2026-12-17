@@ -88,6 +88,9 @@ def init_metrics_db() -> None:
         ensure_columns(conn, "llm_calls", {"cost_usd": "REAL"})
         # Perché la chiamata è andata al modello locale invece che al provider scelto: label o budget (app.agent.llm_calls)
         ensure_columns(conn, "llm_calls", {"fallback": "TEXT"})
+        # Ragionamento (docs/reasoning/REASONING_EFFORT_DESIGN.md): il livello astratto chiesto dalla fase, il controllo
+        # inviato al server (livello del template, `budget:N`, `off`) e i token di ragionamento (dichiarati o stimati)
+        ensure_columns(conn, "llm_calls", {"effort": "TEXT", "effort_sent": "TEXT", "reasoning_tokens": "INTEGER"})
 
 
 def _insert(table: str, row: Dict[str, Any]) -> None:

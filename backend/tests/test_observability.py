@@ -111,6 +111,69 @@ def test_provider_chat_records_metrics_and_errors():
     assert turns()[0]["error"] == "LLM: timeout"
 
 
+def _chat_with(provider, result, **kw):
+    provider._chat = lambda *a, **k: result
+    provider.chat([{"role": "user", "content": "ciao"}], tag=PUBLIC_TAG, **kw)
+
+
+def test_provider_chat_records_the_requested_level_and_what_the_server_received():
+    from app.llm.reasoning import resolve
+
+    provider = OpenAICompatProvider("http://localhost:8080/v1", default_model="def-model")
+    ok = {"content": "ok", "metrics": {"completion_tokens": 10, "reasoning_tokens": 7}}
+    # Qwen4: il livello astratto `medium` arriva al template come `high`; Gemma 4 si dosa con il budget
+    _chat_with(provider, ok, role="answer", model="Qwen4-35B", reasoning=resolve("Qwen4-35B", "medium"))
+    _chat_with(provider, ok, role="answer", model="gemma-4-26b", reasoning=resolve("gemma-4-26b", "low"))
+    _chat_with(provider, ok, role="route", model="Qwen4-35B", reasoning=resolve("Qwen4-35B", "off"))
+    _chat_with(provider, ok, role="route", model="phi-4")  # modello senza ragionamento: nessun controllo
+
+    rows = llm_calls()
+    assert [(r["effort"], r["effort_sent"]) for r in rows] == [
+        ("medium", "high"), ("low", "budget:512"), ("off", "off"), ("off", None)]
+    assert rows[0]["reasoning_tokens"] == 7
+
+
+def test_a_native_step_is_recorded_as_selection_when_it_asks_for_tools_and_as_answer_when_it_answers():
+    provider = OpenAICompatProvider("http://localhost:8080/v1", default_model="def-model")
+    provider.supports_tools = lambda model=None: True
+    tools = [{"type": "function", "function": {"name": "web_search", "parameters": {}}}]
+    call = {"content": "", "tool_calls": [{"id": "1", "name": "web_search", "arguments": "{}"}], "metrics": {}}
+    _chat_with(provider, call, role="answer", tools=tools)
+    _chat_with(provider, {"content": "fatto", "metrics": {}}, role="answer", tools=tools)
+    assert [r["role"] for r in llm_calls()] == ["select_tool", "answer"]
+
+
+@pytest.mark.parametrize("usage, completion, reasoning, content, expected", [
+    ({"completion_tokens_details": {"reasoning_tokens": 42}}, 100, "pensiero", "risposta", 42),
+    (None, 100, "x" * 300, "y" * 100, 75),  # stima: quota dei caratteri
+    (None, 100, "", "risposta", 0),
+    ({"completion_tokens_details": {"reasoning_tokens": True}}, 10, "ab", "ab", 5),  # un booleano non è un conteggio
+])
+def test_reasoning_tokens_are_declared_or_estimated(usage, completion, reasoning, content, expected):
+    from app.llm.providers import _reasoning_tokens
+
+    assert _reasoning_tokens(usage, completion, reasoning, content) == expected
+
+
+def test_ollama_reports_only_its_switch():
+    from app.llm.providers import OllamaProvider
+    from app.llm.reasoning import resolve
+
+    ollama = OllamaProvider("http://localhost:11434", default_model="qwen3:8b")
+    assert ollama.sent_reasoning("qwen3:8b", resolve("qwen3:8b", "low")) == "on"
+    assert ollama.sent_reasoning("qwen3:8b", resolve("qwen3:8b", "off")) == "off"
+    assert ollama.sent_reasoning("phi-4", resolve("phi-4", "low")) is None
+
+
+def test_role_report_counts_reasoning_tokens_and_efforts():
+    llm_row(role="answer", effort="low", effort_sent="low", reasoning_tokens=30)
+    llm_row(role="answer", effort="medium", effort_sent="high", reasoning_tokens=50)
+    llm_row(role="answer")  # righe scritte prima delle colonne del ragionamento
+    [answer] = report.summary(24)["roles"]
+    assert answer["reasoning_tokens"] == 80
+    assert answer["efforts"] == {"low": 1, "high": 1, "-": 1}
+
+
 @pytest.mark.parametrize(
     "run_status, expected",
     [(RunStatus.COMPLETED, "ok"), (RunStatus.FAILED, "error"), (RunStatus.BLOCKED, "error"),

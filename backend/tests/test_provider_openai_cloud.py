@@ -235,12 +235,16 @@ def test_a_call_without_reasoning_asks_the_lowest_effort_the_model_accepts(monke
         return payload
 
     monkeypatch.setattr(CloudOpenAIProvider, "_build_payload", spy)
+    recorded = []
+    monkeypatch.setattr(providers, "record_llm_call", lambda **kw: recorded.append(kw.get("effort_sent")))
     router = CloudOpenAIProvider(BASE, ["muse", "glm", "flint", "optional-on", "gemma", "plain"], "router",
                                  api_key=SECRET, lists_models=True)
     for model in ("muse", "glm", "flint", "optional-on", "gemma", "plain"):
         router.chat([{"role": "user", "content": "ciao"}], tag=PUBLIC_TAG, role="answer", model=model,
                     reasoning=resolve(model, "off"))
     assert sent == [{"effort": "minimal"}, {"effort": "low"}, None, {"effort": "none"}, None, None]
+    # Le metriche registrano quello che è partito davvero, non il profilo locale
+    assert recorded == ["minimal", "low", None, "none", None, None]
 
 
 def test_bedrock_never_gets_the_reasoning_field(monkeypatch):

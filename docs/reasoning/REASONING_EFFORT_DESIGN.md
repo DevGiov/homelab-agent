@@ -1,6 +1,6 @@
 # Reasoning effort per phase: native levels, task difficulty, mode and the user's choice (design draft)
 
-**Status:** draft of 17/12/2026, for the maintainer's decisions ([section 7](#7-decisions-for-the-maintainer)). Nothing here is built yet.
+**Status:** design approved on 17/12/2026, with the maintainer's decisions ([section 7](#7-decisions-of-the-maintainer-17122026)). Step 1 (observability, 3.5) is built; the prompt-cache check is done ([section 9](#9-prompt-cache-what-the-qwen4-template-does)). The new table and the UI wait for the measurements of section 6.
 
 Requested by the maintainer on 16-17/12/2026:
 
@@ -89,9 +89,11 @@ Abstract levels: `off`, `low`, `medium`, `high`, `max`. Each model maps them to 
 | Qwen3.8 (`low/medium/xhigh`) | `low` | `medium` | `xhigh` | `xhigh` | — |
 | OpenRouter model with `supported_efforts` | nearest declared | nearest declared | nearest declared | highest declared | mandatory without levels: nothing to send |
 | Bedrock / OpenAI-style `reasoning_effort` (gpt-oss, GPT) | `low` | `medium` | `high` | `high` (or `xhigh` where declared) | — |
-| Gemma 4, Qwen3.6, unknown (llama.cpp) | budget 512 | 2,048 | 8,192 | 16,384 | **budget only**: the UI says so |
+| Gemma 4, Qwen3.6, unknown (llama.cpp) | budget 8,192 | 16,384 | 32,768 | 32,768 | **budget only**: the UI says so |
 
 The budget stays only as a hidden cap against loops for models with levels. "Nearest declared" rounds up for the answer and plan, down for service calls.
+
+**Budgets for models without levels (decision 1).** A low budget truncates the reasoning, which is the case to avoid. The budgets follow the lengths measured on 05/12 without loops (`low` up to 7.8K tokens, `medium` up to 7K, `xhigh` up to 28K), so they work as ceilings rather than doses. The price is that on these models the levels differ less: Gemma 4 has only on and off, and the budget is its only lever.
 
 ### 3.2 The level of each phase
 
@@ -102,14 +104,14 @@ Starting table (to be measured, [section 6](#6-how-to-measure-it)):
 | Phase | Chat | Ask | Act | Plan | Shift with difficulty | Turn adjustment |
 |---|---|---|---|---|---|---|
 | Final answer / synthesis | `low` | `low` | `medium` | `medium` | full | +1 when the tool results are large (e.g. above a token threshold or several sources) |
-| Tool selection (each step) | — | `low` | `low` | `medium` | full on the first step, then at most +1 | +1 on the step after a failed one (invalid arguments, rejected or failed tool, pseudo-call retry), back after a success |
+| Tool selection (each step) | — | `low` | `low` | `medium` | full on the first step, then at most +1 | +1 after a failed step (invalid arguments, rejected or failed tool, pseudo-call retry), kept until the end of the turn (section 9) |
 | Plan draft | — | — | — | `high` | full | — |
 | Router | `off` (or `low` if measured better) | | | | none | — |
 | Other service calls | `off`, per role, enabled only where the evals show a gain | | | | none | — |
 | Image description | `medium` | | | | full | — |
 | Synthesis after an approval | same as the final answer | | | | | |
 
-With the native path the answer step and the selection step are the same call: the loop uses the selection level while it still calls tools and **re-asks the final answer at the answer level** when the selection level is lower (option A), or raises the level of the native call when the turn is expected to end (option B: not knowable in advance). Section 7, decision 4.
+With the native path the answer step and the selection step are the same call: the loop uses the selection level while it still calls tools and **re-asks the final answer at the answer level** when the selection level is lower (decision 4). Its cost and its interaction with the stream: section 9.
 
 ### 3.3 Difficulty from the router
 
@@ -118,22 +120,36 @@ A new field in the router JSON, decided by the model (project principle: decisio
 - `difficulty`: `easy` | `normal` | `hard`, with a one-line definition each in the router prompt (easy: one obvious tool or a known fact; normal: a few steps or some synthesis; hard: many sources, careful reasoning, code, maths, planning).
 - shift: `easy` −1, `normal` 0, `hard` +1.
 - It is separate from `effort` (quick/long), which measures duration for delegation: a long data collection can be easy to reason about, a short maths question hard.
-- **Forced modes:** run the router anyway for its other fields (difficulty, tool groups), or use `normal`. Section 7, decision 3.
+- **Forced modes:** the router runs anyway (decision 3). The mode stays the one the user picked; the router gives the difficulty and its other fields (tool groups).
 - If the field is missing (router failed, invalid value): `normal`.
 
-### 3.4 The user's choice
+### 3.4 The user's choice (decision 2)
 
-Selector "Ragionamento": **Auto** · Spento · Basso · Medio · Alto · Massimo.
+Selector "Ragionamento": **Auto** · Spento · Basso · Alto · Massimo.
 
-- **Auto**: the table above with the router's difficulty.
-- **Basso / Medio / Alto / Massimo**: the user's choice replaces the difficulty and sets the level of the answer and the plan directly; selection follows the mode table shifted by the same amount, capped at one level above its base, so the loop does not slow down on every step. Section 7, decision 2.
+The manual choice does not override the phases, and it does not replace the difficulty: it is a second shift, stronger than the difficulty, added to it.
+
+shift = difficulty (`easy` −1, `normal` 0, `hard` +1) + choice (Basso −1, Auto 0, Alto +1, Massimo +2)
+
+The sum moves every phase from its base (3.2), clamped to the floor and ceiling of the phase. This reproduces the maintainer's examples:
+
+| Choice \ difficulty | `easy` (−1) | `normal` (0) | `hard` (+1) |
+|---|---|---|---|
+| Basso (−1) | −2, clamped to the floor: little or no effect | −1 | 0: lowers |
+| Auto (0) | −1 | 0 | +1: not lowered |
+| Alto (+1) | 0: raises anyway | +1 | +2 |
+| Massimo (+2) | +1 | +2 | +3, clamped to the ceiling |
+
+- A "Medio" choice would be the same as Auto (shift 0), so the selector shows Auto in its place.
+- Floors: `low` for the answer and the selection (without reasoning Qwen4 got a simple calculation wrong, REASONING_RESEARCH section 8). Ceiling: `max`.
 - **Spento**: every phase off; for models whose reasoning is mandatory, their lowest level, and the chip says so.
 - The chip under the message shows the effort actually used per phase (from the metrics, 3.5).
 
-### 3.5 Observability
+### 3.5 Observability (built on 17/12/2026)
 
 - Record per call the abstract level, the native value sent and the reasoning tokens (`llm_calls`: new columns `effort`, `effort_sent`, `reasoning_tokens`).
 - Record native selection steps as `select_tool` and the final native answer as `answer`, so the two can be measured apart (1.2.2).
+- As built: `llm_calls.effort` is the abstract level the phase asked for; `effort_sent` is what the request carried (the template level, `budget:N`, `off`, the cloud effort floor, `on`/`off` for Ollama, or nothing); `reasoning_tokens` is the count the server declares (`completion_tokens_details`) or, for llama.cpp, an estimate from the share of reasoning text. A call that offers tools and gets tool calls back is recorded as `select_tool`, whatever role the caller used. The metrics page shows reasoning tokens and levels per role.
 - The trace of a message shows difficulty, mode and the level of each call.
 
 ## 4. What this replaces
@@ -151,7 +167,7 @@ Selector "Ragionamento": **Auto** · Spento · Basso · Medio · Alto · Massimo
 | Overthinking in agents | Bases stay low for selection; `max` only by hand or on `hard` plan drafts |
 | Loops on quantized models | The anti-loop cap stays; `presence_penalty` stays |
 | Cloud cost | Effort follows the same table; the spending ceiling already applies |
-| Prompt cache broken by a changing effort | If the template writes the effort near the start of the prompt (system part), a different level between two loop steps invalidates the reused KV cache and the whole prompt (≈ 25K tokens in act) is processed again; Anthropic documents the same for `output_config.effort`. To check on the Qwen4 template before allowing per-step changes; if it breaks the cache, the level changes only between turns or at the final answer |
+| Prompt cache broken by a changing effort | If the template writes the effort near the start of the prompt (system part), a different level between two loop steps invalidates the reused KV cache and the whole prompt (≈ 25K tokens in act) is processed again; Anthropic documents the same for `output_config.effort`. Checked: the Qwen4 template writes it on the first line, so the level changes only at the start of a turn, once after a failure, and at the final re-ask (section 9) |
 
 ## 6. How to measure it
 
@@ -160,15 +176,15 @@ Selector "Ragionamento": **Auto** · Spento · Basso · Medio · Alto · Massimo
 3. **Latency budget**: median and p90 per phase before and after, from the new metric columns.
 4. Change the starting table only where the numbers show a gain.
 
-## 7. Decisions for the maintainer
+## 7. Decisions of the maintainer (17/12/2026)
 
-1. **Scale and mapping:** five abstract levels (`off`, `low`, `medium`, `high`, `max`) mapped per model as in 3.1?
-2. **The manual choice:** replaces the difficulty (proposed), or overrides every phase to the same level?
-3. **Forced modes:** run the router anyway for the difficulty (≈ 1-3 s on Qwen4 GSQ), or use `normal`?
-4. **Native final answer:** re-ask the final answer at the answer level when it is higher than the selection level (one extra call at the end of tool turns), or accept the selection level?
-5. **Turn adjustments:** add them (synthesis +1 on large results, selection +1 after a failure)?
-6. **Service calls:** keep them off and enable per role only after the evals (proposed)? The auto-mode reviewer is the first candidate for `low`.
-7. **Order of work:** observability (3.5) and the prompt-cache check first, then measurements (6), then the new table and UI?
+1. **Scale:** five levels, approved. Models without levels get larger budgets, so that the budget does not truncate the reasoning (3.1).
+2. **Manual choice:** neither an override of every phase nor a replacement of the difficulty: a second, stronger shift added to it (3.4).
+3. **Forced modes:** the router runs anyway, for the difficulty.
+4. **Native final answer:** one extra call, re-asking the answer at its level when that is higher than the selection level. It may also serve later changes. The cost depends on the prompt cache (section 9).
+5. **Turn adjustments:** yes.
+6. **Service calls:** off by default, enabled per role where needed.
+7. **Order of work:** observability and the prompt-cache check first, then the measurements, then the new table and the UI.
 
 ## 8. Research
 
@@ -192,3 +208,30 @@ Web research of 17/12/2026 (full digest, in Italian, with every source: kept by 
 **Service calls.** Practical guides advise low or no reasoning for classification, extraction and summaries, raising only where it fails ([SSD Nodes guide, 12/10/2026](https://www.ssdnodes.com/learn/reasoning-effort-settings-local-llm)); strict JSON output can cost reasoning quality (*summary only*). Gemma 4 has only on/off thinking ([Gemma docs](https://ai.google.dev/gemma/docs/capabilities/thinking)).
 
 **Mapping across providers.** OpenRouter takes `reasoning.effort`, maps it to the nearest level a model supports, and for Claude turns it into a budget as a share of the output limit (0.2 low … 0.95 xhigh/max) ([OpenRouter docs](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens-providers)). Changing the effort between requests invalidates Anthropic's prompt cache ([Claude docs, effort](https://platform.claude.com/docs/en/build-with-claude/effort)). llama.cpp accepts per-request `reasoning_effort`, but a level the template does not define can raise a template error (*summary only*): the per-model table of 3.1 must list only the levels each template has.
+
+## 9. Prompt cache: what the Qwen4 template does
+
+Checked on 17/12/2026 on the template embedded in the model file of Qwen4-35B-A3B-GSQ (read from the file, without loading the model), and on the metrics of Qwen4 GSQ since 10/12.
+
+**The level is the first line of the prompt.** The template renders `<|im_start|>system` followed by `Reasoning effort is set to <level>.` before the tools and the system prompt. Any change of level between two calls changes the first tokens, so llama.cpp can reuse nothing of the previous prompt and processes all of it again.
+
+**What that costs.**
+
+- Processing of new prompt tokens: about 980 tokens/s on this model.
+- An act prompt is 25,000-55,000 tokens. Measured: 28,991 tokens without cache took 34.7 s, 31,809 tokens with 31,560 cached took 0.7 s.
+- One change of level inside a loop therefore costs 25-55 s.
+
+**The first step of a turn already misses the cache.** For `answer` calls the median share of cached prompt is 0, and only 35% of them reuse more than half. The probable cause: the server has one slot (`--parallel 1`) and a small host cache (`--cache-ram 1024`); the router and the other service calls in between replace the conversation's prompt. To be confirmed.
+
+**Consequences for the design.**
+
+1. A level chosen at the start of a turn costs nothing extra, because the first step is not cached anyway. The difficulty and the user's choice act there.
+2. Inside the loop the selection level stays fixed. The correction after a failure (+1) is applied once and stays until the end of the turn: one reprocessing, not two.
+3. The final re-ask at a higher level (decision 4) costs one reprocessing. It is paid only when the answer level differs from the selection level. The synthesis correction for large results joins that same call.
+4. The native step's text is already streamed when it turns out to be final. Before the re-ask it is withdrawn (as for the text before tool calls, ISS-64), or not streamed when a re-ask is certain. To settle when building it.
+
+**Options that change the model server.** These are changes to the model server, so the maintainer decides.
+
+- A larger host cache or a second slot, so that service calls do not evict the conversation. This would remove about 30 s from the first step of every act turn, independently of this design.
+- A template variant that writes the level at the end of the prompt (in the generation prompt) instead of the first line. The cache would survive any change of level, but the model was trained with the line at the start, so the variant would need the eval suites before use.
+
