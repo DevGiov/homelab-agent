@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { AgentMode, WebSearchMode } from '../api/chat';
+import type { AgentMode, ReasoningEffort, WebSearchMode } from '../api/chat';
 import type { ModelRef } from '../api/providers';
 import { useDelegationMode } from './useDelegationMode';
 import { useSecurityMode } from './useSecurityMode';
@@ -27,7 +27,7 @@ function storedWebSearch(): WebSearchMode {
 export function useChatOptions(threadId: string | null = null, startModel: ModelRef | null = null, threadModel: ModelRef | null = null) {
   const [mode, setMode] = useState<AgentMode | 'auto'>('auto');
   const [execute, setExecute] = useState(true);
-  const [reasoningBudget, setReasoningBudget] = useState<number | undefined>(undefined);
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('auto');
   const [chosen, setChosen] = useState<ModelRef | null>(null);
   const [incognito, setIncognito] = useState(false);
   const [webSearch, setWebSearchState] = useState<WebSearchMode>(storedWebSearch);
@@ -56,7 +56,7 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
   const toSendOptions = (images?: string[]): SendOptions => ({
     mode: mode === 'auto' ? undefined : mode,
     execute,
-    reasoningBudget,
+    reasoningEffort: reasoningEffort === 'auto' ? undefined : reasoningEffort,
     provider: selection?.provider,
     model: selection?.model,
     incognito,
@@ -71,8 +71,8 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     setMode,
     execute,
     setExecute,
-    reasoningBudget,
-    setReasoningBudget,
+    reasoningEffort,
+    setReasoningEffort,
     selection,
     setSelection,
     incognito,

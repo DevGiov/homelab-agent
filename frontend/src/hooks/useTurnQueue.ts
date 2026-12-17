@@ -15,7 +15,7 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
     thread_id: threadId,
     force_mode: options.mode,
     execute: options.execute,
-    reasoning_budget: options.reasoningBudget,
+    reasoning_effort: options.reasoningEffort,
     provider: options.provider,
     model: options.model,
     incognito: options.incognito,
