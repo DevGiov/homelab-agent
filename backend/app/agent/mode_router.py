@@ -337,7 +337,7 @@ def _ask_router_model(system_prompt: str, user_prompt: str, model: Optional[str]
 
     `tag`: il router vede solo la richiesta e gli ultimi messaggi, non la memoria: il suo tag è quello di questi."""
     from app.agent.llm_calls import choose_provider
-    choice = choose_provider(model, tag, get_provider())
+    choice = choose_provider(model, tag, get_provider(), role=roles.ROUTE)
     res = choice.provider.chat(
         [{"role": "system", "content": system_prompt}, {"role": "user", "content": user_prompt}],
         tag=tag,

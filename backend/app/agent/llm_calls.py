@@ -3,12 +3,14 @@ import contextvars
 import json
 import logging
 import re
+import threading
+import time
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.stream_session import current_session_var
-from app.agent.turn_reasoning import service_level
+from app.agent.turn_reasoning import SERVICE_ROLES, service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
 from app.llm import costs, roles
@@ -60,8 +62,59 @@ class ProviderChoice:
     origin: Optional[str] = None  # il nome del provider da cui si è ripiegato
 
 
+# Per quanto vale la lista dei modelli del provider locale letta per ROLE_MODELS
+ROLE_LISTING_TTL = 60.0
+_role_listing: Dict[str, Tuple[float, FrozenSet[str]]] = {}
+_role_listing_lock = threading.Lock()
+
+
+def role_models() -> Dict[str, str]:
+    """`ROLE_MODELS`: coppie `ruolo=modello` separate da virgole. Solo i ruoli di servizio: una risposta all'utente, la
+    scelta dei tool o la visione non passano mai a un altro modello per configurazione. Le coppie non valide si ignorano."""
+    from app.core.config import settings
+
+    out: Dict[str, str] = {}
+    for item in (settings.role_models or "").split(","):
+        role, _, model = item.partition("=")
+        role, model = role.strip(), model.strip()
+        if role in SERVICE_ROLES and model:
+            out[role] = model
+    return out
+
+
+def _listed_models(provider: LLMProvider) -> FrozenSet[str]:
+    """I modelli che il provider elenca, riletti al più ogni ROLE_LISTING_TTL secondi; insieme vuoto se non risponde."""
+    now = time.monotonic()
+    with _role_listing_lock:
+        cached = _role_listing.get(provider.name)
+        if cached and cached[0] > now:
+            return cached[1]
+    try:
+        models = frozenset(provider.list_models())
+    except Exception as e:
+        logger.warning(f"Modelli di '{provider.name}' non leggibili per ROLE_MODELS: {e}")
+        models = frozenset()
+    with _role_listing_lock:
+        _role_listing[provider.name] = (now + ROLE_LISTING_TTL, models)
+    return models
+
+
+def _role_choice(role: Optional[str]) -> Optional[ProviderChoice]:
+    """Il modello configurato per il ruolo (ROLE_MODELS) sul provider di ripiego, se quel provider c'è e lo elenca."""
+    model = role_models().get(role) if role else None
+    if not model:
+        return None
+    try:
+        local = get_provider(fallback_provider_name())
+    except ProviderUnavailableError:
+        return None
+    if not isinstance(local, LLMProvider) or model not in _listed_models(local):
+        return None
+    return ProviderChoice(local, model)
+
+
 def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvider] = None, *,
-                    allow_fallback: bool = True) -> ProviderChoice:
+                    allow_fallback: bool = True, role: Optional[str] = None) -> ProviderChoice:
     """Il provider di una chiamata (docs/providers/PROVIDERS_DESIGN.md, 5.5 e 5.8). Si parte dal provider del turno e
     dal modello scelti dall'utente; si passa al provider di ripiego (impostazione, di base `llamacpp`), col suo modello
     predefinito, se:
@@ -75,7 +128,15 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
 
     `provider`: il provider già scelto da chi chiama direttamente `LLMProvider.chat` (router, titolo, ispezione delle
     immagini); senza, quello del turno. Anche quelle chiamate passano di qui: altrimenti con un provider cloud non
-    avrebbero né il ripiego per l'etichetta né il tetto di spesa."""
+    avrebbero né il ripiego per l'etichetta né il tetto di spesa.
+
+    `role`: con un modello configurato per quel ruolo (ROLE_MODELS) che il provider locale elenca, la chiamata va lì,
+    prima di ogni altra regola: il provider locale riceve qualunque etichetta e non ha tetto di spesa. Non vale per chi
+    non ammette ripieghi (`allow_fallback` False), che deve usare il modello del turno."""
+    if allow_fallback:
+        by_role = _role_choice(role)
+        if by_role is not None:
+            return by_role
     provider = provider if provider is not None else get_provider()
     fallback_name = fallback_provider_name()
     # Solo i provider veri: un'altra cosa passata al posto di un provider (nei test) non ha nome né livello
@@ -160,7 +221,7 @@ def call_llm(
     # Una chiamata di servizio che non ragiona riceve il livello configurato per il suo ruolo, se c'è
     if thinking == "off":
         thinking = service_level(role)
-    choice = choose_provider(model, tag, allow_fallback=fallback)
+    choice = choose_provider(model, tag, allow_fallback=fallback, role=role)
     provider = choice.provider
     effective_model = provider.effective_model(choice.model)
     if not getattr(provider, "reasoning_controls", True):

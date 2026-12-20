@@ -116,6 +116,11 @@ class Settings(BaseSettings):
     # (ruoli: route, prefetch, summarize, consolidate, title, rewrite_exit, auto_review, rollback, plan; livelli: off, low,
     # medium, high, max). Esempio: `auto_review=low` (app/agent/turn_reasoning.py)
     reasoning_service_levels: str = Field(default="", alias="REASONING_SERVICE_LEVELS")
+    # Modello del provider di ripiego (quello locale) per alcune chiamate di servizio, al posto del modello del turno:
+    # coppie `ruolo=modello` separate da virgole, stessi ruoli di REASONING_SERVICE_LEVELS. Esempio:
+    # `title=Qwen3.5-2B-RX550`, un modello piccolo sempre caricato su un'altra GPU. Vale solo se il provider locale elenca
+    # quel modello; altrimenti la chiamata segue la via di sempre (app/agent/llm_calls.py, `choose_provider`)
+    role_models: str = Field(default="", alias="ROLE_MODELS")
 
     # --- Ricerca web ---
     # Vuoto = ricerca web via SearXNG disattivata

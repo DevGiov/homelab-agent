@@ -134,6 +134,8 @@ Conseguenza: con un modello cloud selezionato, un turno che tocca dati privati c
 
 ### 5.6 Preferenza per ruolo
 
+**Primo passo costruito (20/12/2026): `ROLE_MODELS`.** Coppie `ruolo=modello` (solo ruoli di servizio: `route`, `prefetch`, `summarize`, `consolidate`, `title`, `rewrite_exit`, `auto_review`, `rollback`, `plan`) mandano quella chiamata a un modello del provider di ripiego, prima di ogni altra regola di `choose_provider`. Serve per un modello piccolo sempre caricato accanto a quello del turno (per esempio su una seconda GPU), così titolo o router non svegliano né occupano il modello grande. Vale solo se il provider locale elenca il modello (lista riletta al più ogni 60 s); non vale per le chiamate senza ripiego (`allow_fallback` False). Test: `backend/tests/test_role_models.py`.
+
 Dopo il turno intero su un provider (5.5) e solo se i numeri lo giustificano: una tabella ruolo → `solo locale`, `preferisci locale`, `cloud ammesso`, con il modello. La prima combinazione da provare è quella del brief: il cloud pianifica (`plan`, `select_tool`), il locale legge i risultati (`answer`). Prima di costruirla si misura l'alternativa semplice sulle suite di valutazione: un modello cloud per tutto il turno.
 
 ### 5.7 Interfaccia
