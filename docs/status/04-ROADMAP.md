@@ -168,8 +168,8 @@ Raggiungere l'agente fuori dalla Web UI (Telegram per primo) e permettergli di s
 | C1 | ~~**Telegram, testo**: long polling, utenti ammessi, controllo della risposta con il pulsante per `private`, `/nuova`, `/stop`, `/link`~~ ✅ costruita 2026-11-27 ([8](../channels/CHANNELS_DESIGN.md#8-c1-come-è-stata-costruita)) | In uso dall'utente (dai log, [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md) 3.2). Resta da fare la prova dei pulsanti (task, approvazioni, notifiche) al telefono |
 | C2 | ~~**Approvazioni** con i pulsanti, scadenza del canale~~ ✅ 2026-11-30 (con T2): Approva, Per questa chat, Rifiuta; anteprima solo se il livello del canale lo permette; il turno ripreso si consegna come un turno normale | Provate con il canale finto dei test; la prova con il bot vero al telefono è ancora da fare (come C1) |
 | C3 | ~~**Notifiche**: `NotificationPolicy` letta dal runner delle automazioni~~ ✅ 2026-11-30 (con T2): esito della run secondo `on_success`/`on_failure`, approvazioni con `on_approval_needed`, niente per le prove; destinatario: il primo utente ammesso del canale | Come C2 |
-| C4 | **Foto** (da fare) e **note vocali** ✅ 2026-12-22 (`VOICE_MODEL`, CHANNELS_DESIGN 8.1) | |
-| C5 | **Altri canali** (push self-hosted, endpoint per Home Assistant, voce) | Dopo una misura dei tempi della voce |
+| C4 | **Note vocali** ✅ 2026-12-22 (`VOICE_MODEL`, [8.1](../channels/CHANNELS_DESIGN.md#81-note-vocali-prima-parte-di-c4-22122026)); **foto** da fare ([9.1](../channels/CHANNELS_DESIGN.md#91-foto-su-telegram-resto-di-c4)); **risposte vocali** da decidere ([9.2](../channels/CHANNELS_DESIGN.md#92-risposte-vocali-su-telegram)) | Resta la prova con una nota vocale vera dal telefono |
+| C5 | **Altri canali** (push self-hosted, endpoint per Home Assistant, voce: [9.3](../channels/CHANNELS_DESIGN.md#93-voce-con-home-assistant-c5-e-t6)) | Dopo una misura dei tempi della voce |
 
 
 ## Fase T — Task in background e progetti

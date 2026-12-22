@@ -114,8 +114,8 @@ Il backend deve raggiungere `api.telegram.org` in uscita. Il client HTTP è codi
 | **C1. Telegram, testo** | Long polling, utenti ammessi, risposta con il controllo e il pulsante per `private`, `/nuova`, `/stop`, `/link` | Per la prova vera: il token e il proprio id utente |
 | **C2. Approvazioni** | Pulsanti, risoluzione, ripresa del turno, scadenza del canale | Come C1 |
 | **C3. Notifiche** | `NotificationPolicy` letta dal runner, notifiche di fine run e di approvazione in attesa | Come C1 |
-| **C4. Foto e voce** | Foto come immagini della richiesta (da fare); note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1) | `VOICE_MODEL` nel `.env` |
-| **C5. Altri canali** | Push self-hosted, endpoint OpenAI-compatibile per Home Assistant, voce | Dopo una misura dei tempi della voce (brief 05) |
+| **C4. Foto e voce** | Note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1); foto come immagini della richiesta (da fare, sezione 9.1); risposte vocali (da decidere, sezione 9.2) | `VOICE_MODEL` nel `.env` |
+| **C5. Altri canali** | Push self-hosted, endpoint OpenAI-compatibile per Home Assistant, voce (sezione 9.3) | Dopo una misura dei tempi della voce (brief 05) |
 
 ## 6. Punti aperti
 
@@ -175,3 +175,82 @@ Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`http
 - **Dati**: l'audio ha etichetta `private` e va solo al provider locale, anche se il turno usa un cloud; non si salva, e il testo non finisce nei log. Una nota inoltrata resta contenuto non attendibile e non è mai un comando.
 - **Configurazione**: `VOICE_MODEL` (vuoto = solo testo) e `VOICE_LANGUAGE`.
 - **Verifica**: 20 test in `tests/test_voice.py`; 6 mutazioni colte su 6.
+- **Non provato**: una nota vocale vera mandata da Telegram. La catena decodifica, divisione e trascrizione è stata provata nel backend in produzione (4,8 s di OGG in 2,1 s, testo giusto).
+- **Limiti**: solo il campo `voice`; un file audio (`audio`, `document`) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).
+
+## 9. Da costruire
+
+Tre lavori separati, ognuno per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
+
+### 9.1 Foto su Telegram (resto di C4)
+
+**Già pronto:**
+
+- `InboundMessage.images` (data URL) arriva fino al turno: `ChannelHub._handle` accetta un messaggio con sole immagini e le passa a `submit_turn`. Senza testo il compito diventa "Analizza e descrivi l'immagine allegata.".
+- `TelegramChannel._download` scarica un file del bot con un limite di byte e senza far comparire il token negli errori.
+- [`image_utils`](../../backend/app/core/image_utils.py): `optimize_image_bytes` (EXIF, ridimensionamento, HEIC in JPEG), la stessa funzione di `POST /v1/upload`; `normalize_image_data_url` prima dell'invio al modello.
+- `_input_tag` marca già come non attendibile un turno con immagini (possono contenere testo scritto da altri).
+- Se il modello del turno non vede le immagini, `llm_calls` lo dice al modello, che lo spiega all'utente.
+
+**Da scrivere:**
+
+1. In `_on_message`: leggere `photo` (Telegram manda più misure della stessa foto: prendere la più grande) e `document` con un tipo immagine (la foto mandata "come file"). Oggi entrambi ricevono l'avviso `TEXT_ONLY` o `TEXT_AND_VOICE`, da aggiornare insieme ad `accepted_inputs`.
+2. Il testo è in `caption`, non in `text`. Una didascalia come `/nuova` oggi non esiste come caso: decidere se vale come comando (proposta: no, è la didascalia di una foto).
+3. Scaricare e convertire nel thread di lavoro (`_run_inbound`), come `_hear`, non nel ciclo di polling. Un errore dà un avviso all'utente.
+4. **Album:** Telegram manda un messaggio per foto con lo stesso `media_group_id`, e la didascalia di solito sta su uno solo. Senza raggrupparli partirebbe un turno per foto. Proposta: aspettare circa un secondo dall'ultima foto del gruppo, poi un solo turno, con un tetto al numero di foto.
+5. Una foto in risposta a un messaggio di un task: `_note_for_task` porta solo testo, quindi l'immagine andrebbe persa in silenzio. Proposta: con un'immagine il messaggio resta un turno normale.
+
+**Da decidere:**
+
+- **Etichetta della foto.** Oggi un'immagine è `public` e non attendibile: con un provider cloud la foto ci va, a differenza dell'audio (`private`, solo locale). Una foto dal telefono può mostrare documenti o persone. Proposta: `private` per le foto da un canale; conseguenza da valutare, la risposta su Telegram chiederebbe "Mostra qui" (il canale arriva a `internal`).
+- **Conservazione.** `thread_store` salva le immagini del messaggio come data URL nel database della conversazione, quindi la foto resta finché resta la conversazione. L'audio invece non si salva.
+
+**Finito quando:** test con la Bot API finta per foto, documento immagine, album, didascalia, inoltro, file troppo grande, modello senza visione; prova vera dal telefono con una foto e un album; `START_TEXT` e gli avvisi aggiornati.
+
+### 9.2 Risposte vocali su Telegram
+
+Il bot risponde con un vocale oltre che con il testo.
+
+**Già pronto:** il server locale espone `POST /v1/audio/speech` (`model`, `input`, `voice`) se il modello ha una voce; `render.strip_markdown` toglie la formattazione; il controllo di sensibilità della risposta è in `_deliver_answer`.
+
+**Vincoli misurati (llama-server con LFM3-Omni-2B, 22/12/2026):**
+
+- Il server produce solo `wav` e `pcm`: `opus` e `mp3` ricevono 400. `sendVoice` vuole OGG/Opus, quindi la conversione sta a noi. `soundfile`, già dipendenza, scrive OGG/Opus (provato, con libsndfile 1.2.2).
+- La sintesi va circa in tempo reale: una frase breve in 2,1 s, più circa 8 s se il modello va caricato. Una risposta lunga richiederebbe minuti.
+- Un modello può accettare solo certe voci (`female` e `male`; `alloy` dà 400).
+
+**Da scrivere:**
+
+1. `LLMProvider.speak`, gemello di `transcribe`: stesso controllo `can_flow`, solo provider locale, `LLMUnavailableError` se non può.
+2. Un invio multipart in `telegram.py`: `_api_call` manda solo JSON, `sendVoice` vuole il file. Vanno mantenute la redazione del token e la gestione del 429.
+3. Un'uscita audio in `OutgoingMessage` e una capacità del canale (oggi c'è solo testo, azioni e link).
+4. Un adattamento del testo al parlato: niente codice, tabelle, URL.
+
+**Regole proposte:**
+
+- Il testo arriva sempre e per primo; il vocale segue. Se la sintesi fallisce non si perde nulla.
+- Il vocale segue la stessa decisione del testo: una risposta trattenuta per "Mostra qui" non esce nemmeno come audio, e l'audio passa dai server di Telegram come il testo.
+- Quando: solo in risposta a una nota vocale, con un'impostazione (mai, a voce, sempre). Lunghezza massima, per esempio 500 caratteri; oltre, solo testo.
+- **Conteso:** se trascrizione, titoli e voce usano modelli diversi sulla stessa scheda piccola, un turno vocale può scambiarli più volte (8–11 s per cambio). Il titolo della conversazione può cadere proprio tra ascolto e risposta: misurarlo e, se succede, rimandare il titolo.
+
+**Finito quando:** test sul formato inviato, sul rifiuto per sensibilità e sul ripiego a solo testo; prova vera dal telefono; tempo dalla nota al vocale misurato.
+
+### 9.3 Voce con Home Assistant (C5 e T6)
+
+Home Assistant gestisce microfoni, parola di attivazione e altoparlanti; l'agente è il suo "conversation agent". Il comportamento durante un task è in [TASKS_DESIGN 5.8](../tasks/TASKS_DESIGN.md#58-canali-e-voce), la ricerca in [TASKS_RESEARCH 4](../tasks/TASKS_RESEARCH.md#4-voice-agents-and-long-running-tools).
+
+**Stato nel codice:** nulla di specifico. L'agente non ha un endpoint OpenAI-compatibile (`/v1/chat` ha un formato proprio) e non c'è un canale voce. Di riuso ci sono l'interfaccia `Channel`, `delegation_other` (il default di delega dei canali diversi da Web UI e Telegram) e le notifiche dei task.
+
+**Da scrivere, in quest'ordine:**
+
+1. **Misura prima di costruire:** trascrizione, primo token, prima frase parlata, con un turno semplice e uno con tool. Se il giro semplice supera pochi secondi, il progetto cambia.
+2. **Endpoint `POST /v1/chat/completions`** con streaming, che avvia un turno come canale `voice`, con la chiave API. Da decidere: come si lega una conversazione di Home Assistant a un thread, e il livello del canale (una stanza può avere altri ascoltatori).
+3. **Stile parlato:** `style_hint` con frasi brevi, senza Markdown né elenchi; streaming frase per frase verso la sintesi.
+4. **T6:** conferma immediata e annuncio a fine task, con un'azione di Home Assistant (`assist_satellite.announce`, `start_conversation`, `ask_question`). Serve un client verso Home Assistant con il suo token, che è un segreto dell'istanza.
+5. **Approvazioni a voce:** proposta, mai. Si approva da Telegram o dalla Web UI.
+
+**Da tenere fuori dal modello:** luci, timer e simili restano agli intenti integrati di Home Assistant, che rispondono subito.
+
+**Dispositivi di casa come tool** (l'altra direzione): il server MCP di Home Assistant registrato tra i server MCP, con i livelli di rischio per tool che già esistono. È indipendente dalla voce e si può fare prima.
+
+**Finito quando:** un comando semplice e una domanda all'agente funzionano da un satellite vero, un task lungo si annuncia alla fine, e i tempi sono scritti qui.
