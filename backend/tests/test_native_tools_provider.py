@@ -229,3 +229,25 @@ def test_the_reasoning_estimate_does_not_count_the_tool_call_arguments(monkeypat
     ))
     res = chat(provider(), tools=TOOLS)
     assert res["metrics"]["reasoning_tokens"] == 6
+
+
+# --- response_format rifiutato --------------------------------------------------------------------
+
+def _posts(endpoint):
+    return sum(r.method == "POST" for r in endpoint.requests)
+
+
+def test_a_server_without_structured_output_is_asked_again_without_response_format(monkeypatch):
+    def handler(request):
+        if request.method == "POST" and "response_format" in json.loads(request.content):
+            return httpx.Response(400, json={"error": {"code": "response_format_not_supported", "param": "response_format"}})
+        return sse(chunk(content='{"mode": "act"}'))
+
+    endpoint = Endpoint(monkeypatch, handler)
+    result = chat(provider(), json_mode=True)
+    assert result["content"] == '{"mode": "act"}' and _posts(endpoint) == 2
+
+
+def test_another_400_is_not_retried(monkeypatch):
+    endpoint = Endpoint(monkeypatch, lambda r: httpx.Response(400, json={"error": {"message": "contesto pieno"}}))
+    assert chat(provider(), json_mode=True).get("error") and _posts(endpoint) == 1

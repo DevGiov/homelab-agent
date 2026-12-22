@@ -78,3 +78,4 @@ Pillow>=10.0.0
 pillow-heif>=1.0.0
 apscheduler>=3.10.4
 tzlocal>=3.0
+soundfile>=0.13

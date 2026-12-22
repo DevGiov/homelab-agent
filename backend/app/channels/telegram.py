@@ -18,15 +18,16 @@ import re
 import threading
 import time
 from collections import Counter
+from dataclasses import replace
 from typing import Any, Callable, Dict, FrozenSet, List, Optional
 
 import httpx
 
-from app.channels import render
+from app.channels import render, voice
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
 from app.channels.hub import GONE, ChannelHub
 from app.core import runtime_settings
-from app.security.flows import Label
+from app.security.flows import Label, tag_of
 
 logger = logging.getLogger("channels.telegram")
 
@@ -42,6 +43,7 @@ TYPING_DELAY_SECONDS = 0.5  # un comando risponde prima: niente "sta scrivendo" 
 TYPING_INTERVAL_SECONDS = 4  # Telegram mostra l'azione per circa 5 secondi
 RETRY_AFTER_LIMIT_SECONDS = 30  # un 429 con un'attesa più lunga non si ritenta
 ALLOWED_UPDATES = ["message", "callback_query"]
+FILE_PREFIX = "/file/"
 REVEAL_PREFIX = "reveal:"
 FORWARD_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forward_sender_name", "forward_date")
 STYLE_HINT = ("Rispondi in una chat di Telegram, letta spesso dal telefono: vai al punto, con paragrafi brevi; "
@@ -53,6 +55,11 @@ START_TEXT = ("Ciao! Scrivimi e ti risponde l'agente.\n"
               "/link dà il link alla conversazione nell'app\n"
               "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota")
 TEXT_ONLY = "Per ora leggo solo messaggi di testo."
+TEXT_AND_VOICE = "Per ora leggo solo messaggi di testo e note vocali."
+VOICE_FAILED = "Non sono riuscito a scaricare la nota vocale: riprova."
+VOICE_HEARD = "🎤 {text}"
+VOICE_HEARD_LIMIT = 1000  # caratteri: basta a vedere se si è capito, e sta in un messaggio
+MAX_VOICE_BYTES = 20 * 1024 * 1024  # il limite di getFile per un bot
 REVEAL_GONE = GONE
 # Un messaggio rimasto in coda da Telegram mentre il backend era fermo (fino a 24 h) non avvia un turno da solo
 STALE_MESSAGE_SECONDS = 600
@@ -110,8 +117,11 @@ class _BotTransport(httpx.BaseTransport):
         self._inner = inner
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        # I file si scaricano da /file/bot<token>/<percorso>, i metodi si chiamano su /bot<token>/<metodo>
+        path = request.url.path
+        path = f"/file/bot{self._token}{path[len(FILE_PREFIX) - 1:]}" if path.startswith(FILE_PREFIX) else f"/bot{self._token}{path}"
         outgoing = httpx.Request(
-            request.method, request.url.copy_with(path=f"/bot{self._token}{request.url.path}"),
+            request.method, request.url.copy_with(path=path),
             headers=request.headers, stream=request.stream, extensions=request.extensions)
         try:
             return self._inner.handle_request(outgoing)
@@ -404,15 +414,17 @@ class TelegramChannel(Channel):
             self.ignored["stale"] += 1
             return self._spawn(self._reply, chat_id, STALE_TEXT.format(minutes=int(age // 60)))
         text = message.get("text")
-        if not isinstance(text, str):
-            return self._spawn(self._reply, chat_id, TEXT_ONLY)
+        note = message.get("voice") if voice.enabled() else None
+        if not isinstance(text, str) and not isinstance(note, dict):
+            return self._spawn(self._reply, chat_id, TEXT_AND_VOICE if voice.enabled() else TEXT_ONLY)
         forwarded = any(field in message for field in FORWARD_FIELDS)
-        if not forwarded and _START.match(text.strip()):
+        if isinstance(text, str) and not forwarded and _START.match(text.strip()):
             return self._spawn(self._reply, chat_id, START_TEXT)
         replied = (message.get("reply_to_message") or {}).get("message_id")
         reply_to = str(replied) if isinstance(replied, int) else None
-        return self._spawn(self._run_inbound, InboundMessage(CHANNEL_ID, chat_id, str(user_id), text, forwarded=forwarded,
-                                                             reply_to=reply_to))
+        inbound = InboundMessage(CHANNEL_ID, chat_id, str(user_id), text if isinstance(text, str) else "",
+                                 forwarded=forwarded, reply_to=reply_to)
+        return self._spawn(self._run_inbound, inbound, None if isinstance(text, str) else note)
 
     def _on_callback(self, query: Dict[str, Any]) -> Optional[threading.Thread]:
         """Un pulsante premuto: vale solo dall'utente ammesso e nella chat del messaggio che lo porta (il hub controlla
@@ -438,12 +450,54 @@ class TelegramChannel(Channel):
         except TelegramError as e:
             logger.warning(f"answerCallbackQuery non riuscita: {e}")
 
-    def _run_inbound(self, message: InboundMessage) -> None:
+    def _download(self, file_id: Any, limit: int) -> bytes:
+        """Un file mandato al bot: `getFile` dà il percorso, poi si scarica fermandosi oltre `limit` byte."""
+        info = self._call("getFile", {"file_id": file_id})
+        path = info.get("file_path") if isinstance(info, dict) else None
+        client = self._client
+        if not isinstance(path, str) or not path or client is None:
+            raise TelegramError("getFile: nessun percorso")
+        data = bytearray()
+        try:
+            with client.stream("GET", f"{FILE_PREFIX}{path}") as response:
+                if response.status_code != 200:
+                    raise TelegramError(f"file: HTTP {response.status_code}", code=response.status_code)
+                for block in response.iter_bytes():
+                    data += block
+                    if len(data) > limit:
+                        raise TelegramError("file troppo grande")
+        except httpx.HTTPError as e:
+            raise TelegramError(redact(f"file: {type(e).__name__}: {e}", self._token)) from None
+        return bytes(data)
+
+    def _hear(self, message: InboundMessage, note: Dict[str, Any]) -> Optional[InboundMessage]:
+        """La nota vocale come messaggio di testo, dopo aver mostrato all'utente cosa si è capito; None se non si può
+        (l'utente riceve il motivo). Il testo trascritto non va nei log."""
+        try:
+            seconds = note.get("duration")
+            if isinstance(seconds, (int, float)) and seconds > voice.MAX_SECONDS:
+                raise voice.VoiceError(f"La nota vocale è troppo lunga: al massimo {voice.MAX_SECONDS // 60} minuti.")
+            text = voice.transcribe(self._download(note.get("file_id"), MAX_VOICE_BYTES),
+                                    tag_of(Label.PRIVATE, "nota vocale", untrusted=message.forwarded))
+        except voice.VoiceError as e:
+            self._reply(message.chat_id, str(e))
+            return None
+        except TelegramError as e:
+            logger.warning(f"Nota vocale non scaricata: {e}")
+            self._reply(message.chat_id, VOICE_FAILED)
+            return None
+        shown = text if len(text) <= VOICE_HEARD_LIMIT else text[:VOICE_HEARD_LIMIT].rstrip() + "…"
+        self._reply(message.chat_id, VOICE_HEARD.format(text=shown))
+        return replace(message, text=text)
+
+    def _run_inbound(self, message: InboundMessage, note: Optional[Dict[str, Any]] = None) -> None:
         done = threading.Event()
         typing = threading.Thread(target=self._typing, args=(message.chat_id, done), name="telegram-typing", daemon=True)
         typing.start()
         try:
-            self._hub.handle_inbound(message)
+            heard = message if note is None else self._hear(message, note)
+            if heard is not None:
+                self._hub.handle_inbound(heard)
         finally:
             done.set()
 

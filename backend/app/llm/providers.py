@@ -171,6 +171,19 @@ class LLMProvider(ABC):
         """Se la richiesta può portare `tools` (tool calling nativo). Falso di base: lo dichiara l'adapter che li invia."""
         return False
 
+    def transcribe(self, wav: bytes, *, model: str, tag: Tag, language: Optional[str] = None) -> str:
+        """Il testo di un audio WAV. Vale la stessa regola di `chat` sui dati che la destinazione può ricevere;
+        LLMUnavailableError se il provider non trascrive o la richiesta non riesce."""
+        destination = self.destination()
+        decision = can_flow(tag, destination)
+        if not decision.allowed:
+            logger.warning(f"Trascrizione a {destination.id} negata: {decision.reason}")
+            raise FlowDenied(decision)
+        return self._transcribe(wav, model, language)
+
+    def _transcribe(self, wav: bytes, model: str, language: Optional[str]) -> str:
+        raise LLMUnavailableError(f"il provider '{self.name}' non trascrive l'audio")
+
     def chat(
         self,
         messages: List[Dict[str, str]],
@@ -829,6 +842,25 @@ class OpenAICompatProvider(LLMProvider):
         headers = self._auth_headers()
         return {"json": payload, "headers": headers} if headers else {"json": payload}
 
+    def _transcribe(self, wav: bytes, model: str, language: Optional[str]) -> str:
+        """`POST /audio/transcriptions` (OpenAI). Il testo non finisce nei log."""
+        fields = {"model": model, "temperature": "0", **({"language": language} if language else {})}
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                res = client.post(f"{self.base_url}/audio/transcriptions", data=fields,
+                                  files={"file": ("audio.wav", wav, "audio/wav")}, **self._get_kwargs())
+        except httpx.HTTPError as e:
+            raise LLMUnavailableError(f"trascrizione: {type(e).__name__}") from None
+        if res.status_code != 200:
+            raise LLMUnavailableError(f"trascrizione: HTTP {res.status_code}: {res.text[:200]}")
+        try:
+            text = res.json()["text"]
+        except (ValueError, KeyError, TypeError):
+            text = None
+        if not isinstance(text, str):
+            raise LLMUnavailableError("trascrizione: risposta senza testo")
+        return text
+
     def _http_error_reason(self, status: int, body: str) -> str:
         return f"HTTP {status}"
 
@@ -946,6 +978,13 @@ class OpenAICompatProvider(LLMProvider):
                                 # llama-swap risponde 502 quando il processo muore a metà richiesta: con un'immagine è
                                 # il grafo dell'encoder che non entra nella VRAM (il corpo dell'errore non lo dice)
                                 return _failed(GPU_MEMORY_REASON)
+                            if (res.status_code == 400 and attempt < CONNECT_ATTEMPTS and "response_format" in payload
+                                    and "response_format" in res.text):
+                                # Il server non sa vincolare l'output: il prompt chiede comunque il JSON e chi chiama lo
+                                # valida. Senza questo ogni turno perderebbe il router, che ripiega sulle parole chiave
+                                logger.warning(f"[{self.name}] '{effective_model}' rifiuta response_format: ritento senza")
+                                payload.pop("response_format")
+                                continue
                             return self._http_failure(res.status_code, res.text)
                         return self._consume_stream(res, stream_callback, sess, start_t)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:

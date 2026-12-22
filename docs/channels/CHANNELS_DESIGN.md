@@ -59,7 +59,7 @@ Il turno sa da quale canale arriva (`channel` nello stato iniziale): la risposta
 
 1. Il canale riconosce l'utente. Telegram: l'id numerico deve stare in `TELEGRAM_ALLOWED_USERS`; gli altri messaggi vengono ignorati e contati, senza salvarne il testo.
 2. Testo come lo scrive l'utente: etichetta della richiesta come oggi (pubblico salvo il livello della conversazione e i rilevatori). Un **messaggio inoltrato** (Telegram lo dice) è testo scritto da altri: entra come non attendibile, come una pagina web.
-3. Foto: scaricata dal canale e passata come immagine della richiesta. Voce: trascritta dal servizio Whisper che esiste già, poi trattata come testo (fase C4).
+3. Foto: scaricata dal canale e passata come immagine della richiesta. Voce: trascritta da un modello del provider locale, poi trattata come testo (fase C4).
 4. `start_turn` sul thread della chat. Se il thread ha già un turno in corso, il messaggio non viene salvato e il canale risponde "c'è già un turno in corso: /stop per fermarlo" (oggi la Web UI in quel caso salva il messaggio e si aggancia al turno: per un canale è confuso).
 5. Comandi: `/nuova` (conversazione nuova), `/stop` (ferma il turno), `/link` (link alla conversazione nella Web UI).
 
@@ -114,7 +114,7 @@ Il backend deve raggiungere `api.telegram.org` in uscita. Il client HTTP è codi
 | **C1. Telegram, testo** | Long polling, utenti ammessi, risposta con il controllo e il pulsante per `private`, `/nuova`, `/stop`, `/link` | Per la prova vera: il token e il proprio id utente |
 | **C2. Approvazioni** | Pulsanti, risoluzione, ripresa del turno, scadenza del canale | Come C1 |
 | **C3. Notifiche** | `NotificationPolicy` letta dal runner, notifiche di fine run e di approvazione in attesa | Come C1 |
-| **C4. Foto e voce** | Foto come immagini della richiesta; note vocali trascritte da Whisper | Indirizzo del servizio Whisper nel `.env` |
+| **C4. Foto e voce** | Foto come immagini della richiesta (da fare); note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1) | `VOICE_MODEL` nel `.env` |
 | **C5. Altri canali** | Push self-hosted, endpoint OpenAI-compatibile per Home Assistant, voce | Dopo una misura dei tempi della voce (brief 05) |
 
 ## 6. Punti aperti
@@ -141,7 +141,7 @@ Il 15/11/2026, su `dev`.
 Il 27/11/2026, sul ramo `feat/c1-telegram` (da `dev`). Non ancora provata con un bot vero: servono il token e l'id utente del maintainer.
 
 - **Canale [`telegram.py`](../../backend/app/channels/telegram.py)**: un thread chiama `getUpdates` in attesa lunga (25 s, solo `message` e `callback_query`), nessun webhook e nessuna porta aperta. L'offset avanza a ogni update, anche a uno che non si riesce a gestire (non torna all'infinito). Un errore aspetta 1, 2, 4... fino a 60 s, o quanto chiede Telegram con un 429; per 401 (token rifiutato) e 409 (un'altra istanza o un webhook sul bot) il log dice cosa controllare. `stop` manda una `getUpdates` con `timeout=0`, che conferma gli update già gestiti e chiude l'attesa in corso; un lotto arrivato durante lo stop non si gestisce e non si conferma, quindi Telegram lo ridà al prossimo avvio. Client HTTP: httpx, nessuna dipendenza nuova.
-- **Chi può scrivere**: solo gli id di `TELEGRAM_ALLOWED_USERS`, solo nella chat privata con il bot (tipo `private` e id della chat uguale all'id dell'utente). Gli altri messaggi e i pulsanti premuti da altri si contano (`ignored`) e si scartano; il testo non va nei log, l'id sì, una volta per id, perché serve a chi configura la variabile. I messaggi inoltrati (`forward_origin` e i campi `forward_*` più vecchi) entrano come non attendibili e non sono mai comandi. Un messaggio senza testo (foto, voce) riceve "Per ora leggo solo messaggi di testo." (C4).
+- **Chi può scrivere**: solo gli id di `TELEGRAM_ALLOWED_USERS`, solo nella chat privata con il bot (tipo `private` e id della chat uguale all'id dell'utente). Gli altri messaggi e i pulsanti premuti da altri si contano (`ignored`) e si scartano; il testo non va nei log, l'id sì, una volta per id, perché serve a chi configura la variabile. I messaggi inoltrati (`forward_origin` e i campi `forward_*` più vecchi) entrano come non attendibili e non sono mai comandi. Un messaggio che il canale non legge (una foto; una nota vocale senza `VOICE_MODEL`) riceve un avviso che dice cosa legge.
 - **Comandi**: `/nuova`, `/stop` e `/link` restano nel hub; `/start` (e `/help`) li gestisce il canale con un saluto e l'elenco dei comandi, senza turno.
 - **Uscita**: `render.to_telegram_html` porta il Markdown nell'HTML di Telegram. Ogni carattere del testo passa dall'escape e i tag li scrive solo il codice: blocchi di codice in `<pre>` (con `class="language-x"` se la lingua è un nome semplice), tabelle in un `<pre>` con le colonne allineate, citazioni in `<blockquote>`, titoli in grassetto, elenchi con il pallino, link solo `http(s)`, `tg:` e `mailto:`. Una riga i cui tag non sarebbero bilanciati (segni incrociati come `**a *b** c*`) esce come testo semplice con l'escape. La divisione usa `split_markdown` di C0 e poi controlla la lunghezza che Telegram conta (testo visibile, in unità UTF-16: un'emoji vale due); un pezzo che sfora si ridivide. Anteprime dei link spente. Mentre il turno gira il canale manda "sta scrivendo" ogni 4 s (il primo dopo mezzo secondo, così un comando non lo mostra).
 - **Ripiego**: se Telegram rifiuta un messaggio (400: HTML non accettato, o un URL del pulsante che non gli piace) lo si rimanda una volta come testo semplice, con il link in chiaro al posto del pulsante "Apri nell'app". Un 429 con un'attesa fino a 30 s si ritenta una volta.
@@ -167,3 +167,11 @@ Limiti noti:
 - Gli avvisi dicono il livello in italiano ("La risposta contiene dati privati."); prima il hub di C0 usava il nome dell'etichetta.
 
 Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`httpx.MockTransport`) e il hub e il turno veri; 25 mutazioni sulle righe chiave (utente ammesso, tipo e id della chat, controllo della callback e della chat nel hub, redazione del token e catena delle eccezioni, filtro dei log, escape, `href`, bilanciamento dei tag, schemi dei link, testi fissi, lunghezza UTF-16, inoltrati, offset, conferma allo stop, limite dei messaggi, livello rifiutato, utenti ammessi vuoti, "sta scrivendo") colte tutte, tre dopo aver aggiunto i test.
+
+### 8.1 Note vocali (prima parte di C4, 22/12/2026)
+
+- **Percorso** ([voice.py](../../backend/app/channels/voice.py)): `getFile`, download (al più 20 MB, il limite di un bot), decodifica di OGG/Opus con `soundfile` (llama-server non legge OGG), pezzi da 30 s al più tagliati nel punto più silenzioso, `POST /v1/audio/transcriptions` al provider di ripiego. Il testo entra nel hub come un messaggio scritto. Durata massima 5 minuti, controllata sia su quella dichiarata sia sui campioni.
+- **Cosa vede l'utente**: prima la trascrizione ("🎤 ..."), poi la risposta. Così un errore di ascolto si nota subito.
+- **Dati**: l'audio ha etichetta `private` e va solo al provider locale, anche se il turno usa un cloud; non si salva, e il testo non finisce nei log. Una nota inoltrata resta contenuto non attendibile e non è mai un comando.
+- **Configurazione**: `VOICE_MODEL` (vuoto = solo testo) e `VOICE_LANGUAGE`.
+- **Verifica**: 20 test in `tests/test_voice.py`; 6 mutazioni colte su 6.
