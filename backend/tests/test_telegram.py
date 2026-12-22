@@ -128,6 +128,7 @@ def callback(update_id, user, data, chat=None, chat_type="private", with_message
 def tg(monkeypatch):
     monkeypatch.setattr(settings, "web_ui_url", LINK_BASE)
     monkeypatch.setattr(settings, "channel_reply_timeout_seconds", 10)
+    monkeypatch.setattr(settings, "voice_model", "")  # il `.env` di chi esegue i test può averlo (tests/test_voice.py)
     monkeypatch.setattr(thread_store, "generate_and_save_title", lambda *a, **k: None)
 
     class Env:
