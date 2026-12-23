@@ -85,7 +85,7 @@ def handler_for(voices: Voices):
 
 
 def main() -> None:
-    from piper import PiperVoice
+    from piper_tts import PiperVoice
 
     voices = Voices(os.environ.get("VOICES_DIR", "/voices"), PiperVoice.load)
     if not voices.names:

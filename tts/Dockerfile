@@ -5,7 +5,7 @@ RUN pip install --no-cache-dir piper-tts==1.9.2
 
 # Le voci stanno nell'immagine: nessun download a runtime. Elenco: https://huggingface.co/rhasspy/piper-voices
 ARG TTS_VOICES="it_IT-paola-medium it_IT-riccardo-x_low"
-RUN mkdir /voices && python -m piper.download_voices --download-dir /voices $TTS_VOICES
+RUN mkdir /voices && python -m piper_tts.download_voices --download-dir /voices $TTS_VOICES
 
 COPY server.py /srv/server.py
 USER nobody
