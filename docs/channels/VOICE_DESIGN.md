@@ -1,7 +1,7 @@
 # Voce nella Web UI: dettatura, lettura, chiamata
 
 **Data:** 23/12/2026
-**Stato:** fase V1 (dettatura e lettura) costruita; V2 e V3 (chiamata) da costruire, dopo la decisione della sezione 5.
+**Stato:** costruite dettatura, lettura (V1) e chiamata con i lavori in background (V2, V3). Resta la prova con un microfono e un altoparlante veri.
 **Riferimenti:** [CHANNELS_DESIGN](CHANNELS_DESIGN.md) (note vocali di Telegram, voce con Home Assistant), [TASKS_DESIGN 5.8](../tasks/TASKS_DESIGN.md#58-canali-e-voce)
 
 ## 1. Obiettivo
@@ -71,25 +71,33 @@ flowchart LR
     M -. l'utente parla sopra .-> X["La voce si ferma"]
 ```
 
-- **Fine della frase:** un rilevatore di voce sul server (`onnxruntime` è già una dipendenza), con circa 0,6 s di silenzio.
-- **Risposte parlate:** un canale `voice` con la sua riga di stile: una o due frasi, niente elenchi. Il dettaglio resta scritto nella chat.
+Il codice: [`call.py`](../../backend/app/channels/call.py) (la chiamata), [`turn_taking.py`](../../backend/app/channels/turn_taking.py) (quando una frase comincia e
+finisce), [`call_news.py`](../../backend/app/channels/call_news.py) (gli annunci); nella Web UI `useCall`, `CallBar` e `callAudio`.
+
+- **Fine della frase:** Silero VAD 6.3 sul server, su CPU (3,3 ms per secondo di audio). La pausa che chiude una frase si sceglie nelle impostazioni (0,6 s).
+  Se l'utente riprende a parlare mentre si trascrive, le due parti diventano un solo messaggio.
+- **Risposte parlate:** il canale `voice` con la sua istruzione: una o due frasi, al massimo 40 parole, numeri in cifre. Il resto lo chiede l'utente.
 - **La prima frase si sintetizza appena è completa**, mentre il modello scrive le altre.
-- **Se il modello tarda** più di 1,5 s, una frase fissa già sintetizzata («Vediamo») riempie il silenzio.
-- **Interruzione:** se l'utente parla, la voce si ferma e la risposta si annulla; il browser toglie l'eco dell'altoparlante.
-- **La conversazione è una normale**: si vede scritta e si continua con la tastiera.
+- **Se il modello tarda** più di 4 s, una frase già sintetizzata («Vediamo.») riempie il silenzio; a 10 s un'altra.
+- **Interruzione:** appena l'utente parla la voce si sospende. Se erano parole la risposta si annulla, se era un rumore riprende. L'eco dell'altoparlante lo toglie il browser.
+- **Ricerca sul web:** in una chiamata il router la sceglie solo per ciò che cambia nel tempo o se l'utente la chiede. Prima «in che anno è uscito il primo iPhone» impiegava 20 s.
+- **La conversazione è una normale**: si vede scritta e si continua con la tastiera. Chiudere non ferma il turno in corso.
+- **Una chiamata alla volta**: una nuova chiude la precedente; dieci minuti senza parole la chiudono. In incognito non c'è.
+- **Accesso:** la chiave API sta nel primo messaggio (un browser non può metterla in un'intestazione) e il collegamento da un altro sito è rifiutato.
 
-Tempi del modello della chat, misurati il 23/12/2026 a GPU libera (Qwen4-35B-A3B su NInfer, 4 domande brevi, risposta di una o due frasi):
+**Tempi misurati il 23/12/2026** (Qwen4-35B-A3B su NInfer, trascrizione con LFM3-Omni sulla scheda piccola, voce Piper; frasi sintetiche):
 
-| Turno | Prima frase completa |
+| Dalla fine della frase | Tempo |
 | :--- | :--- |
-| `chat` forzato, senza ragionamento | 1,1-1,3 s |
-| `chat` forzato, livello automatico | 1,0-1,3 s |
-| con il router | 1,2-3,1 s |
-| il primo turno dopo un riavvio del backend | 6,0 s |
+| Il server considera finita la frase | 0,5 s |
+| Parole trascritte | 1,1-1,5 s |
+| Prima parola della risposta, senza strumenti | 2,8-3,8 s; la prima domanda dopo un riavvio del backend più di 4 s |
+| «Ci penso io», per un lavoro mandato in background | 2,9-4,7 s |
+| Risposta con uno strumento, una ricerca o un task che usa lo stesso modello | riempitivo a 4,5 s, poi la risposta; con il meteo dal web circa 15 s |
+| La voce si ferma quando l'utente parla sopra | 0,3 s |
 
-Con 0,6 s per la fine della frase, 1-2 s di trascrizione e 0,8 s per la prima parola, la stima è di **3,5-5 s senza lavoro da fare** (somma dei
-pezzi, non ancora misurata insieme): l'obiettivo di 4 s è raggiungibile, ma chiede di scaldare tutto all'inizio della chiamata, e il router costa fino a
-2 s. Il ragionamento breve invece non pesa.
+**Istruzione di stile.** «Spoken aloud… like a person talking» faceva scrivere le cifre in lettere al modello compresso, e sbagliarle («due mila settantadue»). «Un messaggio breve
+che verrà letto», con tre esempi in cifre, le scrive giuste: 5 domande su 5 sul prompt intero.
 
 ## 4. Lavori lunghi durante la chiamata (V3)
 
@@ -104,18 +112,23 @@ precedenza della conversazione sui task, le note e lo stop di un task.
 - Un turno che riguarda solo i task (il router sceglie solo quel gruppo) non diventa mai un task: finirebbe in coda dietro al lavoro da fermare.
 
 Provati dal vivo con il modello locale: «a che punto è?» da un'altra conversazione 9-10 s mentre il task usa lo stesso modello, «e adesso?» 4,5 s; nota e stop arrivano al task.
-Per la chiamata i 9 s sono troppi: in V2b lo stato dei task va messo già nel contesto, senza passare da un tool.
+Per la chiamata i 9 s sono troppi: lì lo stato dei task è già nel contesto, senza passare da un tool, e «a che punto è?» riceve risposta in 4-5 s. Ci va solo se il router dice che la
+domanda riguarda i lavori: porta con sé l'etichetta dei loro dati, e con lo stato sempre presente ogni chiamata diventava privata e non poteva più cercare sul web.
 
-Da scrivere:
+**Che cosa va in background in una chiamata** ([`delegate.py`](../../backend/app/agent/nodes/delegate.py)): ogni `act` e `plan`, e anche una ricerca lunga (`ask` con `effort: long`), che altrimenti
+lascerebbe la chiamata in silenzio. Resta nel turno un lavoro breve con i soli strumenti interni (calcolo, calendario, memoria, automazioni): «quanto fa 17 per 23» non si annuncia dopo mezzo minuto.
 
-1. **L'annuncio** alla fine di un task, o quando serve una decisione, alla prima pausa della conversazione.
-2. **Le approvazioni a voce no**: l'annuncio dice che serve un'approvazione, che si dà dalla scheda. Una parola capita male non deve eseguire un comando.
+**Gli annunci:** alla prima pausa, per i task di ogni conversazione che finiscono, falliscono o aspettano una conferma. L'esito lo riassume il modello in una o due frasi; di un task con
+segreti si dice solo che c'è una novità.
+
+**Le approvazioni a voce no**: l'annuncio dice che serve una conferma, che si dà dalla chat. Nelle prove «a cosa serve lo swap» è stato capito «a questa serve lo swap», ed è partito un lavoro che voleva
+cambiare la memoria di un container: la conferma lo ha fermato.
 
 ## 5. Decisioni
 
 Deciso dall'utente il 23/12/2026 e fatto: i titoli al modello della conversazione; HTTPS per la Web UI, solo in rete locale e VPN; il confronto delle voci.
 
-1. **La voce della chiamata:** Piper o LFM3-Omni, dopo averle ascoltate. Proposta: Piper `paola-medium`.
+La voce della chiamata, scelta dall'utente il 23/12/2026: Piper `paola-medium`.
 
 ## 6. Ordine
 
@@ -123,5 +136,6 @@ Deciso dall'utente il 23/12/2026 e fatto: i titoli al modello della conversazion
 | :--- | :--- | :--- |
 | V1 ✅ | Dettatura e lettura | provata in un browser vero su computer e telefono simulato; resta la prova con un microfono vero |
 | V2a ✅ | I tool per i propri task | «a che punto è?» riceve una risposta giusta in chat: provato con il modello locale |
-| V2b | La chiamata senza lavori lunghi | tempo dalla fine della frase alla voce sotto i 4 s, misurato |
-| V3 | Delega e annunci nella chiamata | un task lungo si avvia, si interroga e si annuncia parlando |
+| V2b ✅ | La chiamata senza lavori lunghi | sotto i 4 s dalla fine della frase alla voce: 2,8-3,8 s senza strumenti |
+| V3 ✅ | Delega e annunci nella chiamata | un controllo dei container e una ricerca lunga avviati, interrogati e annunciati parlando |
+| Dopo | Microfono e altoparlante veri: eco, rumore di casa, telefono con lo schermo spento | provata dall'utente |
