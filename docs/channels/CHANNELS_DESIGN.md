@@ -173,7 +173,7 @@ Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`http
 - **Percorso** ([voice.py](../../backend/app/channels/voice.py)): `getFile`, download (al più 20 MB, il limite di un bot), decodifica di OGG/Opus con `soundfile` (llama-server non legge OGG), pezzi da 30 s al più tagliati nel punto più silenzioso, `POST /v1/audio/transcriptions` al provider di ripiego. Il testo entra nel hub come un messaggio scritto. Durata massima 5 minuti, controllata sia su quella dichiarata sia sui campioni.
 - **Cosa vede l'utente**: prima la trascrizione ("🎤 ..."), poi la risposta. Così un errore di ascolto si nota subito.
 - **Dati**: l'audio ha etichetta `private` e va solo al provider locale, anche se il turno usa un cloud; non si salva, e il testo non finisce nei log. Una nota inoltrata resta contenuto non attendibile e non è mai un comando.
-- **Configurazione**: `VOICE_MODEL` (vuoto = solo testo) e `VOICE_LANGUAGE`.
+- **Configurazione**: `VOICE_MODEL` (vuoto = solo testo) e `VOICE_LANGUAGE`, o dalla Web UI, in «Voce e modelli».
 - **Verifica**: 20 test in `tests/test_voice.py`; 6 mutazioni colte su 6.
 - **Non provato**: una nota vocale vera mandata da Telegram. La catena decodifica, divisione e trascrizione è stata provata nel backend in produzione (4,8 s di OGG in 2,1 s, testo giusto).
 - **Limiti**: solo il campo `voice`; un file audio (`audio`, `document`) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).

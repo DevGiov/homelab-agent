@@ -186,7 +186,8 @@ def test_the_section_shows_the_voices_of_the_server(client, saved, speech_server
 
 @pytest.mark.parametrize("fields", [{"speech_engine": "server"}, {"speech_engine": "altro"}, {"language": "italiano"},
                                     {"listen_model": "x" * 201}, {"voice_name": 3}, {"speech_url": "http://altrove.test"}])
-def test_values_that_cannot_work_are_refused(client, saved, fields):
+def test_values_that_cannot_work_are_refused(client, saved, fields, monkeypatch):
+    monkeypatch.setattr(settings, "speech_url", "")
     assert client.patch("/v1/settings/voice", json={"fields": fields}).status_code == 422
 
 

@@ -170,7 +170,7 @@ Raggiungere l'agente fuori dalla Web UI (Telegram per primo) e permettergli di s
 | C3 | ~~**Notifiche**: `NotificationPolicy` letta dal runner delle automazioni~~ ✅ 2026-11-30 (con T2): esito della run secondo `on_success`/`on_failure`, approvazioni con `on_approval_needed`, niente per le prove; destinatario: il primo utente ammesso del canale | Come C2 |
 | C4 | **Note vocali** ✅ 2026-12-22 (`VOICE_MODEL`, [8.1](../channels/CHANNELS_DESIGN.md#81-note-vocali-prima-parte-di-c4-22122026)); **foto** da fare ([9.1](../channels/CHANNELS_DESIGN.md#91-foto-su-telegram-resto-di-c4)); **risposte vocali** da decidere ([9.2](../channels/CHANNELS_DESIGN.md#92-risposte-vocali-su-telegram)) | Resta la prova con una nota vocale vera dal telefono |
 | C5 | **Altri canali** (push self-hosted, endpoint per Home Assistant, voce: [9.3](../channels/CHANNELS_DESIGN.md#93-voce-con-home-assistant-c5-e-t6)) | Dopo una misura dei tempi della voce |
-| C6 | **Voce nella Web UI** ([VOICE_DESIGN](../channels/VOICE_DESIGN.md)): dettatura e lettura delle risposte ✅ 2026-12-23; poi la chiamata, con i lavori lunghi in background | Il microfono vuole HTTPS. Prima della chiamata: un tool con cui il modello conosce i propri task, e il modello della voce sempre caricato |
+| C6 | **Voce nella Web UI** ([VOICE_DESIGN](../channels/VOICE_DESIGN.md)): dettatura e lettura delle risposte ✅ 2026-12-23; poi la chiamata, con i lavori lunghi in background | Impostazioni in «Voce e modelli» e Piper sulla CPU come seconda voce ✅ 2026-12-23. Il microfono vuole HTTPS. Prima della chiamata: un tool con cui il modello conosce i propri task |
 
 
 ## Fase T — Task in background e progetti

@@ -127,3 +127,13 @@ Il contesto della conversazione ([11-USAGE, W23](../status/11-USAGE-2026-12-15.m
 - **Quando valgono:** `retrieve_memory.conversation_window` li legge a ogni turno (`context_config.autocompact_settings()`, che ricade sui predefiniti se la lettura fallisce). Nessuna credenziale, nessuna conferma, nessun `apply`.
 - **Cosa fanno:** con `autocompact` acceso e la finestra del modello nota, si ripiega quando i messaggi non riassunti con le parti fisse del prompt supererebbero `autocompact_threshold` della finestra; senza finestra restano i limiti fissi (20 messaggi, circa 6000 token); spento, non si ripiega mai da solo.
 - **UI:** interruttore, soglia in percentuale (50-95) con il pulsante "torna al .env" per campo e "Ripristina il .env" per la sezione.
+
+## 10. Le sezioni `voice` e `models` (23/12/2026)
+
+Una scheda sola, «Voce e modelli», con due riquadri. Stesse route delle altre sezioni, tutto vale subito, nessuna credenziale e nessuna conferma.
+
+- **`voice`** ([`channels/voice_config.py`](../../backend/app/channels/voice_config.py)): `listen_model` (`VOICE_MODEL`), `speech_engine` (`model` o `server`; `server` è un 422 senza `SPEECH_URL`),
+  `speech_model` (vuoto = lo stesso che ascolta), `voice_name` (`VOICE_NAME`), `server_voice`, `language` (`VOICE_LANGUAGE`). Lo stato dice se il server di sintesi risponde e quali voci ha.
+  `SPEECH_URL` non si cambia dalla UI: decide dove va il testo delle risposte.
+- **`models`** ([`agent/role_config.py`](../../backend/app/agent/role_config.py)): un campo per ruolo di servizio, base `ROLE_MODELS`; vuoto = il modello della conversazione, anche se il `.env` ne indica
+  uno. Il revisore della modalità auto non c'è, perché usa sempre il modello del turno.
