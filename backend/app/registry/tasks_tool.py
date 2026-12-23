@@ -10,16 +10,20 @@ Ogni riga porta l'etichetta del suo task (`sensitivity`, `untrusted`): `flows.re
 segreti il testo non esce da qui. `TasksReadRegistry` ("tasks_read") ha il solo tool di lettura: sta nella modalità `ask`.
 """
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.memory import thread_store
 from app.registry.base import BaseToolRegistry, current_thread_var
+from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import flows
 from app.tasks import gate, store
 from app.tasks.manager import NOTE_MAX_LENGTH, TaskCommandError, get_manager
 
 STATUS, NOTE, STOP = "background_tasks", "background_task_note", "background_task_stop"
 RECENT = timedelta(hours=24)
+RECENT_IN_CALL = timedelta(hours=1)
+PROMPT_HEADER = ("### I tuoi lavori in background, com'è la situazione adesso (per dire a che punto sono basta questo, senza strumenti; "
+                 "gli id servono solo agli strumenti):")
 MAX_TASKS = 10
 REQUEST_CHARS = 300
 RESULT_CHARS = 2000
@@ -97,6 +101,33 @@ def _row(task: Dict[str, Any], detail: bool = False) -> Dict[str, Any]:
     return row
 
 
+def state_for_prompt(destination: Optional[flows.Destination] = None) -> Tuple[str, flows.Tag]:
+    """I lavori attivi e quelli finiti da poco, già pronti nel contesto di una chiamata: chiamare il tool costa un passo in più, e
+    al telefono si aspetta in silenzio. `destination`: chi legge il prompt, se non può ricevere tutto."""
+    lines, tags = [], []
+    for task in _recent(RECENT_IN_CALL)[:MAX_TASKS]:
+        row = _row(task)
+        tag = flows.tag_of(row["sensitivity"], "task", row["untrusted"])
+        if destination is not None and not flows.can_flow(tag, destination).allowed:
+            continue
+        tags.append(tag)
+        now = f", ora: {row['current_step']}" if row.get("current_step") else ""
+        since = f"da {row['working_for_minutes']} minuti" if row.get("working_for_minutes") is not None else (
+            f"{row['finished_minutes_ago']} minuti fa" if row.get("finished_minutes_ago") is not None else "")
+        line = f"- «{row['request']}» ({row['task_id']}): {row['status']} {since}, passi fatti: {row['steps_done']}{now}"
+        lines.append(f"{GUARD_OPEN}\n{escape_guard_delimiters(line)}\n{GUARD_CLOSE}" if tag.untrusted else line)
+    return "\n".join([PROMPT_HEADER, *(lines or ["Nessuno."])]), flows.join(*tags)
+
+
+def _recent(within: timedelta) -> List[Dict[str, Any]]:
+    """I task attivi e quelli finiti da meno di `within`: prima gli attivi; dentro ogni gruppo i più recenti."""
+    since = (datetime.now(timezone.utc) - within).isoformat()
+    own = gate.task_id_var.get()  # dentro un task: gli altri, non sé stesso
+    tasks = [t for t in store.list_tasks("all") if t["task_id"] != own
+             and (t["status"] in store.ACTIVE or (t["finished_at"] or "") >= since)]
+    return sorted(tasks, key=lambda t: t["status"] not in store.ACTIVE)
+
+
 class TasksRegistry(BaseToolRegistry):
     @property
     def name(self) -> str:
@@ -155,11 +186,7 @@ class TasksRegistry(BaseToolRegistry):
 
     @staticmethod
     def _list() -> Dict[str, Any]:
-        since = (datetime.now(timezone.utc) - RECENT).isoformat()
-        own = gate.task_id_var.get()  # dentro un task: gli altri, non sé stesso
-        tasks = [t for t in store.list_tasks("all") if t["task_id"] != own
-                 and (t["status"] in store.ACTIVE or (t["finished_at"] or "") >= since)]
-        tasks.sort(key=lambda t: t["status"] not in store.ACTIVE)  # prima gli attivi; dentro ogni gruppo i più recenti
+        tasks = _recent(RECENT)
         answer: Dict[str, Any] = {"tasks": [_row(t) for t in tasks[:MAX_TASKS]]}
         if not tasks:
             answer["note"] = "Nessun lavoro in background attivo, e nessuno finito nelle ultime 24 ore."

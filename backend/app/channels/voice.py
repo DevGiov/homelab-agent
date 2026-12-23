@@ -86,10 +86,14 @@ def _local_provider():
 
 def transcribe(data: bytes, tag: Tag) -> str:
     """Il testo della nota vocale. VoiceError, con una frase per l'utente, se non si può."""
+    return transcribe_samples(*_decode(data), tag)
+
+
+def transcribe_samples(samples, rate: int, tag: Tag) -> str:
+    """Come `transcribe`, da campioni già decodificati (il microfono di una chiamata)."""
     from app.llm.providers import LLMUnavailableError
 
     config = voice_config.current()
-    samples, rate = _decode(data)
     texts = []
     try:
         provider = _local_provider()

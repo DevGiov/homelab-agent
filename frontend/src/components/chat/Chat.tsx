@@ -11,10 +11,12 @@ import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
 import { improveRequest } from '../../api/brief';
 import { useFeedback } from '../../hooks/useFeedback';
+import { useCall } from '../../hooks/useCall';
 import { useSpeech } from '../../hooks/useSpeech';
 import { useVoiceStatus } from '../../hooks/useVoiceStatus';
 import { useThreadContext } from '../../hooks/useThreadContext';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
+import { CallBar } from './CallBar';
 import { ChatComposer } from './ChatComposer';
 import { ChatErrorBanner } from './ChatErrorBanner';
 import { ChatHeader } from './ChatHeader';
@@ -70,6 +72,8 @@ interface ChatProps {
   onInspectMessage?: (assistantMsgId: string) => void;
   /** Un task della conversazione è finito: se ne rilegge la cronologia. */
   onTaskFinished?: () => void;
+  /** In una chiamata è partito il turno di una frase: la conversazione, nuova o già aperta, va mostrata. */
+  onCallTurn?: (threadId: string, words: string) => void;
   /** "Nuova chat dal riepilogo": la conversazione creata va aperta. */
   onOpenNewThread?: (threadId: string, title: string) => void;
 }
@@ -102,6 +106,7 @@ export const Chat: React.FC<ChatProps> = ({
   onOpenMobileToolLog,
   onInspectMessage,
   onTaskFinished,
+  onCallTurn,
   onOpenNewThread,
 }) => {
   const models = useModelCatalog();
@@ -116,6 +121,8 @@ export const Chat: React.FC<ChatProps> = ({
   const { speaking, speak, stop: stopSpeaking } = useSpeech(voiceError);
   // Cambiando conversazione la lettura di quella prima si ferma
   useEffect(() => stopSpeaking, [currentThreadId, stopSpeaking]);
+  const { call, start: startCall, hangUp, toggleMute, leaveThread } = useCall({ onTurn: onCallTurn ?? (() => {}), onError: voiceError });
+  useEffect(() => leaveThread(currentThreadId), [currentThreadId, leaveThread]);
   const threadContext = useThreadContext(currentThreadId, { isLoading, incognito: options.incognito, notify });
   const contextUsage = useMemo(() => usageOf(messages), [messages]);
   // Una compattazione a mano rende vecchi i numeri dell'ultimo turno: si ricorda quanti messaggi c'erano quando è comparsa
@@ -179,6 +186,14 @@ export const Chat: React.FC<ChatProps> = ({
     return confirm(swapRequest(swap)).then((ok) => (ok ? go() : false));
   };
 
+  const beginCall = async () => {
+    const swap = swapFor(models.providers, options.selection);
+    if (swap && !(await confirm(swapRequest(swap)))) return;
+    stopSpeaking();
+    const { provider, model, reasoningEffort } = options.toSendOptions(undefined);
+    await startCall({ threadId: currentThreadId, provider, model, reasoningEffort, sensitivity: conversation.level });
+  };
+
   /** «Migliora»: riscrive il testo con il modello della conversazione. Se quel modello ne scaricherebbe un altro, prima si chiede. */
   const improve = async (text: string) => {
     const swap = swapFor(models.providers, options.selection);
@@ -208,7 +223,7 @@ export const Chat: React.FC<ChatProps> = ({
     onApprovalResolved,
     onInspect: onInspectMessage,
     onTaskFinished,
-    onSpeak: voice?.speak
+    onSpeak: voice?.speak && !call
       ? (msg) => (speaking?.id === msg.id ? stopSpeaking() : void speak(msg.id, msg.content, msg.sensitivity?.label))
       : undefined,
     speaking,
@@ -307,6 +322,7 @@ export const Chat: React.FC<ChatProps> = ({
             />
           }
         />
+        {call && <CallBar call={call} onToggleMute={toggleMute} onHangUp={hangUp} />}
         <ChatComposer
           attachments={attachments}
           isLoading={isLoading}
@@ -320,7 +336,9 @@ export const Chat: React.FC<ChatProps> = ({
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
           onImprove={improve}
-          dictation={voice?.listen ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
+          dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
+          // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare
+          onCall={voice?.listen && voice.speak && !call && !options.incognito && onCallTurn ? () => void beginCall() : undefined}
         />
       </div>
 

@@ -142,6 +142,14 @@ export async function postStream(path: string, body: unknown, signal: AbortSigna
   return res;
 }
 
+/** Un WebSocket del backend, con la chiave da mettere nel primo messaggio: il browser non può mandarla in un'intestazione. */
+export async function openSocket(path: string): Promise<{ socket: WebSocket; apiKey: string }> {
+  await configReady;
+  const url = new URL(apiUrl(path), window.location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return { socket: new WebSocket(url), apiKey: getApiKey() };
+}
+
 async function request<T>(method: string, path: string, body?: unknown, params?: QueryParams): Promise<T> {
   await configReady;
   const headers = authHeaders();

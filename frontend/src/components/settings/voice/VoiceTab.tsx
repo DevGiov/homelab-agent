@@ -14,6 +14,8 @@ const SAMPLE = 'Ciao! Il backup è finito alle 5:12: ho copiato 384 file, senza 
 
 const LANGUAGES: Array<[string, string]> = [['', 'Decide il modello'], ['it', 'Italiano'], ['en', 'Inglese'], ['es', 'Spagnolo'], ['fr', 'Francese'], ['de', 'Tedesco']];
 
+const PAUSES = [400, 600, 800, 1000, 1500];
+
 const cardClass = 'bg-panel/70 border border-border rounded-xl p-3.5 stack-y-4';
 
 type Section = Pick<ReturnType<typeof useSettingsSection>, 'busy' | 'dirty' | 'valueOf' | 'sourceOf' | 'change' | 'save' | 'resetField' | 'resetAll'>;
@@ -122,6 +124,14 @@ const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, m
         <select id={`${id}-language`} value={language} onChange={(e) => change('language', e.target.value)} disabled={busy} className={inputClass}>
           {(LANGUAGES.some(([code]) => code === language) ? LANGUAGES : [...LANGUAGES, [language, language] as [string, string]]).map(([code, label]) => (
             <option key={code} value={code}>{label}</option>
+          ))}
+        </select>
+      </Row>
+
+      <Row section={section} field="call_pause_ms" label="Pausa di fine frase nella chiamata" htmlFor={`${id}-pause`} hint="Più è breve, prima arriva la risposta; se ti interrompe mentre pensi, allungala.">
+        <select id={`${id}-pause`} value={valueOf('call_pause_ms')} onChange={(e) => change('call_pause_ms', e.target.value)} disabled={busy} className={inputClass}>
+          {[...new Set([...PAUSES, Number(valueOf('call_pause_ms'))])].sort((a, b) => a - b).map((ms) => (
+            <option key={ms} value={ms}>{(ms / 1000).toLocaleString('it')} s</option>
           ))}
         </select>
       </Row>

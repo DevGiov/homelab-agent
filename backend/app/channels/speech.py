@@ -2,9 +2,9 @@
 
 `spoken_text` toglie ciò che a voce non ha senso (segni del Markdown, indirizzi, emoji) e al posto di codice, tabelle e
 grafici dice che sono nella chat. `speech_pieces` divide in frasi: la sintesi di un pezzo comincia mentre si ascolta quello
-prima, e il primo è corto perché è quello che si aspetta in silenzio."""
+prima, e il primo è corto perché è quello che si aspetta in silenzio. `SpokenStream` fa lo stesso con una risposta ancora a metà."""
 import re
-from typing import List
+from typing import List, Optional
 
 from app.channels.numbers_it import spell_numbers
 from app.channels.render import _FENCE_OPEN, _IMAGE, _LINK, _TABLE_SEPARATOR, _closes, strip_markdown
@@ -89,3 +89,49 @@ def speech_pieces(text: str, language: str = "") -> List[str]:
             else:
                 pieces.append(part)
     return pieces
+
+
+class SpokenStream:
+    """Una risposta mentre il modello la scrive: `feed` restituisce le frasi già complete, `flush` ciò che resta. Dentro un
+    blocco di codice o una tabella si aspetta la fine: a voce diventano una frase sola."""
+
+    def __init__(self) -> None:
+        self._text = ""
+
+    def feed(self, delta: str) -> List[str]:
+        self._text += delta
+        out = []
+        while (cut := self._boundary()) is not None:
+            out.append(self._text[:cut])
+            self._text = self._text[cut:]
+        return [piece for piece in out if piece.strip()]
+
+    def flush(self) -> List[str]:
+        rest, self._text = self._text, ""
+        return [rest] if rest.strip() else []
+
+    def reset(self) -> None:
+        self._text = ""
+
+    def _boundary(self) -> Optional[int]:
+        """Dove finisce la prima frase completa, o il primo blocco completo; None se non è ancora arrivata."""
+        lines, at, opened = self._text.splitlines(keepends=True), 0, None
+        for line in lines:
+            ended = line.endswith("\n")
+            fence = _FENCE_OPEN.match(line)
+            if opened:
+                if ended and _closes(line.rstrip("\n"), opened):
+                    return at + len(line)
+            elif fence and at == 0:
+                opened = fence.group(2)
+            elif line.lstrip().startswith("|"):
+                if at == 0 and not ended:
+                    return None
+            elif at > 0:
+                return at  # la riga dopo è di altro genere: quelle prima sono intere
+            elif sentence := _SENTENCE.search(line, bullet.end() if (bullet := _BULLET.match(line)) else 0):
+                return sentence.end()
+            elif ended:
+                return len(line)
+            at += len(line)
+        return None

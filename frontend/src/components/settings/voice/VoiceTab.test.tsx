@@ -11,6 +11,7 @@ const voice: VoiceSettings = {
   voice_name: { value: '', source: 'default' },
   server_voice: { value: '', source: 'default' },
   language: { value: 'it', source: 'env' },
+  call_pause_ms: { value: 600, source: 'default' },
   status: { provider: 'llamacpp', server_configured: true, server_reachable: true, server_voices: ['paola', 'riccardo'] },
 };
 const models = {
@@ -41,6 +42,13 @@ const patches = (requests: RecordedRequest[]) => requests.filter((r) => r.method
 afterEach(cleanup);
 
 describe('scheda Voce e modelli', () => {
+  it('la pausa di fine frase si salva come numero', async () => {
+    const { requests } = await setup();
+    fireEvent.change(card().getByLabelText('Pausa di fine frase nella chiamata'), { target: { value: '1000' } });
+    fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
+    await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/voice', { fields: { call_pause_ms: 1000 } }]]));
+  });
+
   it('passa la lettura al server di sintesi con la voce scelta, in una sola modifica', async () => {
     const { requests } = await setup();
     expect(card().queryByLabelText('Voce del server')).toBeNull();

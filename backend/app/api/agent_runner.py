@@ -37,6 +37,7 @@ from app.agent.turn_resume import meta_of, resume_checkpoint
 from app.api.schemas import (
     ChatResponse,
 )
+from app.channels.base import VOICE
 from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
@@ -540,8 +541,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         "incognito": incognito,
         "security_mode": security_mode,
     }
-    if channel:
-        initial_state["channel"] = channel
+    # Sempre presente: lo stato del grafo resta salvato, e dopo una chiamata si continua a scrivere nella stessa conversazione
+    initial_state["channel"] = channel
     input_tag = flows.join(_input_tag(effective_thread_id, graph_task, images, sensitivity, incognito), extra_tag)
     initial_state["tag"] = input_tag.to_dict()
 
@@ -566,7 +567,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         cfg["configurable"]["delegate"] = {
             "provider": provider, "model": model, "web_search": web_search, "images": images,
             "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_effort": reasoning_effort,
-            "execute": execute, "style_hint": style_hint, "channel": channel, "channel_chat": channel_chat,
+            # Il risultato di un lavoro chiesto in una chiamata si legge nella chat: niente stile parlato
+            "execute": execute, "style_hint": None if channel == VOICE else style_hint, "channel": channel, "channel_chat": channel_chat,
             "delegation": _delegation_setting(channel, delegation),
         }
     delegated: Dict[str, Any] = {}

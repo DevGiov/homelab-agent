@@ -16,9 +16,13 @@ limiter = Limiter(key_func=get_remote_address)
 rate_limited = limiter.limit(settings.rate_limit)
 
 
-def verify_api_key(x_api_key: Optional[str] = Security(api_key_header)):
+def valid_api_key(key: Optional[str]) -> bool:
     expected_key = settings.api_secret_key.strip()
     # compare_digest: il tempo di confronto non rivela quanti caratteri della chiave sono corretti
-    if expected_key and not (x_api_key and secrets.compare_digest(x_api_key.encode(), expected_key.encode())):
+    return not expected_key or bool(key and secrets.compare_digest(key.encode(), expected_key.encode()))
+
+
+def verify_api_key(x_api_key: Optional[str] = Security(api_key_header)):
+    if not valid_api_key(x_api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
     return x_api_key

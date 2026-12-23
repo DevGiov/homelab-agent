@@ -56,7 +56,7 @@ class AgentState(TypedDict, total=False):
     # La decisione del revisore della modalità auto sulla richiesta in attesa (app.security.auto_review), se c'è
     auto_review: Optional[Dict[str, Any]]
     security_mode: Optional[str]
-    # Id del canale da cui arriva il turno (app.channels); assente per la Web UI
+    # Id del canale da cui arriva il turno (app.channels); None per la Web UI, `voice` per una sua chiamata
     channel: Optional[str]
     # Sensibilità (app.security.flows, Tag.to_dict): di tutto ciò che il turno ha in contesto, e della parte che vede
     # il router (richiesta e ultimi messaggi, senza la memoria)

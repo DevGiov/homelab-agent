@@ -20,6 +20,7 @@ SECTION_ID = "voice"
 MODEL, SERVER = "model", "server"
 MAX_NAME_CHARS = 200
 SERVER_TIMEOUT_SECONDS = 2.0
+MIN_PAUSE_MS, MAX_PAUSE_MS, PAUSE_MS = 300, 2000, 600
 _LANGUAGE = re.compile(r"[a-z]{2,3}")
 
 
@@ -31,6 +32,7 @@ class VoiceConfig:
     voice_name: str
     server_voice: str
     language: str
+    call_pause_ms: int
 
     @property
     def can_listen(self) -> bool:
@@ -66,6 +68,12 @@ def _language(value: Any) -> str:
     return text
 
 
+def _pause(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not MIN_PAUSE_MS <= value <= MAX_PAUSE_MS:
+        raise rs.invalid(f"La pausa di fine frase va da {MIN_PAUSE_MS} a {MAX_PAUSE_MS} millisecondi.")
+    return value
+
+
 def _strip(raw: Any) -> str:
     return str(raw or "").strip()
 
@@ -96,7 +104,9 @@ VOICE = rs.Section(
             rs.Field("speech_model", clean_name, default=""),
             rs.Field("voice_name", clean_name, attr="voice_name", from_env=_strip, default=""),
             rs.Field("server_voice", clean_name, default=""),
-            rs.Field("language", _language, attr="voice_language", from_env=_strip, default="")),
+            rs.Field("language", _language, attr="voice_language", from_env=_strip, default=""),
+            # Nella chiamata: dopo quanto silenzio la frase dell'utente è finita
+            rs.Field("call_pause_ms", _pause, default=PAUSE_MS)),
     status=_status,
 )
 
@@ -107,4 +117,4 @@ def current() -> VoiceConfig:
     r = rs.snapshot(SECTION_ID)
     listen = r.value("listen_model")
     return VoiceConfig(listen, r.value("speech_engine"), r.value("speech_model") or listen, r.value("voice_name"),
-                       r.value("server_voice"), r.value("language"))
+                       r.value("server_voice"), r.value("language"), r.value("call_pause_ms"))

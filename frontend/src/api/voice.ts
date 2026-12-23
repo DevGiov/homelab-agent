@@ -1,5 +1,5 @@
 // La voce (backend: app/api/routes/voice.py): trascrizione di un audio e lettura di una risposta.
-import { http, postStream } from './http';
+import { http, openSocket, postStream } from './http';
 
 export interface VoiceStatus {
   /** C'è un modello che trascrive: il microfono compare. */
@@ -25,4 +25,44 @@ export async function transcribe(wav: Blob): Promise<string> {
 export async function openSpeech(text: string, sensitivity: string | undefined, signal: AbortSignal) {
   const res = await postStream('/voice/speak', { text, sensitivity }, signal);
   return { body: res.body!, sampleRate: Number(res.headers.get('X-Sample-Rate')) || 24_000 };
+}
+
+/** La conversazione e le scelte di una chiamata: le stesse di un messaggio scritto. */
+export interface CallRequest {
+  threadId: string | null;
+  provider?: string;
+  model?: string;
+  sensitivity?: string;
+  reasoningEffort?: string;
+}
+
+/** Gli eventi di una chiamata (backend: app/channels/call.py). Dopo `audio` arriva un messaggio binario: PCM a 16 bit mono. */
+export type CallEvent =
+  | { type: 'state'; state: 'preparing' | 'listening' | 'hearing' | 'thinking' | 'speaking' }
+  | { type: 'heard'; text: string }
+  | { type: 'turn'; thread_id: string }
+  | { type: 'audio'; rate: number }
+  /** L'utente parla sopra: la voce si sospende, poi riprende (`resume`) o si butta (`clear`). */
+  | { type: 'hold' | 'resume' | 'clear' | 'ready' }
+  | { type: 'news'; task_id: string; thread_id: string; status: string }
+  | { type: 'notice' | 'error'; message: string }
+  | { type: 'ended'; reason: string };
+
+export async function openCallSocket(request: CallRequest): Promise<WebSocket> {
+  const { socket, apiKey } = await openSocket('/voice/call');
+  socket.binaryType = 'arraybuffer';
+  socket.addEventListener('open', () =>
+    socket.send(
+      JSON.stringify({
+        type: 'start',
+        api_key: apiKey,
+        thread_id: request.threadId,
+        provider: request.provider,
+        model: request.model,
+        sensitivity: request.sensitivity,
+        reasoning_effort: request.reasoningEffort,
+      }),
+    ),
+  );
+  return socket;
 }

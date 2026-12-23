@@ -230,6 +230,10 @@ function MainLayout() {
             onResume={handleResume}
             onApprovalResolved={handleApprovalResolved}
             onTaskFinished={() => currentThreadId && void loadThreadHistory(currentThreadId)}
+            onCallTurn={(threadId, words) => {
+              if (threadId === currentThreadId) void loadThreadHistory(threadId);
+              else handleThreadCreated(threadId, words);
+            }}
             onOpenNewThread={(threadId, title) => {
               // Una conversazione nata dal riepilogo non ha ancora messaggi: l'elenco del backend non la porta, la si registra qui
               registerThread(threadId, title, false);

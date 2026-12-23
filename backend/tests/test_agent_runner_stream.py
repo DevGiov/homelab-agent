@@ -164,7 +164,8 @@ def test_start_turn_without_a_channel_leaves_the_mode_alone():
     graph = _Graph()
     _start(graph, thread, security_mode="dangerous")
     assert graph.states[0]["security_mode"] == "dangerous"
-    assert "channel" not in graph.states[0]
+    # Sempre scritto: lo stato salvato di una conversazione non deve tenere il canale del turno prima (una chiamata)
+    assert graph.states[0]["channel"] is None
     remove_session(thread)
 
 

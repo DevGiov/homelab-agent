@@ -2,3 +2,7 @@ Homelab Agent
 Copyright 2026 Danilo De Giovanni (DevGiov)
 
 Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This product includes the Silero VAD model (backend/app/channels/silero_vad/silero_vad.onnx),
+Copyright (c) 2020-present Silero Team, distributed under the MIT License
+(backend/app/channels/silero_vad/LICENSE).

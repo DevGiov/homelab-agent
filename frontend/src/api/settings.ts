@@ -190,6 +190,8 @@ export interface VoiceSettings {
   voice_name: SettingField<string>;
   server_voice: SettingField<string>;
   language: SettingField<string>;
+  /** Nella chiamata: millisecondi di silenzio dopo i quali la frase è finita. */
+  call_pause_ms: SettingField<number>;
   status: { provider: string; server_configured: boolean; server_reachable: boolean; server_voices: string[] };
 }
 

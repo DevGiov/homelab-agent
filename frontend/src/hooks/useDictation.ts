@@ -13,7 +13,7 @@ interface DictationOptions {
 /** Il browser concede il microfono solo a una pagina HTTPS (o a localhost). */
 export const canRecord = () => typeof MediaRecorder !== 'undefined' && !!navigator.mediaDevices?.getUserMedia;
 
-const micError = (err: unknown) => {
+export const micError = (err: unknown) => {
   const name = err instanceof DOMException ? err.name : '';
   if (name === 'NotAllowedError') return 'Il microfono è bloccato per questo sito: consentilo dalle impostazioni del browser.';
   if (name === 'NotFoundError') return 'Nessun microfono trovato.';

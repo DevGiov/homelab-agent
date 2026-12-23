@@ -11,6 +11,11 @@ from app.security.flows import Destination, Label
 TEXT_FORMATS = ("markdown", "html", "plain")
 
 
+# La chiamata nella Web UI (app.channels.call). Non è un canale del hub: chi parla è davanti alla sua conversazione, quindi non
+# c'è un'uscita di dati da controllare; l'id dice al turno che la risposta si ascolta
+VOICE = "voice"
+
+
 @dataclass(frozen=True)
 class Capabilities:
     """Cosa sa fare un canale. L'agente adatta la risposta (`style_hint`) e il hub decide cosa può consegnare.

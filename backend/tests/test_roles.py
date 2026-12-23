@@ -153,6 +153,8 @@ EXPECTED_ROLES = {
     "agent/nodes/web_prefetch.py": {"roles.PREFETCH"},
     "agent/procedure_distillation.py": {"roles.CONSOLIDATE"},
     "api/approval_resolution.py": {"roles.ANSWER"},
+    # Il riassunto a voce di un task finito durante una chiamata
+    "channels/call_news.py": {"roles.SUMMARIZE"},
     "evals/suites.py": {"roles.EVAL"},
     "memory/thread_store.py": {"roles.TITLE"},
     "memory/recall_relevance.py": {"roles.PREFETCH"},

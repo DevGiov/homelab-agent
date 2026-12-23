@@ -1,10 +1,11 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Image as ImageIcon, Loader2, Mic, Paperclip, Pause, Play, Send, Square, WandSparkles, X } from 'lucide-react';
+import { AlertTriangle, Image as ImageIcon, Loader2, Mic, Paperclip, Pause, Phone, Play, Send, Square, WandSparkles, X } from 'lucide-react';
 import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
 import { canRecord, useDictation } from '../../hooks/useDictation';
 import { isAudioFile } from '../../utils/audio';
 import { STATUS_BUTTON } from '../../theme/statusFill';
+import { clock } from '../../utils/clock';
 
 interface ChatComposerProps {
   attachments: ImageAttachments;
@@ -26,10 +27,11 @@ interface ChatComposerProps {
   onImprove?: (text: string) => Promise<Brief | null>;
   /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
   dictation?: { maxSeconds: number; onError: (message: string) => void; onStart?: () => void };
+  /** Comincia una chiamata. Assente = non si può (manca la voce, o ce n'è già una). */
+  onCall?: () => void;
 }
 
 const noop = () => {};
-const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** Oltre questa altezza il campo scorre. */
 const MAX_INPUT_HEIGHT = 220;
@@ -49,6 +51,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onCommand,
   onImprove,
   dictation,
+  onCall,
 }) => {
   const [input, setInput] = useState('');
   const [improving, setImproving] = useState(false);
@@ -385,6 +388,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               aria-busy={improving}
             >
               {improving ? <Loader2 size={15} className="animate-spin" /> : <WandSparkles size={15} />}
+            </button>
+          )}
+          {/* Con del testo nel campo il posto è di «Migliora» */}
+          {onCall && !canSend && !isBusyElsewhere && voice.state === 'idle' && (
+            <button
+              type="button"
+              onClick={onCall}
+              className="p-1.5 sm:p-2 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer"
+              title="Chiama: parla con l'agente a voce"
+              aria-label="Chiama"
+            >
+              <Phone size={15} />
             </button>
           )}
           {micButton}
