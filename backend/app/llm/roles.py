@@ -18,6 +18,7 @@ VISION = "vision"
 ROLLBACK = "rollback"
 EVAL = "eval"
 AUTO_REVIEW = "auto_review"
+BRIEF = "brief"
 
 # Ruolo -> cosa fa la chiamata
 ROLE_DESCRIPTIONS: Dict[str, str] = {
@@ -34,6 +35,7 @@ ROLE_DESCRIPTIONS: Dict[str, str] = {
     ROLLBACK: "Piano di rollback dei passi eseguiti",
     EVAL: "Giudizio nelle valutazioni dei modelli",
     AUTO_REVIEW: "Revisore della modalità auto: approva, rifiuta o chiede all'utente una richiesta di approvazione",
+    BRIEF: "Riscrittura di una richiesta grezza in una completa, che l'utente legge prima di inviarla",
 }
 
 VALID_ROLES = frozenset(ROLE_DESCRIPTIONS)

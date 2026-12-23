@@ -1,7 +1,7 @@
 """Valutazione dei modelli su routing, scelta dei tool, piani, rollback ed estrazione dei fatti.
 
     python -m app.evals run --models A,B [--provider NAME] [--suites routing,tools] [--repeat 3] [--cases id1,id2]
-                            [--interleaved on|off] [--answer-level low|medium|high|max]
+                            [--interleaved on|off] [--answer-level low|medium|high|max] [--input clean|rough|improved]
     python -m app.evals compare [report.json ...]
 
 I modelli vanno sempre indicati: un processo separato non conosce il modello attivo nel backend. Ogni modello
@@ -35,6 +35,8 @@ def main(argv=None) -> int:
                      help="pensiero dei passi precedenti nell'agent loop: dal profilo del modello o forzato (variante nel report)")
     run.add_argument("--answer-level", choices=["off", "low", "medium", "high", "max"], default=None,
                      help="livello di ragionamento della risposta nella suite synthesis (variante nel report)")
+    run.add_argument("--input", choices=["clean", "rough", "improved"], default="clean",
+                     help="testo della suite multistep: del caso, scritto di fretta, o di fretta e riscritto (variante nel report)")
     compare = sub.add_parser("compare", help="tabella Markdown dei report (default: l'ultimo di ogni modello)")
     compare.add_argument("reports", nargs="*", type=Path)
     args = parser.parse_args(argv)
@@ -70,6 +72,9 @@ def main(argv=None) -> int:
     variants = [f"interleaved {args.interleaved}"] if args.interleaved != "auto" else []
     if args.answer_level:
         variants.append(f"answer {args.answer_level}")
+    eval_suites.input_kind = args.input
+    if args.input != "clean":
+        variants.append(f"input {args.input}")
     variant = ", ".join(variants) or None
     reports = []
     for model in models:

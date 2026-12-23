@@ -39,7 +39,7 @@ def llm_rows():
 
 def test_role_names_cover_the_design_table():
     assert roles.VALID_ROLES == {"route", "plan", "select_tool", "rewrite_exit", "answer", "prefetch", "summarize",
-                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review"}
+                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review", "brief"}
     assert all(roles.ROLE_DESCRIPTIONS[r].strip() for r in roles.VALID_ROLES)
 
 
@@ -140,6 +140,7 @@ def _llm_calls_without_role():
 
 # File -> ruoli passati alle chiamate che contiene (`role` = il ruolo ricevuto dal chiamante e inoltrato)
 EXPECTED_ROLES = {
+    "agent/brief.py": {"roles.BRIEF"},
     "agent/agent_loop.py": {"roles.ANSWER", "roles.SELECT_TOOL", "roles.REWRITE_EXIT"},
     "agent/execution_log.py": {"roles.ROLLBACK"},
     "agent/fact_extraction.py": {"roles.CONSOLIDATE"},

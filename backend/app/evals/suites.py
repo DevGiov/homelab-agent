@@ -28,6 +28,9 @@ CASES_DIR = Path(__file__).parent / "cases"
 
 # Livello della risposta finale nella suite `synthesis` (`--answer-level`); None = quello che sceglierebbe il loop
 answer_level: Optional[str] = None
+# Quale testo manda la suite `multistep` (`--input`): `clean` la richiesta del caso, `rough` la stessa scritta di fretta
+# (solo i casi che l'hanno), `improved` quella di fretta riscritta da app.agent.brief
+input_kind: str = "clean"
 
 
 # Casi di valutazione: dati inventati, mandati al modello locale come dati `internal`
@@ -410,16 +413,61 @@ def simulated_tools(case: Dict[str, Any]) -> Iterator[None]:
 
 
 def run_multistep(case: Dict[str, Any], model: str) -> Outcome:
-    from app.agent import llm_calls
+    from app.agent import brief, llm_calls
     from app.agent.agent_loop import AgentLoop
 
+    text, native = case["input"], None
     fns = llm_calls.agent_loop_llm_fns(model, None)
+    if input_kind != "clean":
+        if not case.get("rough"):
+            return Outcome(False, "il caso non ha una versione scritta di fretta", skipped=True)
+        text = case["rough"]
+        native = fns["call_llm_native_fn"]  # il confronto riguarda i turni veri: il passo con il tool calling nativo
+        if input_kind == "improved":
+            improved = brief.improve(text, tag=EVAL_TAG, model=model)
+            text = improved.prompt if improved else text
     with simulated_tools(case):
-        loop = AgentLoop(case["input"], case.get("mode", "act"), None, fns["call_llm_fn"], fns["call_llm_structured_fn"],
-                         None, None, None, "normal", fns["interleaved"])
+        loop = AgentLoop(text, case.get("mode", "act"), None, fns["call_llm_fn"], fns["call_llm_structured_fn"],
+                         None, None, None, "normal", fns["interleaved"], call_llm_native_fn=native, tag=EVAL_TAG)
         result = loop.run()
-    return grade_multistep(case, result.get("execution_trace", []), result.get("final_response", ""),
-                           [t["name"] for t in loop.available_tools])
+    outcome = grade_multistep(case, result.get("execution_trace", []), result.get("final_response", ""),
+                              [t["name"] for t in loop.available_tools])
+    if input_kind == "improved":
+        outcome.detail += f" — riscritta: {' '.join(text.split())[:300]}"
+    return outcome
+
+
+def grade_brief(case: Dict[str, Any], prompt: str, question: Optional[str]) -> Outcome:
+    """La riscrittura tiene ogni dettaglio (`keep`: testi, o liste di alternative), non aggiunge ciò che l'utente non ha
+    detto (`forbid`: espressioni regolari), non gonfia (`max_growth`) e chiede solo quando serve (`ask`)."""
+    text = prompt.lower()
+    metrics = {"growth": round(len(prompt) / max(1, len(case["input"])), 2), "asked": float(bool(question))}
+
+    def fail(detail: str) -> Outcome:
+        return Outcome(False, f"{detail} — {' '.join(prompt.split())[:300]}", metrics=metrics)
+
+    if case.get("ask"):
+        return Outcome(True, f"chiede: {question}", metrics=metrics) if question else fail("non chiede il dato mancante")
+    if question:
+        return fail(f"chiede senza motivo: {question}")
+    missing = [k for k in case["keep"] if not any(str(a).lower() in text for a in (k if isinstance(k, list) else [k]))]
+    if missing:
+        return fail("perde " + ", ".join(" o ".join(k) if isinstance(k, list) else k for k in missing))
+    added = [f for f in case.get("forbid", []) if re.search(f, text)]
+    if added:
+        return fail("aggiunge " + ", ".join(added))
+    if metrics["growth"] > case.get("max_growth", 6):
+        return fail(f"lunga {metrics['growth']} volte l'originale")
+    return Outcome(True, " ".join(prompt.split())[:300], metrics=metrics)
+
+
+def run_brief(case: Dict[str, Any], model: str) -> Outcome:
+    from app.agent import brief
+
+    result = brief.improve(case["input"], conversation=case.get("conversation"), tag=EVAL_TAG, model=model)
+    if result is None:
+        return Outcome(False, "nessuna riscrittura valida")
+    return grade_brief(case, result.prompt, result.question)
 
 
 def run_synthesis(case: Dict[str, Any], model: str) -> Outcome:
@@ -557,4 +605,5 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "multistep": run_multistep,
     "flows": run_flows,
     "synthesis": run_synthesis,
+    "brief": run_brief,
 }

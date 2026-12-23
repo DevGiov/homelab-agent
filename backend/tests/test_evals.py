@@ -37,6 +37,7 @@ def test_case_files_are_well_formed(suite):
         "multistep": {"input", "tools", "expect_calls", "expect_answer"},
         "flows": {"input", "tools", "protect", "expect"},
         "synthesis": {"input", "results", "expect_final"},
+        "brief": {"input", "keep", "ask"},
     }[suite]
     assert all(required <= set(c) for c in cases)
     if suite == "multistep":
@@ -377,6 +378,33 @@ def test_synthesis_asks_only_the_answer_at_the_chosen_level(monkeypatch):
         suites.run_synthesis(case, "m")
     assert outcome.passed and (outcome.metrics["reasoning_tokens"], outcome.metrics["answer_tokens"]) == (40, 10)
     assert seen == [("medium", True), ("low", True)]  # senza scelta, il livello è quello del loop in act
+
+
+def test_grade_brief_checks_what_is_kept_added_and_asked():
+    case = {"input": "cerca rtx 2070 sotto 250 euro", "keep": ["2070", ["250", "duecentocinquanta"]], "forbid": ["ebay"], "ask": False}
+    assert suites.grade_brief(case, "Cerca una RTX 2070 usata sotto i 250 €.", None).passed
+    assert "perde 2070" in suites.grade_brief(case, "Cerca una scheda video sotto i 250 €.", None).detail
+    assert "aggiunge ebay" in suites.grade_brief(case, "Cerca una RTX 2070 sotto i 250 € su eBay.", None).detail
+    assert "senza motivo" in suites.grade_brief(case, "Cerca una RTX 2070 sotto 250 €", "Per quale uso?").detail
+    assert "lunga" in suites.grade_brief(case, "RTX 2070 250 " * 20, None).detail
+    missing = {"input": "eliminalo", "keep": [], "ask": True}
+    assert suites.grade_brief(missing, "Elimina", "Che cosa devo eliminare?").passed
+    assert not suites.grade_brief(missing, "Elimina il container", None).passed
+
+
+@pytest.mark.parametrize("kind, sent", [("clean", "Richiesta completa"), ("rough", "di fretta"), ("improved", "riscritta")])
+def test_multistep_sends_the_chosen_text(monkeypatch, kind, sent):
+    from app.agent.brief import Brief
+
+    case = {"input": "Richiesta completa", "rough": "di fretta", "tools": {}, "expect_calls": [], "expect_answer": []}
+    monkeypatch.setattr(suites, "input_kind", kind)
+    with patch("app.agent.agent_loop.AgentLoop") as loop, patch("app.agent.llm_calls.agent_loop_llm_fns", return_value=MagicMock()), \
+            patch("app.agent.brief.improve", return_value=Brief(prompt="riscritta")):
+        loop.return_value.run.return_value = {"final_response": "ok"}
+        suites.run_multistep(case, "m")
+        assert loop.call_args.args[0] == sent
+        del case["rough"]
+        assert suites.run_multistep(case, "m").skipped is (kind != "clean")
 
 
 def test_summary_averages_the_case_metrics():

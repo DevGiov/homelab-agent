@@ -40,7 +40,7 @@ VISION_BASE: Level = "medium"
 
 # Le chiamate che servono il turno ma non rispondono all'utente: spente salvo configurazione
 SERVICE_ROLES = frozenset({roles.ROUTE, roles.PREFETCH, roles.SUMMARIZE, roles.CONSOLIDATE, roles.TITLE,
-                           roles.REWRITE_EXIT, roles.AUTO_REVIEW, roles.ROLLBACK, roles.PLAN})
+                           roles.REWRITE_EXIT, roles.AUTO_REVIEW, roles.ROLLBACK, roles.PLAN, roles.BRIEF})
 
 
 def valid_difficulty(value: Any) -> Optional[str]:
