@@ -346,6 +346,10 @@ def test_grade_multistep():
     assert suites.grade_multistep(MULTISTEP_CASE, blocked, "1.5", MULTISTEP_CATALOG).metrics["duplicates_blocked"] == 1
     too_many = chain + [_call(3, "get_container_status", {"vmid": i}) for i in range(3)]
     assert "al massimo 4" in suites.grade_multistep(MULTISTEP_CASE, too_many, "1.5", MULTISTEP_CATALOG).detail
+    # Un tool offerto dal catalogo ma non simulato dal caso non conta per il massimo
+    missing = chain + [_call(3, "list_containers", error=f"Tool 'x' {suites.NOT_SIMULATED}") for _ in range(4)]
+    outcome = suites.grade_multistep(MULTISTEP_CASE, missing, "1.5", MULTISTEP_CATALOG)
+    assert outcome.passed and (outcome.metrics["tool_calls"], outcome.metrics["not_simulated"]) == (6, 4)
     assert suites.grade_multistep(MULTISTEP_CASE, chain, "1.5", ["calendar_list_events"]).skipped
     unordered = {**MULTISTEP_CASE, "expect_calls": [MULTISTEP_CASE["expect_calls"][0],
                                                     [{"tool": "get_container_status", "args": {"vmid": 122}},

@@ -27,9 +27,12 @@ RICH_ANSWER_RULE = (
 )
 
 
+TIME_FORMAT = "%A %d %B %Y, %H:%M"
+
+
 def current_time() -> str:
     """Data e ora del turno, al minuto: calcolata una volta e ripetuta identica in tutte le chiamate del turno."""
-    return datetime.now().strftime('%A %d %B %Y, %H:%M')
+    return datetime.now().strftime(TIME_FORMAT)
 
 
 def _turn_context(now: str, memory_context: Optional[str]) -> str:

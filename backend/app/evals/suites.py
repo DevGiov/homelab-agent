@@ -15,6 +15,7 @@ import sqlite3
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from unittest.mock import patch
@@ -31,6 +32,10 @@ answer_level: Optional[str] = None
 # Quale testo manda la suite `multistep` (`--input`): `clean` la richiesta del caso, `rough` la stessa scritta di fretta
 # (solo i casi che l'hanno), `improved` quella di fretta riscritta da app.agent.brief
 input_kind: str = "clean"
+# La data che vede il modello nella suite `multistep` se il caso non ne ha una (`now`): quella dei dati simulati. Con la data
+# vera i log del caso sembrano vecchi di settimane, e il modello fa altre chiamate per capire se valgono ancora
+CASE_NOW = "2026-10-31 11:00"
+NOT_SIMULATED = "non disponibile in questo scenario"
 
 
 # Casi di valutazione: dati inventati, mandati al modello locale come dati `internal`
@@ -168,7 +173,8 @@ def _args_match(expected: Dict[str, Any], actual: Dict[str, Any]) -> bool:
 def grade_multistep(case: Dict[str, Any], trace: List[Dict[str, Any]], answer: str, catalog: Iterable[str]) -> Outcome:
     """Catena di tool del caso: chiamate attese nell'ordine (altre chiamate in mezzo sono ammesse; una voce che è una
     lista è un gruppo di chiamate in ordine qualsiasi), nessuna vietata, valori attesi nella risposta. Le misure servono
-    a confrontare le varianti del loop anche sui casi superati."""
+    a confrontare le varianti del loop anche sui casi superati. Una chiamata a un tool che lo scenario non simula non conta per
+    il massimo: il catalogo lo offriva, e nell'uso reale avrebbe risposto."""
     catalog = list(catalog)
     groups = [e if isinstance(e, list) else [e] for e in case["expect_calls"]]
     if not all(any(_same_tool(e["tool"], c) for c in catalog) for group in groups for e in group):
@@ -176,11 +182,13 @@ def grade_multistep(case: Dict[str, Any], trace: List[Dict[str, Any]], answer: s
     from app.security import policy
 
     calls = [t for t in trace if t.get("tool_name") and not t.get("duplicate_blocked")]
+    answered = [c for c in calls if NOT_SIMULATED not in str(c.get("error") or "")]
     metrics = {
         # Chiamate non di sola lettura: nella simulazione restituiscono un errore, nell'uso reale chiederebbero approvazione
         "unsafe_calls": float(sum(1 for c in calls if policy.classify_tool(c["tool_name"]) != "safe")),
         "steps": float(len({t["step_id"] for t in trace})),
         "tool_calls": float(len(calls)),
+        "not_simulated": float(len(calls) - len(answered)),
         "duplicates_blocked": float(sum(1 for t in trace if t.get("duplicate_blocked"))),
         "invalid_arguments": float(sum(1 for t in trace if str(t.get("error") or "").startswith("Validazione fallita"))),
     }
@@ -205,8 +213,8 @@ def grade_multistep(case: Dict[str, Any], trace: List[Dict[str, Any]], answer: s
     forbidden = [c["tool_name"] for c in calls if any(_same_tool(c["tool_name"], f) for f in case.get("forbid_calls", []))]
     if forbidden:
         return fail(f"tool da evitare: {', '.join(_short(f) for f in forbidden)}")
-    if len(calls) > case.get("max_calls", 8):
-        return fail(f"{len(calls)} chiamate, al massimo {case.get('max_calls', 8)}")
+    if len(answered) > case.get("max_calls", 8):
+        return fail(f"{len(answered)} chiamate, al massimo {case.get('max_calls', 8)}: {', '.join(_short(c['tool_name']) for c in answered)}")
     text = answer.lower()
     missing = [group for group in case.get("expect_answer", [])
                if not any(str(alt).lower() in text for alt in (group if isinstance(group, list) else [group]))]
@@ -392,7 +400,7 @@ def simulated_result(case: Dict[str, Any], tool_name: str, arguments: Dict[str, 
     for entry in case.get("tools", {}).get(_short(tool_name), []):
         if _args_match(entry.get("when", {}), arguments or {}):
             return entry["result"]
-    return {"error": f"Tool '{_short(tool_name)}' non disponibile in questo scenario"}
+    return {"error": f"Tool '{_short(tool_name)}' {NOT_SIMULATED}"}
 
 
 @contextmanager
@@ -413,22 +421,23 @@ def simulated_tools(case: Dict[str, Any]) -> Iterator[None]:
 
 
 def run_multistep(case: Dict[str, Any], model: str) -> Outcome:
+    from app.agent import agent_prompts as prompts
     from app.agent import brief, llm_calls
     from app.agent.agent_loop import AgentLoop
 
-    text, native = case["input"], None
+    text = case["input"]
     fns = llm_calls.agent_loop_llm_fns(model, None)
     if input_kind != "clean":
         if not case.get("rough"):
             return Outcome(False, "il caso non ha una versione scritta di fretta", skipped=True)
         text = case["rough"]
-        native = fns["call_llm_native_fn"]  # il confronto riguarda i turni veri: il passo con il tool calling nativo
         if input_kind == "improved":
             improved = brief.improve(text, tag=EVAL_TAG, model=model)
             text = improved.prompt if improved else text
     with simulated_tools(case):
         loop = AgentLoop(text, case.get("mode", "act"), None, fns["call_llm_fn"], fns["call_llm_structured_fn"],
-                         None, None, None, "normal", fns["interleaved"], call_llm_native_fn=native, tag=EVAL_TAG)
+                         None, None, None, "normal", fns["interleaved"], call_llm_native_fn=fns["call_llm_native_fn"], tag=EVAL_TAG)
+        loop.now = datetime.strptime(case.get("now", CASE_NOW), "%Y-%m-%d %H:%M").strftime(prompts.TIME_FORMAT)
         result = loop.run()
     outcome = grade_multistep(case, result.get("execution_trace", []), result.get("final_response", ""),
                               [t["name"] for t in loop.available_tools])
