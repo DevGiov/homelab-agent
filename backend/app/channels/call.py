@@ -35,9 +35,10 @@ from app.security.flows import FlowDenied, Label, Tag
 logger = logging.getLogger("channels.call")
 
 STYLE = (
-    "This is a phone call: your answer is spoken aloud by a speech synthesiser. Answer in one or two short sentences, like a person "
-    "talking, and start with the answer itself. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. If there is "
-    "more to say, say the main point and offer the rest. The user's words come from speech recognition: if one looks wrong, "
+    "This is a phone call: your answer is spoken aloud by a speech synthesiser. Answer in one or two short sentences, at most 40 words "
+    "in all, like a person talking, and start with the answer itself. This also holds for explanations: say the main point and stop, "
+    "the user will ask for more. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. Write numbers, dates and "
+    "times with digits: the synthesiser reads them. The user's words come from speech recognition: if one looks wrong, "
     "understand it from the context."
 )
 READY = "Dimmi pure."
@@ -46,8 +47,8 @@ APPROVAL = "Per questo serve la tua conferma: la trovi nella chat."
 NOT_ALOUD = "Questo non lo leggo ad alta voce: è nella chat."
 FAILED = "Non ci sono riuscito: i dettagli sono nella chat."
 QUEUED = "La conversazione sta ancora lavorando: rispondo appena finisce."
-# Nel silenzio prima della risposta: (secondi dalla fine della frase, cosa dire). La seconda serve a una ricerca sul web
-WAITING = ((3.0, ("Vediamo.", "Un attimo.", "Fammi vedere.")), (10.0, ("Ci sto ancora lavorando.",)))
+# Nel silenzio prima della risposta: (secondi dalla fine della frase, cosa dire). Di solito la voce parte in 3-4 secondi. La seconda serve a una ricerca sul web
+WAITING = ((4.0, ("Vediamo.", "Un attimo.", "Fammi vedere.")), (10.0, ("Ci sto ancora lavorando.",)))
 
 NEWS_INTERVAL = 2.0
 NEWS_PAUSE = 1.0  # silenzio prima di una novità: non si parla sopra a chi sta riprendendo fiato
