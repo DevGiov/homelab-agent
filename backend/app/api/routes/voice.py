@@ -37,24 +37,29 @@ def _failed(e: Exception) -> HTTPException:
     return _error(422, "voice_unreadable", str(e))
 
 
-def _require_enabled() -> None:
-    if not voice.enabled():
-        raise _error(409, "voice_disabled", "La voce non è configurata su questo server.")
+def _require_listening() -> None:
+    if not voice.can_listen():
+        raise _error(409, "voice_disabled", "Nessun modello per ascoltare: sceglilo nelle impostazioni, in «Voce e modelli».")
+
+
+def _require_speech() -> None:
+    if not voice.can_speak():
+        raise _error(409, "voice_disabled", "Nessuna voce per leggere: sceglila nelle impostazioni, in «Voce e modelli».")
 
 
 @router.get("/v1/voice")
 def voice_status():
-    return {"enabled": voice.enabled(), "max_seconds": voice.MAX_SECONDS}
+    return {"listen": voice.can_listen(), "speak": voice.can_speak(), "max_seconds": voice.MAX_SECONDS}
 
 
-@router.post("/v1/voice/warm", status_code=202, dependencies=[Depends(_require_enabled)])
+@router.post("/v1/voice/warm", status_code=202, dependencies=[Depends(_require_listening)])
 def warm_voice(background: BackgroundTasks):
     """Carica il modello della voce mentre l'utente sta ancora parlando: a freddo servono una decina di secondi."""
     background.add_task(voice.warm)
     return {"status": "loading"}
 
 
-@router.post("/v1/voice/transcribe", dependencies=[Depends(_require_enabled)])
+@router.post("/v1/voice/transcribe", dependencies=[Depends(_require_listening)])
 def transcribe_audio(file: UploadFile = File(...)):
     data = file.file.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
@@ -65,7 +70,7 @@ def transcribe_audio(file: UploadFile = File(...)):
         raise _failed(e) from None
 
 
-@router.post("/v1/voice/speak", dependencies=[Depends(_require_enabled)])
+@router.post("/v1/voice/speak", dependencies=[Depends(_require_speech)])
 def speak_text(req: SpeechRequest):
     label = max(Label.PRIVATE, Label.parse(req.sensitivity, Label.PRIVATE))
     pieces = voice.speak(req.text, tag_of(label, "risposta letta ad alta voce"))

@@ -2,7 +2,10 @@
 import { http, postStream } from './http';
 
 export interface VoiceStatus {
-  enabled: boolean;
+  /** C'è un modello che trascrive: il microfono compare. */
+  listen: boolean;
+  /** C'è una voce che legge: «Ascolta» compare. */
+  speak: boolean;
   /** Durata massima di un audio da trascrivere. */
   max_seconds: number;
 }

@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react';
 import { getVoiceStatus, type VoiceStatus } from '../api/voice';
+import { onModelCatalogChanged } from './useModelCatalog';
 
-/** Se il server ha un modello per la voce; null finché non si sa, o se non ce l'ha: i pulsanti non compaiono. */
+/** Se il server ascolta e legge; null finché non si sa. Si rilegge quando si chiudono le impostazioni. */
 export function useVoiceStatus(): VoiceStatus | null {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   useEffect(() => {
     let alive = true;
-    getVoiceStatus()
-      .then((s) => alive && setStatus(s?.enabled ? s : null))
-      .catch(() => {});
+    const read = () => {
+      getVoiceStatus()
+        .then((s) => alive && setStatus(s))
+        .catch(() => {});
+    };
+    read();
+    const off = onModelCatalogChanged(read);
     return () => {
       alive = false;
+      off();
     };
   }, []);
   return status;

@@ -16,7 +16,7 @@ BACKEND_VENV   := backend/.venv
 # il default di fastembed è una cartella in /tmp, che si svuota al riavvio e fa andare la suite in timeout
 export FASTEMBED_CACHE_PATH ?= $(HOME)/.cache/fastembed
 
-.PHONY: help setup venv embed-model test lint test-container eval eval-compare deploy deploy-backend deploy-frontend dev down logs rotate-key clean
+.PHONY: help setup venv embed-model test lint test-container eval eval-compare deploy deploy-backend deploy-frontend deploy-tts dev down logs rotate-key clean
 
 # ── Default ──────────────────────────────────────────────────────────────────
 
@@ -51,11 +51,13 @@ embed-model: ## Scarica il modello di embedding in FASTEMBED_CACHE_PATH (rete so
 test: embed-model ## pytest (backend, runner) + Vitest (frontend); ARGS va a pytest: make test ARGS="tests/test_x.py -q"
 	cd backend && .venv/bin/python -m pytest $(ARGS)
 	$(BACKEND_VENV)/bin/python -m pytest runner/tests -q
+	$(BACKEND_VENV)/bin/python -m pytest tts -q -p no:cacheprovider
 	cd frontend && npm test
 
 lint: ## Ruff (backend, runner) + oxlint (frontend)
 	cd backend && .venv/bin/python -m ruff check .
 	$(BACKEND_VENV)/bin/python -m ruff check runner
+	$(BACKEND_VENV)/bin/python -m ruff check --config runner/ruff.toml tts
 	cd frontend && npm run lint
 
 test-container: ## Esegue pytest nel container di test isolato
@@ -82,6 +84,9 @@ deploy-backend: $(BACKEND_ENV) ## Build e avvia solo il backend (prod)
 deploy-frontend: $(BACKEND_ENV) ## Build e avvia solo il frontend (prod)
 	$(COMPOSE_PROD) build frontend
 	$(COMPOSE_PROD) up -d frontend
+
+deploy-tts: ## Build e avvia la sintesi vocale sulla CPU (poi SPEECH_URL in backend/.env)
+	$(COMPOSE_PROD) --profile tts up -d --build tts
 
 # ── Sviluppo ─────────────────────────────────────────────────────────────────
 

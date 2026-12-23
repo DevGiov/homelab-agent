@@ -27,6 +27,19 @@ services:
       retries: 3
       start_period: 15s
 
+  # Sintesi vocale con Piper sulla CPU, facoltativa: `make deploy-tts` e SPEECH_URL=http://tts:8092/v1 in backend/.env.
+  # Nessuna porta pubblicata: la raggiunge solo il backend
+  tts:
+    profiles: ["tts"]
+    build:
+      context: ./tts
+    container_name: agent-tts
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
+    restart: always
+
   # Suite di test sul codice corrente, isolata dai dati di produzione (nessun volume agent_data).
   # Uso: docker compose -f docker-compose.prod.yml run --rm backend-test [args pytest]
   backend-test:

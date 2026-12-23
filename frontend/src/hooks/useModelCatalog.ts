@@ -14,6 +14,12 @@ export function notifyModelCatalogChanged() {
   window.dispatchEvent(new Event(CATALOG_CHANGED));
 }
 
+/** Chiama `listener` quando le impostazioni sono cambiate; ritorna come smettere. */
+export function onModelCatalogChanged(listener: () => void): () => void {
+  window.addEventListener(CATALOG_CHANGED, listener);
+  return () => window.removeEventListener(CATALOG_CHANGED, listener);
+}
+
 /**
  * Da dove parte una conversazione nuova: se il provider predefinito è locale e uno dei suoi modelli è in memoria, quello
  * (inviare con un altro lo scaricherebbe); altrimenti il predefinito del catalogo. Il predefinito del backend (`default`)
@@ -44,8 +50,7 @@ export function useModelCatalog() {
 
   useEffect(() => {
     refreshModels();
-    window.addEventListener(CATALOG_CHANGED, refreshModels);
-    return () => window.removeEventListener(CATALOG_CHANGED, refreshModels);
+    return onModelCatalogChanged(() => void refreshModels());
   }, [refreshModels]);
 
   const providers: CatalogProvider[] = catalog?.providers ?? [];

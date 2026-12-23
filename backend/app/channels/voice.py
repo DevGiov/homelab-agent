@@ -1,16 +1,17 @@
-"""La voce: dall'audio al testo e dal testo all'audio, con un modello del provider locale (`VOICE_MODEL`).
+"""La voce: dall'audio al testo e dal testo all'audio, con i modelli scelti in app.channels.voice_config.
 
 I canali mandano OGG/Opus, che i server di trascrizione non sempre leggono (llama-server no): qui si decodifica e si
 manda WAV. Una nota lunga si divide in pezzi di circa `CHUNK_SECONDS` nel punto più silenzioso, così l'audio sta nel
-contesto di un modello piccolo. La Web UI manda WAV e passa dalla stessa strada. L'audio va solo al provider di ripiego, quello locale, e non si salva da nessuna parte."""
+contesto di un modello piccolo. La Web UI manda WAV e passa dalla stessa strada. L'audio va solo al provider di ripiego,
+quello locale, e non si salva da nessuna parte."""
 from __future__ import annotations
 
 import io
 import logging
 from typing import Iterator, List, Tuple
 
-from app.core.config import settings
-from app.security.flows import Tag
+from app.channels import voice_config
+from app.security.flows import Label, Tag
 
 logger = logging.getLogger("channels.voice")
 
@@ -27,8 +28,12 @@ class VoiceUnavailable(VoiceError):
     """Il modello della voce non risponde: riprovare ha senso, cambiare audio no."""
 
 
-def enabled() -> bool:
-    return bool(settings.voice_model.strip())
+def can_listen() -> bool:
+    return voice_config.current().can_listen
+
+
+def can_speak() -> bool:
+    return voice_config.current().can_speak
 
 
 def _decode(data: bytes):
@@ -83,13 +88,14 @@ def transcribe(data: bytes, tag: Tag) -> str:
     """Il testo della nota vocale. VoiceError, con una frase per l'utente, se non si può."""
     from app.llm.providers import LLMUnavailableError
 
+    config = voice_config.current()
     samples, rate = _decode(data)
     texts = []
     try:
         provider = _local_provider()
         for piece in _split(samples, rate):
-            texts.append(provider.transcribe(_wav(piece, rate), model=settings.voice_model.strip(), tag=tag,
-                                             language=settings.voice_language.strip() or None))
+            texts.append(provider.transcribe(_wav(piece, rate), model=config.listen_model, tag=tag,
+                                             language=config.language or None))
     except LLMUnavailableError as e:
         logger.warning(f"Trascrizione non riuscita: {e}")
         raise VoiceUnavailable("Ora non riesco a trascrivere l'audio: scrivimi, oppure riprova tra poco.") from None
@@ -100,12 +106,21 @@ def transcribe(data: bytes, tag: Tag) -> str:
 
 
 def warm() -> None:
-    """Carica il modello della voce se il server li tiene in memoria uno alla volta. Non aspetta e non fallisce."""
+    """Carica il modello che ascolta se il server li tiene in memoria uno alla volta. Non aspetta e non fallisce."""
     from app.llm.providers import OpenAICompatProvider
 
     provider = _local_provider()
     if isinstance(provider, OpenAICompatProvider):
-        provider.load_model(settings.voice_model.strip())
+        provider.load_model(voice_config.current().listen_model)
+
+
+def _speech_server():
+    """Il server di sintesi (`SPEECH_URL`) riceve ciò che riceve il provider locale: tutto tranne i segreti."""
+    from app.llm.providers import OpenAICompatProvider
+
+    server = OpenAICompatProvider(voice_config.speech_url(), "", name="speech", llama_cpp=False)
+    server.clearance = Label.PRIVATE
+    return server
 
 
 def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
@@ -116,13 +131,17 @@ def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
     from app.channels.speech import speech_pieces
     from app.llm.providers import LLMUnavailableError
 
-    pieces = speech_pieces(text, settings.voice_language.strip())
+    config = voice_config.current()
+    pieces = speech_pieces(text, config.language)
     if not pieces:
         raise VoiceError("Qui non c'è testo da leggere.")
-    provider = _local_provider()
+    if config.speech_engine == voice_config.SERVER:
+        provider, model, name = _speech_server(), "", config.server_voice
+    else:
+        provider, model, name = _local_provider(), config.speech_model, config.voice_name
     for piece in pieces:
         try:
-            wav = provider.speak(piece, model=settings.voice_model.strip(), voice=settings.voice_name.strip() or None, tag=tag)
+            wav = provider.speak(piece, model=model, voice=name or None, tag=tag)
             samples, rate = soundfile.read(io.BytesIO(wav), dtype="int16", always_2d=True)
         except (LLMUnavailableError, soundfile.LibsndfileError) as e:
             logger.warning(f"Lettura non riuscita: {e}")

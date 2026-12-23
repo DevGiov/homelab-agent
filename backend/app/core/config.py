@@ -70,11 +70,14 @@ class Settings(BaseSettings):
     # Quanto un canale aspetta la fine del turno prima di dire che la risposta sarà nell'app (il turno continua)
     channel_reply_timeout_seconds: int = Field(default=300, alias="CHANNEL_REPLY_TIMEOUT_SECONDS")
     # Voce: il modello del provider locale (LLM_FALLBACK_PROVIDER) che trascrive l'audio (/v1/audio/transcriptions) e legge
-    # le risposte (/v1/audio/speech). Vuoto = solo testo. La lingua è un codice (it, en), vuota = la decide il modello;
+    # le risposte (/v1/audio/speech). Vuoto = niente ascolto. La lingua è un codice (it, en), vuota = la decide il modello;
     # il nome della voce è uno di quelli del modello, vuoto = la sua predefinita
     voice_model: str = Field(default="", alias="VOICE_MODEL")
     voice_language: str = Field(default="", alias="VOICE_LANGUAGE")
     voice_name: str = Field(default="", alias="VOICE_NAME")
+    # Un server di sintesi a parte con la stessa API (`<url>/audio/speech`), per esempio il servizio `tts` del compose. Riceve
+    # il testo delle risposte, anche privato: deve essere tuo. Vuoto = legge solo il modello del provider locale
+    speech_url: str = Field(default="", alias="SPEECH_URL")
     # Telegram (app.channels.telegram, long polling). Token vuoto = canale spento. Con il token servono gli id numerici
     # degli utenti ammessi, separati da virgola: senza, il canale non parte. Il token non va mai in log, errori o risposte
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN", repr=False)

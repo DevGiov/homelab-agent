@@ -10,7 +10,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.stream_session import current_session_var
-from app.agent.turn_reasoning import SERVICE_ROLES, service_level
+from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
 from app.llm import costs, roles
@@ -69,20 +69,6 @@ _role_listing: Dict[str, Tuple[float, FrozenSet[str]]] = {}
 _role_listing_lock = threading.Lock()
 
 
-def role_models() -> Dict[str, str]:
-    """`ROLE_MODELS`: coppie `ruolo=modello` separate da virgole. Solo i ruoli di servizio: una risposta all'utente, la
-    scelta dei tool o la visione non passano mai a un altro modello per configurazione. Le coppie non valide si ignorano."""
-    from app.core.config import settings
-
-    out: Dict[str, str] = {}
-    for item in (settings.role_models or "").split(","):
-        role, _, model = item.partition("=")
-        role, model = role.strip(), model.strip()
-        if role in SERVICE_ROLES and model:
-            out[role] = model
-    return out
-
-
 def _listed_models(provider: LLMProvider) -> FrozenSet[str]:
     """I modelli che il provider elenca, riletti al più ogni ROLE_LISTING_TTL secondi; insieme vuoto se non risponde."""
     now = time.monotonic()
@@ -93,7 +79,7 @@ def _listed_models(provider: LLMProvider) -> FrozenSet[str]:
     try:
         models = frozenset(provider.list_models())
     except Exception as e:
-        logger.warning(f"Modelli di '{provider.name}' non leggibili per ROLE_MODELS: {e}")
+        logger.warning(f"Modelli di '{provider.name}' non leggibili per i ruoli di servizio: {e}")
         models = frozenset()
     with _role_listing_lock:
         _role_listing[provider.name] = (now + ROLE_LISTING_TTL, models)
@@ -102,6 +88,8 @@ def _listed_models(provider: LLMProvider) -> FrozenSet[str]:
 
 def _role_choice(role: Optional[str]) -> Optional[ProviderChoice]:
     """Il modello configurato per il ruolo (ROLE_MODELS) sul provider di ripiego, se quel provider c'è e lo elenca."""
+    from app.agent.role_config import role_models
+
     model = role_models().get(role) if role else None
     if not model:
         return None

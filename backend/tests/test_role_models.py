@@ -6,6 +6,8 @@ from typing import Any, Dict, List
 import pytest
 
 from app.agent import llm_calls, mode_router
+from app.agent.role_config import role_models
+from app.core import runtime_settings as rs
 from app.core.config import settings
 from app.llm import providers, roles
 from app.llm.providers import LLMProvider
@@ -58,7 +60,20 @@ def env(monkeypatch):
 
 def test_parsing_keeps_only_service_roles(monkeypatch):
     monkeypatch.setattr(settings, "role_models", "title=a, answer=b, select_tool=c, vision=d, route = e ,bogus=f,summarize=")
-    assert llm_calls.role_models() == {"title": "a", "route": "e"}
+    assert role_models() == {"title": "a", "route": "e"}
+
+
+def test_the_ui_wins_over_the_env_for_each_role(env):
+    _, cloud, _ = env
+    rs.init_db()
+    rs.update("models", {"fields": {"title": "", "summarize": SMALL}})
+    try:
+        assert role_models() == {"route": SMALL, "summarize": SMALL}
+        assert llm_calls.choose_provider("modello-cloud", PUBLIC_TAG, cloud, role=roles.TITLE).model == "modello-cloud"
+        assert "auto_review" not in rs.view("models")  # il revisore usa sempre il modello del turno
+    finally:
+        rs.reset("models")
+    assert role_models() == {"title": SMALL, "route": SMALL}
 
 
 def test_a_mapped_role_goes_to_the_small_model_on_the_local_provider(env):

@@ -213,6 +213,23 @@ def thread_label(thread_id: str) -> Optional[str]:
     return max(labels).key if labels else None
 
 
+# Gli esempi servono ai modelli piccoli: senza, rispondono al messaggio o cambiano lingua
+TITLE_PROMPT = """You name conversations. Reply with the title only: 3-5 words, in the same language as the message, \
+no quotes, no final punctuation. Never answer or carry out the message.
+
+Message: perché il router si riavvia ogni notte?
+Title: Riavvii notturni del router
+
+Message: scrivi uno script che comprime i log
+Title: Script per comprimere i log
+
+Message: How do I repot a cactus?
+Title: Repotting a cactus
+
+Message: buongiorno!
+Title: Saluti"""
+
+
 def generate_and_save_title(thread_id: str, user_prompt: str, model: Optional[str] = None, tag: Any = None,
                             provider: Optional[str] = None) -> str:
     """Genera via LLM un titolo conciso in italiano (3-5 parole) e lo salva in SQLite.
@@ -231,15 +248,11 @@ def generate_and_save_title(thread_id: str, user_prompt: str, model: Optional[st
         prompt_msgs = [
             {
                 "role": "system",
-                "content": (
-                    "You are an assistant that creates a concise conversation title. "
-                    "Respond EXCLUSIVELY with a 3-5 word title matching the language used in the prompt, "
-                    "without quotes, trailing punctuation, markdown, or explanations."
-                )
+                "content": TITLE_PROMPT
             },
             {
                 "role": "user",
-                "content": f"Title for this initial request:\n{user_prompt[:300]}"
+                "content": f"Message: {user_prompt[:300]}\nTitle:"
             }
         ]
         from app.security import flows

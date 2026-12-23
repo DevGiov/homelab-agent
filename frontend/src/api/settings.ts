@@ -179,7 +179,26 @@ export interface MemorySettingsPatch {
   fields?: { autocompact?: boolean | null; autocompact_threshold?: number | null };
 }
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory';
+/** Chi legge le risposte: un modello del provider locale, o il server di sintesi (`SPEECH_URL` nel `.env`). */
+export type SpeechEngine = 'model' | 'server';
+
+/** La sezione `voice`: chi ascolta, chi legge e in che lingua. Un testo vuoto vale "predefinito". */
+export interface VoiceSettings {
+  listen_model: SettingField<string>;
+  speech_engine: SettingField<SpeechEngine>;
+  speech_model: SettingField<string>;
+  voice_name: SettingField<string>;
+  server_voice: SettingField<string>;
+  language: SettingField<string>;
+  status: { provider: string; server_configured: boolean; server_reachable: boolean; server_voices: string[] };
+}
+
+/** La sezione `models`: il modello di ogni compito di servizio (un campo per ruolo); vuoto = quello della conversazione. */
+export type RoleModelSettings = Record<string, SettingField<string>> & {
+  status: { provider: string; roles: Array<{ role: string; description: string }> };
+};
+
+export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);

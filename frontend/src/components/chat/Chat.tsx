@@ -208,7 +208,7 @@ export const Chat: React.FC<ChatProps> = ({
     onApprovalResolved,
     onInspect: onInspectMessage,
     onTaskFinished,
-    onSpeak: voice
+    onSpeak: voice?.speak
       ? (msg) => (speaking?.id === msg.id ? stopSpeaking() : void speak(msg.id, msg.content, msg.sensitivity?.label))
       : undefined,
     speaking,
@@ -320,7 +320,7 @@ export const Chat: React.FC<ChatProps> = ({
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
           onImprove={improve}
-          dictation={voice ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
+          dictation={voice?.listen ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
         />
       </div>
 

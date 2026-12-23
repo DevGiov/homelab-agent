@@ -414,9 +414,9 @@ class TelegramChannel(Channel):
             self.ignored["stale"] += 1
             return self._spawn(self._reply, chat_id, STALE_TEXT.format(minutes=int(age // 60)))
         text = message.get("text")
-        note = message.get("voice") if voice.enabled() else None
+        note = message.get("voice") if voice.can_listen() else None
         if not isinstance(text, str) and not isinstance(note, dict):
-            return self._spawn(self._reply, chat_id, TEXT_AND_VOICE if voice.enabled() else TEXT_ONLY)
+            return self._spawn(self._reply, chat_id, TEXT_AND_VOICE if voice.can_listen() else TEXT_ONLY)
         forwarded = any(field in message for field in FORWARD_FIELDS)
         if isinstance(text, str) and not forwarded and _START.match(text.strip()):
             return self._spawn(self._reply, chat_id, START_TEXT)

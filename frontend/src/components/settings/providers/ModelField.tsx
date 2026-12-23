@@ -12,14 +12,16 @@ interface ModelFieldProps {
   /** I modelli del provider, dal catalogo. */
   options: string[];
   disabled?: boolean;
+  /** Cosa vuol dire il campo vuoto. */
+  emptyLabel?: string;
   'aria-describedby'?: string;
 }
 
 /**
- * Il modello predefinito di un provider: una lista con ricerca dei modelli del catalogo, con in testa «Nessuno». Si può anche
+ * Un modello di un provider: una lista con ricerca dei modelli del catalogo, con in testa la voce vuota. Si può anche
  * scrivere un nome fuori elenco (un modello non ancora nel catalogo), ma allora un avviso dice che non c'è.
  */
-export const ModelField: React.FC<ModelFieldProps> = ({ id, value, onChange, options, disabled, ...rest }) => {
+export const ModelField: React.FC<ModelFieldProps> = ({ id, value, onChange, options, disabled, emptyLabel = NO_MODEL_LABEL, ...rest }) => {
   const listId = useId();
   const [open, setOpen] = useState(false);
   // Finché non si scrive la lista è intera, anche se il campo ha già un modello
@@ -30,7 +32,7 @@ export const ModelField: React.FC<ModelFieldProps> = ({ id, value, onChange, opt
   const needle = typed ? value.trim().toLowerCase() : '';
   const matches = options.filter((m) => m.toLowerCase().includes(needle));
   // La voce «Nessuno» è la prima: il suo valore è la stringa vuota
-  const entries = [{ value: '', label: NO_MODEL_LABEL }, ...matches.map((m) => ({ value: m, label: m }))];
+  const entries = [{ value: '', label: emptyLabel }, ...matches.map((m) => ({ value: m, label: m }))];
   const optionId = (i: number) => `${listId}-${i}`;
 
   const choose = (next: string) => {
@@ -70,7 +72,7 @@ export const ModelField: React.FC<ModelFieldProps> = ({ id, value, onChange, opt
         aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
         aria-describedby={rest['aria-describedby']}
         value={value}
-        placeholder={NO_MODEL_LABEL}
+        placeholder={emptyLabel}
         disabled={disabled}
         autoComplete="off"
         spellCheck={false}
