@@ -351,7 +351,8 @@ def test_the_key_is_in_the_first_message(monkeypatch):
         assert _refused(start=start) == {"type": "error", "message": "Chiave API mancante o non valida."}
 
 
-def test_another_site_cannot_call():
+def test_another_site_cannot_call(monkeypatch):
+    monkeypatch.setattr(settings, "voice_model", "")
     with pytest.raises(WebSocketDisconnect):
         _refused({"origin": "https://altrove.example"})
     assert _refused({"origin": "http://testserver"}, {"type": "start"})["type"] == "error"  # nessuna voce configurata
