@@ -176,6 +176,23 @@ The sum moves every phase from its base (3.2), clamped to the floor and ceiling 
 3. **Latency budget**: median and p90 per phase before and after, from the new metric columns.
 4. Change the starting table only where the numbers show a gain.
 
+### 6.1 Final answer of `act`, measured on 23/12/2026
+
+Suite `synthesis` (`evals/cases/synthesis.json`): the tool results are given, only the final answer is asked, and its last line is compared with the computed solution. Qwen4-35B-A3B (IQ2_S) on NInfer, 3 runs per case. The first nine cases need one step (a filter, a sum, a cause in a log); the other six need several (indirect dependencies, first matching firewall rule, clocks in different time zones, sums per group, ads with conditions, a common free slot).
+
+| Level (sent to Qwen4 as) | 9 simple cases | 6 harder cases | Reasoning tokens, simple / harder | Answer tokens, simple / harder |
+|---|---|---|---|---|
+| `low` (`low`) | 27/27 | 15/18 | 660 / 1,643 | 781 / 864 |
+| `medium` (`high`) | 27/27 | 17/18 | 910 / 2,086 | 846 / 952 |
+| `high` (`xhigh`) | not run | 16/18 | - / 3,466 | - / 923 |
+
+- `low` loses the indirect dependencies (1/3) and a firewall rule (2/3); `medium` solves both in every run, for about 21% more generated tokens.
+- `high` costs 66% more reasoning than `medium` and is not better.
+- 18 runs per level are few: 17 against 15 or 16 is an indication, not a proof. Times are not reported, because other evals ran on the second slot.
+- The longest answers of real turns (15,000 reasoning tokens over 53 containers) are not reproduced by these cases: the results here are at most about 5,000 characters in the harder ones.
+
+The numbers support the starting table: `medium` for the act answer.
+
 ## 7. Decisions of the maintainer (17/12/2026)
 
 1. **Scale:** five levels, approved. Models without levels get larger budgets, so that the budget does not truncate the reasoning (3.1).
