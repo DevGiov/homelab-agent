@@ -1,5 +1,6 @@
-import React, { useRef, useState } from 'react';
-import { AlertTriangle, Image as ImageIcon, Loader2, Paperclip, Pause, Play, Send, Square, X } from 'lucide-react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { AlertTriangle, Image as ImageIcon, Loader2, Paperclip, Pause, Play, Send, Square, WandSparkles, X } from 'lucide-react';
+import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 
@@ -19,7 +20,12 @@ interface ChatComposerProps {
   onOpenImage: (url: string) => void;
   /** Un comando con la barra scritto da solo (`/compact`): `true` se l'ha eseguito, e allora il testo non è un messaggio. */
   onCommand?: (text: string) => boolean;
+  /** Riscrive il testo in una richiesta completa; null = non riuscita (lo dice la chat) e il testo resta com'era. */
+  onImprove?: (text: string) => Promise<Brief | null>;
 }
+
+/** Oltre questa altezza il campo scorre. */
+const MAX_INPUT_HEIGHT = 220;
 
 /** Campo di input con anteprima delle immagini allegate e controlli di invio, pausa e stop. */
 export const ChatComposer: React.FC<ChatComposerProps> = ({
@@ -34,13 +40,48 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onResume,
   onOpenImage,
   onCommand,
+  onImprove,
 }) => {
   const [input, setInput] = useState('');
+  const [improving, setImproving] = useState(false);
+  /** Dopo «Migliora»: il testo di prima, per tornarci, o la domanda a cui rispondere. */
+  const [improved, setImproved] = useState<{ original: string } | { question: string } | null>(null);
+  const inputRef = useRef('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingRef = useRef(false);
   const { images, isProcessing } = attachments;
   const canSend = input.trim() !== '' || images.length > 0;
+
+  // Il campo cresce con il testo: una richiesta riscritta si deve leggere intera prima di mandarla
+  useLayoutEffect(() => {
+    inputRef.current = input;
+    const box = textareaRef.current;
+    if (!box) return;
+    box.style.height = 'auto';
+    if (input && box.scrollHeight > 0) box.style.height = `${Math.min(box.scrollHeight, MAX_INPUT_HEIGHT)}px`;
+  }, [input]);
+
+  const improve = async () => {
+    const text = input.trim();
+    if (!onImprove || !text || improving) return;
+    setImproving(true);
+    setImproved(null);
+    try {
+      const brief = await onImprove(text);
+      // Chi ha continuato a scrivere (o ha già inviato) tiene il suo testo
+      if (!brief || inputRef.current.trim() !== text) return;
+      if (brief.question) {
+        setImproved({ question: brief.question });
+      } else {
+        setInput(brief.prompt);
+        setImproved({ original: text });
+      }
+      textareaRef.current?.focus();
+    } finally {
+      setImproving(false);
+    }
+  };
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -64,6 +105,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       pendingRef.current = false;
     }
     setInput((current) => (current.trim() === text ? '' : current));
+    setImproved(null);
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
@@ -160,6 +202,30 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         className="hidden"
       />
 
+      {improved && (
+        <div role="status" className="max-w-4xl mx-auto w-full mb-1.5 px-1 flex items-center gap-2 text-xs text-fg-muted">
+          <WandSparkles size={12} className="shrink-0 text-accent-text" aria-hidden="true" />
+          {'question' in improved ? (
+            <span className="text-fg">Manca un dato: {improved.question}</span>
+          ) : (
+            <>
+              <span>Richiesta riscritta: controllala prima di inviarla.</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setInput(improved.original);
+                  setImproved(null);
+                  textareaRef.current?.focus();
+                }}
+                className="text-accent-text hover:underline cursor-pointer"
+              >
+                Torna al mio testo
+              </button>
+            </>
+          )}
+        </div>
+      )}
+
       <form onSubmit={submit} className="max-w-4xl mx-auto w-full relative flex items-center">
         <button
           type="button"
@@ -224,15 +290,30 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             </button>
           </div>
         ) : (
+          <div className="absolute right-1.5 sm:right-2 flex items-center gap-1">
+          {onImprove && input.trim() !== '' && !isBusyElsewhere && (
+            <button
+              type="button"
+              onClick={improve}
+              disabled={improving}
+              className="p-1.5 sm:p-2 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer disabled:cursor-default"
+              title="Migliora la richiesta: la riscrive in modo completo, poi la controlli e la invii tu"
+              aria-label="Migliora la richiesta"
+              aria-busy={improving}
+            >
+              {improving ? <Loader2 size={15} className="animate-spin" /> : <WandSparkles size={15} />}
+            </button>
+          )}
           <button
             type="submit"
             disabled={!canSend}
-            className="absolute right-1.5 sm:right-2 p-1.5 sm:p-2 bg-accent hover:bg-accent-hover disabled:opacity-40 disabled:hover:bg-accent text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
+            className="p-1.5 sm:p-2 bg-accent hover:bg-accent-hover disabled:opacity-40 disabled:hover:bg-accent text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
             title={images.length > 0 && !input.trim() ? "Invia immagine per l'analisi automatica" : 'Invia messaggio'}
             aria-label="Invia"
           >
             <Send size={15} />
           </button>
+          </div>
         )}
       </form>
     </>

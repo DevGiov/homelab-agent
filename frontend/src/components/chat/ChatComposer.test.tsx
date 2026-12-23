@@ -180,3 +180,64 @@ describe('ChatComposer: comandi con la barra', () => {
     expect(onSend).toHaveBeenCalledWith('/compact');
   });
 });
+
+describe('ChatComposer: «Migliora la richiesta»', () => {
+  afterEach(cleanup);
+
+  const setup = (onImprove: (text: string) => Promise<{ prompt: string; question: string | null } | null>) => {
+    const onSend = vi.fn();
+    render(
+      <ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={onSend} onOpenImage={vi.fn()} onImprove={onImprove} />,
+    );
+    const box = screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement;
+    return { box, onSend };
+  };
+  const button = () => screen.queryByRole('button', { name: 'Migliora la richiesta' });
+  const improve = async (box: HTMLTextAreaElement, text: string) => {
+    fireEvent.change(box, { target: { value: text } });
+    await act(async () => fireEvent.click(button()!));
+  };
+
+  it('compare solo con del testo, sostituisce il testo senza inviarlo e si può annullare', async () => {
+    const onImprove = vi.fn().mockResolvedValue({ prompt: 'Cerca una RTX 2070 usata.', question: null });
+    const { box, onSend } = setup(onImprove);
+    expect(button()).toBeNull();
+    await improve(box, ' cerca 2070 ');
+    expect(onImprove).toHaveBeenCalledWith('cerca 2070');
+    expect(box.value).toBe('Cerca una RTX 2070 usata.');
+    expect(onSend).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Torna al mio testo' }));
+    expect(box.value).toBe('cerca 2070');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('se manca un dato mostra la domanda e lascia il testo', async () => {
+    const { box } = setup(async () => ({ prompt: 'Elimina', question: 'Che cosa devo eliminare?' }));
+    await improve(box, 'eliminalo');
+    expect(box.value).toBe('eliminalo');
+    expect(screen.getByRole('status').textContent).toContain('Che cosa devo eliminare?');
+  });
+
+  it('se non riesce, o se intanto il testo è cambiato, resta quello di chi scrive', async () => {
+    const { box } = setup(async () => null);
+    await improve(box, 'eliminalo');
+    expect(box.value).toBe('eliminalo');
+    cleanup();
+
+    let answer!: (brief: { prompt: string; question: null }) => void;
+    const late = setup(() => new Promise((resolve) => { answer = resolve; }));
+    await improve(late.box, 'cerca');
+    fireEvent.change(late.box, { target: { value: 'cerca una bici' } });
+    await act(async () => answer({ prompt: 'Riscritta', question: null }));
+    expect(late.box.value).toBe('cerca una bici');
+  });
+
+  it("dopo l'invio l'avviso sparisce", async () => {
+    const { box, onSend } = setup(async () => ({ prompt: 'Riscritta', question: null }));
+    await improve(box, 'x');
+    await act(async () => fireEvent.keyDown(box, { key: 'Enter' }));
+    expect(onSend).toHaveBeenCalledWith('Riscritta');
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+});

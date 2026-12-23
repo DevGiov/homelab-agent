@@ -9,6 +9,7 @@ import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
+import { improveRequest } from '../../api/brief';
 import { useFeedback } from '../../hooks/useFeedback';
 import { useThreadContext } from '../../hooks/useThreadContext';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
@@ -171,6 +172,24 @@ export const Chat: React.FC<ChatProps> = ({
     return confirm(swapRequest(swap)).then((ok) => (ok ? go() : false));
   };
 
+  /** «Migliora»: riscrive il testo con il modello della conversazione. Se quel modello ne scaricherebbe un altro, prima si chiede. */
+  const improve = async (text: string) => {
+    const swap = swapFor(models.providers, options.selection);
+    if (swap && !(await confirm(swapRequest(swap)))) return null;
+    try {
+      return await improveRequest(text, {
+        threadId: currentThreadId,
+        provider: options.selection?.provider,
+        model: options.selection?.model,
+        incognito: options.incognito,
+        sensitivity: conversation.level,
+      });
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Riscrittura non riuscita: il testo resta com\'era.');
+      return null;
+    }
+  };
+
   const actions: MessageActions = {
     onExecutePlan: (summary) => onSendMessage(summary, { mode: 'act', execute: true, securityMode: options.securityMode }),
     onOpenImage: setLightboxUrl,
@@ -289,6 +308,7 @@ export const Chat: React.FC<ChatProps> = ({
           onResume={onResume}
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
+          onImprove={improve}
         />
       </div>
 
