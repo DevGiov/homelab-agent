@@ -2,6 +2,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import httpx
+import pytest
 
 from app.agent.stream_session import StreamSession
 from app.core.config import settings
@@ -72,10 +73,12 @@ def test_openai_compat_list_models_with_details():
     assert details[2]["is_vision"] is False
 
 
-def _server(models: dict[str, str | None]):
+def _server(models: dict[str, str | None], persistent: tuple[str, ...] = ()):
     """Server con questi modelli e stati di llama-swap (None = non in esecuzione)."""
     listed = MagicMock(status_code=200)
-    listed.json.return_value = {"data": [{"id": m} for m in models]}
+    listed.json.return_value = {"data": [
+        {"id": m, "meta": {"llamaswap": {"watchdog": {"persistent": True}}}} if m in persistent else {"id": m}
+        for m in models]}
     running = MagicMock(status_code=200)
     running.json.return_value = {"running": [{"model": m, "state": s} for m, s in models.items() if s]}
     return patch("httpx.Client.get", side_effect=lambda url: running if url.endswith("/running") else listed)
@@ -95,6 +98,32 @@ def test_without_a_default_model_the_provider_uses_what_the_server_has():
         assert provider.effective_model() == "b"            # non uno bloccato dal watchdog
     with patch("httpx.Client.get", side_effect=httpx.ConnectError("down")):
         assert provider.effective_model() == ""             # server spento: nessun nome inventato
+
+
+def test_a_persistent_model_is_not_the_loaded_one():
+    """Un modello di servizio su una seconda GPU, primo nella lista e caricato, non prende il posto di quello principale."""
+    from app.llm import providers
+
+    provider = OpenAICompatProvider("http://localhost:8080/v1", default_model="")
+    with patch("app.llm.providers.get_provider", return_value=provider):
+        with _server({"aux": "ready", "big": "ready"}, persistent=("aux",)):
+            assert [d["is_persistent"] for d in provider.list_models_with_details()] == [True, False]
+            assert providers.loaded_model() == "big"
+            assert provider.effective_model() == "big"
+        with _server({"aux": "ready", "big": None}, persistent=("aux",)):
+            assert providers.loaded_model() is None         # vale il predefinito del provider
+            assert provider.effective_model() == "big"
+        with _server({"aux": None}, persistent=("aux",)):
+            assert provider.effective_model() == "aux"      # il server non ha altro
+
+
+@pytest.mark.parametrize("entry", [
+    {}, {"meta": None}, {"meta": {"llamaswap": []}}, {"meta": {"llamaswap": {"watchdog": {"persistent": "true"}}}},
+])
+def test_a_model_without_a_clear_persistent_mark_is_a_normal_one(entry):
+    from app.llm.providers import declared_persistent
+
+    assert declared_persistent(entry) is False
 
 
 def test_a_configured_default_model_wins_without_asking_the_server():

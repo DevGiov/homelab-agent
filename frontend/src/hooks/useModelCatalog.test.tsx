@@ -2,6 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CatalogProvider } from '../api/providers';
 import { jsonResponse, mockBackend } from '../test/backend';
+import { swapFor } from '../utils/modelSwap';
 import { notifyModelCatalogChanged, startModelOf, useModelCatalog } from './useModelCatalog';
 
 const local = (loaded: string | null, extra: Partial<CatalogProvider> = {}): CatalogProvider => ({
@@ -51,6 +52,18 @@ describe('startModelOf: da dove parte una conversazione nuova', () => {
   it('segue solo il provider predefinito: il caricato di un altro provider non conta', () => {
     const other = { ...local('Strata-35B'), name: 'altro' };
     expect(startModelOf([other, local(null)], PXQN)).toEqual(PXQN);
+  });
+
+  it('un modello persistente (seconda GPU) non è "il caricato", nemmeno se viene prima nella lista', () => {
+    const small = { id: 'Aux-2B', is_vision: false, input_modalities: ['text'], is_loaded: true, is_persistent: true };
+    const withSmall = (loaded: string | null) => { const p = local(loaded); return { ...p, models: [small, ...p.models] }; };
+    expect(startModelOf([withSmall('Strata-35B')], PXQN)).toEqual({ provider: 'llamacpp', model: 'Strata-35B' });
+    expect(startModelOf([withSmall(null)], PXQN)).toEqual(PXQN);
+    // Non scarica e non viene scaricato: nessuna conferma di cambio modello
+    expect(swapFor([withSmall(null)], PXQN)).toBeNull();
+    expect(swapFor([withSmall('Strata-35B')], PXQN)).toEqual({ loaded: 'Strata-35B', chosen: 'PXQN-27B' });
+    const idleSmall = { ...local('Strata-35B'), models: [{ ...small, is_loaded: false }, ...local('Strata-35B').models] };
+    expect(swapFor([idleSmall], { provider: 'llamacpp', model: 'Aux-2B' })).toBeNull();
   });
 
   it('senza catalogo non c\'è nulla', () => {

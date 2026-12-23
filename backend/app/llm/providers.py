@@ -409,6 +409,15 @@ def declared_tools(entry: Mapping[str, Any]) -> Optional[bool]:
     return None
 
 
+def declared_persistent(entry: Mapping[str, Any]) -> bool:
+    """Se una voce di `GET /v1/models` è un modello che resta accanto agli altri (`watchdog.persistent` nei metadati di
+    llama-swap), per esempio uno piccolo su una seconda GPU: non occupa il posto del modello principale."""
+    node: Any = entry
+    for key in ("meta", "llamaswap", "watchdog"):
+        node = node.get(key) if isinstance(node, Mapping) else None
+    return isinstance(node, Mapping) and node.get("persistent") is True
+
+
 def listing_tools(entries: List[Mapping[str, Any]]) -> Dict[str, bool]:
     """Quali modelli di una lista di `GET /v1/models` fanno tool calling nativo, per quelli che lo dichiarano."""
     declared = {m["id"]: declared_tools(m) for m in entries if m.get("id")}
@@ -1137,8 +1146,10 @@ class OpenAICompatProvider(LLMProvider):
             return False
 
     def _server_model(self) -> str:
-        """Il modello già caricato, altrimenti il primo utilizzabile della lista: non richiede un nome nel codice."""
-        models = [m for m in self._fetch_models() if m.get("available", True)]
+        """Il modello già caricato, altrimenti il primo utilizzabile della lista: non richiede un nome nel codice.
+        Un modello persistente (di servizio) solo se il server non ha altro."""
+        usable = [m for m in self._fetch_models() if m.get("available", True)]
+        models = [m for m in usable if not m["is_persistent"]] or usable
         chosen = (next((m for m in models if m["is_loaded"]), None)
                   or next((m for m in models if m["is_loading"]), None)
                   or (models[0] if models else None))
@@ -1177,6 +1188,7 @@ class OpenAICompatProvider(LLMProvider):
                         "status": status_val,
                         "is_loaded": (status_val == "loaded"),
                         "is_loading": (status_val == "loading"),
+                        "is_persistent": declared_persistent(m),
                         **(availability_fields(m_id) if self.llama_cpp else {}),
                     })
                 return details
@@ -1691,13 +1703,14 @@ LOADED_MODEL = "loaded"
 
 
 def loaded_model() -> Optional[str]:
-    """Il modello caricato sul provider del turno, o None se nessuno lo è (o il provider non lo dice)."""
+    """Il modello caricato sul provider del turno, o None se nessuno lo è (o il provider non lo dice). Un modello
+    persistente non conta: è caricato per un compito suo, non è quello che sta rispondendo."""
     try:
         details = get_provider().list_models_with_details()
     except Exception as e:
         logger.warning(f"Modello caricato non determinabile: {e}")
         return None
-    return next((d["id"] for d in details if d.get("is_loaded")), None)
+    return next((d["id"] for d in details if d.get("is_loaded") and not d.get("is_persistent")), None)
 
 
 def resolve_model(model: Optional[str]) -> Optional[str]:

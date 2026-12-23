@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getModelCatalog, type CatalogProvider, type ModelCatalogResponse, type ModelDetail, type ModelRef } from '../api/providers';
-import { hasVram } from '../utils/modelSwap';
+import { hasVram, mainLoadedModel } from '../utils/modelSwap';
 
 const VISION_NAME = /qwen3\.6|vl|vision|llava|pixtral|gemma-4/i;
 
@@ -22,7 +22,7 @@ export function notifyModelCatalogChanged() {
 export function startModelOf(providers: CatalogProvider[], defaultModel: ModelRef | null): ModelRef | null {
   const provider = providers.find((p) => p.name === defaultModel?.provider);
   if (!provider || !hasVram(provider)) return defaultModel;
-  const loaded = provider.models.find((m) => m.is_loaded);
+  const loaded = mainLoadedModel(provider.models);
   return loaded ? { provider: provider.name, model: loaded.id } : defaultModel;
 }
 
@@ -56,7 +56,7 @@ export function useModelCatalog() {
   const isVisionModel = (ref: ModelRef) =>
     providers.find((p) => p.name === ref.provider)?.models.find((m) => m.id === ref.model)?.is_vision ?? VISION_NAME.test(ref.model);
 
-  const loadedModel = modelDetails.find((d) => d.is_loaded)?.id ?? null;
+  const loadedModel = mainLoadedModel(modelDetails)?.id ?? null;
 
   /** La finestra di contesto che il provider dichiara per il modello (W23); null se non la dichiara. */
   const contextWindowOf = (ref: ModelRef | null): number | null =>

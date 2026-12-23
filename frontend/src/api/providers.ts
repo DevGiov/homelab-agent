@@ -125,6 +125,8 @@ export interface ModelDetail {
   status?: string;
   is_loaded?: boolean;
   is_loading?: boolean;
+  /** Modello di servizio che resta accanto agli altri (seconda GPU): non occupa il posto del modello principale. */
+  is_persistent?: boolean;
   load_progress?: number;
   available?: boolean;
   would_block?: boolean;

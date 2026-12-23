@@ -111,6 +111,8 @@ class ModelDetail(BaseModel):
     status: Optional[str] = None
     is_loaded: bool = False
     is_loading: bool = False
+    # Resta caricato accanto agli altri (seconda GPU): non è "il modello caricato" e caricarlo non ne scarica un altro
+    is_persistent: bool = False
     # Dal watchdog delle risorse. would_block: in simulazione, il modello sarebbe bloccato
     available: bool = True
     would_block: bool = False
