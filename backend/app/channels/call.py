@@ -16,7 +16,7 @@ import logging
 import queue
 import time
 from dataclasses import dataclass
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 from starlette.websockets import WebSocketDisconnect
@@ -37,8 +37,8 @@ logger = logging.getLogger("channels.call")
 STYLE = (
     "This is a phone call: your answer is spoken aloud by a speech synthesiser. Answer in one or two short sentences, at most 40 words "
     "in all, like a person talking, and start with the answer itself. This also holds for explanations: say the main point and stop, "
-    "the user will ask for more. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. Write numbers, dates and "
-    "times with digits: the synthesiser reads them. The user's words come from speech recognition: if one looks wrong, "
+    "the user will ask for more. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. Always write "
+    "numbers, years and times with digits (2007, 17:30), never in words. The user's words come from speech recognition: if one looks wrong, "
     "understand it from the context."
 )
 READY = "Dimmi pure."
@@ -88,6 +88,7 @@ class Call:
         self._held_at: Optional[float] = None
         self._last_words = time.monotonic()
         self._waits = 0
+        self._fillers: Dict[str, List[tuple]] = {}  # l'audio di `WAITING`, pronto: sintetizzarlo allora allungherebbe il silenzio
         self._news: Optional[call_news.TaskNews] = None
         self._state = ""
 
@@ -130,6 +131,8 @@ class Call:
                                            asyncio.to_thread(mode_router.get_dynamic_capabilities_summary))
         await self._send({"type": "ready"})
         await self._play(hello, self._turn)
+        for text in (text for _, texts in WAITING for text in texts):
+            self._fillers[text] = await asyncio.to_thread(self._synthesize, text, flows.PUBLIC_TAG)
         await self._until_silent()
         await self._rest()
 
@@ -320,7 +323,11 @@ class Call:
         for after, phrases in WAITING:
             await asyncio.sleep(max(0.0, ended + after - time.monotonic()))
             self._waits += 1
-            await self._speak(phrases[self._waits % len(phrases)], turn)
+            text = phrases[self._waits % len(phrases)]
+            if text in self._fillers:
+                await self._play(self._fillers[text], turn)
+            else:
+                await self._speak(text, turn)
 
     async def _tell_news(self) -> None:
         """Le novità dei task, alla prima pausa. Una novità interrotta non si ripete: il risultato è nella chat."""

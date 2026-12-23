@@ -63,6 +63,25 @@ def _extract_code_blocks(soup: BeautifulSoup) -> List[str]:
             blocks.append(txt)
     return blocks
 
+_BLOCKS = ["p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table",
+           "tr", "pre", "blockquote", "dt", "dd", "figcaption", "br"]
+
+def readable_page(html: str) -> str:
+    """Il testo di una pagina HTML, un blocco per riga, con il titolo in cima: senza script, stili e menu. Gli script di una
+    pagina pubblica sono la gran parte dei caratteri, e le chiavi pubbliche che contengono sembrano segreti."""
+    soup = BeautifulSoup(html, "html.parser")
+    title = soup.title.get_text(" ", strip=True) if soup.title else ""
+    body = soup.body or soup
+    for noise in body.find_all(["script", "style", "noscript", "template", "nav", "footer", "aside", "svg", "title"]):
+        noise.extract()
+    for block in body.find_all(_BLOCKS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    for cell in body.find_all(["td", "th"]):
+        cell.append(" | ")
+    lines = [title, *(re.sub(r"\s+", " ", line).strip(" |") for line in body.get_text().splitlines())]
+    return "\n".join(line for line in lines if line)
+
 def _empty_result(url: str, error: str = "") -> dict:
     return {
         "url": url,

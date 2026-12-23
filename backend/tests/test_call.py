@@ -288,6 +288,21 @@ def test_a_long_silence_before_the_answer_is_filled(phone, line, monkeypatch):
     assert phone.texts()[-1] == "Vediamo."
 
 
+def test_the_fillers_are_ready_before_the_first_phrase(phone, monkeypatch):
+    monkeypatch.setattr(call, "WAITING", ((0.05, ("Vediamo.",)),))
+    phone.words = ["cerca"]
+    with TestClient(api) as client, client.websocket_connect("/v1/voice/call") as ws:
+        ws.send_json({"type": "start"})
+        talk = Line(ws)
+        talk.until("state", state="listening")
+        assert phone.texts() == [call.READY, "Vediamo."]
+        talk.say()
+        talk.until("turn")
+        talk.until("audio")
+        assert phone.texts() == [call.READY, "Vediamo."]  # quello già pronto
+        talk.end()
+
+
 def test_a_secret_is_not_read_aloud(phone, line, monkeypatch):
     monkeypatch.setattr(voice, "speak", lambda text, tag: phone.speak(text, tag) if tag.label < Label.SECRET else _denied(tag))
     phone.words = ["la chiave"]

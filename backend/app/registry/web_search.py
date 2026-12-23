@@ -4,6 +4,7 @@ import urllib.error
 from typing import Any, Dict, List
 
 from app.registry.base import BaseToolRegistry
+from app.registry.search_content import readable_page
 from app.registry.web_search_service import (
     execute_search,
     search_with_fallback,
@@ -50,7 +51,7 @@ class WebSearchRegistry(BaseToolRegistry):
                 "name": "http_get",
                 "description": (
                     "Effettua una richiesta HTTP GET verso un URL specifico (es. feed arXiv, endpoint API REST, webhook o pagina web) "
-                    "e restituisce il contenuto decodificato (JSON strutturato o testo/XML). Gli host fuori dalla lista degli host "
+                    "e restituisce il contenuto decodificato (JSON strutturato o testo/XML; di una pagina HTML, il testo leggibile). Gli host fuori dalla lista degli host "
                     "ammessi richiedono la conferma dell'utente; quelli della rete locale non in lista sono bloccati."
                 ),
                 "parameters": {
@@ -68,6 +69,11 @@ class WebSearchRegistry(BaseToolRegistry):
                             "type": "integer",
                             "description": "Timeout massimo in secondi (default 15)",
                             "default": 15
+                        },
+                        "raw": {
+                            "type": "boolean",
+                            "description": "true = il sorgente HTML della pagina invece del testo: solo se servono i tag o i link",
+                            "default": False
                         }
                     },
                     "required": ["url"]
@@ -135,4 +141,6 @@ class WebSearchRegistry(BaseToolRegistry):
                 return {**base, "data": json.loads(text)}
             except ValueError:
                 pass
+        if "html" in content_type.lower() and args.get("raw") is not True:
+            return {**base, "content": readable_page(text)}
         return {**base, "content": text}

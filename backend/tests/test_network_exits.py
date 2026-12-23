@@ -37,6 +37,7 @@ from app.security import approvals, audit_log, network, permissions
 from app.security.network import (
     DEFAULT_ALLOWED_HOSTS,
     MAX_REDIRECTS,
+    FetchResult,
     NetworkBlocked,
     Verdict,
     add_allowed_host,
@@ -262,6 +263,19 @@ def test_http_get_listed_host_executes_and_returns_data(fake_open, mock_dns):
     assert res.get("data") == {"status": "ok", "mock": True}
     assert len(fake_open.requests) == 1
     assert fake_open.requests[0].url == "https://example.org/api/status"
+
+
+def test_http_get_reads_the_text_of_a_page_and_the_source_only_on_request(monkeypatch, mock_dns):
+    add_allowed_host("example.org")
+    # la chiave pubblica di uno script non deve arrivare al modello: ha la forma di un segreto e fermerebbe il turno
+    page = ("<html><head><title>Batterie</title><script>var api_key = 'AIza" + "x9Kd72LmQp" * 3 + "a1B2c'</script></head><body><nav>Menu</nav>"
+            "<h1>Stato solido</h1><p>Densità <b>doppia</b>.</p><table><tr><td>Anno</td><td>2027</td></tr></table>fine<br>pagina</body></html>")
+    monkeypatch.setattr("app.registry.web_search.network.fetch", lambda url, **k: FetchResult(
+        status=200, headers={"Content-Type": "text/html; charset=UTF-8"}, body=page.encode(), final_url=url))
+    read = lambda **args: get_registry_manager().execute_tool(  # noqa: E731
+        "http_get", {"url": "https://example.org/a", **args}, allowed_registries=["web"], thread_id="t-http-page")["content"]
+    assert read() == "Batterie\nStato solido\nDensità doppia.\nAnno | 2027\nfine\npagina"
+    assert read(raw=True) == page
 
 
 def test_http_get_public_unlisted_requires_approval(fake_open, mock_dns):
