@@ -20,7 +20,8 @@ and you do NOT carry it out.
 Rules:
 1. Same language as the message. Write in the user's voice, as the user would send it.
 2. Keep every detail: names, numbers, price ranges, dates, paths, commands (verbatim, in backticks), sites, and every
-   prohibition ("do not touch", "only the names", "no spoilers").
+   prohibition ("do not touch", "only the names", "no spoilers"). A rough message has no capitals or commas: in a purchase
+   "vinted subito ebay" are three marketplaces ("Subito" is a site there, not "right away").
 3. Add nothing the user did not say: no new constraints, budgets, sites, formats, steps, causes or facts. Do not correct
    a name you do not recognise. Never put your own knowledge about the topic in the request. Asking why something fails,
    or to look at it, is not asking for a fix: do not add "and how to fix it" unless the user asked for a solution.
