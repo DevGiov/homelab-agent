@@ -178,6 +178,8 @@ Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`http
 - **Non provato**: una nota vocale vera mandata da Telegram. La catena decodifica, divisione e trascrizione è stata provata nel backend in produzione (4,8 s di OGG in 2,1 s, testo giusto).
 - **Limiti**: solo il campo `voice`; un file audio (`audio`, `document`) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).
 
+La stessa trascrizione serve alla dettatura della Web UI, e la voce legge le risposte: [VOICE_DESIGN](VOICE_DESIGN.md) (23/12/2026), con il progetto della chiamata.
+
 ## 9. Da costruire
 
 Tre lavori separati, ognuno per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
@@ -221,10 +223,10 @@ Il bot risponde con un vocale oltre che con il testo.
 
 **Da scrivere:**
 
-1. `LLMProvider.speak`, gemello di `transcribe`: stesso controllo `can_flow`, solo provider locale, `LLMUnavailableError` se non può.
+1. ~~`LLMProvider.speak`, gemello di `transcribe`~~ ✅ 23/12/2026, con `voice.speak` (un pezzo alla volta).
 2. Un invio multipart in `telegram.py`: `_api_call` manda solo JSON, `sendVoice` vuole il file. Vanno mantenute la redazione del token e la gestione del 429.
 3. Un'uscita audio in `OutgoingMessage` e una capacità del canale (oggi c'è solo testo, azioni e link).
-4. Un adattamento del testo al parlato: niente codice, tabelle, URL.
+4. ~~Un adattamento del testo al parlato: niente codice, tabelle, URL~~ ✅ 23/12/2026 (`speech.py`, con i numeri in lettere).
 
 **Regole proposte:**
 

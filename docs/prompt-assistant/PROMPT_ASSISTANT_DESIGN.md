@@ -46,6 +46,9 @@ Qwen4-35B-A3B (IQ2_S) su NInfer, 3 esecuzioni per caso, 2026-12-23:
 
 - **Nessun guadagno misurato sull'esito dei compiti**: la riscrittura resta manuale. Quasi tutti i fallimenti, con e senza
   riscrittura, vengono dal numero di chiamate oltre il limite del caso, che il testo della richiesta non cambia.
+- **Quei numeri di `multistep` sono troppo bassi per colpa della prova** (trovato e corretto lo stesso giorno): alcuni casi giravano con la data di oggi
+  su dati di ottobre, e nel limite contavano anche le chiamate a tool che il caso non simula. Con la prova corretta i testi scritti bene passano 36/40,
+  e 6/6 nei due casi che restavano (uno non accettava «GiB», l'altro non simulava il DNS). Il confronto scritti di fretta / riscritti non è stato rifatto.
 - Le prove hanno trovato tre difetti del prompt, corretti e fissati da casi della suite: aggiungeva «e come risolvere» a chi
   chiedeva solo il perché (4 richieste su 12), leggeva «vinted subito» come «Vinted, disponibile subito», chiedeva «quale
   wiki?» invece di lasciarla cercare all'agente. Le due esecuzioni `multistep` sono precedenti a queste correzioni.
