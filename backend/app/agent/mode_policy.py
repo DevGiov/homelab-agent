@@ -46,7 +46,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "ask": ModePolicy(
         mode="ask",
         max_tool_calls=5,
-        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read"],
+        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read", "tasks_read"],
         allow_react_loop=True,
         timeout_seconds=30,
         thinking=ThinkingPolicy(answer="low", select="low"),
@@ -55,7 +55,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "act": ModePolicy(
         mode="act",
         max_tool_calls=10,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
         allow_react_loop=True,
         timeout_seconds=120,
         # La sintesi di molti risultati parte più in alto della scelta dei tool, che gira a ogni passo
@@ -65,7 +65,7 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "plan": ModePolicy(
         mode="plan",
         max_tool_calls=15,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
         allow_react_loop=True,
         timeout_seconds=300,
         thinking=ThinkingPolicy(answer="medium", select="medium", plan="high"),

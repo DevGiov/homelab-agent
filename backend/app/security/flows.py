@@ -303,6 +303,10 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "project_set_plan": ToolFlow(Label.PUBLIC),
     "project_restore_plan": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
     "project_restore_file": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
+    # I task in background: ogni riga porta l'etichetta del suo task, anche di un'altra conversazione
+    "background_tasks": ToolFlow(Label.PRIVATE, note="l'etichetta vera è quella dei task restituiti"),
+    "background_task_note": ToolFlow(Label.PRIVATE, note="come sopra"),
+    "background_task_stop": ToolFlow(Label.PRIVATE, note="come sopra"),
 }
 
 # Tool del progetto ProxmoxMcp (nomi senza il prefisso del server): stato dell'infrastruttura `internal`, output di
@@ -452,6 +456,10 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
             label = _kb_result_label(result, default=flow.result)
         elif clean == "recall_memory" and isinstance(result, dict) and isinstance(result.get("results"), list):
             label = _facts_result_label(result["results"])
+        elif clean.startswith("background_task") and isinstance(result, dict) and (isinstance(result.get("tasks"), list)
+                                                                                   or result.get("error")):
+            rows = result.get("tasks") or []
+            return tag_of(_facts_result_label(rows), reason, any(not isinstance(r, dict) or r.get("untrusted") for r in rows))
         if flow.exit == "url":
             url = _url_arg(args)
             if url and _url_destination(url).clearance == Label.PRIVATE:
@@ -590,8 +598,10 @@ def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
 # Risultati dei tool che non diventano verificabili (design 9.9): l'output dei comandi e i log possono contenere testo
 # scritto da altri (una riga di log con lo User-Agent di chi ha fatto la richiesta) anche se il server non è
 # classificato non attendibile; i documenti della knowledge base hanno un'etichetta scelta dall'utente; gli estratti di
-# `search_conversations` vengono da un indice che non conserva né l'etichetta né il segno dei messaggi
-_UNVERIFIABLE_RESULTS = _PRIVATE_OUTPUT_TOOLS | {"knowledge_search", "search_conversations"}
+# `search_conversations` vengono da un indice che non conserva né l'etichetta né il segno dei messaggi; i task portano testo
+# di altre conversazioni
+_UNVERIFIABLE_RESULTS = _PRIVATE_OUTPUT_TOOLS | {"knowledge_search", "search_conversations", "background_tasks",
+                                                 "background_task_note", "background_task_stop"}
 # Il calendario mescola calendari e feed di terzi (nomi, descrizioni): nessun suo risultato si verifica
 _UNVERIFIABLE_PREFIXES = ("calendar_",)
 

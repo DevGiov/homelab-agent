@@ -70,6 +70,7 @@ TOOL_CLASSES: Dict[str, str] = {
     "calendar_create_label": "light_write", "calendar_update_label": "light_write", "calendar_label_events": "light_write",
     "project_create": "light_write", "project_write_file": "light_write", "project_restore_file": "light_write",
     "project_set_phase": "light_write",
+    "background_task_note": "light_write", "background_task_stop": "destructive",
     # Una definizione decide modalità di sicurezza, tool e trigger di tutte le esecuzioni future: mai approvata dal
     # revisore (revisione indipendente di W15, B2)
     "create_automation_from_template": "automation_change", "create_custom_automation": "automation_change",

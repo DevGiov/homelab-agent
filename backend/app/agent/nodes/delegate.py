@@ -17,6 +17,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agent.nodes.act import executes_shown_plan
 from app.agent.state import AgentState
+from app.agent.tool_groups import TASKS_GROUP
 from app.security import flows
 
 DELEGATE = "delegate"
@@ -50,14 +51,16 @@ def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], ch
 
 def delegation_of(state: AgentState, config: Optional[RunnableConfig]) -> Optional[Dict[str, Any]]:
     """`{setting, effort, delegated}` del turno, o None se il turno non può delegare (nessuna opzione nel config).
-    Le eccezioni: un piano già mostrato all'utente (`executes_shown_plan`) resta nel turno."""
+    Le eccezioni, che restano nel turno: un piano già mostrato all'utente (`executes_shown_plan`), e una richiesta sui
+    task stessi (il router sceglie solo quel gruppo di tool): "ferma quel lavoro" in coda dietro al lavoro non serve."""
     options = delegate_options(config)
     if options is None:
         return None
     setting = options.get("delegation") or "auto"
-    effort = (state.get("route_decision") or {}).get("effort")
+    decision = state.get("route_decision") or {}
+    effort = decision.get("effort")
     delegated = should_delegate(setting, state.get("mode"), effort, options.get("channel")) \
-        and not executes_shown_plan(state)
+        and not executes_shown_plan(state) and decision.get("tool_groups") != [TASKS_GROUP]
     return {"setting": setting, "effort": effort, "delegated": delegated}
 
 

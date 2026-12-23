@@ -86,6 +86,9 @@ VIEW_TOOLS = {
 
     # Progetti (T4A_CONTRACT, punto 5)
     "project_list", "project_read",
+
+    # I task in background dell'agente
+    "background_tasks",
 }
 
 # --- Comandi shell di sola lettura (Safe-Read): le regole sono in app.security.shell_reads ---------------------------
@@ -121,6 +124,7 @@ TOOL_CATEGORIES = {
     "project_create": "projects.write", "project_write_file": "projects.write", "project_restore_file": "projects.write",
     "project_set_phase": "projects.phase",
     "project_set_plan": "projects.plan", "project_restore_plan": "projects.plan",
+    "background_tasks": "tasks.read", "background_task_note": "tasks.write", "background_task_stop": "tasks.write",
 }
 
 
@@ -319,6 +323,18 @@ def _carried_note(carried: Optional[Carried], permitted: bool) -> str:
     return note
 
 
+def _task_name(args: Dict[str, Any]) -> str:
+    """Il task di una conferma: l'id e l'inizio della richiesta, se non è privata (la scheda arriva anche su un canale)."""
+    from app.security.flows import Label
+    from app.tasks import store
+
+    task_id = str(args.get("task_id") or "").strip()
+    task = store.get(task_id) if task_id else None
+    if task is None or Label.parse((task.get("tag") or {}).get("label"), Label.PRIVATE) >= Label.PRIVATE:
+        return f"`{task_id}`"
+    return f"«{' '.join(task['request'].split())[:80]}» (`{task_id}`)"
+
+
 def enforce_guardrails(
     tool_name: str,
     args: Dict[str, Any],
@@ -473,7 +489,11 @@ def enforce_guardrails(
         logger.info(f"Guardrail [NORMAL]: tool '{tool_name}' pre-approvato via Permission Engine per thread='{thread_id}'")
         return None
 
-    if any(kw in clean_name for kw in ("delete", "rollback", "destroy", "stop")):
+    if clean_name == "background_task_stop":
+        reason = f"Annulla il lavoro in background {_task_name(args)}: non riparte, e quello che ha già fatto resta"
+    elif clean_name == "background_task_note":
+        reason = f"Aggiunge una nota al lavoro in background {_task_name(args)}"
+    elif any(kw in clean_name for kw in ("delete", "rollback", "destroy", "stop")):
         reason = f"Operazione infrastrutturale potenzialmente distruttiva ({clean_name})"
     elif clean_name in ("create_lxc_from_template", "create_service", "run_agy_bootstrap", "import_existing_lxc"):
         reason = f"Provisioning nuova risorsa/container su Proxmox ({clean_name})"

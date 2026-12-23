@@ -15,6 +15,7 @@ from app.registry.executors_tool import ExecutorsRegistry
 from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
+from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import approvals, audit_log, auto_review, flows, memory_disclosure, network, permissions, policy
@@ -39,6 +40,8 @@ class ToolRegistryManager:
         self.register_registry(ExecutorsRegistry())
         self.register_registry(ProjectsRegistry())
         self.register_registry(ProjectsReadRegistry())
+        self.register_registry(TasksRegistry())
+        self.register_registry(TasksReadRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry

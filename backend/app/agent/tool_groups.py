@@ -2,7 +2,7 @@
 
 Il primo passo di un turno costava ~9K token di prompt, di cui la metà erano le definizioni dei 29 tool. Ogni tool
 appartiene a un **gruppo**: un registry (`web`, `code`, `memory`, `vision`, `email`, `automations`, `calendar`,
-`executors`, `projects`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
+`executors`, `projects`, `tasks`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
 descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal catalogo.
 
 **Chi sceglie.** Il router, nella chiamata che fa già a ogni turno, restituisce i nomi dei gruppi utili alla richiesta
@@ -46,6 +46,7 @@ MCP_PREFIX = "mcp:"
 CATALOG_TTL_SECONDS = 180
 MAX_TOOL_NAMES_LISTED = 6
 
+TASKS_GROUP = "tasks"
 # Registry -> cosa fa, in una riga. Un registry nuovo senza riga ha una descrizione fatta dei nomi dei suoi tool
 REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "web": "search the web and fetch web pages",
@@ -57,9 +58,10 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "calendar": "calendar events and calendars: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
+    TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
-# Due registry che per il modello sono lo stesso gruppo (il secondo è la parte di sola lettura del primo)
-REGISTRY_GROUP = {"projects_read": "projects"}
+# Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)
+REGISTRY_GROUP = {"projects_read": "projects", "tasks_read": TASKS_GROUP}
 
 
 @dataclass(frozen=True)

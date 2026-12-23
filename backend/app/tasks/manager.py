@@ -617,9 +617,10 @@ class TaskManager:
             external.cancel_job(task_id, job_id)
         return self.summary(task_id)
 
-    def add_note(self, task_id: str, text: str, source: str = "web") -> Dict[str, Any]:
+    def add_note(self, task_id: str, text: str, source: str = "web", tag: Optional[flows.Tag] = None) -> Dict[str, Any]:
         """Una nota per il task attivo (T2_CONTRACT, punto 1): passa dagli stessi controlli di un messaggio dell'utente,
-        alza il tag del task e compare nella conversazione. Chi esegue la legge dal registro (`store.take_notes`)."""
+        alza il tag del task e compare nella conversazione. Chi esegue la legge dal registro (`store.take_notes`).
+        `tag`: l'etichetta di chi l'ha scritta, se non è l'utente ma il modello in un turno (`background_task_note`)."""
         from app.api import agent_runner
 
         text = (text or "").strip()
@@ -628,7 +629,7 @@ class TaskManager:
         with self._lock:
             task = self._active(task_id)
             # L'etichetta di un messaggio dell'utente: il livello della conversazione e i rilevatori
-            note_tag = agent_runner._input_tag(task["thread_id"], text, None, None, False)
+            note_tag = flows.join(agent_runner._input_tag(task["thread_id"], text, None, None, False), tag)
             note_id = store.add_event(task_id, "note", {"text": text, "source": source, "label": note_tag.label.key,
                                                         "tag": note_tag.to_dict()})
             store.update(task_id, tag=flows.join(task["tag"], note_tag).to_dict())
