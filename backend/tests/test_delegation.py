@@ -46,6 +46,23 @@ def test_chat_and_ask_never_delegate(setting, effort, channel):
         assert should_delegate(setting, mode, effort, channel) is False
 
 
+@pytest.mark.parametrize("setting, mode, effort, groups, expected", [
+    # un lavoro breve con i soli tool interni si fa subito
+    ("always", "act", "quick", ["code"], False), ("always", "act", "quick", [], False),
+    ("always", "act", "quick", ["calendar", "mcp:server"], True), ("always", "act", "long", ["code"], True),
+    ("always", "act", "quick", None, True), ("always", "plan", "long", ["code"], True),
+    # una ricerca lunga lascerebbe la chiamata in silenzio
+    ("always", "ask", "long", ["web"], True), ("auto", "ask", "long", ["web"], True),
+    ("always", "ask", "quick", ["web"], False), ("always", "ask", None, None, False), ("never", "ask", "long", ["web"], False),
+    ("always", "chat", "long", [], False),
+])
+def test_a_call_delegates_what_would_leave_it_silent(setting, mode, effort, groups, expected):
+    assert should_delegate(setting, mode, effort, "voice", groups) is expected
+    state = _state(mode, effort)
+    state["route_decision"]["tool_groups"] = groups
+    assert delegation_of(state, _config(setting, "voice"))["delegated"] is expected
+
+
 def _state(mode="act", effort=None, **extra):
     return {"mode": mode, "route_decision": {"mode": mode, "effort": effort}, "task": "fai", **extra}
 

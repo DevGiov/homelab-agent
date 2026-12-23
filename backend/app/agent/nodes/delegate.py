@@ -11,18 +11,22 @@ Il turno che delega crea il task e va dritto a `respond` con la risposta fissa, 
 memoria, ricerca web né sottografo. La conversazione è subito libera; il task parte quando il turno ha salvato la
 risposta (agent_runner).
 """
-from typing import Any, Dict, Optional
+from typing import Any, Collection, Dict, Optional
 
 from langchain_core.runnables import RunnableConfig
 
 from app.agent.nodes.act import executes_shown_plan
 from app.agent.state import AgentState
 from app.agent.tool_groups import TASKS_GROUP
+from app.channels.base import VOICE
 from app.security import flows
 
 DELEGATE = "delegate"
 CONTINUE = "retrieve_memory"
 DELEGATED_MODES = ("act", "plan")
+# Gruppi di tool che rispondono in pochi secondi, senza servizi esterni: in una chiamata un lavoro breve che usa solo questi
+# si fa subito ("quanto fa 17 per 23", "che impegni ho domani"), invece di annunciarne l'esito dopo
+SHORT_GROUPS = frozenset({"code", "memory", "calendar", "automations"})
 FIXED_REPLY = "Ci penso io: ti scrivo qui quando ho finito."
 
 
@@ -30,16 +34,24 @@ def delegate_options(config: Optional[RunnableConfig]) -> Optional[Dict[str, Any
     return ((config or {}).get("configurable") or {}).get("delegate")
 
 
-def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], channel: Optional[str]) -> bool:
+def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], channel: Optional[str],
+                    groups: Optional[Collection[str]] = None) -> bool:
     """Il turno diventa un task? `setting`: auto | always | never. `channel`: None = Web UI.
+    `groups`: i gruppi di tool scelti dal router, None se non ha scelto.
 
     - Solo act e plan delegano; `never` mai; `always` sempre.
     - `auto`: plan delega; act delega se `effort` è "long" e resta nel turno se è "quick". Senza risposta del modello
-      (`effort` None) la Web UI resta nel turno (l'utente guarda), ogni canale delega (nessuno guarda lo stream)."""
-    if mode not in DELEGATED_MODES or setting == "never":
+      (`effort` None) la Web UI resta nel turno (l'utente guarda), ogni canale delega (nessuno guarda lo stream).
+    - In una chiamata il silenzio pesa e un esito annunciato dopo spezza il discorso: delega anche una ricerca lunga (ask),
+      e con `always` un lavoro breve con i soli `SHORT_GROUPS` resta nel turno."""
+    if setting == "never":
+        return False
+    if channel == VOICE and mode == "ask":
+        return effort == "long"
+    if mode not in DELEGATED_MODES:
         return False
     if setting == "always":
-        return True
+        return not (channel == VOICE and effort == "quick" and groups is not None and SHORT_GROUPS.issuperset(groups))
     if mode == "plan":
         return True
     if effort == "long":
@@ -59,7 +71,7 @@ def delegation_of(state: AgentState, config: Optional[RunnableConfig]) -> Option
     setting = options.get("delegation") or "auto"
     decision = state.get("route_decision") or {}
     effort = decision.get("effort")
-    delegated = should_delegate(setting, state.get("mode"), effort, options.get("channel")) \
+    delegated = should_delegate(setting, state.get("mode"), effort, options.get("channel"), decision.get("tool_groups")) \
         and not executes_shown_plan(state) and decision.get("tool_groups") != [TASKS_GROUP]
     return {"setting": setting, "effort": effort, "delegated": delegated}
 
