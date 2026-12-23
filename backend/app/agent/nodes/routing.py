@@ -7,6 +7,7 @@ from app.agent import mode_router as router
 from app.agent.nodes.delegate import delegate_options, delegation_of
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
+from app.channels.base import VOICE
 from app.security import flows
 
 logger = logging.getLogger("graph")
@@ -49,6 +50,7 @@ def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None)
         has_images=has_images,
         web_search_override=web_search_val,
         tag=flows.join(state.get("routing_tag") or state.get("tag")),
+        in_call=state.get("channel") == VOICE,
     )
     logger.info(f"Mode Router decision: mode='{decision.mode}', web_search_needed={decision.web_search_needed}, query='{decision.web_search_query}' (has_images={has_images}, prev_mode={previous_mode})")
     _announce_mode(decision.mode)

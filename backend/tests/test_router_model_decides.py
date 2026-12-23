@@ -6,7 +6,7 @@ import pytest
 
 from app.agent import mode_router
 from app.agent.mode_router import route_turn
-from app.agent.nodes import web_prefetch
+from app.agent.nodes import routing, web_prefetch
 from app.security.flows import PUBLIC_TAG
 
 
@@ -177,3 +177,12 @@ def test_offline_fallback_keeps_working(query, previous, expected):
     assert decision.mode == expected
     assert decision.reasoning == "Fallback decision due to router timeout/offline"
     assert decision.intent is None and decision.image_only is None
+
+
+@pytest.mark.parametrize("channel, override, told", [("voice", "auto", True), (None, "auto", False), ("voice", "on", False)])
+def test_in_a_call_the_router_searches_only_what_changes(channel, override, told):
+    provider = _provider({"mode": "ask", "web_search_needed": False})
+    with patch("app.agent.mode_router.get_provider", return_value=provider):
+        routing.mode_router_node({"task": "quando è uscito il primo iPhone?", "channel": channel, "web_search": override,
+                                  "tag": PUBLIC_TAG.to_dict()})
+    assert ("on a phone call" in str(provider.chat.call_args)) is told

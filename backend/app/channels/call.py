@@ -34,11 +34,13 @@ from app.security.flows import FlowDenied, Label, Tag
 
 logger = logging.getLogger("channels.call")
 
+# Provata sul prompt intero con un modello compresso: "spoken aloud, like a person talking" gli faceva scrivere le cifre in
+# lettere, e sbagliarle ("due mila settantadue")
 STYLE = (
-    "This is a phone call: your answer is spoken aloud by a speech synthesiser. Answer in one or two short sentences, at most 40 words "
-    "in all, like a person talking, and start with the answer itself. This also holds for explanations: say the main point and stop, "
-    "the user will ask for more. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. Always write "
-    "numbers, years and times with digits (2007, 17:30), never in words. The user's words come from speech recognition: if one looks wrong, "
+    "This is a phone call. Write the answer as a short chat message that will be read aloud: one or two short sentences, at most 40 "
+    "words in all, starting with the answer itself. This also holds for explanations: say the main point and stop, the user will "
+    "ask for more. Plain text only: no Markdown, lists, tables, code, links, emoji or ids. Numbers, years and times stay in "
+    "digits, as in \"nel 1998\", \"alle 17:30\", \"6,6 GB\". The user's words come from speech recognition: if one looks wrong, "
     "understand it from the context."
 )
 READY = "Dimmi pure."

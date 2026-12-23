@@ -71,15 +71,15 @@ def readable_page(html: str) -> str:
     pagina pubblica sono la gran parte dei caratteri, e le chiavi pubbliche che contengono sembrano segreti."""
     soup = BeautifulSoup(html, "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
-    body = soup.body or soup
-    for noise in body.find_all(["script", "style", "noscript", "template", "nav", "footer", "aside", "svg", "title"]):
+    # Tutto il documento, non solo `body`: con un tag chiuso male il testo finisce fuori
+    for noise in soup.find_all(["script", "style", "noscript", "template", "nav", "footer", "aside", "svg", "title"]):
         noise.extract()
-    for block in body.find_all(_BLOCKS):
+    for block in soup.find_all(_BLOCKS):
         block.insert_before("\n")
         block.insert_after("\n")
-    for cell in body.find_all(["td", "th"]):
+    for cell in soup.find_all(["td", "th"]):
         cell.append(" | ")
-    lines = [title, *(re.sub(r"\s+", " ", line).strip(" |") for line in body.get_text().splitlines())]
+    lines = [title, *(re.sub(r"\s+", " ", line).strip(" |") for line in soup.get_text().splitlines())]
     return "\n".join(line for line in lines if line)
 
 def _empty_result(url: str, error: str = "") -> dict:

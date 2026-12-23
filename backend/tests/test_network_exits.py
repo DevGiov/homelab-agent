@@ -269,7 +269,7 @@ def test_http_get_reads_the_text_of_a_page_and_the_source_only_on_request(monkey
     add_allowed_host("example.org")
     # la chiave pubblica di uno script non deve arrivare al modello: ha la forma di un segreto e fermerebbe il turno
     page = ("<html><head><title>Batterie</title><script>var api_key = 'AIza" + "x9Kd72LmQp" * 3 + "a1B2c'</script></head><body><nav>Menu</nav>"
-            "<h1>Stato solido</h1><p>Densità <b>doppia</b>.</p><table><tr><td>Anno</td><td>2027</td></tr></table>fine<br>pagina</body></html>")
+            "</div><h1>Stato solido</h1><p>Densità <b>doppia</b>.</p><table><tr><td>Anno</td><td>2027</td></tr></table>fine</body></html><br>pagina")  # il testo dopo `body` si legge
     monkeypatch.setattr("app.registry.web_search.network.fetch", lambda url, **k: FetchResult(
         status=200, headers={"Content-Type": "text/html; charset=UTF-8"}, body=page.encode(), final_url=url))
     read = lambda **args: get_registry_manager().execute_tool(  # noqa: E731

@@ -119,6 +119,7 @@ def route_turn(
     web_search_override: Optional[Any] = None,
     *,
     tag: Tag,
+    in_call: bool = False,
 ) -> RouteDecision:
     """
     Router unificato, intelligente e dinamico:
@@ -144,6 +145,12 @@ def route_turn(
         extra_instructions.append("- NOTE: The user explicitly enabled Web Search. You MUST set 'web_search_needed': true and generate a high-quality, concise 'web_search_query' (3-6 words, no filler words) for this request.")
     elif web_search_override is False or web_search_override == "off":
         extra_instructions.append("- NOTE: Web Search is disabled by user. Set 'web_search_needed': false and 'web_search_query': null.")
+    elif in_call:
+        # Una ricerca lascia la chiamata in silenzio per una decina di secondi: "in dubbio, cerca" qui non conviene
+        extra_instructions.append(
+            "- NOTE: The user is on a phone call and waits in silence during a search. This overrides the Web Search Policy: set "
+            "'web_search_needed': true only for facts that change over time (news, prices, weather, results, latest versions) or when "
+            "the user asks to search. Stable facts, history, definitions and explanations need no search.")
 
     groups = tool_groups.router_groups()
     group_names = [g.name for g in groups]
