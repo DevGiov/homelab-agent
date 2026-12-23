@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_tasks import _until, thread, world  # noqa: F401
 
+from app.agent.nodes.retrieve_memory import retrieve_memory_node
 from app.agent.stream_session import StreamSession
 from app.api import agent_runner
 from app.api.main import api
@@ -457,6 +458,17 @@ def test_the_state_of_the_tasks_is_in_the_context_of_a_call_only(world, thread, 
     cloud = flows.Destination("provider:cloud", "model", Label.PUBLIC)
     text, tag = tasks_tool.state_for_prompt(cloud)
     assert "riordina le foto" not in text and tag.label == Label.PUBLIC
+
+
+@pytest.mark.parametrize("channel, groups, there", [
+    (VOICE, ["tasks"], True), (VOICE, None, True), (VOICE, [], False), (VOICE, ["web"], False), (None, ["tasks"], False)])
+def test_only_a_question_about_the_jobs_carries_their_state(world, thread, monkeypatch, channel, groups, there):  # noqa: F811
+    monkeypatch.setattr(tasks_tool, "MAX_TASKS", 50)
+    _task(store.WORKING, request="ordina le fatture", tag=flows.tag_of(Label.PRIVATE, "memoria"))
+    out = retrieve_memory_node({"task": "a che punto sei?", "mode": "ask", "thread_id": thread, "channel": channel,
+                                "route_decision": {"tool_groups": groups}, "tag": flows.PUBLIC_TAG.to_dict()})
+    assert ("ordina le fatture" in str(out)) is there
+    assert (flows.Tag.from_dict(out["tag"]).label == Label.PRIVATE) is there
 
 
 def test_a_job_asked_in_a_call_writes_its_result_for_the_chat(world, thread):  # noqa: F811

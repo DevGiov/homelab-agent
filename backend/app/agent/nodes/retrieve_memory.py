@@ -29,6 +29,7 @@ from app.agent import llm_calls
 from app.agent.mode_policy import MemoryPolicy, get_mode_policy
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
+from app.agent.tool_groups import TASKS_GROUP
 from app.channels.base import VOICE
 from app.llm import roles
 from app.memory import context_config, episodes, facts, procedures, profile, thread_store
@@ -505,7 +506,10 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     if templates:
         parts.append(templates)
         tags.append(templates_tag)
-    if state.get("channel") == VOICE and not state.get("task_id"):
+    # In una chiamata lo stato dei lavori è già nel contesto, senza il passo di uno strumento. Solo se la domanda li riguarda
+    # (lo dice il router, o non ha scelto): porta con sé l'etichetta dei loro dati, e la conversazione diventerebbe privata
+    groups = (state.get("route_decision") or {}).get("tool_groups")
+    if state.get("channel") == VOICE and not state.get("task_id") and (groups is None or TASKS_GROUP in groups):
         from app.registry import tasks_tool
         jobs, jobs_tag = tasks_tool.state_for_prompt(destination)
         parts.append(jobs)
