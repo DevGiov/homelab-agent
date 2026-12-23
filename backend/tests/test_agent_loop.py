@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from app.agent.agent_loop import run_agent_loop
+from app.agent.agent_loop import EMPTY_ANSWER, run_agent_loop
 from app.agent.llm_calls import call_llm_structured
 from app.agent.tool_schemas import ToolSelection
 from app.core.config import settings
@@ -330,7 +330,7 @@ def test_repeated_pseudo_tool_calls_are_never_shown_to_the_user(manager):
     res = run_agent_loop("quali container ci sono?", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
     assert "docker_ps" not in res["final_response"]
-    assert res["final_response"].startswith("The model processed the information but did not produce")
+    assert res["final_response"] == EMPTY_ANSWER
     assert select.call_count == 2
 
 

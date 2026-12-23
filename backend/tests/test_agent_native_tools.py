@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from app.agent import turn_checkpoints
-from app.agent.agent_loop import AgentLoop, run_agent_loop
+from app.agent.agent_loop import EMPTY_ANSWER, AgentLoop, run_agent_loop
 from app.agent.llm_calls import agent_loop_llm_fns, stream_queue
 from app.agent.stream_session import StreamSession, current_session_var
 from app.agent.tool_schemas import ToolSelection
@@ -482,3 +482,37 @@ def test_a_tools_rejection_falls_back_to_the_structured_selection_and_is_remembe
     kinds = ["tools" if "tools" in r else "schema" if "response_format" in r else "answer" for r in requests]
     assert kinds == ["tools", "schema", "answer", "schema", "answer"]  # alla seconda volta nessun tentativo con `tools`
     assert first["final_response"] == second["final_response"] == "Risposta."
+
+
+# --- una risposta vuota --------------------------------------------------------------------------------------
+
+def test_a_step_that_writes_nothing_is_asked_again_once_with_the_same_context(manager):
+    manager.execute_tool.return_value = [{"vmid": 101}]
+    native = model({"tool_calls": [call("c1", "list_containers")]}, {}, {"content": "C'è il 101."})
+
+    res = loop(native=native)
+
+    assert res["final_response"] == "C'è il 101."
+    assert native.call_count == 3 and native.call_args_list[1].kwargs["history"] == native.call_args_list[2].kwargs["history"]
+    manager.execute_tool.assert_called_once()
+
+
+def test_a_second_empty_answer_is_said_in_words(manager):
+    native = model({}, {"content": "  "})
+    assert loop(native=native)["final_response"] == EMPTY_ANSWER
+    assert native.call_count == 2
+
+
+def test_an_empty_answer_after_a_stop_is_not_asked_again(manager, session):
+    def stopped_while_writing(*args, **kwargs):
+        session.stop()
+        return {"content": "", "reasoning_content": ""}
+    native = MagicMock(side_effect=stopped_while_writing)
+    loop(native=native)
+    assert native.call_count == 1
+
+
+def test_the_synthesis_call_is_asked_again_once_too(manager):
+    llm = MagicMock(side_effect=[{"content": "", "reasoning_content": ""}, {"content": "Eccola."}])
+    res = loop(select=MagicMock(return_value=ToolSelection(tool_needed=False)), llm=llm)
+    assert res["final_response"] == "Eccola." and llm.call_count == 2

@@ -70,6 +70,7 @@ logger = logging.getLogger("agent_loop")
 SEARCH_SIMILARITY_THRESHOLD = 0.80
 SESSION_PAUSE_TIMEOUT_SECONDS = 300
 SELECTION_MAX_TOKENS = 4096
+EMPTY_ANSWER = "Il modello non ha scritto una risposta. Riprova."
 # Il ragionamento di un passo nativo è quello vero del modello: nella traccia e nella richiesta di approvazione ne resta l'inizio
 TRACE_REASONING_MAX = 2000
 # Quando la risposta si richiederà comunque a un livello più alto, il testo del passo si interrompe dopo questi caratteri.
@@ -185,8 +186,8 @@ def _llm_error_kind(res: Any) -> Optional[str]:
 
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
 _PROGRESS_FIELDS = ("now", "prefetch_block", "execution_trace", "observations", "history", "turn_messages",
-                    "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "clean_context",
-                    "untrusted_texts", "native", "tools_chosen", "sent_tool_names", "review_turn", "select_raised")
+                    "reasonings", "call_cache", "call_counts", "search_queries", "pseudo_call_retried", "empty_answer_retried",
+                    "clean_context", "untrusted_texts", "native", "tools_chosen", "sent_tool_names", "review_turn", "select_raised")
 
 # La chiamata che riscrive gli argomenti di un'uscita: un oggetto JSON piccolo, senza ragionamento
 CLEAN_MAX_TOKENS = 1024
@@ -312,6 +313,7 @@ class AgentLoop:
         self.call_counts: Dict[str, int] = {}
         self.search_queries: List[str] = []
         self.pseudo_call_retried = False
+        self.empty_answer_retried = False
         self.pending: Optional[Dict[str, Any]] = None
         # I tool del passo nativo (W14): scelti una volta al primo passo (`tools_chosen`), poi invariati finché il turno
         # non li amplia. `sent_tool_names`: i nomi inviati, None = tutti. Si salvano nel checkpoint
@@ -581,14 +583,16 @@ class AgentLoop:
 
     def _ask_llm(self, prompt: str, system_prompt: str, phase: str) -> str:
         """Risposta testuale (fase `answer`); il ragionamento restituito entra nella traccia del turno con l'etichetta `phase`."""
-        res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self._answer_level(), reasoning_phase=phase,
-                               tag=self.tag, role=roles.ANSWER)
-        if isinstance(res, dict) and res.get("error"):
-            raise LLMCallFailed(res["error"], _llm_error_kind(res))
-        content, reasoning = _content(res)
-        if reasoning:
-            self.reasonings.append((phase, reasoning))
-        return clean_synthesis_content(content)
+        while True:
+            res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self._answer_level(), reasoning_phase=phase,
+                                   tag=self.tag, role=roles.ANSWER)
+            if isinstance(res, dict) and res.get("error"):
+                raise LLMCallFailed(res["error"], _llm_error_kind(res))
+            content, reasoning = _content(res)
+            if reasoning:
+                self.reasonings.append((phase, reasoning))
+            if content.strip() or not self._retry_empty(phase):
+                return clean_synthesis_content(content)
 
     # --- percorso principale ----------------------------------------------------
 
@@ -863,6 +867,7 @@ class AgentLoop:
                        reask: bool = False, cut: bool = False) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Il passo non ha chiamato tool: il testo è la risposta, già trasmesso mentre il modello lo scriveva. Se è fatto di
         chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta.
+        Un passo senza testo né chiamate (il motore che chiude lo stream senza un token) si ripete com'è, una volta.
         `reask`: il testo non è stato trasmesso e la risposta si richiede al livello della risposta, che è più alto;
         se quella chiamata fallisce resta il testo del passo, tranne quando è stato interrotto (`cut`): una risposta a metà
         sembrerebbe intera."""
@@ -886,11 +891,17 @@ class AgentLoop:
                                "resta quella del passo")
             else:
                 return ("next", None) if result is None else ("answer", result)
-        if not answer:
-            answer = ("The model processed the information but did not produce a text response. Please retry or adjust mode."
-                      if self.observations else
-                      "Il modello ha elaborato le informazioni ma non ha prodotto una risposta testuale. Riprova o cambia modalità.")
-        return "answer", self._result(answer)
+        elif not clean_synthesis_content(content) and self._retry_empty(f"Step {step_id}"):
+            return "next", None
+        return "answer", self._result(answer or EMPTY_ANSWER)
+
+    def _retry_empty(self, where: str) -> bool:
+        """Una volta per turno una risposta vuota si richiede uguale; mai dopo uno stop dell'utente, che la lascia vuota."""
+        if self.empty_answer_retried or self._session_stopped():
+            return False
+        self.empty_answer_retried = True
+        logger.warning(f"{where}: il modello non ha scritto nulla, si riprova una volta")
+        return True
 
     def _run_native_calls(self, step_id: int, calls: List[Dict[str, Any]], reasoning: str) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Esegue le chiamate del passo come oggi: due o più di sola lettura indipendenti vanno in parallelo, altrimenti si
@@ -1073,21 +1084,19 @@ class AgentLoop:
                 prompts.tool_synthesis_system_prompt(),
                 "Sintesi Risultati Tool",
             )
-            empty = "The model processed the information but did not produce a text response. Please retry or adjust mode."
         else:
             answer = self._ask_llm(
                 prompts.direct_answer_prompt(self.task, self.now, self.memory_context, self.prefetch_block),
                 prompts.direct_answer_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools)),
                 "Elaborazione Risposta Finale",
             )
-            empty = "Il modello ha elaborato le informazioni ma non ha prodotto una risposta testuale. Riprova o cambia modalità."
 
         if is_pseudo_tool_call(answer):
             emit_content_reset()
             if self._retry_pseudo_call(step_id, answer):
                 return None
             answer = ""
-        return self._result(answer or empty)
+        return self._result(answer or EMPTY_ANSWER)
 
     def _parallel_eligible(self, proposed: List[Any]) -> List[Dict[str, Any]]:
         """Le chiamate proposte che si possono eseguire insieme: di sola lettura, consentite e senza uscita di dati che

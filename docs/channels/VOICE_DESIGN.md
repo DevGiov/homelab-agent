@@ -96,12 +96,20 @@ pezzi, non ancora misurata insieme): l'obiettivo di 4 s è raggiungibile, ma chi
 Già pronto: `delegation_other = always` (sugli altri canali un turno `act` o `plan` diventa un task), la conferma fissa che non chiama il modello, la
 precedenza della conversazione sui task, le note e lo stop di un task.
 
+**I tool per i propri task (V2a, fatti il 23/12/2026)**, in [`registry/tasks_tool.py`](../../backend/app/registry/tasks_tool.py), validi in chat, su Telegram e nella chiamata:
+
+- `background_tasks`: i task attivi e quelli finiti da meno di 24 ore, di ogni conversazione, con i passi fatti e quello in corso; con l'id anche il risultato.
+  Sola lettura, anche in modalità `ask`. L'etichetta di privacy è la più alta dei task mostrati; di un task con segreti si vede solo lo stato.
+- `background_task_note` e `background_task_stop`: con la conferma normale. Un task non li può usare su un altro.
+- Un turno che riguarda solo i task (il router sceglie solo quel gruppo) non diventa mai un task: finirebbe in coda dietro al lavoro da fermare.
+
+Provati dal vivo con il modello locale: «a che punto è?» da un'altra conversazione 9-10 s mentre il task usa lo stesso modello, «e adesso?» 4,5 s; nota e stop arrivano al task.
+Per la chiamata i 9 s sono troppi: in V2b lo stato dei task va messo già nel contesto, senza passare da un tool.
+
 Da scrivere:
 
-1. **Un tool per i propri task** (stato, passo in corso, nota, stop). Oggi il modello non può sapere a che punto sono: alla domanda «a che punto è?» non
-   ha modo di rispondere. Serve anche alla chat scritta e a Telegram.
-2. **L'annuncio** alla fine di un task, o quando serve una decisione, alla prima pausa della conversazione.
-3. **Le approvazioni a voce no**: l'annuncio dice che serve un'approvazione, che si dà dalla scheda. Una parola capita male non deve eseguire un comando.
+1. **L'annuncio** alla fine di un task, o quando serve una decisione, alla prima pausa della conversazione.
+2. **Le approvazioni a voce no**: l'annuncio dice che serve un'approvazione, che si dà dalla scheda. Una parola capita male non deve eseguire un comando.
 
 ## 5. Decisioni
 
@@ -114,6 +122,6 @@ Deciso dall'utente il 23/12/2026 e fatto: i titoli al modello della conversazion
 | Fase | Contenuto | Finita quando |
 | :--- | :--- | :--- |
 | V1 ✅ | Dettatura e lettura | provata in un browser vero su computer e telefono simulato; resta la prova con un microfono vero |
-| V2a | Il tool per i propri task | «a che punto è?» riceve una risposta giusta in chat |
+| V2a ✅ | I tool per i propri task | «a che punto è?» riceve una risposta giusta in chat: provato con il modello locale |
 | V2b | La chiamata senza lavori lunghi | tempo dalla fine della frase alla voce sotto i 4 s, misurato |
 | V3 | Delega e annunci nella chiamata | un task lungo si avvia, si interroga e si annuncia parlando |
