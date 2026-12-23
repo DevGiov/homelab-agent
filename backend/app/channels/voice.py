@@ -1,26 +1,30 @@
-"""Note vocali dei canali: dall'audio al testo, con un modello del provider locale (`VOICE_MODEL`).
+"""La voce: dall'audio al testo e dal testo all'audio, con un modello del provider locale (`VOICE_MODEL`).
 
 I canali mandano OGG/Opus, che i server di trascrizione non sempre leggono (llama-server no): qui si decodifica e si
 manda WAV. Una nota lunga si divide in pezzi di circa `CHUNK_SECONDS` nel punto più silenzioso, così l'audio sta nel
-contesto di un modello piccolo. L'audio va solo al provider di ripiego, quello locale, e non si salva da nessuna parte."""
+contesto di un modello piccolo. La Web UI manda WAV e passa dalla stessa strada. L'audio va solo al provider di ripiego, quello locale, e non si salva da nessuna parte."""
 from __future__ import annotations
 
 import io
 import logging
-from typing import List
+from typing import Iterator, List, Tuple
 
 from app.core.config import settings
 from app.security.flows import Tag
 
 logger = logging.getLogger("channels.voice")
 
-MAX_SECONDS = 300  # la durata massima di una nota vocale
+MAX_SECONDS = 300  # la durata massima di un audio da trascrivere
 CHUNK_SECONDS = 30
 SILENCE_WINDOW_SECONDS = 0.2
 
 
 class VoiceError(Exception):
     """La nota vocale non si è potuta trascrivere. Il messaggio è per l'utente."""
+
+
+class VoiceUnavailable(VoiceError):
+    """Il modello della voce non risponde: riprovare ha senso, cambiare audio no."""
 
 
 def enabled() -> bool:
@@ -36,12 +40,12 @@ def _decode(data: bytes):
             rate = f.samplerate
             samples = f.read(frames=MAX_SECONDS * rate + 1, dtype="float32", always_2d=True).mean(axis=1)
     except (soundfile.LibsndfileError, RuntimeError, ValueError) as e:
-        logger.warning(f"Nota vocale non decodificata: {e}")
+        logger.warning(f"Audio non decodificato: {e}")
         raise VoiceError("Non riesco a leggere questo audio.") from None
     if len(samples) > MAX_SECONDS * rate:
-        raise VoiceError(f"La nota vocale è troppo lunga: al massimo {MAX_SECONDS // 60} minuti.")
+        raise VoiceError(f"L'audio è troppo lungo: al massimo {MAX_SECONDS // 60} minuti.")
     if not len(samples):
-        raise VoiceError("La nota vocale è vuota.")
+        raise VoiceError("L'audio è vuoto.")
     return samples, rate
 
 
@@ -88,8 +92,39 @@ def transcribe(data: bytes, tag: Tag) -> str:
                                              language=settings.voice_language.strip() or None))
     except LLMUnavailableError as e:
         logger.warning(f"Trascrizione non riuscita: {e}")
-        raise VoiceError("Ora non riesco a trascrivere le note vocali: scrivimi, oppure riprova tra poco.") from None
+        raise VoiceUnavailable("Ora non riesco a trascrivere l'audio: scrivimi, oppure riprova tra poco.") from None
     text = " ".join(t.strip() for t in texts if t.strip())
     if not text:
-        raise VoiceError("Non ho sentito parole in questa nota vocale.")
+        raise VoiceError("Non ho sentito parole in questo audio.")
     return text
+
+
+def warm() -> None:
+    """Carica il modello della voce se il server li tiene in memoria uno alla volta. Non aspetta e non fallisce."""
+    from app.llm.providers import OpenAICompatProvider
+
+    provider = _local_provider()
+    if isinstance(provider, OpenAICompatProvider):
+        provider.load_model(settings.voice_model.strip())
+
+
+def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
+    """La lettura del testo, un pezzo alla volta: PCM a 16 bit mono e la sua frequenza. VoiceError, con una frase per
+    l'utente, se non c'è niente da leggere o la sintesi non riesce."""
+    import soundfile
+
+    from app.channels.speech import speech_pieces
+    from app.llm.providers import LLMUnavailableError
+
+    pieces = speech_pieces(text, settings.voice_language.strip())
+    if not pieces:
+        raise VoiceError("Qui non c'è testo da leggere.")
+    provider = _local_provider()
+    for piece in pieces:
+        try:
+            wav = provider.speak(piece, model=settings.voice_model.strip(), voice=settings.voice_name.strip() or None, tag=tag)
+            samples, rate = soundfile.read(io.BytesIO(wav), dtype="int16", always_2d=True)
+        except (LLMUnavailableError, soundfile.LibsndfileError) as e:
+            logger.warning(f"Lettura non riuscita: {e}")
+            raise VoiceUnavailable("Ora non riesco a leggere ad alta voce: riprova tra poco.") from None
+        yield samples[:, 0].tobytes(), rate

@@ -6,6 +6,7 @@ import type { ModelRef } from '../../api/providers';
 import type { PromptEdit } from '../../hooks/useChat';
 import { useCopyFeedback } from '../../hooks/useCopyFeedback';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
+import type { Speaking } from '../../hooks/useSpeech';
 import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import ReasoningBlock from '../ReasoningBlock';
@@ -30,6 +31,9 @@ export interface MessageActions {
   onInspect?: (messageId: string) => void;
   /** Una scheda ha visto finire il suo task, o fermarsi su un'approvazione: la conversazione rilegge la cronologia. */
   onTaskFinished?: () => void;
+  /** Legge un messaggio ad alta voce, o smette se è quello in lettura. Assente = il server non ha una voce. */
+  onSpeak?: (message: FormattedMessage) => void;
+  speaking?: Speaking | null;
 }
 
 interface ChatMessageProps {
@@ -203,6 +207,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             onSwitchVersion={actions.onSwitchVersion}
             onRegenerate={actions.onRegenerate}
             onInspect={actions.onInspect}
+            onSpeak={actions.onSpeak && !isGenerating ? () => actions.onSpeak?.(msg) : undefined}
+            speaking={actions.speaking?.id === msg.id ? actions.speaking.state : null}
           />
         )}
       </div>

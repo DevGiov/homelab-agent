@@ -110,7 +110,7 @@ def test_other_media_get_the_list_of_what_is_read(bot, local):
 
 def test_a_note_declared_too_long_is_not_downloaded(bot, local):
     bot.take(note(6, bot.alice, duration=voice.MAX_SECONDS + 1))
-    assert "troppo lunga" in bot.api.texts()[0] and bot.downloads == [] and bot.graph.states == []
+    assert "troppo lungo" in bot.api.texts()[0] and bot.downloads == [] and bot.graph.states == []
 
 
 @pytest.mark.parametrize("status,content", [(404, b""), (200, b"x" * 50)])
@@ -156,7 +156,7 @@ def test_a_long_note_is_cut_in_the_silences(local):
 
 def test_audio_longer_than_declared_is_refused(local, monkeypatch):
     monkeypatch.setattr(voice, "MAX_SECONDS", 2)
-    with pytest.raises(voice.VoiceError, match="troppo lunga"):
+    with pytest.raises(voice.VoiceError, match="troppo lungo"):
         voice.transcribe(ogg(4), PRIVATE)
     assert local.calls == []
 

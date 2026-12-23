@@ -1,6 +1,7 @@
 import React from 'react';
-import { Activity, Check, ChevronLeft, ChevronRight, Copy, Cpu, Globe, Pause, RefreshCw, Wrench, Zap } from 'lucide-react';
+import { Activity, Check, ChevronLeft, ChevronRight, Copy, Cpu, Globe, Loader2, Pause, RefreshCw, Square, Volume2, Wrench, Zap } from 'lucide-react';
 import type { FormattedMessage } from '../../api/chat';
+import type { Speaking } from '../../hooks/useSpeech';
 import { SensitivityChip } from '../sensitivity/SensitivityChip';
 
 interface MessageMetaProps {
@@ -13,6 +14,9 @@ interface MessageMetaProps {
   onSwitchVersion?: (messageId: string, index: number) => void;
   onRegenerate?: (messageId: string) => void;
   onInspect?: (messageId: string) => void;
+  /** Legge il messaggio ad alta voce, o smette. Assente = il server non ha una voce. */
+  onSpeak?: () => void;
+  speaking?: Speaking['state'] | null;
 }
 
 const badge = 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs';
@@ -28,6 +32,8 @@ export const MessageMeta: React.FC<MessageMetaProps> = ({
   onSwitchVersion,
   onRegenerate,
   onInspect,
+  onSpeak,
+  speaking = null,
 }) => {
   const isUser = msg.sender === 'user';
   const versionIndex = msg.versionIndex ?? 0;
@@ -84,6 +90,25 @@ export const MessageMeta: React.FC<MessageMetaProps> = ({
               <span>Copia</span>
             </>
           )}
+        </button>
+      )}
+
+      {!isUser && msg.content && onSpeak && (
+        <button
+          type="button"
+          onClick={onSpeak}
+          className={`${actionButton} bg-panel hover:bg-panel-header border border-border text-fg-muted hover:text-fg`}
+          title={speaking ? 'Ferma la lettura' : 'Leggi la risposta ad alta voce'}
+          aria-busy={speaking === 'loading'}
+        >
+          {speaking === 'loading' ? (
+            <Loader2 size={10} className="animate-spin" />
+          ) : speaking ? (
+            <Square size={9} className="fill-current" />
+          ) : (
+            <Volume2 size={10} />
+          )}
+          <span>{speaking ? 'Ferma' : 'Ascolta'}</span>
         </button>
       )}
 

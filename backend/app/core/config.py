@@ -69,10 +69,12 @@ class Settings(BaseSettings):
     web_ui_url: str = Field(default="", alias="WEB_UI_URL")
     # Quanto un canale aspetta la fine del turno prima di dire che la risposta sarà nell'app (il turno continua)
     channel_reply_timeout_seconds: int = Field(default=300, alias="CHANNEL_REPLY_TIMEOUT_SECONDS")
-    # Note vocali: il modello del provider locale (LLM_FALLBACK_PROVIDER) che le trascrive con /v1/audio/transcriptions.
-    # Vuoto = i canali leggono solo testo. La lingua è un codice (it, en), vuota = la decide il modello
+    # Voce: il modello del provider locale (LLM_FALLBACK_PROVIDER) che trascrive l'audio (/v1/audio/transcriptions) e legge
+    # le risposte (/v1/audio/speech). Vuoto = solo testo. La lingua è un codice (it, en), vuota = la decide il modello;
+    # il nome della voce è uno di quelli del modello, vuoto = la sua predefinita
     voice_model: str = Field(default="", alias="VOICE_MODEL")
     voice_language: str = Field(default="", alias="VOICE_LANGUAGE")
+    voice_name: str = Field(default="", alias="VOICE_NAME")
     # Telegram (app.channels.telegram, long polling). Token vuoto = canale spento. Con il token servono gli id numerici
     # degli utenti ammessi, separati da virgola: senza, il canale non parte. Il token non va mai in log, errori o risposte
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN", repr=False)

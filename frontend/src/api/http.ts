@@ -129,6 +129,19 @@ export async function getBlob(path: string, params?: QueryParams): Promise<Blob>
   return res.blob();
 }
 
+/** POST con la risposta in streaming: senza tempo massimo, la chiude chi chiama con `signal`. */
+export async function postStream(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
+  await configReady;
+  const res = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) throw await errorFromResponse(res);
+  return res;
+}
+
 async function request<T>(method: string, path: string, body?: unknown, params?: QueryParams): Promise<T> {
   await configReady;
   const headers = authHeaders();

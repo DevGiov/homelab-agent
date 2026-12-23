@@ -187,6 +187,18 @@ class LLMProvider(ABC):
     def _transcribe(self, wav: bytes, model: str, language: Optional[str]) -> str:
         raise LLMUnavailableError(f"il provider '{self.name}' non trascrive l'audio")
 
+    def speak(self, text: str, *, model: str, tag: Tag, voice: Optional[str] = None) -> bytes:
+        """Il testo letto ad alta voce, come WAV. Stesse regole di `transcribe`."""
+        destination = self.destination()
+        decision = can_flow(tag, destination)
+        if not decision.allowed:
+            logger.warning(f"Sintesi vocale a {destination.id} negata: {decision.reason}")
+            raise FlowDenied(decision)
+        return self._speak(text, model, voice)
+
+    def _speak(self, text: str, model: str, voice: Optional[str]) -> bytes:
+        raise LLMUnavailableError(f"il provider '{self.name}' non legge ad alta voce")
+
     def chat(
         self,
         messages: List[Dict[str, str]],
@@ -874,6 +886,18 @@ class OpenAICompatProvider(LLMProvider):
         if not isinstance(text, str):
             raise LLMUnavailableError("trascrizione: risposta senza testo")
         return text
+
+    def _speak(self, text: str, model: str, voice: Optional[str]) -> bytes:
+        """`POST /audio/speech` (OpenAI). WAV perché llama-server rifiuta i formati compressi."""
+        payload = {"model": model, "input": text, "response_format": "wav", **({"voice": voice} if voice else {})}
+        try:
+            with httpx.Client(timeout=self.timeout) as client:
+                res = client.post(f"{self.base_url}/audio/speech", json=payload, **self._get_kwargs())
+        except httpx.HTTPError as e:
+            raise LLMUnavailableError(f"sintesi vocale: {type(e).__name__}") from None
+        if res.status_code != 200:
+            raise LLMUnavailableError(f"sintesi vocale: HTTP {res.status_code}: {res.text[:200]}")
+        return res.content
 
     def _http_error_reason(self, status: int, body: str) -> str:
         return f"HTTP {status}"

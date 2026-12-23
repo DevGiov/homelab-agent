@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EyeOff, Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
@@ -11,6 +11,8 @@ import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
 import { improveRequest } from '../../api/brief';
 import { useFeedback } from '../../hooks/useFeedback';
+import { useSpeech } from '../../hooks/useSpeech';
+import { useVoiceStatus } from '../../hooks/useVoiceStatus';
 import { useThreadContext } from '../../hooks/useThreadContext';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatComposer } from './ChatComposer';
@@ -109,6 +111,11 @@ export const Chat: React.FC<ChatProps> = ({
   const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved);
   // Il contesto (W23): il misuratore, il riepilogo, le note di ripiegamento e il comando /compact
   const { feedback, notify } = useFeedback();
+  const voice = useVoiceStatus();
+  const voiceError = useCallback((message: string) => notify('error', message), [notify]);
+  const { speaking, speak, stop: stopSpeaking } = useSpeech(voiceError);
+  // Cambiando conversazione la lettura di quella prima si ferma
+  useEffect(() => stopSpeaking, [currentThreadId, stopSpeaking]);
   const threadContext = useThreadContext(currentThreadId, { isLoading, incognito: options.incognito, notify });
   const contextUsage = useMemo(() => usageOf(messages), [messages]);
   // Una compattazione a mano rende vecchi i numeri dell'ultimo turno: si ricorda quanti messaggi c'erano quando è comparsa
@@ -201,6 +208,10 @@ export const Chat: React.FC<ChatProps> = ({
     onApprovalResolved,
     onInspect: onInspectMessage,
     onTaskFinished,
+    onSpeak: voice
+      ? (msg) => (speaking?.id === msg.id ? stopSpeaking() : void speak(msg.id, msg.content, msg.sensitivity?.label))
+      : undefined,
+    speaking,
   };
 
   return (
@@ -309,6 +320,7 @@ export const Chat: React.FC<ChatProps> = ({
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
           onImprove={improve}
+          dictation={voice ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
         />
       </div>
 

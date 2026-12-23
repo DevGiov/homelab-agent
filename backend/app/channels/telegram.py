@@ -476,7 +476,7 @@ class TelegramChannel(Channel):
         try:
             seconds = note.get("duration")
             if isinstance(seconds, (int, float)) and seconds > voice.MAX_SECONDS:
-                raise voice.VoiceError(f"La nota vocale è troppo lunga: al massimo {voice.MAX_SECONDS // 60} minuti.")
+                raise voice.VoiceError(f"L'audio è troppo lungo: al massimo {voice.MAX_SECONDS // 60} minuti.")
             text = voice.transcribe(self._download(note.get("file_id"), MAX_VOICE_BYTES),
                                     tag_of(Label.PRIVATE, "nota vocale", untrusted=message.forwarded))
         except voice.VoiceError as e:

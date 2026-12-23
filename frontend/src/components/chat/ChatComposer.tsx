@@ -1,7 +1,9 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
-import { AlertTriangle, Image as ImageIcon, Loader2, Paperclip, Pause, Play, Send, Square, WandSparkles, X } from 'lucide-react';
+import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { AlertTriangle, Image as ImageIcon, Loader2, Mic, Paperclip, Pause, Play, Send, Square, WandSparkles, X } from 'lucide-react';
 import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
+import { canRecord, useDictation } from '../../hooks/useDictation';
+import { isAudioFile } from '../../utils/audio';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 
 interface ChatComposerProps {
@@ -22,7 +24,12 @@ interface ChatComposerProps {
   onCommand?: (text: string) => boolean;
   /** Riscrive il testo in una richiesta completa; null = non riuscita (lo dice la chat) e il testo resta com'era. */
   onImprove?: (text: string) => Promise<Brief | null>;
+  /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
+  dictation?: { maxSeconds: number; onError: (message: string) => void; onStart?: () => void };
 }
+
+const noop = () => {};
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** Oltre questa altezza il campo scorre. */
 const MAX_INPUT_HEIGHT = 220;
@@ -41,6 +48,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onOpenImage,
   onCommand,
   onImprove,
+  dictation,
 }) => {
   const [input, setInput] = useState('');
   const [improving, setImproving] = useState(false);
@@ -50,6 +58,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingRef = useRef(false);
+  const audioInputRef = useRef<HTMLInputElement>(null);
   const { images, isProcessing } = attachments;
   const canSend = input.trim() !== '' || images.length > 0;
 
@@ -61,6 +70,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     box.style.height = 'auto';
     if (input && box.scrollHeight > 0) box.style.height = `${Math.min(box.scrollHeight, MAX_INPUT_HEIGHT)}px`;
   }, [input]);
+
+  // Il dettato si aggiunge a ciò che c'è già: chi parla può completare una frase scritta
+  const addDictated = useCallback((text: string) => {
+    setInput((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text));
+    textareaRef.current?.focus();
+  }, []);
+  const voice = useDictation({ maxSeconds: dictation?.maxSeconds ?? 0, onText: addDictated, onError: dictation?.onError ?? noop });
+  const isRecording = voice.state === 'recording';
+
+  const toggleMic = () => {
+    if (isRecording) return voice.stop();
+    dictation?.onStart?.();
+    // Senza HTTPS il browser non dà il microfono: resta la scelta di un file, che sul telefono apre il registratore
+    if (!canRecord()) audioInputRef.current?.click();
+    else void voice.start();
+  };
+
+  const addFiles = (files: FileList) => {
+    const audio = dictation ? Array.from(files).find(isAudioFile) : undefined;
+    if (audio) voice.transcribeFile(audio);
+    else attachments.addFiles(files);
+  };
 
   const improve = async () => {
     const text = input.trim();
@@ -121,6 +152,21 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     : images.length > 0
     ? "Istruzioni per l'immagine (facoltative)..."
     : 'Scrivi un messaggio...';
+
+  const micButton = dictation && !isBusyElsewhere && (
+    <button
+      type="button"
+      onClick={toggleMic}
+      disabled={voice.state === 'transcribing'}
+      className={`p-1.5 sm:p-2 rounded-lg transition cursor-pointer disabled:opacity-40 disabled:cursor-default ${
+        isRecording ? STATUS_BUTTON.danger : 'text-fg-muted hover:text-accent-text hover:bg-panel'
+      }`}
+      title={isRecording ? 'Ferma e trascrivi' : 'Detta il messaggio'}
+      aria-label={isRecording ? 'Ferma e trascrivi' : 'Detta il messaggio'}
+    >
+      {isRecording ? <Square size={14} className="fill-current" /> : <Mic size={15} />}
+    </button>
+  );
 
   return (
     <>
@@ -191,16 +237,52 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif,image/*"
+        accept={`image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,.heic,.heif,image/*${dictation ? ',audio/*' : ''}`}
         multiple
         onChange={(e) => {
           if (e.target.files?.length) {
-            attachments.addFiles(e.target.files);
+            addFiles(e.target.files);
             e.target.value = '';
           }
         }}
         className="hidden"
       />
+      {dictation && (
+        <input
+          ref={audioInputRef}
+          type="file"
+          accept="audio/*"
+          capture
+          onChange={(e) => {
+            if (e.target.files?.length) voice.transcribeFile(e.target.files[0]);
+            e.target.value = '';
+          }}
+          className="hidden"
+          aria-label="Registra o scegli un audio"
+        />
+      )}
+
+      {voice.state !== 'idle' && (
+        <div role="status" className="max-w-4xl mx-auto w-full mb-1.5 px-1 flex items-center gap-2 text-xs text-fg-muted">
+          {isRecording ? (
+            <>
+              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" aria-hidden="true" />
+              <span className="text-fg">Ti ascolto</span>
+              <span className="tabular-nums" aria-hidden="true">
+                {clock(voice.seconds)}
+              </span>
+              <button type="button" onClick={voice.cancel} className="text-accent-text hover:underline cursor-pointer">
+                Annulla
+              </button>
+            </>
+          ) : (
+            <>
+              <Loader2 size={12} className="animate-spin shrink-0" aria-hidden="true" />
+              <span>Trascrivo...</span>
+            </>
+          )}
+        </div>
+      )}
 
       {improved && (
         <div role="status" className="max-w-4xl mx-auto w-full mb-1.5 px-1 flex items-center gap-2 text-xs text-fg-muted">
@@ -251,10 +333,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           placeholder={placeholder}
           aria-label="Messaggio"
           disabled={isBusyElsewhere}
-          className={`w-full bg-input-bg border border-input-border rounded-xl pl-9 sm:pl-10 ${isLoading && canSend ? 'pr-28' : 'pr-20'} py-2.5 sm:py-3 text-xs sm:text-sm text-fg focus:border-accent resize-none transition`}
+          className={`w-full bg-input-bg border border-input-border rounded-xl pl-9 sm:pl-10 ${(isLoading && canSend) || dictation ? 'pr-28' : 'pr-20'} py-2.5 sm:py-3 text-xs sm:text-sm text-fg focus:border-accent resize-none transition`}
         />
         {isLoading ? (
           <div className="absolute right-1.5 sm:right-2 flex items-center gap-1">
+            {!canSend && micButton}
             {canSend && !isBusyElsewhere && (
               <button
                 type="submit"
@@ -304,6 +387,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               {improving ? <Loader2 size={15} className="animate-spin" /> : <WandSparkles size={15} />}
             </button>
           )}
+          {micButton}
           <button
             type="submit"
             disabled={!canSend}
