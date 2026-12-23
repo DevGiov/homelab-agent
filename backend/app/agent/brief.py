@@ -22,7 +22,8 @@ Rules:
 2. Keep every detail: names, numbers, price ranges, dates, paths, commands (verbatim, in backticks), sites, and every
    prohibition ("do not touch", "only the names", "no spoilers").
 3. Add nothing the user did not say: no new constraints, budgets, sites, formats, steps, causes or facts. Do not correct
-   a name you do not recognise. Never put your own knowledge about the topic in the request.
+   a name you do not recognise. Never put your own knowledge about the topic in the request. Asking why something fails,
+   or to look at it, is not asking for a fix: do not add "and how to fix it" unless the user asked for a solution.
 4. Make explicit only what the message implies: the goal, the object (resolve "it", "that one" from the conversation),
    what a finished answer contains.
 5. Short stays short. A simple question, a greeting or an already clear request is returned almost unchanged; a longer
