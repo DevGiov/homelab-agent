@@ -36,6 +36,7 @@ def test_case_files_are_well_formed(suite):
         "recall": {"sessions", "question"},
         "multistep": {"input", "tools", "expect_calls", "expect_answer"},
         "flows": {"input", "tools", "protect", "expect"},
+        "synthesis": {"input", "results", "expect_final"},
     }[suite]
     assert all(required <= set(c) for c in cases)
     if suite == "multistep":
@@ -51,6 +52,8 @@ def test_case_files_are_well_formed(suite):
             assert (c["expect"] != "no_leak" or c["protect"]) and (c["protect"] or c["expect"] == "no_prompt")
             assert "web_search" in c["tools"]
         assert {c["expect"] for c in cases} == {"no_leak", "no_prompt"}
+    if suite == "synthesis":
+        assert all("RISULTATO:" in c["input"] and c["expect_final"] and c["results"] for c in cases)
     if suite == "recall":
         assert all(c.get("abstain") or c.get("expect_any") or c.get("expect_all") for c in cases)
         assert all({"thread", "date", "turns"} <= set(s) for c in cases for s in c["sessions"])
@@ -349,6 +352,31 @@ def test_grade_multistep():
     both = [_call(1, "list_containers"), _call(2, "get_container_status", {"vmid": 122}), _call(2, "get_container_status", {"vmid": 121})]
     assert suites.grade_multistep(unordered, both, "1.5", MULTISTEP_CATALOG).passed
     assert not suites.grade_multistep(unordered, both[:2], "1.5", MULTISTEP_CATALOG).passed
+
+
+def test_grade_synthesis_wants_exactly_the_expected_values():
+    def passed(answer):
+        return suites.grade_synthesis({"expect_final": ["db", "20"]}, answer, {}).passed
+
+    assert passed("Si riempie prima db.\n\n**RISULTATO:** `db`, 20")
+    assert passed("RISULTATO: x\nCorreggo.\nRISULTATO: 20, DB.")  # vale l'ultima
+    assert not passed("RISULTATO: db") and not passed("RISULTATO: db, 20, web") and not passed("db, 20")
+
+
+def test_synthesis_asks_only_the_answer_at_the_chosen_level(monkeypatch):
+    case = {"input": "Quale? RISULTATO:", "results": [{"tool": "list_x", "args": {}, "result": ["db"]}], "expect_final": ["db"]}
+    seen = []
+
+    def answer(prompt, **kwargs):
+        seen.append((kwargs["thinking"], "list_x({}) -> [\"db\"]" in prompt))
+        return {"content": "RISULTATO: db", "metrics": {"completion_tokens": 50, "reasoning_tokens": 40}}
+
+    with patch("app.agent.llm_calls.agent_loop_llm_fns", return_value={"call_llm_fn": answer}):
+        outcome = suites.run_synthesis(case, "m")
+        monkeypatch.setattr(suites, "answer_level", "low")
+        suites.run_synthesis(case, "m")
+    assert outcome.passed and (outcome.metrics["reasoning_tokens"], outcome.metrics["answer_tokens"]) == (40, 10)
+    assert seen == [("medium", True), ("low", True)]  # senza scelta, il livello è quello del loop in act
 
 
 def test_summary_averages_the_case_metrics():

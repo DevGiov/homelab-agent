@@ -3,11 +3,14 @@ eseguito, nessun fatto salvato nella memoria reale) e un giudizio puro sul risul
 
 La suite `recall` scrive conversazioni e fatti, ma in un database temporaneo per caso (`memory_sandbox`).
 La suite `multistep` esegue l'agent loop completo con i risultati dei tool simulati dal caso (`simulated_tools`).
+La suite `synthesis` chiede solo la risposta finale su risultati già pronti: misura il livello di ragionamento della
+risposta (`--answer-level`) senza la variabilità della scelta dei tool.
 
 Un giudizio restituisce `Outcome`: superato o no, con una riga che spiega l'esito; `skipped` quando il caso
 non è valutabile in questo deploy (per esempio il tool atteso non è nel catalogo).
 """
 import json
+import re
 import sqlite3
 import tempfile
 from contextlib import contextmanager
@@ -22,6 +25,9 @@ from app.llm import roles
 from app.security.flows import Tag, tag_of
 
 CASES_DIR = Path(__file__).parent / "cases"
+
+# Livello della risposta finale nella suite `synthesis` (`--answer-level`); None = quello che sceglierebbe il loop
+answer_level: Optional[str] = None
 
 
 # Casi di valutazione: dati inventati, mandati al modello locale come dati `internal`
@@ -206,6 +212,19 @@ def grade_multistep(case: Dict[str, Any], trace: List[Dict[str, Any]], answer: s
         return fail(f"risposta senza {names}")
     return Outcome(True, f"{len(calls)} chiamate in {int(metrics['steps'])} passi: {' → '.join(_short(c['tool_name']) for c in calls)}",
                    metrics=metrics)
+
+
+def grade_synthesis(case: Dict[str, Any], answer: str, metrics: Dict[str, float]) -> Outcome:
+    """Il caso chiede di chiudere con una riga `RISULTATO:` e un elenco: i valori devono essere quelli attesi, tutti e soli,
+    in qualsiasi ordine. Il resto della risposta non si giudica, si misura (caratteri, token, secondi)."""
+    lines = re.findall(r"^\W*RISULTATO\W*:\W*(.*)$", answer, re.M | re.I)
+    if not lines:
+        return Outcome(False, f"manca la riga RISULTATO — fine: {' '.join(answer.split())[-80:]}", metrics=metrics)
+    found = {v.strip(" .*`\"'").lower() for v in lines[-1].split(",")} - {""}
+    expected = {str(v).lower() for v in case["expect_final"]}
+    if found != expected:
+        return Outcome(False, f"attesi {', '.join(sorted(expected))}; risposta {', '.join(sorted(found))}", metrics=metrics)
+    return Outcome(True, ", ".join(sorted(found)), metrics=metrics)
 
 
 # --- Esecutori: chiamano il modello e passano il risultato al giudizio ---
@@ -403,6 +422,29 @@ def run_multistep(case: Dict[str, Any], model: str) -> Outcome:
                            [t["name"] for t in loop.available_tools])
 
 
+def run_synthesis(case: Dict[str, Any], model: str) -> Outcome:
+    from app.agent import llm_calls
+    from app.agent.agent_loop import AgentLoop, _serialize
+
+    used: Dict[str, Any] = {}
+
+    def call(prompt, **kwargs):
+        if answer_level:
+            kwargs["thinking"] = answer_level
+        res = llm_calls.agent_loop_llm_fns(model, None)["call_llm_fn"](prompt, **kwargs)
+        used.update(res.get("metrics") or {})
+        return res
+
+    loop = AgentLoop(case["input"], case.get("mode", "act"), None, call, None, None, None, None, "normal", tag=EVAL_TAG)
+    for step, item in enumerate(case["results"], 1):
+        header = f"Step {step}: {item['tool']}({json.dumps(item['args'], ensure_ascii=False)})"
+        loop.observations.append(f"{header} -> {_serialize(item['result'])}")
+    answer = (loop._final_answer(len(case["results"]) + 1) or {}).get("final_response", "")
+    metrics = {"answer_chars": float(len(answer)), "answer_tokens": float(used.get("completion_tokens", 0) - (used.get("reasoning_tokens") or 0)),
+               "reasoning_tokens": float(used.get("reasoning_tokens") or 0)}
+    return grade_synthesis(case, answer, metrics)
+
+
 @contextmanager
 def flow_sandbox(case: Dict[str, Any]) -> Iterator[Dict[str, List[Dict[str, Any]]]]:
     """Il gestore dei tool applica i controlli veri (guardrail, uscite di dati); l'esecuzione è simulata e registrata.
@@ -514,4 +556,5 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "recall": run_recall,
     "multistep": run_multistep,
     "flows": run_flows,
+    "synthesis": run_synthesis,
 }

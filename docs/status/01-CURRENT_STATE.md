@@ -44,7 +44,7 @@ intake → recent_turns → mode_router → { delegate | retrieve_memory → web
 | Task e progetti | [tasks/](../../backend/app/tasks/), [projects/](../../backend/app/projects/), [executors/](../../backend/app/executors/) | Task in background con stato, eventi, note, annullamento e ritorno indietro; progetti con fasi e piano eseguibile; esecutori esterni attraverso il runner. [TASKS_DESIGN.md](../tasks/TASKS_DESIGN.md), [T5_DESIGN.md](../tasks/T5_DESIGN.md) |
 | Osservabilità | [observability/](../../backend/app/observability/) | Turni e chiamate LLM in `metrics.db` (con ruolo e costo), salute dei servizi, API `/v1/metrics/*` |
 | Integrazioni | [integrations/manager.py](../../backend/app/integrations/manager.py) | Integrazioni modulari per le automazioni |
-| Valutazioni | [evals/](../../backend/app/evals/) | Suite `routing`, `tools`, `planning`, `multistep`, `recall`, `rollback`, `memory`, `flows`; `make eval` |
+| Valutazioni | [evals/](../../backend/app/evals/) | Suite `routing`, `tools`, `planning`, `multistep`, `recall`, `rollback`, `memory`, `flows`, `synthesis`; `make eval` |
 
 ### 2.4 Persistenza
 
