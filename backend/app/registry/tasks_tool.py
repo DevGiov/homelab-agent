@@ -109,7 +109,8 @@ class TasksRegistry(BaseToolRegistry):
             "description": "I lavori che l'assistente sta facendo in background, o ha finito nelle ultime 24 ore, in tutte le "
                            "conversazioni: stato, passi fatti, passo in corso, da quanto. È lo strumento per «a che punto è?», "
                            "«hai finito?», «cosa stai facendo?». Con `task_id` dà anche tutti i passi e il risultato. Non "
-                           "riguarda i task di Proxmox né le automazioni.",
+                           "riguarda i task di Proxmox né le automazioni. Nella risposta di' in breve cosa è fatto e cosa manca: "
+                           "id, `sensitivity` e `untrusted` sono dati interni, non riportarli.",
             "parameters": {"type": "object", "properties": {"task_id": {**task_id, "description":
                            task_id["description"] + " Facoltativo: senza, l'elenco."}}},
         }, {
