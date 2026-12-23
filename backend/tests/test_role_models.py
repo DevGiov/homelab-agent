@@ -127,3 +127,9 @@ def test_title_router_and_call_llm_use_the_mapping(env, tmp_path):
     assert (roles.ROUTE, "fake-local", SMALL) in by_role
     assert (roles.TITLE, "fake-local", SMALL) in by_role
     assert (roles.ANSWER, "fake-cloud", "modello-cloud") in by_role
+
+
+@pytest.mark.parametrize("raw, title", [("Title: A cosa serve lo swap", "A cosa serve lo swap"), ('**"Titolo: Backup di Gitea."**', "Backup di Gitea"),
+                                        ("\nRust da C\nEcco perché", "Rust da C"), ("Titolo: «L'uso di Title in C#»", "L'uso di Title in C#"), ("", "")])
+def test_a_title_is_one_clean_line(raw, title):
+    assert thread_store.clean_title(raw) == title

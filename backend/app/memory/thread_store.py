@@ -230,6 +230,16 @@ Message: buongiorno!
 Title: Saluti"""
 
 
+def clean_title(raw: str) -> str:
+    """La prima riga del modello senza l'etichetta «Title:» ripetuta dal prompt, Markdown, virgolette ai bordi e punto
+    finale. Un apostrofo dentro una parola resta."""
+    def trim(text: str) -> str:
+        return re.sub(r"""^[\s"'«#]+|[\s"'».]+$""", "", text)
+
+    line = trim(re.sub(r"[`*]", "", next((x for x in raw.splitlines() if x.strip()), "")))
+    return trim(re.sub(r"^(?:title|titolo)\s*:", "", line, flags=re.I))
+
+
 def generate_and_save_title(thread_id: str, user_prompt: str, model: Optional[str] = None, tag: Any = None,
                             provider: Optional[str] = None) -> str:
     """Genera via LLM un titolo conciso in italiano (3-5 parole) e lo salva in SQLite.
@@ -262,10 +272,7 @@ def generate_and_save_title(thread_id: str, user_prompt: str, model: Optional[st
         res = choice.provider.chat(prompt_msgs, tag=title_tag, role=roles.TITLE, model=choice.model, max_tokens=25,
                                    temperature=0.3, **({"fallback": choice.fallback} if choice.fallback else {}))
         raw_title = res.get("content", "").strip()
-        clean = re.sub(r'["\'`\n#]', '', raw_title).strip()
-        if clean.endswith('.'):
-            clean = clean[:-1].strip()
-        title = clean[:50] if clean else user_prompt[:30].strip()
+        title = clean_title(raw_title)[:50] or user_prompt[:30].strip()
         set_thread_title(thread_id, title)
         return title
     except Exception as e:
