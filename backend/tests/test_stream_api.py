@@ -56,11 +56,13 @@ class TestStreamApi(unittest.TestCase):
         sess.put({"type": "reasoning", "delta": "Analisi in corso"})
         sess.put({"type": "content", "delta": "Output parziale"})
 
-        def delayed_close():
-            time.sleep(0.05)
+        def close_once_attached():
+            deadline = time.monotonic() + 10
+            while not sess.subscribers and time.monotonic() < deadline:
+                time.sleep(0.005)
             sess.put(None)
 
-        threading.Thread(target=delayed_close).start()
+        threading.Thread(target=close_once_attached).start()
 
         with self.client.stream("GET", f"/v1/threads/{self.thread_id}/stream", headers=self.headers) as response:
             self.assertEqual(response.status_code, 200)

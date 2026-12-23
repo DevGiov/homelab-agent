@@ -370,6 +370,9 @@ async def iter_sse(sess: StreamSession, is_disconnected: Callable[[], Awaitable[
         yield "data: [DONE]\n\n"
 
 
+# Una sessione finita resta per chi si riaggancia subito dopo; poi la conversazione si rilegge dal database (ISS-36)
+FINISHED_KEEP_SECONDS = 600.0
+
 _active_sessions: Dict[str, StreamSession] = {}
 _sessions_lock = threading.Lock()
 current_session_var: contextvars.ContextVar[Optional[StreamSession]] = contextvars.ContextVar("current_session_var", default=None)
@@ -378,9 +381,19 @@ current_session_var: contextvars.ContextVar[Optional[StreamSession]] = contextva
 current_llm_role_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_llm_role_var", default=None)
 
 
+def _forget_finished() -> None:
+    """Toglie le sessioni finite da più di `FINISHED_KEEP_SECONDS`. Chiamare con `_sessions_lock`."""
+    limit = time.time() - FINISHED_KEEP_SECONDS
+    for thread_id, sess in list(_active_sessions.items()):
+        if sess.is_finished() and sess.completed_time is not None and sess.completed_time < limit:
+            del _active_sessions[thread_id]
+            sess._close_turn()
+
+
 def create_session(thread_id: str, task: str = "", mode: Optional[str] = None) -> StreamSession:
     """Registra lo stream di un turno e lo segna attivo per il lavoro in background."""
     with _sessions_lock:
+        _forget_finished()
         previous = _active_sessions.get(thread_id)
         sess = StreamSession(thread_id, task=task, mode=mode)
         _active_sessions[thread_id] = sess

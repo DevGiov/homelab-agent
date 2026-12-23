@@ -1,7 +1,7 @@
 import time
 import unittest
 
-from app.agent.stream_session import create_session, remove_session
+from app.agent.stream_session import FINISHED_KEEP_SECONDS, create_session, get_session, remove_session
 
 
 class TestStreamSession(unittest.TestCase):
@@ -136,6 +136,22 @@ class TestStreamSession(unittest.TestCase):
             self.sess.get_snapshot()["fallbacks"],
             [{"from": "cloud", "to": "local", "reason": "label"}, {"from": "cloud", "to": "local", "reason": "budget"}],
         )
+
+    def test_a_new_turn_forgets_the_sessions_finished_long_ago(self):
+        old, recent, running = (create_session(f"forget-{n}") for n in ("old", "recent", "running"))
+        for sess in (old, recent):
+            sess.put({"type": "final", "response": {"response": "ok"}})
+        old.completed_time -= FINISHED_KEEP_SECONDS + 1
+        running.start_time -= FINISHED_KEEP_SECONDS + 1
+        try:
+            create_session("forget-new")
+            self.assertIsNone(get_session("forget-old"))
+            self.assertIs(get_session("forget-recent"), recent)
+            self.assertIs(get_session("forget-running"), running)
+        finally:
+            for name in ("old", "recent", "running", "new"):
+                remove_session(f"forget-{name}")
+
 
 if __name__ == '__main__':
     unittest.main()
