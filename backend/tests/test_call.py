@@ -173,6 +173,10 @@ class Line:
     def kinds(self):
         return [e["type"] for e in self.events]
 
+    def end(self):
+        self.ws.send_json({"type": "end"})
+        return self.until("ended")
+
     def say(self, ms=600):
         self.ws.send_bytes(pcm(LOUD, ms) + pcm(SILENT, 700))
 
@@ -185,6 +189,9 @@ def line(phone):
         talk.until("ready")
         talk.until("state", state="listening")
         yield talk
+        # Il client di prova annulla il server appena chiude: la chiamata deve essere già finita
+        if "ended" not in talk.kinds():
+            talk.end()
 
 
 def final(session, text="", **fields):
@@ -300,8 +307,7 @@ def test_hanging_up_leaves_the_turn_running(phone, line):
     phone.words = ["una cosa lunga"]
     line.say()
     line.until("turn")
-    line.ws.send_json({"type": "end"})
-    assert line.until("ended")["reason"] == ""
+    assert line.end()["reason"] == ""
     assert phone.stopped == [] and phone.turns[0][1].is_active()
 
 
@@ -309,7 +315,9 @@ def test_a_second_call_takes_over(phone, line):
     with TestClient(api).websocket_connect("/v1/voice/call") as other:
         other.send_json({"type": "start"})
         assert line.until("ended")["reason"] == "La chiamata continua su un altro dispositivo."
-        Line(other).until("ready")
+        second = Line(other)
+        second.until("ready")
+        second.end()
 
 
 # --- Chi può chiamare ----------------------------------------------------------------------------------------
