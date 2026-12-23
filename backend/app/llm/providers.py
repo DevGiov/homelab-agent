@@ -32,7 +32,10 @@ from app.tasks import gate
 
 logger = logging.getLogger("providers")
 
-StreamCallback = Callable[[Dict[str, str]], None]
+StreamCallback = Callable[[Dict[str, str]], Any]
+# Lo restituisce la callback a un pezzo di testo quando il resto non serve: la generazione si ferma (solo il motore
+# locale lo guarda) e il risultato ha `cut`. Non vale se il modello ha già cominciato una chiamata a tool
+STOP_STREAM = object()
 
 # Tentativi di connessione: si ritenta solo se la richiesta non ha raggiunto il server
 CONNECT_ATTEMPTS = 2
@@ -841,6 +844,8 @@ class OpenAICompatProvider(LLMProvider):
                                        tools, tool_choice)
         payload.update(reasoning.payload())
         payload["return_progress"] = True
+        # I conteggi arrivano a ogni pezzo: una risposta interrotta (dall'utente o da STOP_STREAM) ha le sue metriche
+        payload["timings_per_token"] = True
         return payload
 
     def _chat_url(self) -> str:
@@ -1014,8 +1019,10 @@ class OpenAICompatProvider(LLMProvider):
         splitter = _InlineReasoningSplitter()
         inline_reasoning = ""
 
+        cut = False
+
         def emit_content(c_part: str) -> None:
-            nonlocal content_acc, inline_reasoning
+            nonlocal content_acc, inline_reasoning, cut
             pieces = [("content", c_part)] if reasoning_acc else splitter.feed(c_part)
             for kind, text in pieces:
                 if kind == "reasoning":
@@ -1024,8 +1031,8 @@ class OpenAICompatProvider(LLMProvider):
                         stream_callback({"type": "reasoning", "delta": text})
                 else:
                     content_acc += text
-                    if stream_callback:
-                        stream_callback({"type": "content", "delta": text})
+                    if stream_callback and stream_callback({"type": "content", "delta": text}) is STOP_STREAM:
+                        cut = True
         raw_usage = None
         timings = None
         first_token_time = None
@@ -1068,6 +1075,10 @@ class OpenAICompatProvider(LLMProvider):
                         _accumulate_tool_calls(tool_calls, delta["tool_calls"])
             except Exception as e:
                 logger.warning(f"[{self.name}] SSE parse error: {e}")
+            if cut:
+                if not tool_calls:
+                    break  # chiusa la connessione, il server smette di generare
+                cut = False
 
         for kind, text in splitter.flush():
             if kind == "reasoning":
@@ -1135,6 +1146,8 @@ class OpenAICompatProvider(LLMProvider):
         calls = _finish_tool_calls(tool_calls)
         if calls:
             result["tool_calls"] = calls
+        if cut:
+            result["cut"] = True
         return result
 
     def health(self) -> bool:

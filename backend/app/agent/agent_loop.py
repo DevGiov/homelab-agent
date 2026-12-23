@@ -72,6 +72,9 @@ SESSION_PAUSE_TIMEOUT_SECONDS = 300
 SELECTION_MAX_TOKENS = 4096
 # Il ragionamento di un passo nativo è quello vero del modello: nella traccia e nella richiesta di approvazione ne resta l'inizio
 TRACE_REASONING_MAX = 2000
+# Quando la risposta si richiederà comunque a un livello più alto, il testo del passo si interrompe dopo questi caratteri.
+# Non prima: il modello può scrivere una nota e poi chiamare un tool (le note viste arrivano a 255 caratteri)
+DRAFT_LIMIT = 600
 
 
 def _normalize_call_signature(tool_name: str, arguments: Dict[str, Any]) -> str:
@@ -717,6 +720,7 @@ class AgentLoop:
             thinking=level,
             reasoning_phase=phase,
             stream_mode="reasoning_only" if reask else "all",
+            draft_limit=DRAFT_LIMIT if reask else None,
             tag=self.tag,
             role=roles.ANSWER,
         )
@@ -734,7 +738,7 @@ class AgentLoop:
             self.reasonings.append((phase, reasoning))
         calls = (res.get("tool_calls") if isinstance(res, dict) else None) or []
         if not calls:
-            return self._native_answer(step_id, content, reasoning, reask)
+            return self._native_answer(step_id, content, reasoning, reask, cut=bool(isinstance(res, dict) and res.get("cut")))
 
         note = None
         if content.strip():
@@ -856,11 +860,12 @@ class AgentLoop:
         return {"id": call["id"], "tool_name": call["name"], "arguments": arguments, "error": error}
 
     def _native_answer(self, step_id: int, content: str, reasoning: str,
-                       reask: bool = False) -> Tuple[str, Optional[Dict[str, Any]]]:
+                       reask: bool = False, cut: bool = False) -> Tuple[str, Optional[Dict[str, Any]]]:
         """Il passo non ha chiamato tool: il testo è la risposta, già trasmesso mentre il modello lo scriveva. Se è fatto di
         chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta.
         `reask`: il testo non è stato trasmesso e la risposta si richiede al livello della risposta, che è più alto;
-        se quella chiamata fallisce resta il testo del passo."""
+        se quella chiamata fallisce resta il testo del passo, tranne quando è stato interrotto (`cut`): una risposta a metà
+        sembrerebbe intera."""
         answer = clean_synthesis_content(content)
         if is_pseudo_tool_call(answer):
             emit_content_reset()
@@ -875,6 +880,8 @@ class AgentLoop:
             try:
                 result = self._final_answer(step_id)
             except LLMUnavailableError as e:
+                if cut:
+                    raise
                 logger.warning(f"Step {step_id}: risposta al livello '{self._answer_level()}' non riuscita ({e}): "
                                "resta quella del passo")
             else:

@@ -96,6 +96,7 @@ def test_after_tools_the_answer_is_asked_again_at_its_level_without_streaming_th
     first, second = (c.kwargs for c in native.call_args_list)
     assert (first["thinking"], first["stream_mode"]) == ("low", "all")  # nessun risultato ancora: si trasmette
     assert (second["thinking"], second["stream_mode"]) == ("low", "reasoning_only")
+    assert first["draft_limit"] is None and second["draft_limit"]  # solo la bozza da buttare si interrompe
     assert llm.call_args.kwargs["thinking"] == "medium" and llm.call_args.kwargs["role"] == "answer"
 
 
@@ -116,6 +117,16 @@ def test_if_the_new_answer_fails_the_draft_stays(manager):
     native = model({"tool_calls": [call("c1", "list_containers")]}, {"content": "La bozza."})
     res, _ = run(native, llm=MagicMock(side_effect=LLMUnavailableError("server occupato")))
     assert res["final_response"] == "La bozza."
+
+
+def test_an_interrupted_draft_is_never_shown_as_the_answer(manager):
+    manager.execute_tool.return_value = {"ok": True}
+    steps = ({"tool_calls": [call("c1", "list_containers")]}, {"content": "La bozza a me", "cut": True})
+    res, _ = run(model(*steps))
+    assert res["final_response"] == "Sintesi ragionata."
+
+    res, _ = run(model(*steps), llm=MagicMock(side_effect=LLMUnavailableError("server occupato")))
+    assert "bozza" not in res["final_response"] and res["llm_unavailable"] is True
 
 
 def test_a_failed_step_raises_the_selection_once_for_the_rest_of_the_turn(manager):

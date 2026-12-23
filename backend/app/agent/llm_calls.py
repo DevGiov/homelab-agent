@@ -15,6 +15,7 @@ from app.core import image_utils
 from app.core.text_utils import strip_thinking
 from app.llm import costs, roles
 from app.llm.providers import (
+    STOP_STREAM,
     LLMProvider,
     LLMUnavailableError,
     ProviderUnavailableError,
@@ -201,6 +202,7 @@ def call_llm(
     tag: Tag,
     role: str,
     fallback: bool = True,
+    draft_limit: Optional[int] = None,
 ) -> dict:
     """`history`: messaggi dei passi precedenti del turno (assistente con `reasoning_content` e `tool_calls`, risultati
     dei tool), dopo il messaggio utente: il template li rende nel formato del modello e ne conserva il pensiero.
@@ -214,7 +216,11 @@ def call_llm(
     `role`: scopo della chiamata (app.llm.roles), obbligatorio e passato al provider.
 
     `fallback`: False per una chiamata che non deve passare al provider di ripiego (etichetta o tetto di spesa): in
-    quel caso fallisce con LLMUnavailableError."""
+    quel caso fallisce con LLMUnavailableError.
+
+    `draft_limit`: il testo di questa chiamata è una bozza che chi chiama butterà. Dopo questi caratteri di prosa senza
+    chiamate a tool la generazione si ferma e il risultato ha `cut`. Solo sul motore locale: un provider cloud dice i
+    token usati, e quindi la spesa, solo alla fine."""
     messages = []
 
     # `thinking` è il livello della fase (app.agent.turn_reasoning), tradotto dal profilo del modello (app.llm.reasoning).
@@ -288,9 +294,10 @@ def call_llm(
     stream_callback = None
     if q and stream_mode != "none":
         phase_header_sent = False
+        draft = "" if draft_limit and getattr(provider, "local_gpu", False) is True else None
 
         def _cb(ev: dict):
-            nonlocal phase_header_sent
+            nonlocal phase_header_sent, draft
             ev_type = ev.get("type")
             if ev_type == "reasoning":
                 if stream_mode in ("all", "reasoning_only"):
@@ -308,9 +315,15 @@ def call_llm(
             elif ev_type == "content":
                 if stream_mode in ("all", "content_only"):
                     q.put(ev)
+                if draft is not None:
+                    draft += ev.get("delta") or ""
+                    # Codice o JSON può essere una chiamata a tool scritta come testo (ISS-28): va letta intera
+                    if len(draft) > draft_limit and not draft.lstrip().startswith(("```", "{", "[", "<")):
+                        return STOP_STREAM
             elif ev_type == "metrics":
                 if stream_mode != "none":
                     q.put(ev)
+            return None
 
         stream_callback = _cb
 
@@ -464,12 +477,12 @@ def agent_loop_llm_fns(model: Optional[str], state_images: Optional[List[str]]) 
                         reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
 
     def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None,
-                           stream_mode="all", *, tag: Tag, role: str):
+                           stream_mode="all", draft_limit=None, *, tag: Tag, role: str):
         # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono.
         # `stream_mode` "reasoning_only": il testo non arriva all'utente (la risposta si riscrive a un livello più alto)
         return call_llm(prompt, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, model=model,
                         stream_mode=stream_mode, reasoning_phase=reasoning_phase, images=state_images, history=history,
-                        tools=tools, images_with_history=True, tag=tag, role=role)
+                        tools=tools, images_with_history=True, draft_limit=draft_limit, tag=tag, role=role)
 
     def call_llm_structured_fn(prompt, system_prompt, schema_cls, max_tokens=4096, temperature=0.0, max_retries=2, thinking="off",
                                reasoning_phase="Analisi e Selezione Tool", images=None, history=None, *, tag: Tag, role: str):
