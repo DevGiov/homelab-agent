@@ -34,7 +34,8 @@ modello che ascolta, chi legge (un modello del provider locale o un server di si
 «Ascolta una prova» usa ciò che è salvato.
 
 **Il server di sintesi** è il servizio facoltativo [`tts`](../../tts/server.py) del compose: Piper sulla sola CPU, con la stessa API di llama-server. Sta in un'immagine a
-parte perché Piper è GPL-3.0. Il suo indirizzo (`SPEECH_URL`) si imposta solo nel `.env`: riceve il testo delle risposte, che può essere privato. Un segreto non ci va.
+parte perché Piper è GPL-3.0. Il suo indirizzo (`SPEECH_URL`) si imposta solo nel `.env`: riceve il testo delle risposte, che può essere privato. Un segreto non ci va. Il container
+sta su una rete interna senza uscita verso Internet, e la telemetria di onnxruntime (attiva all'import dalla libreria stessa) è spenta con `ORT_DISABLE_TELEMETRY`, qui e nel backend.
 
 Tempi misurati (LFM3-Omni-2B sulla scheda piccola): trascrizione di 5 s di parlato in circa 2 s, con la conversione nel browser; prima parola della
 lettura in 0,8 s; la sintesi dura circa il 90% dell'audio, quindi le frasi si susseguono senza pause. **Se la scheda piccola ha caricato un altro

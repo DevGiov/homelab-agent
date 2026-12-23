@@ -19,6 +19,7 @@ services:
     volumes:
       - agent_data:/data
       - ./backend:/app:ro
+    networks: [default, speech]
     restart: always
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8090/v1/health')"]
@@ -28,12 +29,13 @@ services:
       start_period: 15s
 
   # Sintesi vocale con Piper sulla CPU, facoltativa: `make deploy-tts` e SPEECH_URL=http://tts:8092/v1 in backend/.env.
-  # Nessuna porta pubblicata: la raggiunge solo il backend
+  # Nessuna porta pubblicata e nessuna uscita verso Internet: la raggiunge solo il backend
   tts:
     profiles: ["tts"]
     build:
       context: ./tts
     container_name: agent-tts
+    networks: [speech]
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -69,6 +71,10 @@ services:
       backend:
         condition: service_healthy
     restart: always
+
+networks:
+  speech:
+    internal: true
 
 volumes:
   agent_data:

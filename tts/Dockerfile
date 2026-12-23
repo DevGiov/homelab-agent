@@ -7,6 +7,8 @@ RUN pip install --no-cache-dir piper-tts==1.9.2
 ARG TTS_VOICES="it_IT-paola-medium it_IT-riccardo-x_low"
 RUN mkdir /voices && python -m piper_tts.download_voices --download-dir /voices $TTS_VOICES
 
+# onnxruntime manda a Microsoft dati d'uso già all'import, salvo questa variabile
+ENV ORT_DISABLE_TELEMETRY=1
 COPY server.py /srv/server.py
 USER nobody
 EXPOSE 8092

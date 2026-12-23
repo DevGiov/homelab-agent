@@ -460,7 +460,7 @@ def test_a_private_answer_offers_the_buttons_and_reveal_shows_it_once(tg):
         {"text": "Mostra qui", "callback_data": data},
         {"text": "Apri nell'app", "url": f"{LINK_BASE}/c/{tg.thread()}"}]]}
     assert data.startswith("reveal:") and len(data.encode()) <= 64
-    assert "4321" not in json.dumps(tg.api.calls)
+    assert "codice del cancello" not in json.dumps(tg.api.calls)  # non "4321": un id casuale può contenerlo
     tg.take(callback(2, tg.alice, data))
     assert tg.api.texts()[-1] == "Il codice del cancello è 4321"
     assert tg.api.of("answerCallbackQuery") == [{"callback_query_id": "q2"}]
@@ -482,7 +482,7 @@ def test_a_callback_from_someone_else_reveals_nothing(tg):
     assert tg.channel.ignored["callback"] == 4 and tg.api.of("answerCallbackQuery") == []
     tg.take(callback(6, tg.bob, data))  # ammesso, ma il token è della chat di Alice
     assert tg.api.of("answerCallbackQuery") == [{"callback_query_id": "q6", "text": telegram.REVEAL_GONE}]
-    assert "4321" not in json.dumps(tg.api.calls)
+    assert "codice del cancello" not in json.dumps(tg.api.calls)  # non "4321": un id casuale può contenerlo
     tg.take(callback(7, tg.alice, data))  # il token vale ancora per la chat giusta
     assert tg.api.texts()[-1] == "Il codice del cancello è 4321"
 
