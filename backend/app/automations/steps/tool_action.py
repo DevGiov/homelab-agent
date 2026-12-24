@@ -6,7 +6,7 @@ from app.automations.steps.base import Outcome, StepContext, completed, failed, 
 from app.automations.templating import resolve_parameters
 from app.security import approvals, auto_review, flows
 from app.security.flows import Label
-from app.security.provenance import Provenance
+from app.security.provenance import RUN_DATA_ORIGIN, Provenance
 
 # Nomi con cui i template e gli LLM chiedono il salvataggio di un report: tutti equivalgono a save_artifact
 ARTIFACT_TOOL_ALIASES = {"file_write", "write_file", "save_file", "save_report", "save_briefing_artifact"}
@@ -53,7 +53,7 @@ def step_provenance(ctx: StepContext) -> Provenance:
     modalità auto la classe è `untrusted_args`."""
     data = {k: v for k, v in (ctx.data or {}).items() if k != "tag"}
     text = json.dumps(data, ensure_ascii=False, default=str)[:MAX_DATA_CHARS]
-    return Provenance(untrusted=(("dati della run", text),), trusted=(review_request(ctx.automation, ctx.step),))
+    return Provenance(untrusted=((RUN_DATA_ORIGIN, text),), trusted=(review_request(ctx.automation, ctx.step),))
 
 
 def run(ctx: StepContext) -> Outcome:

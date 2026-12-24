@@ -49,7 +49,7 @@ NOTIFY = {
     "destination_webhook": None,
 }
 # Da rivedere: il default del validatore non ha "calendar", quello di ExecutionPolicy sì
-REGISTRIES = ["mcp", "web", "code", "memory", "vision", "email", "automations"]
+REGISTRIES = ["mcp", "web", "code", "memory", "vision", "email", "automations", "things"]
 MANUAL = [{"id": "trg_manual", "type": "manual", "enabled": True}]
 TEMPLATES_DIR = Path(models.__file__).parent / "templates"
 

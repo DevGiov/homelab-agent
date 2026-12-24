@@ -307,6 +307,11 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "background_tasks": ToolFlow(Label.PRIVATE, note="l'etichetta vera è quella dei task restituiti"),
     "background_task_note": ToolFlow(Label.PRIVATE, note="come sopra"),
     "background_task_stop": ToolFlow(Label.PRIVATE, note="come sopra"),
+    # Le cose dei connettori: nomi e stati li scrive il servizio. Gli argomenti restano in casa: un id della tabella,
+    # un'azione dell'elenco, un numero o una scelta
+    "things_list": ToolFlow(Label.PRIVATE, untrusted=True, note="l'etichetta vera è nel risultato"),
+    "things_read": ToolFlow(Label.PRIVATE, untrusted=True, note="come sopra"),
+    "things_act": ToolFlow(Label.PRIVATE, untrusted=True, note="come sopra"),
 }
 
 # Tool del progetto ProxmoxMcp (nomi senza il prefisso del server): stato dell'infrastruttura `internal`, output di
@@ -472,6 +477,8 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
             label = _kb_result_label(result, default=flow.result)
         elif clean == "recall_memory" and isinstance(result, dict) and isinstance(result.get("results"), list):
             label = _facts_result_label(result["results"])
+        elif clean.startswith("things_") and isinstance(result, dict):
+            label = Label.parse(result.get("data_label"), flow.result)
         elif clean.startswith("background_task") and isinstance(result, dict) and (isinstance(result.get("tasks"), list)
                                                                                    or result.get("error")):
             rows = result.get("tasks") or []

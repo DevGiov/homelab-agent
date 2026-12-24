@@ -9,6 +9,7 @@ import re
 import shlex
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.connectors import guard as things_guard
 from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
 from app.memory import chat_modes
@@ -90,6 +91,9 @@ VIEW_TOOLS = {
 
     # I task in background dell'agente
     "background_tasks",
+
+    # Le cose dei connettori: elenco e stato
+    "things_list", "things_read",
 }
 
 # --- Comandi shell di sola lettura (Safe-Read): le regole sono in app.security.shell_reads ---------------------------
@@ -132,7 +136,13 @@ TOOL_CATEGORIES = {
     "wait_for_container": "proxmox.read", "create_service_dry_run": "proxmox.read",
     "generate_agy_prompt_tool": "proxmox.read", "generate_host_agy_prompt": "proxmox.read",
     "list_ip_reservations": "ipam.read", "list_pihole_dns_records": "dns.read", "list_npm_proxy_hosts": "proxy.read",
+    # Le cose dei connettori: chi le decide è `connectors.guard`, sulla coppia risorsa e azione
+    "things_list": "things.read", "things_read": "things.read", "things_act": "things.write",
 }
+
+# Modalità di sicurezza (con i nomi di prima)
+DANGEROUS_MODES = ("dangerous", "bypass-dangerous", "bypass")
+SAFEST_MODES = ("safest", "safe_mode")
 
 # La parte di una categoria che dice che il tool non lascia niente fuori: legge, o gira nella sandbox
 _NO_TRACE_ACTIONS = frozenset({"read", "sandboxed"})
@@ -333,6 +343,8 @@ def _carried(tool_name: str, clean_name: str, raw_cmd: Any, args: Dict[str, Any]
     argomento letto da una pagina può cambiare cosa fa e dove manda i dati; non conta il prefisso del comando."""
     if is_view_tool(tool_name):
         return None
+    if tool_name == things_guard.ACT:
+        return things_guard.carried(args, provenance)
     prefix = ""
     if is_shell_tool(tool_name):
         _, extracted, _ = analyze_shell_command_nature(str(raw_cmd))
@@ -347,7 +359,7 @@ def carried_for(tool_name: str, args: Dict[str, Any], provenance: Optional[Prove
                     provenance)
 
 
-def _carried_note(carried: Optional[Carried], permitted: bool) -> str:
+def carried_note(carried: Optional[Carried], permitted: bool) -> str:
     """Cosa aggiungere al motivo di una richiesta di conferma quando gli argomenti portano testo venuto da fuori."""
     if carried is None:
         return ""
@@ -358,7 +370,7 @@ def _carried_note(carried: Optional[Carried], permitted: bool) -> str:
     return note
 
 
-def _task_name(args: Dict[str, Any]) -> str:
+def task_name(args: Dict[str, Any]) -> str:
     """Il task di una conferma: l'id e l'inizio della richiesta, se non è privata (la scheda arriva anche su un canale)."""
     from app.security.flows import Label
     from app.tasks import store
@@ -381,6 +393,8 @@ def enforce_guardrails(
     provenance: Optional[Provenance] = None,
     approved_request_id: Optional[str] = None,
     compensation: bool = False,
+    tag: Optional[Any] = None,
+    automation_id: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Applica i guardrail multilivello prima dell'esecuzione di un tool in base alla modalità di rischio:
@@ -411,6 +425,9 @@ def enforce_guardrails(
     traccia fuori (`leaves_trace`) chiede conferma in ogni modalità, `dangerous` compresa: vale solo un permesso dato
     per quella chat, e la richiesta non passa dal revisore. `compensation`: la chiamata annulla un'azione già fatta,
     la traccia la toglie.
+
+    Un'azione su una cosa di un connettore (`things_act`) la decide `app.connectors.guard`, prima di ogni scorciatoia: una
+    cosa protetta chiede conferma anche in `dangerous`. `tag` e `automation_id` servono a dire nella scheda da dove viene.
     """
     raw_cmd = args.get("command") or args.get("cmd") or ""
     clean_name = normalize_tool_name(tool_name)
@@ -438,6 +455,12 @@ def enforce_guardrails(
         logger.warning(f"Guardrail BLOCKED [{sec_mode}]: {reason}")
         return {"blocked": True, "reason": reason, "tool_name": tool_name, "security_mode": sec_mode}
 
+    # 1c. Le cose del mondo reale: conta la coppia risorsa e azione, non il tool
+    if tool_name == things_guard.ACT:
+        return things_guard.enforce(args, thread_id=thread_id, mode=mode, sec_mode=sec_mode, task=task,
+                                    provenance=provenance, tag=tag, approved_request_id=approved_request_id,
+                                    automation_id=automation_id)
+
     # 2a. Chiamata già approvata dall'utente: nessun'altra conferma (Tier 1 e blocchi già verificati)
     if approved_request_id:
         logger.info(f"Guardrail: tool '{tool_name}' eseguito con l'approvazione {approved_request_id}")
@@ -451,18 +474,18 @@ def enforce_guardrails(
         permitted = permissions.is_tool_preapproved(tool_name, args, thread_id=thread_id, always=False)
         carried = carried_text(args, provenance, prefix or "")
         if not permitted or carried is not None:
-            reason = ISOLATED_REASON + _carried_note(carried, permitted)
+            reason = ISOLATED_REASON + carried_note(carried, permitted)
             req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
             return approval_response(req, f"Il tool '{tool_name}' richiede conferma. {ISOLATED_REASON}",
                                      security_mode=sec_mode, command_prefix=prefix)
 
     # 2. MODALITÀ DANGEROUS: Bypass approvazioni per tutti i tool (Tier 1 già verificato)
-    if sec_mode in ("dangerous", "bypass-dangerous", "bypass"):
+    if sec_mode in DANGEROUS_MODES:
         logger.info(f"Guardrail [DANGEROUS]: tool '{tool_name}' eseguito in modalità autonoma")
         return None
 
     # 3. MODALITÀ SAFEST: Ogni tool esterno richiede conferma (eccetto web_search e memoria)
-    if sec_mode in ("safest", "safe_mode"):
+    if sec_mode in SAFEST_MODES:
         if clean_name in ("web_search", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image"):
             return None
 
@@ -474,7 +497,7 @@ def enforce_guardrails(
             return None
 
         reason = f"Modalità Massima Sicurezza (Safest): conferma esplicita richiesta per '{tool_name}'"
-        reason += _carried_note(carried, permitted)
+        reason += carried_note(carried, permitted)
         req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                      reviewing=reviewing)
         return approval_response(req, f"Modalità Safest attiva: il tool '{tool_name}' richiede la tua autorizzazione esplicita.",
@@ -494,7 +517,7 @@ def enforce_guardrails(
     if is_foreign_shell_name(tool_name):
         reason = (f"Il tool '{tool_name}' di un altro server MCP ha il nome di un tool shell: il suo comando non si "
                   f"analizza e i permessi del tool shell non valgono")
-        reason += _carried_note(carried_text(args, provenance), False)
+        reason += carried_note(carried_text(args, provenance), False)
         req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                       reviewing=reviewing)
         return approval_response(req, f"Il tool '{tool_name}' richiede conferma.", security_mode="normal")
@@ -517,7 +540,7 @@ def enforce_guardrails(
                 return None
 
             reason = f"Esecuzione comando di sola lettura/diagnostica ({effective_prefix}): {str(raw_cmd)[:120]}"
-            reason += _carried_note(carried, permitted)
+            reason += carried_note(carried, permitted)
             req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                      reviewing=reviewing)
             return approval_response(req, f"Il comando di lettura '{effective_prefix}' richiede conferma.",
@@ -535,7 +558,7 @@ def enforce_guardrails(
                 return None
 
             reason = f"Esecuzione comando shell modificante ({effective_prefix}): {str(raw_cmd)[:120]}"
-            reason += _carried_note(carried, permitted)
+            reason += carried_note(carried, permitted)
             req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                      reviewing=reviewing)
             return approval_response(req, f"Il comando shell modificante '{effective_prefix}' richiede autorizzazione esplicita.",
@@ -549,9 +572,9 @@ def enforce_guardrails(
         return None
 
     if clean_name == "background_task_stop":
-        reason = f"Annulla il lavoro in background {_task_name(args)}: non riparte, e quello che ha già fatto resta"
+        reason = f"Annulla il lavoro in background {task_name(args)}: non riparte, e quello che ha già fatto resta"
     elif clean_name == "background_task_note":
-        reason = f"Aggiunge una nota al lavoro in background {_task_name(args)}"
+        reason = f"Aggiunge una nota al lavoro in background {task_name(args)}"
     elif any(kw in clean_name for kw in ("delete", "rollback", "destroy", "stop")):
         reason = f"Operazione infrastrutturale potenzialmente distruttiva ({clean_name})"
     elif clean_name in ("create_lxc_from_template", "create_service", "run_agy_bootstrap", "import_existing_lxc"):
@@ -581,7 +604,7 @@ def enforce_guardrails(
                   "quando l'utente lo approva i lavori partono da soli")
     else:
         reason = f"Modifica dello stato dell'infrastruttura tramite {clean_name}"
-    reason += _carried_note(carried, permitted)
+    reason += carried_note(carried, permitted)
 
     req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
                                      reviewing=reviewing)

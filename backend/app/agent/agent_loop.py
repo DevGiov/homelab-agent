@@ -70,7 +70,7 @@ from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
 from app.security import approvals, auto_review, detectors, flows, policy
 from app.security.flows import Tag
-from app.security.provenance import Provenance, guarded_spans
+from app.security.provenance import AUTOMATION_INPUT_ORIGIN, Provenance, guarded_spans
 
 logger = logging.getLogger("agent_loop")
 
@@ -214,7 +214,6 @@ MEMORY_ORIGIN = "fatto ricordato da contenuto esterno"
 NOTE_FOR_LOOP = "Nota dell'utente arrivata durante il lavoro: {text}"
 PREFETCH_ORIGIN = "ricerca web iniziale"
 FORWARDED_ORIGIN = "messaggio inoltrato"
-AUTOMATION_INPUT_ORIGIN = "dati degli step dell'automazione"
 USER_MESSAGES_TRUSTED = 50
 
 
