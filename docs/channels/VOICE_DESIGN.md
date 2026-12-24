@@ -91,6 +91,7 @@ finisce), [`call_news.py`](../../backend/app/channels/call_news.py) (gli annunci
   risposta che non ha ancora sentito è ancora «in preparazione», così le sue parole non passano per un'eco.
 - **All'inizio** si preparano il modello e, nella sua cache, le istruzioni del controllo, del router e della risposta ([`warmup.py`](../../backend/app/agent/warmup.py)), solo sul motore locale.
 - **Se il microfono tace del tutto** a metà di una frase (una telefonata, le cuffie staccate) la frase finisce lì; se la trascrizione non risponde entro 30 s si chiede di ripetere.
+- **Limiti sull'audio che arriva** (il rilevatore gira sul ciclo di eventi, circa 10 ms per 2 s di audio): un messaggio binario porta al più 2 s; l'audio ricevuto non supera di oltre 10 s l'orologio dall'inizio della chiamata (la tolleranza per una pagina sospesa che riparte); al più 16 frasi finite aspettano la trascrizione. Oltre, la chiamata si chiude con il motivo. La Web UI manda pezzi di 64 ms.
 - **Ricerca sul web:** in una chiamata il router la sceglie solo per ciò che cambia nel tempo o se l'utente la chiede. Prima «in che anno è uscito il primo iPhone» impiegava 20 s.
 - **La conversazione è una normale**: si vede scritta e si continua con la tastiera. Chiudere non ferma il turno in corso.
 - **Una chiamata alla volta**: una nuova chiude la precedente; dieci minuti senza parole la chiudono. In incognito non c'è.

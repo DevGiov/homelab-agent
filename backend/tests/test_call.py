@@ -740,3 +740,46 @@ def test_a_job_asked_in_a_call_writes_its_result_for_the_chat(world, thread):  #
     task = store.get(task_id)
     assert task["options"]["style_hint"] is None and task["origin_channel"] == VOICE
     assert _until(lambda: store.get(task_id)["status"] == store.COMPLETED)
+
+
+# --- Troppo audio ----------------------------------------------------------------------------------------------
+
+def test_a_message_with_more_than_two_seconds_of_audio_closes_the_call(phone, line):
+    line.ws.send_bytes(pcm(SILENT, 2064))
+    assert line.until("ended")["reason"] == call.TOO_LONG
+
+
+def test_audio_faster_than_the_clock_closes_the_call_after_the_tolerance(phone, line):
+    phone.words = ["che ore sono"]
+    for _ in range(3):
+        line.ws.send_bytes(pcm(SILENT, 2000))
+    line.ws.send_bytes(pcm(LOUD, 600) + pcm(SILENT, 700))  # con i 6 s di prima, ancora nei 10
+    line.until("turn")
+    for _ in range(4):
+        line.ws.send_bytes(pcm(SILENT, 2000))  # 15 s in un attimo, anche su una macchina lenta più dell'orologio
+    assert line.until("ended")["reason"] == call.TOO_FAST
+
+
+def test_the_tolerance_grows_with_the_time_of_the_call(phone, line, monkeypatch):
+    monkeypatch.setattr(call, "MAX_AHEAD_SECONDS", 1.0)
+    time.sleep(1.2)
+    for _ in range(2):
+        line.ws.send_bytes(pcm(SILENT, 1000))  # 2 s di audio dopo più di un secondo di chiamata
+    phone.words = ["che ore sono"]
+    time.sleep(1.5)
+    line.say()
+    line.until("turn")
+
+
+def test_too_many_phrases_waiting_close_the_call(phone, monkeypatch):
+    monkeypatch.setattr(call, "MAX_PHRASES", 2)
+    phone.listening.clear()  # la trascrizione non finisce
+    phone.words = ["una", "due", "tre", "quattro"]
+    with TestClient(api) as client, client.websocket_connect("/v1/voice/call") as ws:
+        ws.send_json({"type": "start"})
+        talk = Line(ws)
+        talk.until("ready")
+        for _ in range(4):
+            talk.say()
+        assert talk.until("ended")["reason"] == call.TOO_MANY
+        phone.listening.set()

@@ -340,3 +340,39 @@ def test_the_streamed_text_carries_the_label_of_its_prompt(monkeypatch):
         assert session.content_tag.label == flows.Label.INTERNAL  # sale e non scende
     finally:
         llm_calls.stream_queue.reset(token)
+
+
+@pytest.mark.parametrize("how", ["disabled", "deleted", "new key"])
+def test_a_revocation_also_stops_a_turn_whose_request_gave_up_waiting(graph, monkeypatch, how):
+    monkeypatch.setattr(message, "TIMEOUT_SECONDS", 0.2)
+    graph.gate = threading.Event()
+    device, key = make()
+    assert send(key).status_code == 504
+    session = agent_runner._running[conversation.current(device)]
+    assert session.is_active()
+    if how == "disabled":
+        client.patch(f"/v1/devices/{device.id}", json={"enabled": False})
+    elif how == "deleted":
+        client.delete(f"/v1/devices/{device.id}")
+    else:
+        client.post(f"/v1/devices/{device.id}/key")
+    assert session.is_stopped()
+    graph.gate.set()
+
+
+def test_a_queued_message_of_a_device_disabled_from_the_app_says_it_is_revoked(graph):
+    """`revoke` lo toglie dalla coda mentre la richiesta lo aspetta: la risposta è la revoca, non un turno fallito."""
+    graph.gate = threading.Event()
+    device, key = make()
+    thread_id = conversation.current(device)
+    agent_runner.submit_turn("prima", thread_id)
+    assert graph.entered.wait(5)
+    replies = []
+    waiting = threading.Thread(target=lambda: replies.append(send(key, {"text": "apri il cancello"})))
+    waiting.start()
+    assert _until(lambda: agent_runner.queued_count(thread_id) == 1)
+    client.patch(f"/v1/devices/{device.id}", json={"enabled": False})
+    waiting.join(10)
+    assert replies[0].status_code == 401 and replies[0].json()["detail"]["code"] == "device_revoked"
+    assert agent_runner.queued_count(thread_id) == 0
+    graph.gate.set()

@@ -37,7 +37,8 @@ def add(observation: Observation, categories: Sequence[str], gate_failed: bool, 
                      " last_added_at = ?, size = size + 1, chars = chars + ? WHERE id = ?",
                      (start, end, store.stamp(now), len(body(observation)), episode_id))
         conn.execute("UPDATE observations SET state = 'passed', categories_json = ?, gate_failed = ?, episode_id = ?"
-                     " WHERE id = ?", (json.dumps(list(categories)), int(gate_failed), episode_id, observation.id))
+                     " WHERE source_id = ? AND id = ?",
+                     (json.dumps(list(categories)), int(gate_failed), episode_id, observation.source_id, observation.id))
         size, chars = conn.execute("SELECT size, chars FROM episodes WHERE id = ?", (episode_id,)).fetchone()
         if size >= MAX_SIZE or chars >= MAX_CHARS:
             _close(conn, episode_id, "size")
@@ -74,6 +75,13 @@ def next_to_extract(now: datetime) -> Optional[Dict[str, Any]]:
 
 def finish(conn: sqlite3.Connection, episode_id: int) -> None:
     conn.execute("UPDATE episodes SET state = 'done' WHERE id = ?", (episode_id,))
+
+
+def set_aside(episode_id: int) -> None:
+    """L'episodio non si riesce a lavorare, e riprovare non cambierebbe nulla: resta `failed` fino alla conservazione."""
+    with store.LOCK, store.connect() as conn:
+        store.count(conn, "extraction_failed",
+                    conn.execute("UPDATE episodes SET state = 'failed' WHERE id = ?", (episode_id,)).rowcount)
 
 
 def postpone(episode_id: int, now: datetime, *, invalid: bool) -> None:

@@ -10,17 +10,19 @@ from app.core import runtime_settings as rs
 from app.core.config import settings
 from app.llm import providers
 from app.llm.providers import LLMProvider
-from app.perception import pipeline, store
+from app.perception import limits, pipeline, store
 from app.security.flows import Label
 from app.tasks import gate as task_gate
 
 SMALL, BIG, DEFAULT = "piccolo", "grande", "predefinito"
 T0 = datetime(2026, 10, 15, 16, 0, tzinfo=timezone.utc)  # un giovedì, le 18:00 a Roma
+WINDOW = (limits.MAX_PAST, limits.MAX_FUTURE)  # la finestra vera sull'ora del server
 
 
 class FakeProvider(LLMProvider):
     def __init__(self, name: str, clearance: Label, calls: List[Dict[str, Any]]):
         self.name, self.clearance, self.default_model = name, clearance, DEFAULT
+        self.base_url = "http://localhost:1/v1"
         self.calls = calls
         self.gate_answer: Any = None
         self.extract_answer: Any = None
@@ -109,9 +111,13 @@ def setup(monkeypatch):
     providers.register_provider(local)
     providers.register_provider(cloud)
     providers.set_provider_settings("fake-cloud", "fake-locale")
+    # Le osservazioni dei test sono di un giorno fisso: la finestra sull'ora del server si allarga (i suoi test la rimettono)
+    monkeypatch.setattr(limits, "MAX_PAST", timedelta(days=36500))
+    monkeypatch.setattr(limits, "MAX_FUTURE", timedelta(days=36500))
     monkeypatch.setattr(task_gate, "GATE", task_gate.PriorityGate(grace_seconds=0))
     monkeypatch.setattr(background_gate, "active_turns", lambda: 0)
     llm_calls._role_listing.clear()
+    limits.reset()
     pipeline._recent.clear()
     pipeline._blocked_since = None
     pipeline._stop.clear()

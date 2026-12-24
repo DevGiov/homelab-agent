@@ -90,10 +90,10 @@ def normalize_date(value: str) -> str:
         if len(value) == 10:
             return date.fromisoformat(value).isoformat()
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        if parsed.tzinfo:
+            parsed = parsed.astimezone(LOCAL_ZONE)
+    except (ValueError, OverflowError):  # OverflowError: un fuso che porta oltre l'ultimo giorno del calendario
         return ""
-    if parsed.tzinfo:
-        parsed = parsed.astimezone(LOCAL_ZONE)
     return parsed.strftime("%Y-%m-%dT%H:%M")
 
 

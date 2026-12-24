@@ -103,6 +103,39 @@ def _failed(reason: str, kind: Optional[str] = None, **extra: Any) -> Dict[str, 
 GPU_MEMORY_REASON = "gpu-memory"
 
 
+# Chi chiama per queste fasi non scrive nei log ciò che passa (`log_output` False): sono parole ascoltate
+_QUIET_ROLES = frozenset({roles.HEARING, roles.GATE, roles.EXTRACT})
+
+
+def _quiet_call() -> bool:
+    """La richiesta in corso porta parole ascoltate o è un lavoro di fondo: ciò che il server risponde a un errore può
+    ripeterle, e non va nei log, nel motivo dell'errore (che finisce nelle eccezioni e nelle metriche) né altrove."""
+    return gate.background_var.get() is not None or current_llm_role_var.get() in _QUIET_ROLES
+
+
+def _error_labels(body: str) -> str:
+    """`type` e `code` del corpo di un errore, tra parentesi e solo se sono etichette: il resto può citare la richiesta."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return ""
+    error = data.get("error", data) if isinstance(data, dict) else None
+    fields = error if isinstance(error, dict) else {}
+    labels = [str(v) for v in (fields.get("type"), fields.get("code"))
+              if v is not None and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(v))]
+    return f" ({' '.join(labels)})" if labels else ""
+
+
+def _status_detail(status: int, body: str) -> str:
+    """La parte di una riga di log su una risposta HTTP non riuscita."""
+    return f"{status}{_error_labels(body)}" if _quiet_call() else f"{status}: {body[:300]}"
+
+
+def _exception_text(e: Exception) -> str:
+    """Di un'eccezione: il messaggio, o solo il tipo se può ripetere la richiesta o la risposta."""
+    return type(e).__name__ if _quiet_call() else str(e)
+
+
 def _carries_image(messages: List[Dict[str, Any]]) -> bool:
     """La richiesta contiene un'immagine (parte `image_url` di un messaggio multimodale)."""
     return any(
@@ -956,11 +989,15 @@ class OpenAICompatProvider(LLMProvider):
     def _http_error_reason(self, status: int, body: str) -> str:
         return f"HTTP {status}"
 
+    def _reason(self, status: int, body: str) -> str:
+        """Il motivo di una risposta HTTP non riuscita, come va nel risultato."""
+        return f"HTTP {status}{_error_labels(body)}" if _quiet_call() else self._http_error_reason(status, body)
+
     def _http_failure(self, status: int, body: str) -> Dict[str, Any]:
         """Il risultato fallito di una risposta HTTP non riuscita."""
         error = llm_errors.parse_http_error(status, body)
         extra = {"error_param": error.param} if error.param else {}
-        return _failed(self._http_error_reason(status, body), llm_errors.kind_of(error), **extra)
+        return _failed(self._reason(status, body), llm_errors.kind_of(error), **extra)
 
     def _prepare(self, model: str) -> Optional[str]:
         """Prima della richiesta: il motivo per cui il modello non si può usare, altrimenti lo carica (None = si parte).
@@ -1065,7 +1102,7 @@ class OpenAICompatProvider(LLMProvider):
                     with client.stream("POST", self._chat_url(), **self._request_kwargs(payload)) as res:
                         if res.status_code != 200:
                             res.read()
-                            logger.warning(f"[{self.name}] LLM status {res.status_code}: {res.text[:300]}")
+                            logger.warning(f"[{self.name}] LLM status {_status_detail(res.status_code, res.text)}")
                             if res.status_code == 502 and has_image and self.local_gpu:
                                 # llama-swap risponde 502 quando il processo muore a metà richiesta: con un'immagine è
                                 # il grafo dell'encoder che non entra nella VRAM (il corpo dell'errore non lo dice)
@@ -1081,14 +1118,14 @@ class OpenAICompatProvider(LLMProvider):
                         return self._consume_stream(res, stream_callback, sess, start_t)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 # La richiesta non è arrivata al server: ritentare non duplica lavoro
-                logger.warning(f"[{self.name}] connessione LLM fallita ({attempt}/{CONNECT_ATTEMPTS}): {e}")
+                logger.warning(f"[{self.name}] connessione LLM fallita ({attempt}/{CONNECT_ATTEMPTS}): {_exception_text(e)}")
             except httpx.TimeoutException as e:
                 # Il server ha la richiesta ma non risponde: un retry si accoderebbe dietro quella abbandonata
-                logger.warning(f"[{self.name}] timeout LLM, nessun retry: {e!r}")
+                logger.warning(f"[{self.name}] timeout LLM, nessun retry: {type(e).__name__ if _quiet_call() else repr(e)}")
                 return _failed("timeout", llm_errors.OVERLOADED)
             except Exception as e:
-                logger.warning(f"[{self.name}] LLM call failed unexpectedly: {e}")
-                return _failed(str(e))
+                logger.warning(f"[{self.name}] LLM call failed unexpectedly: {_exception_text(e)}")
+                return _failed(_exception_text(e))
         return _failed("connessione fallita", llm_errors.OVERLOADED)
 
     def _consume_stream(self, res, stream_callback: Optional[StreamCallback], sess, start_t: float) -> Dict[str, Any]:
@@ -1164,7 +1201,7 @@ class OpenAICompatProvider(LLMProvider):
                             first_token_time = time.time()
                         _accumulate_tool_calls(tool_calls, delta["tool_calls"])
             except Exception as e:
-                logger.warning(f"[{self.name}] SSE parse error: {e}")
+                logger.warning(f"[{self.name}] SSE parse error: {_exception_text(e)}")
             if failure:
                 break
             if cut:
@@ -1476,8 +1513,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         error = llm_errors.parse_http_error(status, body)
         if status == 403:
             # Un cloud risponde 403 a un modello che l'account non può usare: il suo messaggio è la nota del catalogo
-            reason = self._http_error_reason(status, body)
-            return _failed(reason, llm_errors.MODEL_UNAVAILABLE, note=(error.message or reason)[:200])
+            reason = self._reason(status, body)
+            note = reason if _quiet_call() else error.message or reason
+            return _failed(reason, llm_errors.MODEL_UNAVAILABLE, note=note[:200])
         result = super()._http_failure(status, body)
         if result["error_kind"] == llm_errors.PARAMETER_REJECTED and error.param in SAMPLING_PARAMS:
             result["rejected_param"] = error.param
@@ -1627,9 +1665,9 @@ class OllamaProvider(LLMProvider):
                         content, extracted = _extract_think_blocks(content)
                         reasoning = extracted
                     return {"content": content.strip(), "reasoning_content": reasoning.strip()}
-                logger.warning(f"[ollama] status {res.status_code}: {res.text[:300]}")
+                logger.warning(f"[ollama] status {_status_detail(res.status_code, res.text)}")
         except Exception as e:
-            logger.warning(f"[ollama] call failed: {e}")
+            logger.warning(f"[ollama] call failed: {_exception_text(e)}")
         return {"content": "", "reasoning_content": ""}
 
     def health(self) -> bool:

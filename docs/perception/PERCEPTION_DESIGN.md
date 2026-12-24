@@ -27,7 +27,9 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 | `media` | Un riferimento temporaneo a un'immagine; mai l'audio |
 | `requested` | Il dispositivo ha sentito il tasto o la parola di attivazione; predefinito no |
 
-`POST /v1/observations`, fino a 100 alla volta, idempotente sull'`id`. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
+`at` e `until` stanno intorno all'ora del server: al più 7 giorni indietro e 5 minuti avanti, e `until` al più 24 ore dopo `at`. Un'osservazione fuori dalla finestra non entra, le altre del gruppo sì; il server le porta in UTC.
+
+`POST /v1/observations`, fino a 100 alla volta. L'`id` vale dentro la sua fonte: l'invio è idempotente sulla coppia `source_id` e `id`, e due fonti possono usare lo stesso. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
 
 Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non è mai un'istruzione, e niente di ciò che contiene fa partire un'azione.
 
@@ -99,6 +101,7 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 | Modulo | Cosa fa |
 | :--- | :--- |
 | `contract` | L'osservazione, con limiti stretti: testo fino a 2000 caratteri, `data` fino a 20 valori semplici, campi sconosciuti rifiutati |
+| `limits` | Che cosa si accetta di ciò che arriva: la finestra sull'ora e le quantità |
 | `store` | L'archivio `perception.db` |
 | `rules` | Le regole senza modello |
 | `model` | La chiamata al modello: privata, non attendibile, locale, di fondo |
@@ -115,19 +118,34 @@ Nell'ordine: fonte spenta, osservazione vuota, doppione (stesso contenuto dalla 
 
 Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. Senza soglie passa quando il valore cambia. Con `min` e `max` passa quando esce dall'intervallo o ci rientra. Con `change` passa anche quando si allontana di tanto dall'ultimo valore passato.
 
+### Quanto si accetta
+
+Contano le osservazioni con un id mai ricevuto dalla sua fonte e l'ora nella finestra. Oltre un limite il gruppo si rifiuta intero e non se ne salva nulla.
+
+| Limite | Valore | Oltre |
+| :--- | :--- | :--- |
+| Al minuto, sull'ora di arrivo, per dispositivo | 60 | 429 `too_many_observations`, con `Retry-After` |
+| Al minuto per la chiave dell'API, un mittente solo | 600 | come sopra |
+| Fonti di un dispositivo (`<id>` e `<id>:<nome>`) | 16 | 409 `too_many_sources` |
+| Righe in attesa del filtro, in tutto | 2000 | 503 `queue_full` |
+
+Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispositivo con più di 60 osservazioni nuove non passa mai: va diviso.
+
 ### Modelli
 
 - Ruoli `gate` ed `extract`, ciascuno con il suo modello (impostazioni, sezione `models`). Senza, vale il modello predefinito del provider.
 - Il provider è sempre quello di ripiego, cioè quello locale. Il predefinito non si usa: può essere un cloud. Se il locale manca o non può ricevere dati `private`, nessun altro riceve il testo.
+- Locale lo dice l'indirizzo del server, non il tipo del provider: loopback, IP privato o link-local, IP di Tailscale (100.64.0.0/10), nome senza punti, o nome che finisce in `.local`, `.lan`, `.internal`, `.home.arpa`. Il nome non si risolve: un dominio pubblico si rifiuta (`NoLocalModel`) anche se in casa porta a un indirizzo privato; nel provider va messo l'indirizzo o un nome locale.
 - Le chiamate hanno la precedenza più bassa (`app/tasks/gate.py`, classe di fondo): aspettano le conversazioni e i task. L'estrazione aspetta anche i turni in corso, al massimo 3 minuti.
 - Il filtro vede le 3 osservazioni precedenti della stessa fonte, degli ultimi 5 minuti, anche scartate. Stanno solo in memoria.
 - `event` e `reading` non passano dal modello.
 - Se la chiamata non riesce o la risposta non è valida, l'osservazione passa e il contatore `gate_failed` sale.
+- Un'osservazione che non si riesce a lavorare per un altro errore (non del modello, della rete, del disco o dell'archivio) si mette da parte (`failed`, contatore `observations_failed`) e il lavoro continua con le altre.
 
 ### Episodi ed estrazione
 
 - Un episodio si chiude per 5 minuti di silenzio, 60 osservazioni o 16 000 caratteri, e allo spegnimento. All'avvio si chiudono quelli rimasti aperti.
-- Si estrae un episodio alla volta. Una risposta non valida si riprova dopo 5 minuti, per 3 volte; poi l'episodio resta `failed`. Un modello spento non consuma tentativi.
+- Si estrae un episodio alla volta. Una risposta non valida si riprova dopo 5 minuti, per 3 volte; poi l'episodio resta `failed`. Un modello spento non consuma tentativi. Con ogni altro errore (non della rete, del disco o dell'archivio) l'episodio si mette subito da parte (`failed`).
 - Una proposta vale solo se la citazione sta in una sola osservazione dell'episodio.
 - La data si calcola rispetto all'ora dell'osservazione, ora di Roma.
 - Un doppione di una proposta in attesa (stesso tipo, date compatibili, stesso titolo o indicato dal modello) si unisce a lei.
@@ -147,15 +165,15 @@ Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. S
 
 | Tabella | Cosa | Quanto resta |
 | :--- | :--- | :--- |
-| `observations` | In attesa del filtro o passate | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
-| `seen` | Id e impronta, senza testo | I giorni di conservazione |
+| `observations` | In attesa del filtro, passate o messe da parte (`failed`) | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
+| `seen` | Fonte, id e impronta, senza testo | I giorni di conservazione |
 | `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
 | `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Accettate: sempre. Scartate: i giorni di conservazione. In attesa: 30 giorni, senza citazione dopo quelli di conservazione |
 | `sources` | Modalità, orari, silenzio, soglie | Sempre |
 | `readings` | Ultimo valore di ogni misura | Sempre |
 | `counts`, `state` | Numeri per giorno e ultimo errore (solo il tipo) | Sempre |
 
-Il testo cancellato viene sovrascritto (`secure_delete`). Nessun testo di un'osservazione va nei log. La pulizia gira ogni 10 minuti, anche a percezione spenta.
+Il testo cancellato viene sovrascritto (`secure_delete`). Nessun testo di un'osservazione va nei log: nemmeno quando il server del modello risponde con un errore che lo ripete (di quella risposta restano stato HTTP e tipo dell'errore). La pulizia gira ogni 10 minuti, anche a percezione spenta.
 
 ## 12. Impostazioni
 
@@ -172,7 +190,7 @@ Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PE
 
 | Route | Cosa |
 | :--- | :--- |
-| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`. Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
+| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`, `out_of_time` (con un'ora fuori dalla finestra). Oltre i limiti di quantità 429, 409 o 503 (sezione 10). Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
 | `GET /v1/proposals?status=&limit=&offset=` | `{"proposals": [...], "total": n}`, dalla più recente |
 | `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
 | `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |

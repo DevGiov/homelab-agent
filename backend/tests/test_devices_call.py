@@ -10,7 +10,9 @@ from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 from test_call import Line, final, phone  # noqa: F401
 from test_channels import FakeChannel
+from test_tasks import _until
 
+from app.api import agent_runner
 from app.api.main import api
 from app.api.routes import devices as device_routes
 from app.channels import call, call_audio, call_news, telegram
@@ -452,3 +454,44 @@ def test_the_audio_of_a_device_follows_the_rule_of_the_call(phone, house, monkey
     kept.end()
     assert saved == [session.thread_id]
     runtime_settings.reset("voice")
+
+
+@pytest.mark.parametrize("how", REVOCATIONS)
+def test_a_revocation_also_stops_the_turn_of_a_call_that_was_replaced(phone, house, how):  # noqa: F811
+    revoke, _ = REVOCATIONS[how]
+    device, key = make()
+    first = house.dial(key)
+    session = ask(phone, first, "apri il cancello")
+    second = house.dial(key)
+    assert first.until("ended")["reason"] == call.TAKEN_OVER
+    assert session.is_active() and phone.stopped == []  # chi subentra non ferma niente
+    assert revoke(house, device.id).is_success
+    assert phone.stopped == [session.thread_id] and not session.is_active()
+    second.until("ended")
+
+
+def test_a_revocation_while_the_phrase_is_being_sent_stops_its_turn(phone, house, monkeypatch):  # noqa: F811
+    """La revoca arriva prima che il messaggio sia tra quelli da ritirare: chi lo manda ricontrolla."""
+    device, key = make()
+    line = house.dial(key)
+
+    def submit(task, thread_id, **options):
+        registry.update(device.id, enabled=False)
+        call.revoke(device.id, "Dispositivo disattivato.")
+        return phone.submit(task, thread_id, **options)
+
+    monkeypatch.setattr(agent_runner, "submit_turn", submit)
+    phone.words = ["apri il cancello"]
+    line.say()
+    assert line.until("ended")["reason"] == "Dispositivo disattivato."
+    assert _until(lambda: phone.stopped == [phone.turns[0][1].thread_id])
+
+
+def test_only_the_turns_still_working_are_kept_for_a_revocation(phone, house):  # noqa: F811
+    device, key = make()
+    line = house.dial(key)
+    first = ask(phone, line)
+    final(first, "Sì.", sensitivity=flows.PUBLIC_TAG.to_dict())
+    line.until("state", state="listening")
+    second = ask(phone, line, "ancora")
+    assert [s.session for s in call._sent[device.id]] == [second]

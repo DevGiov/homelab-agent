@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.api import agent_runner
 from app.channels.base import VOICE
-from app.channels.call import FAILED, PRIVATE_DATA
+from app.channels.call import FAILED, PRIVATE_DATA, track
 from app.devices import auth, conversation, phone, profile, registry
 from app.devices.registry import Device
 from app.security import detectors, flows
@@ -32,12 +32,14 @@ def _final(submission: agent_runner.Submission, device: Device) -> Tuple[str, Di
     session, queued = submission.session, submission.queued
     deadline = time.monotonic() + TIMEOUT_SECONDS
     while time.monotonic() < deadline:
+        if session is None:
+            session = queued.wait_started(_POLL)
+        # Dopo l'attesa: una revoca ritira il turno, e ciò che ne resta non va al dispositivo
         if reason := auth.revoked(device):
             agent_runner.withdraw(submission)
             raise NoAnswer(401, "device_revoked", reason)
         if session is None:
-            session = queued.wait_started(_POLL)
-            if session is None and queued.settled():
+            if queued.settled() and queued.session is None:  # non partirà
                 raise NoAnswer(502, "turn_failed", FAILED)
         elif session.error is not None:  # il dettaglio resta nella conversazione
             raise NoAnswer(502, "turn_failed", FAILED)
@@ -68,5 +70,6 @@ def answer(device: Device, text: str, images: Optional[List[str]] = None) -> Tup
     submission = agent_runner.submit_turn(
         text, conversation.current(device), channel=VOICE, style_hint=STYLE, images=images, extra_tag=image_tag,
         delegation="never", **profile.turn_arguments(device))
+    track(device.id, submission)  # anche dopo che la richiesta ha smesso di aspettare, una revoca lo ferma
     thread_id, final = _final(submission, device)
     return _said(final, device.id), thread_id

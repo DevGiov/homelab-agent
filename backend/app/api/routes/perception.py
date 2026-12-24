@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import api_key_header, bearer, calling_device, valid_api_key, verify_api_key
 from app.core.runtime_settings import SettingsError
 from app.devices.registry import Device
-from app.perception import config, pipeline, proposals, sources
+from app.perception import config, limits, pipeline, proposals, sources
 from app.perception.contract import MAX_ID, Observation, ObservationBatch
 
 router = APIRouter(tags=["perception"], dependencies=[Depends(verify_api_key)])
@@ -29,8 +29,9 @@ def observation_sender(x_api_key: Optional[str] = Security(api_key_header),
     return None
 
 
-def _error(status: int, code: str, message: str) -> HTTPException:
-    return HTTPException(status_code=status, detail={"code": code, "message": message})
+def _error(status: int, code: str, message: str, retry_after: Optional[int] = None) -> HTTPException:
+    headers = {"Retry-After": str(retry_after)} if retry_after is not None else None
+    return HTTPException(status_code=status, detail={"code": code, "message": message}, headers=headers)
 
 
 def _as_device(observation: Observation, device: Device) -> Observation:
@@ -43,12 +44,15 @@ def _as_device(observation: Observation, device: Device) -> Observation:
 
 @observations_router.post("/v1/observations", status_code=202)
 def post_observations(batch: ObservationBatch, device: Optional[Device] = Depends(observation_sender)) -> Dict[str, int]:
-    """Fino a 100 osservazioni; un id già ricevuto non conta due volte. A percezione spenta: 409."""
+    """Fino a 100 osservazioni; un id già ricevuto non conta due volte. A percezione spenta: 409. Oltre i limiti di
+    quantità (app.perception.limits): 429, 409 o 503, e del gruppo non resta nulla."""
     observations = batch.observations if device is None else [_as_device(o, device) for o in batch.observations]
     try:
-        return pipeline.ingest(observations)
+        return pipeline.ingest(observations, device_id=device.id if device else None)
     except pipeline.Disabled:
         raise _error(409, "perception_disabled", "La percezione è spenta.") from None
+    except limits.Refused as e:
+        raise _error(e.status, e.code, e.message, e.retry_after) from None
 
 
 class ProposalEdits(BaseModel):
