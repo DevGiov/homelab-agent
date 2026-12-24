@@ -211,7 +211,8 @@ def test_an_act_turn_creates_a_task_and_ends_with_the_fixed_reply_without_callin
     assert result["content"] == "fatto: sposta la cena" and result["task_id"] == task_id and result["task"] is None
     assert result["sensitivity"]["label"] == "private" and result["metrics"] is not None
     assert task["result_message_id"] == result["id"] and task["tag"]["label"] == "private"
-    # L'episodio è del task, salvato nella conversazione di partenza; il turno che delega non ne salva
+    # L'episodio è del task, salvato (dopo la risposta) nella conversazione di partenza; il turno che delega non ne salva
+    assert _until(lambda: world.episodes)
     assert [e[3] for e in world.episodes] == [thread]
 
 

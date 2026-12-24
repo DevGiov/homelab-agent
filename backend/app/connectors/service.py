@@ -53,13 +53,22 @@ _RANK = {FREE: 0, CONFIRM: 1, PROTECTED: 2}
 
 
 @dataclass(frozen=True)
+class Member:
+    """Una cosa su cui agisce un gruppo o una scena, con il livello con cui conta."""
+    id: str
+    identity: Optional[str]
+    level: str
+    shown_name: str
+
+
+@dataclass(frozen=True)
 class Thing:
     """Una riga della tabella con la risorsa viva. `level`: quello che vale (può essere più stretto di quello scelto)."""
     connector: Connector
     entry: Entry
     resource: Resource
     level: str
-    members: Tuple[str, ...]
+    members: Tuple[Member, ...]
     shown_name: str
 
     @property
@@ -97,8 +106,9 @@ def thing_id(connector: str, resource_id: str) -> str:
 # --- Livello ----------------------------------------------------------------------------------------------
 
 def effective_level(entry: Entry, resource: Resource, live: Mapping[str, Resource],
-                    table: Mapping[store.Key, Entry]) -> Tuple[str, Tuple[str, ...]]:
-    """(livello che vale, nomi di ciò su cui la risorsa agisce, prima i più stretti). Il più stretto tra:
+                    table: Mapping[store.Key, Entry], names: Mapping[str, str]) -> Tuple[str, Tuple[Member, ...]]:
+    """(livello che vale, ciò su cui la risorsa agisce, prima i più stretti). `names`: `shown_names(live)`. Il più stretto
+    tra:
 
     - quello scelto dall'utente;
     - `protected`, se la risorsa agisce su altre che il servizio non dice (uno script), o se dopo la scelta il suo tipo è
@@ -106,7 +116,7 @@ def effective_level(entry: Entry, resource: Resource, live: Mapping[str, Resourc
     - quello di ogni membro, anche dei gruppi dentro i gruppi: il suo in tabella, o quello proposto dal tipo se non c'è.
       Un membro privato, sparito, sostituito o con qualche azione non ammessa conta come protetto: dal gruppo la si
       potrebbe fare lo stesso."""
-    touched: List[Tuple[str, str]] = []  # (livello, nome)
+    touched: List[Member] = []
     seen = {resource.id}
 
     def of_members(ids: Tuple[str, ...]) -> List[str]:
@@ -118,24 +128,24 @@ def effective_level(entry: Entry, resource: Resource, live: Mapping[str, Resourc
             member = live.get(member_id)
             if member is None:
                 levels.append(PROTECTED)
-                touched.append((PROTECTED, member_id))
+                touched.append(Member(member_id, None, PROTECTED, member_id))
                 continue
             levels.append(_member_level(table.get((entry.connector, member_id)), member))
             if member.members is None:
-                touched.append((levels[-1], member.name))
+                touched.append(Member(member_id, member.identity, levels[-1], names[member_id]))
             else:
                 levels += of_members(member.members)
         return levels
 
     levels = of_members(resource.members or ())
     # Se la scheda ne mostra solo alcuni, il cancello non è tra «altre 3»
-    names = tuple(name for _, name in sorted(touched, key=lambda t: -_RANK[t[0]]))
+    members = tuple(sorted(touched, key=lambda m: -_RANK[m.level]))
     if entry.level == PRIVATE:
-        return PRIVATE, names
+        return PRIVATE, members
     levels.append(entry.level)
     if resource.opaque or (resource.proposed in (PRIVATE, PROTECTED) and resource.proposed != entry.proposed):
         levels.append(PROTECTED)
-    return max(levels, key=_RANK.__getitem__), names
+    return max(levels, key=_RANK.__getitem__), members
 
 
 def _member_level(entry: Optional[Entry], member: Resource) -> str:
@@ -152,7 +162,7 @@ def _live(connector: Connector) -> Dict[str, Resource]:
     return {r.id: r for r in connector.resources()}
 
 
-def _shown_names(live: Mapping[str, Resource]) -> Dict[str, str]:
+def shown_names(live: Mapping[str, Resource]) -> Dict[str, str]:
     """Nome e area di ogni risorsa; con l'id se un'altra ha lo stesso nome nella stessa area."""
     count: DefaultDict[Tuple[str, Optional[str]], int] = defaultdict(int)
     for r in live.values():
@@ -171,7 +181,7 @@ def _thing(connector: Connector, entry: Entry, live: Mapping[str, Resource], tab
     resource = live.get(entry.resource_id)
     if resource is None or resource.identity != entry.identity:
         raise ThingError(CHANGED)
-    level, members = effective_level(entry, resource, live, table)
+    level, members = effective_level(entry, resource, live, table, names)
     return Thing(connector, entry, resource, level, members, names[resource.id])
 
 
@@ -182,7 +192,7 @@ def find(qualified_id: Any) -> Thing:
     if entry is None or connector is None:
         raise ThingError(UNKNOWN)
     live = _live(connector)
-    return _thing(connector, entry, live, table, _shown_names(live))
+    return _thing(connector, entry, live, table, shown_names(live))
 
 
 def prepare(args: Mapping[str, Any]) -> Call:
@@ -206,7 +216,8 @@ def prepare(args: Mapping[str, Any]) -> Call:
     if action.value is not None:
         text += f" → {action.value.show(value)}"
     text += _members_text(thing)
-    facts = [*thing.entry.key, thing.entry.identity, action.id, value, thing.level, sorted(thing.members)]
+    facts = [*thing.entry.key, thing.entry.identity, action.id, value, thing.level,
+             sorted([m.id, m.identity or "", m.level] for m in thing.members)]
     return Call(thing, action, value, text, hashlib.sha256(json.dumps(facts).encode()).hexdigest())
 
 
@@ -216,7 +227,7 @@ def _members_text(thing: Thing) -> str:
     if not thing.members:
         return ""
     more = len(thing.members) - MEMBERS_SHOWN
-    return f" — agisce su: {', '.join(thing.members[:MEMBERS_SHOWN])}{f' e altre {more}' if more > 0 else ''}"
+    return f" — agisce su: {', '.join(m.shown_name for m in thing.members[:MEMBERS_SHOWN])}{f' e altre {more}' if more > 0 else ''}"
 
 
 # --- Leggere ----------------------------------------------------------------------------------------------
@@ -236,7 +247,7 @@ def list_things() -> Dict[str, Any]:
         except ConnectorError as e:
             problems.append(f"{connector.name}: {e}")
             continue
-        names = _shown_names(live)
+        names = shown_names(live)
         for entry in (e for key, e in table.items() if key[0] == connector_id):
             try:
                 things.append(_listed(_thing(connector, entry, live, table, names)))

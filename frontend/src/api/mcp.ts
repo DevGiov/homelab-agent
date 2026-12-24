@@ -1,6 +1,6 @@
 import { http } from './http';
 
-export type ToolRisk = 'auto' | 'view' | 'confirm' | 'blocked';
+export type ToolRisk = 'auto' | 'view' | 'free' | 'confirm' | 'blocked';
 
 export interface MCPServerStatus {
   ok: boolean;

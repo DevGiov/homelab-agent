@@ -173,3 +173,23 @@ describe('server predefinito nella scheda MCP', () => {
     expect(form().getByText(/API_SECRET_KEY nel \.env/)).toBeTruthy();
   });
 });
+
+describe('rischio di un tool', () => {
+  it('«Libero» sta fra «Lettura» e «Conferma», è spiegato e si salva', async () => {
+    const tool = { name: 'metamcp__accendi', server: 'metamcp', description: 'Accende', enabled: true, risk: 'auto', access: 'execute' };
+    const { requests } = mockBackend({
+      'GET /v1/mcp/servers': () => jsonResponse([server]),
+      'GET /v1/mcp/tools': () => jsonResponse([tool]),
+      'GET /v1/security/mcp-flows': () => jsonResponse({ scopes: [], default: {} }),
+      'PUT /v1/mcp/tools/metamcp__accendi': () => jsonResponse({ ...tool, risk: 'free' }),
+    });
+    render(<McpTab />);
+    fireEvent.click(await screen.findByRole('button', { name: /Tool \(1\)/ }));
+    const select = screen.getByTitle(/^Rischio/) as HTMLSelectElement;
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Automatico', 'Lettura', 'Libero', 'Conferma', 'Bloccato']);
+    expect(screen.getByText(/«Libero»: l'agente esegue il tool senza chiedere conferma/)).toBeTruthy();
+    fireEvent.change(select, { target: { value: 'free' } });
+    await waitFor(() => expect(sent(requests, 'PUT', '/v1/mcp/tools/metamcp__accendi')[0]?.body).toEqual({ enabled: true, risk: 'free' }));
+    await waitFor(() => expect(select.value).toBe('free'));
+  });
+});

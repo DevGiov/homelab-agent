@@ -14,6 +14,30 @@ Le aggiunge l'orchestratore prima dei worker. Entrambe con il token (`X-Runner-T
 | `GET /info` | `{"clis": ["claude", "agy", "grok"], "limits": {"max_parallel_total", "max_parallel_per_cli", "max_jobs_per_day_per_cli", "max_minutes_per_job"}, "jobs_today": {"claude": 0, ...}}`. `clis`: quelle con un wrapper configurato. `limits`: i tetti della macchina |
 | `GET /repos` | `{"repos": [{"path": "progetti/agent-projects", "branch": "main", "kind": "own"}, ...]}`, dal `workspace.toml` della radice del workspace: tipi `own`, `tooling`, `team`, `work`, mai `clone`; sotto `work/` solo i repository in `allow_work`; solo cartelle presenti con `.git`. In ordine di percorso |
 
+### 1.1 Da dove parte un job (T7.0)
+
+Il checkout sulla macchina del runner può essere vecchio di settimane. Per questo, prima di creare la worktree, il runner legge il remoto.
+
+- `git fetch --prune origin`, sotto il lock del repository, con un timeout di 60 s. Nessuna richiesta di credenziali.
+- Il checkout non si tocca: niente `pull`, niente `merge`. Il ramo estratto, i rami locali e i file restano com'erano.
+- Senza `base_ref` il job parte da `origin/<ramo dichiarato in workspace.toml>`. Se quel ramo non c'è, parte da `origin/<ramo di default del remoto>`. Senza remoto parte da `HEAD`. Un ramo dichiarato che esiste solo in locale si usa com'è.
+- Con `base_ref` uguale al nome di un ramo, la versione di `origin` vince su quella locale. Un ramo solo locale, un tag e un commit si usano come sono.
+- Se il ramo locale ha commit che il remoto non ha, il job parte dal remoto. I commit rimasti fuori si contano.
+- Se il `fetch` fallisce, il job gira con quello che c'è. Il runner registra l'evento `fetch_failed` (`reason`, senza credenziali).
+
+L'evento `worktree` e il job (`GET /jobs/{id}`) hanno in più:
+
+| Campo | Cosa |
+| :--- | :--- |
+| `base_used` | Il riferimento usato, per esempio `origin/dev` |
+| `base_sha` | Il commit |
+| `base_date` | La data del commit (ISO 8601) |
+| `fetched` | `false` se il `fetch` è fallito |
+| `fetch_error` | Il motivo, o `null` |
+| `left_out` | I commit locali rimasti fuori |
+
+I job di prima hanno questi campi a `null`: si leggono come allora.
+
 ## 2. Le impostazioni: sezione `executors`
 
 Modulo `app/executors/config.py`, aggiunto a `SECTION_MODULES`. Si leggono e si cambiano con le route generiche (`GET`/`PATCH /v1/settings/executors`, `POST /v1/settings/executors/reset`). Tutto vale subito.
@@ -100,7 +124,7 @@ Un task esterno non occupa i posti del locale né del cloud. Parte se i task est
 
    | Evento del runner | Passo |
    | :--- | :--- |
-   | `worktree` | "Worktree pronta sul ramo agent/<id>" |
+   | `worktree` | "Worktree pronta sul ramo agent/<id>. Parte da origin/dev, commit abc1234 del 24/12/2026." Poi gli avvisi, se ci sono. Senza i campi di 1.1 resta solo la prima frase, senza punto |
    | `invocation` | start: "<Nome CLI> al lavoro" ("... riprende con la nota" se `kind` è una nota) |
    | `invocation_end` | end: "Finito in <s> s", `ok` se `exit_code == 0` |
    | `tests` | start: "Test: <comando>" |
@@ -122,6 +146,11 @@ Un task esterno non occupa i posti del locale né del cloud. Parte se i task est
      <diff_stat in un blocco di codice>
      **Test:** passati | falliti (codice N) | oltre il tempo | non eseguiti
      ```
+
+     Dopo la prima riga il messaggio dice da dove è partito il lavoro ("Parte da ..., commit ... del ...") e ripete gli avvisi (1.1):
+
+     - "Attenzione: il runner non ha potuto aggiornare il repository dal remoto, il codice può essere vecchio (<motivo>)."
+     - "Attenzione: N commit locali non sono sul remoto e sono rimasti fuori."
 
      Senza modifiche, al posto della sezione: "Nessun file cambiato." L'etichetta del messaggio è `join(tag del task, tag_of(INTERNAL, "agente esterno", untrusted=True))`. Poi le note non lette, come oggi, e la notifica al canale.
    - **Job `failed`**: `_end_with_error` con il `reason` del runner.

@@ -28,10 +28,16 @@ def _env() -> dict[str, str]:
     return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
 
 
-async def git(*args: str, cwd: Path, check: bool = True, timeout: float | None = None) -> str:
+# For the commands that reach the remote unattended: no askpass window, no interactive credential helper. ssh has no
+# terminal to ask on, because a command with a timeout runs in a session of its own.
+NO_PROMPT = {"GIT_ASKPASS": "", "SSH_ASKPASS": "", "SSH_ASKPASS_REQUIRE": "never", "GCM_INTERACTIVE": "never"}
+
+
+async def git(*args: str, cwd: Path, check: bool = True, timeout: float | None = None,
+              env: dict[str, str] | None = None) -> str:
     """Run git. With `timeout` the command runs in its own process group, killed whole when the time is up."""
     proc = await asyncio.create_subprocess_exec(
-        "git", *args, cwd=cwd, env=_env(), start_new_session=timeout is not None,
+        "git", *args, cwd=cwd, env={**_env(), **(env or {})}, start_new_session=timeout is not None,
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
@@ -41,6 +47,12 @@ async def git(*args: str, cwd: Path, check: bool = True, timeout: float | None =
             os.killpg(proc.pid, signal.SIGKILL)
         await proc.wait()
         raise GitTimeout(f"git {args[0]}: timeout dopo {timeout:g} s") from None
+    except asyncio.CancelledError:  # the runner is stopping
+        if timeout is not None:  # a git waiting on the network must not outlive it
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        await proc.communicate()  # a local git (a worktree being written) is left to finish
+        raise
     if check and proc.returncode != 0:
         text = err.decode(errors="replace").strip()
         raise GitError(f"git {args[0]}: {text[-500:]}", text)
@@ -68,6 +80,46 @@ async def resolve_commit(repo: Path, ref: str) -> str | None:
     except GitError:
         return None
     return out.strip() or None
+
+
+# ── the remote, before a job ──────────────────────────────────────────────────
+
+FETCH_TIMEOUT = 60.0
+
+
+async def fetch(repo: Path) -> None:
+    """Refresh the remote-tracking branches of `origin`. It never touches the checkout, the local branches or the tags."""
+    await git("-c", "fetch.pruneTags=false", "-c", "remote.origin.pruneTags=false", "fetch", "--quiet", "--prune",
+              "--no-recurse-submodules", "origin", cwd=repo, timeout=FETCH_TIMEOUT, env=NO_PROMPT)
+
+
+async def default_branch(repo: Path, ask_remote: bool) -> str | None:
+    """The default branch of `origin`: what the remote says now if it answers, else what the clone recorded."""
+    if ask_remote:
+        try:
+            out = await git("ls-remote", "--symref", "origin", "HEAD", cwd=repo, timeout=FETCH_TIMEOUT, env=NO_PROMPT)
+        except GitError:
+            out = ""
+        for line in out.splitlines():
+            if line.startswith("ref: refs/heads/"):
+                return line.removeprefix("ref: refs/heads/").split("\t")[0]
+    out = (await git("symbolic-ref", "--quiet", "refs/remotes/origin/HEAD", cwd=repo, check=False)).strip()
+    return out.removeprefix("refs/remotes/origin/") or None
+
+
+async def current_branch(repo: Path) -> str | None:
+    """The branch the checkout is on; None with a detached HEAD."""
+    return (await git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=repo, check=False)).strip() or None
+
+
+async def commit_date(repo: Path, sha: str) -> str:
+    """The committer date of a commit, ISO 8601 with its offset."""
+    return (await git("show", "-s", "--format=%cI", sha, cwd=repo)).strip()
+
+
+async def count_commits(repo: Path, base_sha: str, ref: str) -> int:
+    """The commits of `ref` that are not in `base_sha`."""
+    return int((await git("rev-list", "--count", f"{base_sha}..{ref}", cwd=repo)).strip())
 
 
 async def add_worktree(repo: Path, path: Path, branch: str, base_sha: str) -> None:
@@ -132,7 +184,7 @@ async def commit_index(worktree: Path, message: str) -> str:
 
 PUBLISH_TIMEOUT = 60.0
 # `scheme://user:password@host` loses the credentials; for http(s) a bare `user@` (a token) goes too
-URL_CREDENTIALS = re.compile(r"\b(https?://)[^/@\s]*@|\b([a-z][a-z0-9+.-]*://)[^/@\s:]*:[^/@\s]*@", re.IGNORECASE)
+URL_CREDENTIALS = re.compile(r"\b(https?://)[^/\s]*@|\b([a-z][a-z0-9+.-]*://)[^/@\s:]*:[^/\s]*@", re.IGNORECASE)
 GITHUB_FORMS = (
     re.compile(r"^git@github\.com:([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"),
     re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"),

@@ -3,9 +3,11 @@ import { ChevronDown, ChevronUp, Edit2, Loader2, PlugZap, Server, Trash2 } from 
 import type { MCPServer, MCPTool, ToolRisk } from '../../../api/mcp';
 import { Toggle } from '../../Toggle';
 
+/** «Automatico», poi dal meno al più stretto. */
 const RISKS: Array<[ToolRisk, string]> = [
   ['auto', 'Automatico'],
   ['view', 'Lettura'],
+  ['free', 'Libero'],
   ['confirm', 'Conferma'],
   ['blocked', 'Bloccato'],
 ];
@@ -107,6 +109,11 @@ export const ServerCard: React.FC<ServerCardProps> = ({ server, tools, onToggle,
               Tool ({tools.length}){disabledCount > 0 && ` · ${disabledCount} disattivati`}
             </span>
           </button>
+          {isOpen && (
+            <p className="px-3 py-1.5 border-t border-border/60 text-xs text-fg-muted">
+              «Libero»: l'agente esegue il tool senza chiedere conferma, salvo con la sicurezza «Safest» o in una chat isolata.
+            </p>
+          )}
           {isOpen && (
             <div className="border-t border-border/60 stack-divide-y stack-divide-border/40 max-h-72 overflow-y-auto custom-scrollbar">
               {tools.map((tool) => (

@@ -64,6 +64,7 @@ class FakeRunner:
         self.tokens = set()
         self.branch_gone = False
         self.remote = "git@github.com:acme/widgets.git"
+        self.base = {}  # da dove parte il job (T5A 1.1): vuoto, come un runner di prima
         self.publish_error = None  # (status, code): il runner rifiuta la pubblicazione
         self.remote_delete_error = None  # il ramo remoto non si elimina (il locale sì)
 
@@ -94,9 +95,10 @@ class FakeRunner:
             job_id = uuid.uuid4().hex[:12]
             job = {"job_id": job_id, "cli": body["cli"], "repo": body["repo"], "status": "working", "reason": None,
                    "minutes": (body.get("limits") or {}).get("minutes"), "branch": f"agent/{job_id}",
-                   "branch_deleted": False, "brief": body["brief"], "result": None, "notes": [], "events": []}
+                   "branch_deleted": False, "brief": body["brief"], "result": None, "notes": [], "events": [],
+                   "base_sha": "abc", **self.base}
             self.jobs[job_id] = job
-            self._event(job, "worktree", {"path": f"/runs/{job_id}", "branch": job["branch"], "base_sha": "abc"})
+            self._event(job, "worktree", {"path": f"/runs/{job_id}", "branch": job["branch"], "base_sha": "abc", **self.base})
             self._event(job, "invocation", {"number": 1, "kind": "brief", "resume": None, "minutes": 45})
             return httpx.Response(202, json={"job_id": job_id, "status": "submitted"})
         match = re.fullmatch(r"/jobs/([0-9a-f]+)(/notes|/cancel|/branch|/publish)?", path)
@@ -586,6 +588,47 @@ def test_a_job_without_changes_says_so_and_records_no_effect(client, on, mgr):
     assert message.endswith("**Test:** non eseguiti")
     assert events(task_id, "effect") == []
     assert store.summary(store.get(task_id))["effects"] == {"total": 0, "reversible": 0}
+
+
+def test_the_step_and_the_message_say_where_the_job_started_from(client, on, mgr):
+    on.base = {"base_sha": "abc1234def5678", "base_used": "origin/dev", "base_date": "2026-12-24T23:30:00+01:00",
+               "fetched": True, "fetch_error": None, "left_out": 0}
+
+    task_id, thread_id, job = run_task(client, on)
+    on.complete(job["job_id"])
+    wait_status(task_id, "completed")
+
+    line = "Parte da origin/dev, commit abc1234 del 24/12/2026."
+    step = f"Worktree pronta sul ramo {job['branch']}. {line}"
+    assert step in [e["summary"] for e in events(task_id, "step")]
+    message = final_message(thread_id, task_id)["content"]
+    assert f"in 1 min 5 s.\n\n{line}\n\nHo cambiato x.py" in message
+    assert "Attenzione" not in message
+
+
+@pytest.mark.parametrize("left_out, warning", [
+    (1, "Attenzione: 1 commit locale non è sul remoto ed è rimasto fuori."),
+    (3, "Attenzione: 3 commit locali non sono sul remoto e sono rimasti fuori."),
+])
+def test_a_failed_fetch_and_commits_left_out_are_warned(client, on, mgr, left_out, warning):
+    on.base = {"base_sha": "abc1234def5678", "base_used": "dev", "base_date": "2026-12-01T10:00:00+00:00",
+               "fetched": False, "fetch_error": "fatal: could not read from remote", "left_out": left_out}
+    stale = ("Attenzione: il runner non ha potuto aggiornare il repository dal remoto, il codice può essere vecchio "
+             "(fatal: could not read from remote).")
+
+    task_id, thread_id, job = run_task(client, on)
+    on.complete(job["job_id"])
+    wait_status(task_id, "completed")
+
+    [step] = {e["summary"] for e in events(task_id, "step") if e["summary"].startswith("Worktree")}
+    assert step == f"Worktree pronta sul ramo {job['branch']}. Parte da dev, commit abc1234 del 01/12/2026. {stale} {warning}"
+    message = final_message(thread_id, task_id)["content"]
+    assert f"{stale}\n\n{warning}\n\nHo cambiato x.py" in message
+
+
+def test_the_base_of_a_job_reads_without_a_date_or_the_new_fields():
+    assert external.base_line({"base_sha": "abc"}) is None and external.base_warnings({"base_sha": "abc"}) == []
+    assert external.base_line({"base_used": "v1", "base_sha": "abc"}) == "Parte da v1, commit abc."
 
 
 def test_the_test_line_tells_failed_and_timed_out_runs(client, on, mgr):

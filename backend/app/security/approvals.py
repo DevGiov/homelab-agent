@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.automations.db import approvals as approvals_db
+from app.devices import origin
 from app.security import permissions
 
 logger = logging.getLogger("approvals")
@@ -91,7 +92,9 @@ def create_approval_request(
     """Crea e registra una nuova richiesta di approvazione interattiva.
 
     `reviewing`: la modalità auto la passa prima al revisore (stato `reviewing`, fuori dall'elenco delle pendenti):
-    `conclude_review` la consegna all'utente o la decide."""
+    `conclude_review` la consegna all'utente o la decide. `risk_reason`: per una richiesta fatta a un dispositivo comincia
+    da chi la chiede."""
+    risk_reason = " ".join(filter(None, (origin.asked_by(), risk_reason))) or None
     cmd_preview = command_preview or arguments.get("command") or arguments.get("cmd") or None
 
     req = ApprovalRequest(
@@ -672,7 +675,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                         "command_preview": d.get("command_preview"),
                         "risk_reason": d.get("risk_reason"),
                         "command_prefix": d.get("command_prefix"),
-                        "age_seconds": 0,
+                        "age_seconds": int(now - (_parse_utc(d.get("created_at")) or now)),
                         "auto_review": d.get("auto_review"),
                     })
         except Exception:

@@ -208,7 +208,7 @@ def test_stricter_rules_do_not(home):
 
 def test_a_group_shows_the_level_of_what_it_contains(home):
     home.add("group.sera", "off", "Sera", members=[LIGHT, LOCK])
-    assert rows()["group.sera"]["proposed"] == "protected" and rows()["group.sera"]["members"] == ["Ingresso", "Faretto"]
+    assert rows()["group.sera"]["proposed"] == "protected" and rows()["group.sera"]["members"] == ["Ingresso (esterno)", "Faretto (cucina)"]
     put({"id": "group.sera", "level": "free"})
     row = rows()["group.sera"]
     assert (row["setting"]["level"], row["setting"]["origin"], row["effective_level"]) == ("free", "user", "protected")

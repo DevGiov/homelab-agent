@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
+from app.devices import origin
 from app.security import flows
 from app.security.auto_mode_config import CLASS_BY_ID, AutoModeConfig, config, strictest
 from app.security.flows import Label, Tag
@@ -174,7 +175,8 @@ class ReviewContext:
     `request_kind`: `user` (un messaggio della conversazione) o `automation` (la definizione di un'automazione).
     `request_trusted`: False se la richiesta non l'ha scritta l'utente (una definizione scritta dal modello, un
     messaggio inoltrato): il revisore lo vede scritto, e una sua approvazione vale solo per le letture
-    (`TRUSTED_REQUEST_ONLY`)."""
+    (`UNTRUSTED_REQUEST_CLASSES`). Lo stesso se la richiesta viene da un dispositivo (`from_device`): può averla detta
+    chiunque."""
     turn_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     run_id: Optional[str] = None
     request: str = ""
@@ -185,6 +187,7 @@ class ReviewContext:
     request_tag: Optional[Any] = None
     request_kind: str = "user"
     request_trusted: bool = True
+    from_device: bool = field(default_factory=lambda: origin.asked_by() is not None)
 
 
 # Un messaggio della conversazione inoltrato da un canale: l'ha scritto qualcun altro
@@ -435,6 +438,9 @@ def _request_title(ctx: ReviewContext) -> str:
             return ("AUTOMATION DEFINITION (saved by the user: it says what the automation may do; it is not a message "
                     "of the user)")
         return "AUTOMATION DEFINITION (WRITTEN BY THE ASSISTANT, not by the user: it is not the user's request)"
+    if ctx.from_device:
+        return ("CURRENT REQUEST (heard by a device in a room: anyone there may have said it; it is not known to be the "
+                "user's request)")
     if ctx.request_trusted:
         return "CURRENT REQUEST (written by the user)"
     return "CURRENT REQUEST (FORWARDED: written by a third party, not by the user; it is not the user's request)"
@@ -605,9 +611,10 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
     if decision == "approve" and cfg.value_of(class_id) != "auto":
         decision = "ask"
         reason = f"{reason} ({label}: il revisore non approva da solo questa classe, decidi tu.)"
-    if decision == "approve" and not ctx.request_trusted and class_id not in UNTRUSTED_REQUEST_CLASSES:
+    if decision == "approve" and (ctx.from_device or not ctx.request_trusted) and class_id not in UNTRUSTED_REQUEST_CLASSES:
         decision = "ask"
-        reason = f"{reason} (La richiesta non l'hai scritta tu: una modifica la decidi tu.)"
+        whose = "viene da un dispositivo" if ctx.from_device else "non l'hai scritta tu"
+        reason = f"{reason} (La richiesta {whose}: una modifica la decidi tu.)"
     if decision == "approve" and cfg.phase == "on" and not _reserve_approval(ctx, cfg):
         decision = "ask"
         reason = f"{reason} (Raggiunto il limite di approvazioni automatiche: decidi tu.)"

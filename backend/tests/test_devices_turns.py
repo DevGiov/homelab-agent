@@ -17,7 +17,7 @@ from app.channels import telegram
 from app.channels.base import VOICE
 from app.channels.call import FAILED, PRIVATE_DATA
 from app.core.config import settings
-from app.devices import conversation, message, profile, registry
+from app.devices import conversation, message, origin, profile, registry
 from app.devices import phone as to_phone
 from app.llm import providers, roles
 from app.memory import thread_store
@@ -77,6 +77,17 @@ def test_a_message_is_a_turn_of_the_devices_conversation(graph):
     assert [m["content"] for m in thread_store.get_thread_messages(thread_id)] == ["che ore sono", "Risposta del grafo"]
     assert send(key).json()["thread_id"] == thread_id
     assert any(t["thread_id"] == thread_id for t in client.get("/v1/threads").json())
+
+
+def test_who_asked_is_known_during_the_turn_and_only_there(graph, monkeypatch):
+    seen, invoke = [], graph.invoke
+    monkeypatch.setattr(graph, "invoke", lambda *a, **kw: seen.append(origin.asked_by()) or invoke(*a, **kw))
+    _, key = make(name="Ingresso")
+    assert send(key).status_code == 200
+    # Un turno della Web UI subito dopo non è del dispositivo
+    submission = agent_runner.submit_turn("e adesso?", "t-dopo-il-dispositivo")
+    assert _until(lambda: len(seen) == 2) and submission
+    assert seen == ["La chiede il dispositivo «Ingresso» (Cucina): può averla detta chiunque sia lì.", None]
 
 
 def test_only_a_devices_key_sends_a_message(graph, monkeypatch):

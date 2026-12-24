@@ -36,3 +36,11 @@ def list_repos(root: Path, allow_work: tuple[Path, ...] = ()) -> list[dict]:
             continue
         repos.append({"path": entry["path"], "branch": entry.get("branch"), "kind": entry["kind"]})
     return sorted(repos, key=lambda repo: repo["path"])
+
+
+def declared_branch(root: Path, repo: Path, allow_work: tuple[Path, ...] = ()) -> str | None:
+    """The branch the manifest declares for the repository at `repo`, if it lists it and names one."""
+    for entry in list_repos(root, allow_work):
+        if (root / entry["path"]).resolve() == repo and isinstance(entry["branch"], str):
+            return entry["branch"] or None
+    return None

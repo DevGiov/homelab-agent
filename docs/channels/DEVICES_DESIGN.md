@@ -1,6 +1,6 @@
 # Dispositivi come punti d'ingresso
 
-Deciso dal maintainer il 24/12/2026: l'assistente vocale è questo agente. Uno speaker, un orologio o degli occhiali sono solo un ingresso; Home Assistant espone strumenti e non fa da assistente. Stato: la parte server della fase D1 è fatta (registro, chiavi, chiamata, messaggio, regole, simulatore); manca la scheda «Dispositivi» nella Web UI.
+Deciso dal maintainer il 24/12/2026: l'assistente vocale è questo agente. Uno speaker, un orologio o degli occhiali sono solo un ingresso; Home Assistant espone strumenti e non fa da assistente. Stato: la fase D1 è fatta (registro, chiavi, chiamata, messaggio, regole, simulatore, scheda «Dispositivi»).
 
 ## 1. L'idea
 
@@ -99,7 +99,8 @@ Il WAV può avere qualunque frequenza: parte al ritmo vero, in mono a 16 kHz. St
 - **La voce non è un'identità.** Chi parla a uno speaker può essere chiunque. Quindi da un dispositivo:
   - un'azione che chiede conferma non si approva a voce né dal dispositivo. La richiesta resta nella Web UI e arriva a Telegram, e il dispositivo dice «Ti ho mandato la richiesta sul telefono». Senza Telegram dice che è nell'app. Vale anche per i lavori in background chiesti dal dispositivo;
   - ciò che è sopra la `clearance` non si legge né si manda: «È un dato privato, lo trovi nell'app». Il controllo sta nell'unico punto da cui la chiamata sintetizza: risposte, annunci dei lavori, frasi di attesa. Una frase del modello ha l'etichetta del prompt da cui è nata; senza etichetta vale `private`. Dopo la prima frase trattenuta il resto della risposta non si legge. La risposta per intero è nella conversazione;
-  - `security_mode` è sempre `auto`.
+  - `security_mode` è sempre `auto`, ma il revisore da solo approva solo letture: ogni modifica che vuole una conferma arriva all'utente;
+  - la scheda di conferma comincia da chi chiede («La chiede il dispositivo «Cucina» (cucina)…»), anche per un lavoro in background o dopo una ripresa ([`origin`](../../backend/app/devices/origin.py)).
 - **Il profilo rende privato il turno.** Il profilo dell'utente e la memoria privata entrano nel prompt. Con un profilo scritto, uno speaker con `clearance` `internal` risponde quasi sempre che il dato è privato. Per farlo rispondere si porta a `private`, sapendo chi lo sente.
 - **Permessi già dati.** Un permesso concesso «per questa chat» o «sempre» vale anche per un turno detto a un dispositivo.
 - **Annunci.** Un dispositivo in chiamata annuncia solo i lavori chiesti a lui.
@@ -111,6 +112,6 @@ Il WAV può avere qualunque frequenza: parte al ritmo vero, in mono a 16 kHz. St
 
 | Fase | Cosa |
 | :--- | :--- |
-| D1 (server fatto, manca la scheda) | Registro, chiavi, `/v1/devices/call` e `/message`, regole della sezione 4 tranne la scelta fra più dispositivi, scheda «Dispositivi» nelle impostazioni, un simulatore da riga di comando (`scripts/device_sim.py`: manda un WAV, salva la risposta) |
+| D1 (fatta) | Registro, chiavi, `/v1/devices/call` e `/message`, regole della sezione 4 tranne la scelta fra più dispositivi, scheda «Dispositivi» nelle impostazioni, un simulatore da riga di comando (`scripts/device_sim.py`: manda un WAV, salva la risposta) |
 | D2 | Adattatore ESPHome e primo satellite vero; scelta fra più dispositivi; annunci (fine di un lavoro) su un dispositivo |
 | D3 | Occhiali e orologio: testo breve per lo schermo, foto a richiesta |

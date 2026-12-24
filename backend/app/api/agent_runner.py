@@ -39,6 +39,7 @@ from app.api.schemas import (
     ChatResponse,
 )
 from app.channels.base import VOICE
+from app.devices import origin
 from app.llm import providers
 from app.memory import chat_modes, incognito_store, thread_store
 from app.observability.turns import observe_turn
@@ -695,6 +696,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(style_hint or None)
+        origin.device_var.set(device)
         rich_answer_var.set(channel is None)  # i blocchi `chart` e `mermaid` si disegnano solo nella Web UI
         turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)

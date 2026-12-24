@@ -5,11 +5,14 @@ revisione, ripiego del modello, budget, nomi dei tool e chi risolve una richiest
 Valori inventati: nessun indirizzo, nome o fatto di un'installazione reale."""
 # I fixture del revisore finto vengono da test_auto_review: i parametri dei test li ridefiniscono di proposito
 # ruff: noqa: F811
+import contextvars
+
 import pytest
 from test_auto_review import FakeRegistry, FakeReviewer, _manager, _run, cfg, registry, reviewer  # noqa: F401
 
 from app.automations.db import definitions as definitions_db
 from app.core.config import settings
+from app.devices import origin
 from app.llm import providers
 from app.security import approvals, auto_review, flows, permissions, policy
 from app.security.auto_mode_config import LOCKED
@@ -195,6 +198,34 @@ def test_a_run_of_a_model_written_automation_never_gets_a_write_approved(cfg, re
     assert "AUTOMATION DEFINITION (WRITTEN BY THE ASSISTANT" in prompt and "CURRENT REQUEST" not in prompt
     # Una lettura resta approvabile
     assert _run(registry, "http_get", {"url": "https://example.org/a"}, ctx=ctx) == {"ok": "http_get"}
+
+
+@pytest.fixture
+def asked_by_a_device():
+    token = origin.device_var.set({"name": "Ingresso", "room": "corridoio"})
+    yield
+    origin.device_var.reset(token)
+
+
+def test_a_request_heard_by_a_device_never_gets_a_write_approved(cfg, reviewer, registry, asked_by_a_device):
+    ctx = ReviewContext(request="fai uno snapshot", provider="locale-finto")
+    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, ctx=ctx)
+    assert registry.calls == [] and res["auto_review"]["decision"] == "ask"
+    assert res["auto_review"]["model_decision"] == "approve" and "viene da un dispositivo" in res["auto_review"]["reason"]
+    prompt = reviewer.calls[-1]["prompt"]
+    assert "CURRENT REQUEST (heard by a device in a room" in prompt and "written by the user" not in prompt
+    assert _run(registry, "http_get", {"url": "https://example.org/a"}, ctx=ctx) == {"ok": "http_get"}  # una lettura sì
+
+
+def test_the_device_that_asked_is_remembered_after_an_approval(monkeypatch):
+    from app.agent import turn_resume
+
+    device = {"name": "Ingresso", "room": "corridoio"}
+    meta = turn_resume.turn_meta({"device": device})
+    seen = []
+    monkeypatch.setattr("app.agent.execution_log.resume_plan", lambda *a: seen.append(origin.asked_by()) or {})
+    contextvars.copy_context().run(turn_resume.resume_checkpoint, {"kind": "plan", "state": {"meta": meta}}, "apr_x", True)
+    assert seen == ["La chiede il dispositivo «Ingresso» (corridoio): può averla detta chiunque sia lì."]
 
 
 def test_a_run_of_a_user_written_automation_is_presented_as_a_definition(cfg, reviewer, registry):

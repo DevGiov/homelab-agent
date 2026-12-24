@@ -48,6 +48,7 @@ export interface AutomationApprovalItem {
   tool_name: string;
   arguments?: any;
   command_preview?: string;
+  command_prefix?: string | null;
   risk_reason?: string;
   auto_review?: AutoReview | null;
   status: string;

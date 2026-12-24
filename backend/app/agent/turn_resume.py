@@ -4,6 +4,7 @@ from typing import Any, Dict
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
 from app.agent.turn_reasoning import TurnReasoning
+from app.devices import origin
 from app.security import flows, provider_grant
 
 
@@ -45,6 +46,7 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         "security_mode": state.get("security_mode") or "auto",
         # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
         "request_forwarded": flows.is_forwarded(state.get("request_tag")),
+        "device": state.get("device"),  # chiesta a un dispositivo: vale anche dopo una ripresa
     }
 
 
@@ -60,6 +62,7 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
     from app.agent.execution_log import resume_plan
 
     state = checkpoint["state"]
+    origin.device_var.set(meta_of(checkpoint).get("device"))
     sess = current_session_var.get()
     if sess is not None:
         sess.reasoning_used.restore(meta_of(checkpoint).get("reasoning"), state.get("reasoning_used"))

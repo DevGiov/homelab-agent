@@ -49,26 +49,27 @@ def view(connector_id: str) -> Dict[str, Any]:
     except ConnectorError as e:
         live, error = {}, str(e)
     before = {e.identity: e.resource_id for e in table.values() if e.identity and e.resource_id not in live}
-    resources = [_row(connector_id, r, table.get((connector_id, r.id)), live, table, before) for r in live.values()]
+    names = service.shown_names(live)
+    resources = [_row(connector_id, r, table.get((connector_id, r.id)), live, table, names, before) for r in live.values()]
     resources += [_missing(e, "unknown" if error else "missing") for e in table.values() if e.resource_id not in live]
     resources.sort(key=lambda r: (r["area"] is None, (r["area"] or "").casefold(), r["name"].casefold(), r["id"]))
     return {"reachable": error is None, "error": error, "resources": resources}
 
 
 def _row(connector_id: str, resource: Resource, entry: Optional[Entry], live: Mapping[str, Resource],
-         table: Mapping[store.Key, Entry], before: Mapping[str, str]) -> Dict[str, Any]:
+         table: Mapping[store.Key, Entry], names: Mapping[str, str], before: Mapping[str, str]) -> Dict[str, Any]:
     # Come se l'utente accettasse il livello del tipo: per un gruppo conta ciò che contiene
     as_proposed = _entry(connector_id, Change(resource.id, resource.proposed), resource)
-    proposed, members = service.effective_level(as_proposed, resource, live, table)
+    proposed, members = service.effective_level(as_proposed, resource, live, table, names)
     status, setting, effective = "off", None, None
     if entry is not None:
         status = "ok" if entry.identity == resource.identity else "changed"
         setting = _setting(entry, proposed)
-        effective = service.effective_level(entry, resource, live, table)[0]
+        effective = service.effective_level(entry, resource, live, table, names)[0]
     return {"id": resource.id, "name": resource.name, "area": resource.area, "kind": resource.kind,
             "kind_label": resource.kind_label, "state": resource.reading.state, "available": resource.reading.available,
             "actions": [a.describe() for a in resource.actions], "proposed": proposed, "status": status,
-            "setting": setting, "effective_level": effective, "members": list(members), "opaque": resource.opaque,
+            "setting": setting, "effective_level": effective, "members": [m.shown_name for m in members], "opaque": resource.opaque,
             "renamed_from": before.get(resource.identity) if entry is None and resource.identity else None}
 
 
