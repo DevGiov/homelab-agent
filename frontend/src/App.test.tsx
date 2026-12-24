@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { jsonResponse, mockBackend } from './test/backend';
 
+// I componenti caricati a parte si importano qui: la loro prima trasformazione, lenta sotto carico, non conta nelle attese
+import './components/settings/SettingsModal';
+
 describe('App: landmark della pagina', () => {
   beforeEach(() => {
     // jsdom non implementa lo scorrimento della lista dei messaggi
@@ -167,8 +170,7 @@ describe('App: finestra delle impostazioni', () => {
     act(() => opener.focus());
     fireEvent.click(opener);
 
-    // La finestra è caricata a parte: sotto carico il secondo di attesa predefinito non basta
-    const dialog = await screen.findByRole('dialog', { name: 'Impostazioni & Personalizzazione' }, { timeout: 5000 });
+    const dialog = await screen.findByRole('dialog', { name: 'Impostazioni & Personalizzazione' });
     expect(dialog.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: 'Tab', shiftKey: true });
     expect(dialog.contains(document.activeElement)).toBe(true);

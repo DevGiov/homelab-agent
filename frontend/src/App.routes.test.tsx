@@ -3,6 +3,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { jsonResponse, mockBackend, sseResponse, type RecordedRequest } from './test/backend';
 
+// I componenti caricati a parte si importano qui: la loro prima trasformazione, lenta sotto carico, non conta nelle attese
+import './components/automations/AutomationsView';
+import './components/calendar/CalendarView';
+import './components/memory/MemoryView';
+import './components/metrics/MetricsView';
+import './components/projects/ProjectsView';
+import './components/tasks/TaskPage';
+
 const THREADS = [
   { thread_id: 'thr-1', title: 'Volo Giappone 2027', last_message: 'Prenotato', checkpoint_count: 2 },
   { thread_id: 'thr-2', title: 'Backup del NAS', last_message: 'Fatto', checkpoint_count: 1 },

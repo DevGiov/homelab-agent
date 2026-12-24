@@ -16,6 +16,10 @@ vi.mock('mermaid', () => {
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { MERMAID_CONFIG, renderDiagram, resetDiagrams, sanitizeCss, sanitizeSvg } from './mermaidRender';
 
+// I componenti caricati a parte si importano qui: la loro prima trasformazione, lenta sotto carico, non conta nelle attese
+import './ChartBlock';
+import './MermaidDiagram';
+
 const diagram = (body = 'flowchart TD\n  A --> B') => '```mermaid\n' + body + '\n```';
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg"><g><text>nodo</text></g></svg>';
 
