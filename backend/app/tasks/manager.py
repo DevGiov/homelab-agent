@@ -278,6 +278,7 @@ class TaskManager:
         }
         if task["origin_channel"]:
             state["channel"] = task["origin_channel"]
+        state["device"] = options.get("device")
         return state
 
     def _resumed_state(self, task: Dict[str, Any], resume: _Resume) -> Dict[str, Any]:
@@ -450,7 +451,8 @@ class TaskManager:
     def _notify(self, task: Dict[str, Any], text: str, tag: Optional[Dict[str, Any]], withheld: Optional[str] = None) -> None:
         """Il task nato da un canale manda lì l'esito, con il controllo della risposta di un turno (`withheld`: l'avviso
         se il livello del canale non lo lascia passare)."""
-        if not task["origin_channel"] or not task["origin_chat"]:
+        # A un dispositivo (`voice` con una chat) non si scrive: il risultato è nella conversazione, e una chiamata lo dice
+        if not task["origin_channel"] or not task["origin_chat"] or task["origin_channel"] == VOICE:
             return
         from app.channels.hub import get_hub
         try:
@@ -464,6 +466,10 @@ class TaskManager:
         """Il task nato da un canale chiede lì l'approvazione, con i pulsanti (C2); l'anteprima passa il controllo con
         l'etichetta del task in quel momento."""
         if not task["origin_channel"] or not task["origin_chat"] or not request_id:
+            return
+        if task["origin_channel"] == VOICE:  # chiesta a un dispositivo: la conferma va al telefono
+            from app.devices import phone
+            phone.ask(request_id, tag, task["thread_id"], task_id=task["task_id"], request=task.get("request"))
             return
         from app.channels.hub import get_hub
         try:

@@ -23,6 +23,7 @@ from app.channels import threads as channel_threads
 from app.connectors import store as things_store
 from app.core import runtime_settings
 from app.core.config import settings
+from app.devices import registry as device_registry
 from app.llm import costs, provider_config
 from app.memory import (
     chat_modes,
@@ -85,6 +86,7 @@ def init_storage() -> None:
     thread_store.init_db()
     channel_threads.init_db()
     channel_messages.init_db()
+    device_registry.init_db()
     profile.init_profile_db()
     procedures.init_procedures_db()
     memory_consolidation.init_consolidation_db()

@@ -58,6 +58,8 @@ class AgentState(TypedDict, total=False):
     security_mode: Optional[str]
     # Id del canale da cui arriva il turno (app.channels); None per la Web UI, `voice` per una sua chiamata
     channel: Optional[str]
+    # Nome e stanza del dispositivo che ha chiesto il turno (app.devices): dati per il modello, non istruzioni
+    device: Optional[Dict[str, str]]
     # Sensibilità (app.security.flows, Tag.to_dict): di tutto ciò che il turno ha in contesto, e della parte che vede
     # il router (richiesta e ultimi messaggi, senza la memoria)
     tag: Optional[Dict[str, Any]]
