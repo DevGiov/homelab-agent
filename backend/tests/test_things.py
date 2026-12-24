@@ -690,7 +690,7 @@ def test_a_group_that_contains_a_protected_thing_is_protected(home, domain, acti
     choose(LIGHT, "free")
     guarded = act(f"{domain}.sera", action, mode="dangerous")
     assert approvals.is_once(guarded["command_prefix"])
-    assert guarded["command_preview"].endswith("— agisce su: Varco, Faretto") and home.commands == []
+    assert guarded["command_preview"].endswith("— agisce su: Varco (esterno), Faretto (cucina)") and home.commands == []
 
 
 def test_the_card_never_hides_the_protected_member(home):
@@ -701,7 +701,7 @@ def test_the_card_never_hides_the_protected_member(home):
     home.add("group.sera", "off", "Sera", members=[*lights, GATE])
     choose("group.sera", "protected")
     guarded = act("group.sera", "turn_on", provenance=Provenance((("email_fetch_unread", "x"),), ()))
-    assert "agisce su: Varco, " in guarded["command_preview"] and guarded["command_preview"].endswith("e altre 4")
+    assert "agisce su: Varco (esterno), " in guarded["command_preview"] and guarded["command_preview"].endswith("e altre 4")
     text = hub._approval_text(hub._approval_details(guarded["request_id"]))
     assert guarded["command_preview"] in text and "Approva solo se l'azione la vuoi tu." in text
 
@@ -759,6 +759,40 @@ def test_a_group_that_gains_a_member_needs_a_new_approval(home):
     home.set("group.sera", members=[GATE, PLUG])
     approve(guarded)
     assert asks(execute(guarded)) and home.commands == []
+
+
+def test_the_approval_of_a_group_is_for_its_members_and_not_for_their_names(home):
+    home.add("cover.lato", "closed", "Varco", "ext", device_class="gate")
+    home.add("group.sera", "off", "Sera", members=[GATE])
+    choose("group.sera", "protected")
+    guarded = act("group.sera", "turn_on")
+    home.set("group.sera", members=["cover.lato"])
+    approve(guarded)
+    assert asks(execute(guarded)) and home.commands == []
+    # Sulla scheda due cose con lo stesso nome si distinguono
+    home.set("group.sera", members=[GATE, "cover.lato"])
+    assert f"agisce su: Varco (esterno, {GATE}), Varco (esterno, cover.lato)" in act("group.sera", "turn_on")["command_preview"]
+
+
+# --- Chiesta a un dispositivo ---------------------------------------------------------------------------------
+
+@pytest.fixture
+def speaker():
+    from app.devices import origin
+
+    token = origin.device_var.set({"name": "Ingresso", "room": "corridoio"})
+    yield
+    origin.device_var.reset(token)
+
+
+def test_the_card_says_which_device_asked(home, speaker):
+    from app.channels import hub
+
+    choose(GATE, "protected")
+    guarded = act()
+    said = "La chiede il dispositivo «Ingresso» (corridoio)"
+    assert guarded["risk_reason"].startswith(said) and guard.PROTECTED_REASON in guarded["risk_reason"]
+    assert said in hub._approval_text(hub._approval_details(guarded["request_id"]))
 
 
 def test_a_group_of_people_does_not_say_who_is_home(home):

@@ -59,6 +59,7 @@ from app.agent.llm_calls import (
 from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
 from app.channels.base import VOICE
 from app.core import runtime_settings
+from app.devices import origin
 from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
@@ -302,6 +303,7 @@ class TaskManager:
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(task["options"].get("style_hint") or None)
+        origin.device_var.set(task["options"].get("device"))
         rich_answer_var.set(task["origin_channel"] in (None, VOICE))  # solo la Web UI disegna i blocchi `chart` e `mermaid`
         turn_instruction_var.set(project_execution.thread_instruction(task["thread_id"]))
         providers.turn_provider_var.set(task["provider"])
