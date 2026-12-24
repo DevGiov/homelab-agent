@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { documentTitle, formatRoute, HOME, isPlainClick, parseRoute, viewRoute, type Route } from './route';
+import { documentTitle, formatRoute, HOME, isPlainClick, NOTES_ROUTE, parseRoute, viewRoute, type Route } from './route';
 
 describe('formatRoute e parseRoute', () => {
   const table: Array<[Route, string]> = [
@@ -113,5 +113,16 @@ describe('isPlainClick', () => {
     expect(isPlainClick({ ...click, altKey: true })).toBe(false);
     expect(isPlainClick({ ...click, button: 1 })).toBe(false);
     expect(isPlainClick({ ...click, defaultPrevented: true })).toBe(false);
+  });
+});
+
+describe('la scheda «Appunti»', () => {
+  it('ha la sua URL, che non si confonde con un progetto che si chiama «appunti»', () => {
+    expect(formatRoute(NOTES_ROUTE)).toBe('/progetti?scheda=appunti');
+    expect(parseRoute('/progetti?scheda=appunti')).toEqual({ view: 'projects', slug: null, tab: 'notes' });
+    expect(parseRoute('/progetti/?scheda=appunti')).toEqual(NOTES_ROUTE);
+    expect(parseRoute('/progetti/appunti')).toEqual({ view: 'projects', slug: 'appunti' });
+    expect(parseRoute('/progetti?scheda=altro')).toEqual({ view: 'projects', slug: null });
+    expect(documentTitle(NOTES_ROUTE, null, 'Iris')).toBe('Appunti · Progetti · Iris');
   });
 });
