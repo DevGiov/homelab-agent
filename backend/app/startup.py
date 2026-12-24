@@ -22,6 +22,7 @@ from app.channels import telegram as telegram_channel
 from app.channels import threads as channel_threads
 from app.core import runtime_settings
 from app.core.config import settings
+from app.devices import registry as device_registry
 from app.llm import costs, provider_config
 from app.memory import facts, hybrid_search, procedures, profile, thread_store, vector_store
 from app.observability import health, system_config
@@ -74,6 +75,7 @@ def init_storage() -> None:
     thread_store.init_db()
     channel_threads.init_db()
     channel_messages.init_db()
+    device_registry.init_db()
     profile.init_profile_db()
     procedures.init_procedures_db()
     memory_consolidation.init_consolidation_db()
