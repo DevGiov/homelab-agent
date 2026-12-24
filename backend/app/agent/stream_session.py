@@ -68,6 +68,7 @@ class StreamSession:
         self._step_started: Dict[Tuple[Any, Any], List[float]] = {}
         # La richiesta su cui il turno si sta sospendendo (evento `approval_required`), per lo `sync`
         self.approval: Optional[Dict[str, Any]] = None
+        self.stop_note_id = ""  # il messaggio con la nota dello stop, che riceve il testo già scritto
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)

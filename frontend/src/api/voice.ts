@@ -62,7 +62,8 @@ export interface CallRequest {
 /** Gli eventi di una chiamata (backend: app/channels/call.py). Dopo `audio` arriva un messaggio binario: PCM a 16 bit mono. */
 export type CallEvent =
   | { type: 'state'; state: 'preparing' | 'listening' | 'hearing' | 'thinking' | 'speaking' }
-  | { type: 'heard'; text: string }
+  /** `original`: ciò che si era sentito, se il controllo l'ha corretto. */
+  | { type: 'heard'; text: string; original?: string }
   /** Un rumore, un «ok», parole non rivolte all'agente: non interrompono e non diventano un messaggio. */
   | { type: 'ignored'; text: string }
   | { type: 'turn'; thread_id: string }

@@ -105,7 +105,7 @@ def test_a_phrase_is_a_wav_with_its_record_readable_only_by_the_owner(on):
         assert (f.getframerate(), f.getnchannels(), f.getsampwidth()) == (16_000, 1, 2)
         assert np.array_equal(np.frombuffer(f.readframes(f.getnframes()), dtype="<i2"), SAMPLES)
     [record] = records(on)
-    assert datetime.fromisoformat(record.pop("at")).utcoffset() == timedelta(0)
+    assert datetime.fromisoformat(record.pop("at")).utcoffset() == timedelta(0) and record.pop("mark") > 0
     assert record == {"call_id": "c1", "thread_id": "../../etc/passwd", "heard": "la cucina", "kind": "request",
                       "text": "Parole corrette", "situation": "saying", "listener": runtime_settings.get("voice", "listen_model")}
 
@@ -273,6 +273,17 @@ def test_a_phrase_that_cannot_be_bound_is_not_kept(on, monkeypatch, caplog):
     assert list(on.iterdir()) == []
     assert "non legate" in caplog.text
     call_audio.forget("c9")
+
+
+def test_a_conversation_deleted_before_its_phrases_know_it_takes_them_away(on):
+    save(thread_id=None, call_id="c1")
+    taken = call_audio.mark()  # si sta ancora capendo
+    call_audio.delete_thread("t-nuova")
+    save(since=taken, thread_id=None, call_id="c1", heard="in ascolto")
+    save(thread_id=None, call_id="c1", heard="dopo")
+    call_audio.bind("c1", "t-nuova")
+    assert [(r["heard"], r["thread_id"]) for r in records(on)] == [("dopo", "t-nuova")]
+    assert len(list(on.iterdir())) == 2
 
 
 def test_deleting_a_conversation_deletes_only_its_phrases(on):
@@ -557,6 +568,22 @@ def test_hanging_up_while_the_first_turn_is_starting_still_names_the_phrases(on,
         later.start()
         talk.end()
         assert threads(on) == ["nuova-1"]  # quando la chiamata si dice finita, è già tutto scritto
+        later.join()
+
+
+def test_hanging_up_while_the_first_turn_is_being_interrupted_still_names_the_phrases(on, phone, monkeypatch):  # noqa: F811
+    release, asked = _slow_first_turn(phone, monkeypatch)
+    phone.words = ["prima", "anzi no"]
+    with _new_conversation() as talk:
+        talk.say()
+        _wait(lambda: len(asked) == 1)
+        talk.say()
+        talk.until("heard", text="anzi no")  # ora aspetta il primo turno, per fermarlo
+        _wait(lambda: len(list(on.glob("*.wav"))) == 2)
+        later = threading.Timer(0.3, release.set)
+        later.start()
+        talk.end()
+        assert threads(on) == ["nuova-1", "nuova-1"]
         later.join()
 
 

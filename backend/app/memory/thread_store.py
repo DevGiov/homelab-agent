@@ -755,6 +755,15 @@ def clear_summary(thread_id: str) -> bool:
     return bool(deleted)
 
 
+def has_message(thread_id: str, message_id: str) -> bool:
+    conn = _get_conn()
+    try:
+        return conn.execute("SELECT 1 FROM thread_messages WHERE thread_id = ? AND message_id = ?",
+                            (thread_id, message_id)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def last_message_id(thread_id: str) -> Optional[str]:
     """L'id dell'ultimo messaggio salvato del thread (di qualunque tipo): dove si ancora una nota di ripiegamento."""
     conn = _get_conn()

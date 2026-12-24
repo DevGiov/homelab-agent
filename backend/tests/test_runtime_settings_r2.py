@@ -542,6 +542,20 @@ def test_the_scheduler_is_switched_on_off_and_on_again_from_another_thread(servi
     asyncio.run(service())
 
 
+def test_a_setting_that_cannot_be_read_leaves_the_scheduler_as_it_is(services, monkeypatch, caplog):
+    async def service():
+        startup.start(warm_embeddings=False)
+        monkeypatch.setattr(rs, "get", lambda *a: 1 / 0)
+        startup.apply_system_settings()
+        assert not services.is_running  # il predefinito è acceso, l'utente lo vuole spento
+        services.start()
+        startup.apply_system_settings()
+        assert services.is_running
+
+    asyncio.run(service())
+    assert "lasciato com'è" in caplog.text
+
+
 def test_the_sampler_restarts_with_the_saved_interval(services, monkeypatch):
     purged, done = [], threading.Event()
     monkeypatch.setattr(health.store, "purge_older_than", lambda days: purged.append(days) or done.set() or 0)

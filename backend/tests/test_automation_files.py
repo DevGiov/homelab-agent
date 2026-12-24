@@ -47,6 +47,16 @@ def test_only_the_scripts_of_the_installation_run(data):
         assert script_file(path) is None
 
 
+@pytest.mark.parametrize("entrypoint", ['"; open({mark!r}, "w"); entry_name = "', '"\nopen({mark!r}, "w")\nx = "', "run"])
+def test_the_name_of_the_function_is_never_code(data, entrypoint):
+    script = Path(settings.automation_scripts_dir) / 'con"virgolette.py'
+    script.write_text("def run():\n    return 'run'\n\ndef main():\n    return 'main'\n")
+    res = SandboxedCodeRunner().run_script(script_path=script.name, entrypoint_func=entrypoint.replace("{mark!r}", repr(str(data / "eseguito"))),
+                                           context_payload={}, timeout_seconds=10)
+    assert not (data / "eseguito").exists()
+    assert res["output"] == ("run" if entrypoint == "run" else "main")
+
+
 def test_the_script_of_the_built_in_template_is_found():
     template = json.loads((Path(code_runner.BACKEND_DIR) / "app/automations/templates/github_issue_repair.json").read_text())
     paths = [s["parameters"]["script_path"] for s in template["workflow"]["steps"] if (s.get("parameters") or {}).get("script_path")]

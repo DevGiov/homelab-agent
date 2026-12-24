@@ -28,6 +28,7 @@ class GatedGraph:
         self.entered = {}
         self.order = []
         self.states = {}
+        self.answers, self.label = {}, "public"
         self._lock = threading.Lock()
 
     def gate(self, task):
@@ -46,8 +47,8 @@ class GatedGraph:
         gate = self.gates.get(task)
         if gate is not None:
             assert gate.wait(10), f"cancello di '{task}' mai aperto"
-        return {"final_response": f"risposta a {task}", "mode": "chat",
-                "tag": {"label": "public", "untrusted": False, "reasons": []}}
+        return {"final_response": self.answers.get(task, f"risposta a {task}"), "mode": "chat",
+                "tag": {"label": self.label, "untrusted": False, "reasons": []}}
 
 
 @pytest.fixture
@@ -351,7 +352,7 @@ def test_stop_ends_the_running_turn_and_the_queue_still_runs(graph, thread, clie
     assert agent_runner.queued_count(thread) == 1  # lo stop non svuota la coda
     gate.set()
     assert queued.wait_started(5) is not None and _idle(thread)
-    assert _contents(thread) == [("user", "uno"), ("assistant", "[Esecuzione interrotta dall'utente]"),
+    assert _contents(thread) == [("user", "uno"), ("assistant", "risposta a uno\n\n[Esecuzione interrotta dall'utente]"),
                                  ("user", "due"), ("assistant", "risposta a due")]
 
 
@@ -369,7 +370,36 @@ def test_a_stopped_turn_still_occupies_the_thread_until_it_closes(graph, thread)
     assert graph.order == ["uno", "due"]
 
 
+def _stopped(graph, thread, answer):
+    graph.answers["uno"] = answer
+    gate = graph.gate("uno")
+    agent_runner.submit_turn("uno", thread, model="m")
+    assert graph.entered_event("uno").wait(5) and agent_runner.stop_turn(thread)
+    return gate
+
+
+@pytest.mark.parametrize("label", ["public", "private"])
+def test_a_stopped_answer_keeps_what_was_already_written(graph, thread, label):
+    graph.label = label
+    gate = _stopped(graph, thread, "Il primo è Marte, il secondo ")
+    following = agent_runner.submit_turn("qual era il secondo?", thread, model="m").queued
+    gate.set()
+    assert following.wait_started(5) and _idle(thread)
+    assert _contents(thread) == [("user", "uno"), ("assistant", f"Il primo è Marte, il secondo\n\n{agent_runner.INTERRUPTED_NOTE}"),
+                                 ("user", "qual era il secondo?"), ("assistant", "risposta a qual era il secondo?")]
+    assert thread_store.get_thread_messages(thread)[1]["sensitivity"]["label"] == label  # del testo, non della nota
+
+
+def test_a_conversation_deleted_while_its_turn_is_closing_stays_deleted(graph, thread):
+    gate = _stopped(graph, thread, "Il primo è Marte")
+    thread_store.delete_thread_messages(thread)
+    gate.set()
+    assert _idle(thread) and _contents(thread) == []
+
+
 def test_the_note_of_a_stop_does_not_make_the_conversation_private(graph, thread):
+    graph.answers["uno"] = agent_runner.INTERRUPTED_NOTE  # niente di scritto
+    graph.label = "private"
     gate = graph.gate("uno")
     agent_runner.submit_turn("uno", thread, model="m")
     assert graph.entered_event("uno").wait(5) and agent_runner.stop_turn(thread)

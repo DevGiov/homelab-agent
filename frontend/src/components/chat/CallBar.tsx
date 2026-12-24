@@ -46,6 +46,11 @@ export const CallBar: React.FC<{ call: ActiveCall; onToggleMute: () => void; onH
             {call.ignored && 'Ignorato: '}«{call.heard}»
           </p>
         )}
+        {call.original && (
+          <p className="text-xs text-fg-muted truncate" title={call.original}>
+            Sentito: «{call.original}»
+          </p>
+        )}
         {call.keepsAudio && <p className="text-xs text-amber-300">Audio conservato per un giorno</p>}
       </div>
       <button

@@ -178,7 +178,8 @@ class SandboxedCodeRunner:
                 clean_env[s] = os.environ[s]
 
         # Script runner in-line che esegue il file e gestisce AutomationContext
-        worker_code = f"""
+        # Nessun valore entra in questo testo: verrebbe eseguito. Arrivano tutti da stdin
+        worker_code = """
 import sys, json, os
 from pathlib import Path
 import importlib.util
@@ -186,29 +187,29 @@ import importlib.util
 from sdk.context import AutomationContext
 
 payload = json.loads(sys.stdin.read())
-ctx_data = payload.get("context", {{}})
-secrets = payload.get("secrets", {{}})
+ctx_data = payload.get("context", {})
+secrets = payload.get("secrets", {})
 secrets_whitelist = payload.get("secrets_whitelist", [])
 
 ctx = AutomationContext(
     automation_id=ctx_data.get("automation_id", "custom_code"),
     run_id=ctx_data.get("run_id", "run_custom"),
     step_id=ctx_data.get("step_id", "step_custom"),
-    inputs=ctx_data.get("inputs", {{}}),
-    step_outputs=ctx_data.get("step_outputs", {{}}),
+    inputs=ctx_data.get("inputs", {}),
+    step_outputs=ctx_data.get("step_outputs", {}),
     secrets=secrets,
     secrets_whitelist=secrets_whitelist,
     artifacts_dir=ctx_data.get("artifacts_dir")
 )
 
-script_file = Path(r"{script_path}")
+script_file = Path(payload["script_path"])
 spec = importlib.util.spec_from_file_location("custom_user_module", script_file)
 mod = importlib.util.module_from_spec(spec)
 sys.modules["custom_user_module"] = mod
 
 try:
     spec.loader.exec_module(mod)
-    entry_name = "{entrypoint_func or ''}"
+    entry_name = payload["entrypoint"]
     if entry_name and hasattr(mod, entry_name):
         target = getattr(mod, entry_name)
     elif hasattr(mod, "main"):
@@ -230,24 +231,24 @@ try:
         res = getattr(mod, "result", None)
 
     # Serializzazione output
-    out = {{
+    out = {
         "success": True,
         "output": res,
         "logs": ctx.logs,
         "artifacts": ctx.created_artifacts
-    }}
+    }
     print("===RESULT_START===")
     print(json.dumps(out, ensure_ascii=False, default=str))
     print("===RESULT_END===")
 except Exception as e:
     import traceback
-    err_out = {{
+    err_out = {
         "success": False,
         "error": str(e),
         "traceback": traceback.format_exc(),
         "logs": ctx.logs,
         "artifacts": ctx.created_artifacts
-    }}
+    }
     print("===RESULT_START===")
     print(json.dumps(err_out, ensure_ascii=False, default=str))
     print("===RESULT_END===")
@@ -255,6 +256,8 @@ except Exception as e:
 """
 
         input_data = {
+            "script_path": str(script_path),
+            "entrypoint": str(entrypoint_func or ""),
             "context": context_payload,
             "secrets": {k: os.environ.get(k, "") for k in allowed_secrets if k in os.environ},
             "secrets_whitelist": list(allowed_secrets),

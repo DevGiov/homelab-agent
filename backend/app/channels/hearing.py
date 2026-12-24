@@ -16,6 +16,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
+from difflib import SequenceMatcher
 from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -33,6 +34,7 @@ REQUEST, STOP, ASIDE, UNFINISHED = "request", "stop", "aside", "unfinished"
 TIMEOUT_SECONDS = 3.0
 MAX_CHARS = 2000  # un dettato più lungo resta com'è: riscriverlo tutto farebbe aspettare più di quanto aiuti
 CONTEXT_CHARS = 1500
+MIN_LIKENESS = 0.6
 
 _VOCABULARY_TAG = flows.tag_of(Label.PRIVATE, "vocabolario dell'utente")
 # Le richieste lasciate indietro da un server lento finirebbero davanti al turno vero: oltre due non se ne aggiungono
@@ -136,9 +138,16 @@ def _try(*args) -> Optional[Heard]:
         return None
 
 
-def _keeps_numbers(text: str, corrected: str) -> bool:
-    """Un numero sentito («ferma il container 125») non lo cambia nessuna correzione; uno in più può venire da un nome («V100»)."""
-    return not Counter(re.findall(r"\d+", text)) - Counter(re.findall(r"\d+", corrected))
+def _same_words(text: str, corrected: str) -> bool:
+    """Se la correzione è ancora ciò che si è sentito. Un numero sentito («ferma il container 125») non cambia e non sparisce, e
+    non ne nasce uno («riavvia il container»): solo dentro un nome («V100») o di una cifra («Inkling 2»). E le parole si
+    somigliano: quelle giuste, sulle frasi di prova, sempre sopra 0,8."""
+    if Counter(re.findall(r"\d+", text)) - Counter(re.findall(r"\d+", corrected)):
+        return False
+    if set(re.findall(r"\b\d{2,}\b", corrected)) - set(re.findall(r"\d+", text)):
+        return False
+    letters = ["".join(re.findall(r"\w", t.lower())) for t in (text, corrected)]
+    return SequenceMatcher(None, *letters, autojunk=False).ratio() >= MIN_LIKENESS
 
 
 def check(text: str, situation: Situation, *, thread_id: Optional[str] = None, provider: Optional[str] = None,
@@ -163,13 +172,13 @@ def check(text: str, situation: Situation, *, thread_id: Optional[str] = None, p
             pool.shutdown(wait=False)  # una chiamata scaduta finisce da sola: il suo risultato non serve più
     if not isinstance(heard, Heard) or not heard.text.strip():
         return Heard(kind=REQUEST, text=text)
-    return Heard(kind=heard.kind, text=heard.text.strip() if _keeps_numbers(text, heard.text) else text)
+    return Heard(kind=heard.kind, text=heard.text.strip() if _same_words(text, heard.text) else text)
 
 
-def warm(thread_id: Optional[str], provider: Optional[str], model: Optional[str]) -> None:
+def warm(thread_id: Optional[str], provider: Optional[str], model: Optional[str], sensitivity: Optional[str] = None) -> None:
     """Carica il modello della conversazione e, nella sua cache, l'istruzione del controllo. Aspetta, e non fallisce."""
     if voice_config.current().check_heard:
-        _try("Ciao.", WAITING, thread_id, provider, model, None, True)
+        _try("Ciao.", WAITING, thread_id, provider, model, sensitivity, True)
 
 
 def corrected(text: str, *, thread_id: Optional[str] = None, provider: Optional[str] = None, model: Optional[str] = None,

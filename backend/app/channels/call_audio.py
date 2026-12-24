@@ -138,7 +138,7 @@ def save(samples: np.ndarray, *, since: int, call_id: str, thread_id: Optional[s
         directory = settings.call_audio_path
         audio, details = directory / f"{stem}.wav", directory / f"{stem}.json"
         record = {
-            "at": _iso(ms), "call_id": call_id, "heard": heard, "kind": kind, "text": text, "situation": situation,
+            "at": _iso(ms), "mark": since, "call_id": call_id, "heard": heard, "kind": kind, "text": text, "situation": situation,
             "listener": "server" if config.listen_engine == voice_config.SERVER else config.listen_model,
         }
         with _LOCK:
@@ -171,6 +171,9 @@ def bind(call_id: str, thread_id: str) -> None:
                 for path in (p for p in files if p.suffix == ".json"):
                     record = _record(path)
                     if record and record.get("call_id") == call_id and not record.get("thread_id"):
+                        if record.get("mark", 0) < _deleted.get(thread_id, 0):  # eliminata prima che la frase avesse il suo nome
+                            _remove(files)
+                            continue
                         try:
                             _write(path, _encode({**record, "thread_id": thread_id}))
                         except OSError:

@@ -331,7 +331,9 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
                          "model": model, "incognito": incognito, "security_mode": security_mode, **result}
                 state.update(respond_node(state))
             resp = _chat_response(state, thread_id, mode, provider, model, security_mode, sess)
-            if not incognito and not sess.is_stopped():
+            if not incognito and sess.is_stopped():
+                _keep_partial(thread_id, sess, resp)
+            elif not incognito:
                 thread_store.save_assistant_message(thread_id, resp.model_dump())
             sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(thread_id) > 0})
         except Exception as e:
@@ -590,7 +592,9 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                 turn.mode = final_state.get("mode")
             delegated.update(final_state.get("delegated_task") or {})
             resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
-            if not incognito and not sess.is_stopped():
+            if not incognito and sess.is_stopped():
+                _keep_partial(effective_thread_id, sess, resp)
+            elif not incognito:
                 thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
                 if needs_title_generation:
                     threading.Thread(
@@ -638,14 +642,27 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
 def stop_turn(thread_id: str) -> bool:
     """Ferma il turno attivo del thread e lascia nella conversazione la nota dell'interruzione. False, senza scrivere
     nulla, se non c'è un turno attivo (ISS-37). I messaggi in coda restano e partono dopo il turno fermato."""
-    sess = get_session(thread_id)
-    if not sess or not sess.is_active():
-        return False
-    sess.stop()
-    # Un testo fisso è pubblico: senza etichetta varrebbe `private`, e da lì la conversazione non potrebbe più cercare sul web
-    thread_store.save_assistant_message(thread_id, {"response": INTERRUPTED_NOTE, "error": False,
-                                                    "sensitivity": flows.PUBLIC_TAG.to_dict()})
-    return True
+    with _thread_lock(thread_id):
+        sess = get_session(thread_id)
+        if not sess or not sess.is_active():
+            return False
+        sess.stop()
+        # Un testo fisso è pubblico: senza etichetta varrebbe `private`, e da lì la conversazione non potrebbe più cercare sul web
+        sess.stop_note_id = thread_store.save_assistant_message(thread_id, {"response": INTERRUPTED_NOTE, "error": False,
+                                                                            "sensitivity": flows.PUBLIC_TAG.to_dict()})
+        return True
+
+
+def _keep_partial(thread_id: str, sess: StreamSession, resp: ChatResponse) -> None:
+    """Un turno fermato a metà della risposta: il testo già scritto, con la sua etichetta, va nel messaggio della nota. Chi
+    interrompe spesso chiede proprio di quello («qual era il secondo?»)."""
+    text = (resp.response or "").strip()
+    if not text or resp.isError or text == INTERRUPTED_NOTE:
+        return
+    with _thread_lock(thread_id):  # `stop_turn` può essere ancora a metà
+        note = sess.stop_note_id
+        if note and thread_store.has_message(thread_id, note):  # la conversazione c'è ancora
+            thread_store.save_assistant_message(thread_id, {**resp.model_dump(), "response": f"{text}\n\n{INTERRUPTED_NOTE}"}, ast_msg_id=note)
 
 
 def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):

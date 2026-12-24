@@ -85,7 +85,8 @@ finisce), [`call_news.py`](../../backend/app/channels/call_news.py) (gli annunci
 - **La prima frase si sintetizza appena è completa**, mentre il modello scrive le altre.
 - **Se il modello tarda** più di 4 s, una frase già sintetizzata («Vediamo.») riempie il silenzio; a 10 s un'altra.
 - **Interruzione:** appena l'utente parla la voce si sospende. Poi si guarda che cosa ha detto ([sezione 5](#5-ciò-che-si-è-sentito-24122026)): una richiesta annulla la risposta, «stop» la
-  annulla e basta, un rumore o un «ok» la fanno riprendere da dov'era. L'eco dell'altoparlante lo toglie il browser.
+  annulla e basta, un rumore o un «ok» la fanno riprendere da dov'era. L'eco dell'altoparlante lo toglie il browser. Ciò che era già scritto resta nella conversazione, con la nota
+  dell'interruzione: «qual era il secondo?» ha una risposta.
 - **Chi parla ha la precedenza:** una risposta pronta mentre l'utente parla resta sospesa, e finché parla non si sintetizza altro (ascolto e sintesi usano la stessa CPU). Per il controllo una
   risposta che non ha ancora sentito è ancora «in preparazione», così le sue parole non passano per un'eco.
 - **All'inizio** si preparano il modello e, nella sua cache, le istruzioni del controllo, del router e della risposta ([`warmup.py`](../../backend/app/agent/warmup.py)), solo sul motore locale.
@@ -178,13 +179,15 @@ risposta, sta dicendo «…») e il vocabolario dell'utente. Restituisce le paro
 | `request` | una domanda, un comando, «sì» a un'offerta | un turno, con le parole corrette |
 | `aside` | un rumore, «ok» mentre l'assistente parla, la sua stessa voce | si mostra «Ignorato: …», la voce riprende |
 | `stop` | «stop», «basta così» | la voce si ferma, senza un'altra risposta |
-| `unfinished` | «Scusa, intendevo…» | si aspetta il resto; dopo 4 s senza altro si risponde a quello che c'è |
+| `unfinished` | «Scusa, intendevo…» | si aspetta il resto; dopo 4 s senza altro si risponde a quello che c'è, o si ignora se c'era già una risposta in corso |
 
 - **È un aiuto, non un passaggio obbligato.** Spento, oltre 3 s, o senza risposta: valgono le parole com'erano, come richiesta.
 - **Riservatezza:** la richiesta ha l'etichetta della conversazione, anche se il livello è appena stato scelto. Il modello vede solo ciò che può ricevere: ciò che l'assistente sta dicendo ha la sua
   etichetta, il vocabolario è `private`. Le parole non vanno nei log.
 - **Non carica mai un modello** (lo fa l'inizio della chiamata) e non lascia più di due richieste in sospeso su un server lento.
-- **I numeri sentiti non cambiano:** se la correzione ne toglie o ne cambia uno («container 125»), valgono le parole com'erano.
+- **La correzione resta ciò che si è sentito:** se toglie o cambia un numero («container 125»), ne aggiunge uno («container centoventicinque» → «152»), o le parole si somigliano meno di 0,6
+  («ferma jellyfin» → «ferma proxmox»), valgono quelle sentite. Le correzioni giuste delle prove stanno tutte sopra 0,8. Non ferma tutto: «spegni la luce» → «accendi la luce» si somiglia (0,72). Per
+  questo la barra della chiamata mostra anche le parole sentite, quando il controllo le ha cambiate.
 - **Dettatura e note vocali di Telegram:** si usa solo il testo corretto. Un dettato è `private` finché l'utente non lo invia. Oltre 2000 caratteri il testo resta com'è.
 - **Un nome sentito male** e poi corretto a voce («no, intendo gli occhiali con…») non finisce nella ricerca: il router lo sa.
 - **Il vocabolario si scrive come si pronuncia:** con «IQ2_S» correggeva «la IQ2», detta giusta.

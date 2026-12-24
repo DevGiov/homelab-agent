@@ -100,7 +100,7 @@ def web_prefetch_node(state: AgentState) -> AgentState:
             logger.info("Purely visual request: skipping web prefetch [ON]")
             return state
         effective_query = route_decision.get("web_search_query") or task
-        logger.info(f"Web prefetch [ON]: activated for query '{effective_query}'")
+        logger.info("Web prefetch [ON]: activated")
 
     # Mode evaluation: 'auto' (default) -> smart classification from model router
     else:
@@ -120,7 +120,7 @@ def web_prefetch_node(state: AgentState) -> AgentState:
             return state
 
         effective_query = route_decision.get("web_search_query") or task
-        logger.info(f"Web prefetch [AUTO]: activated for query '{effective_query}'")
+        logger.info("Web prefetch [AUTO]: activated")
 
     # Tag della query: scritta dal router (che vede la richiesta e gli ultimi messaggi) o la richiesta stessa
     query_tag = flows.join(state.get("routing_tag") or state.get("tag")) if route_decision.get("web_search_query") \
@@ -158,7 +158,7 @@ def web_prefetch_node(state: AgentState) -> AgentState:
         return {"web_prefetch_data": None, "web_prefetch_metadata": meta}
 
     emit_event("web_prefetch.started", {"query": effective_query})
-    logger.info(f"Avvio web prefetch per query: '{effective_query}'")
+    logger.info(f"Avvio web prefetch, query del router: {route_decision.get('web_search_query')!r}")
 
     try:
         # Attraverso il ToolRegistryManager, come il tool web_search: guardrail, impostazioni del tool e audit

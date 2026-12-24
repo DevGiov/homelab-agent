@@ -179,11 +179,11 @@ class Call:
         """Il modello della conversazione e, nella sua cache, le istruzioni che la prima domanda gli farebbe rileggere, nell'ordine
         in cui serviranno. La chiamata non aspetta."""
         o = self._options
-        hearing.warm(thread_id, o.provider, o.model)
+        hearing.warm(thread_id, o.provider, o.model, o.sensitivity)
         try:
             name, model = agent_runner.turn_selection(thread_id, o.provider, o.model)
             with providers.use_provider(providers.require_provider(name)):
-                warmup.warm_call(model, STYLE, o.reasoning_effort)
+                warmup.warm_call(model, STYLE, agent_runner._input_tag(thread_id or "", "", None, o.sensitivity, incognito=True), o.reasoning_effort)
         except providers.ProviderUnavailableError:
             pass  # lo dirà la prima risposta
 
@@ -243,10 +243,9 @@ class Call:
             except asyncio.TimeoutError:
                 if self._ears.speaking:
                     continue
-                if self._talking() or self._answering():
+                if self._doing() != "idle":
                     # Non è andato avanti, e spesso era un rumore («e come»): non vale la risposta che si stava dando
-                    self._said = []
-                    await self._resume()
+                    await self._ignore(" ".join(self._said))
                 else:
                     await self._answer_to(" ".join(self._said), time.monotonic())
                 continue
@@ -263,16 +262,19 @@ class Call:
                 self._said, self._last_words = [heard.text], time.monotonic()
                 await self._say_state("listening")
             elif heard.kind == hearing.ASIDE:
-                self._said = []
-                await self._send({"type": "ignored", "text": heard.text})
-                await self._resume()
+                await self._ignore(heard.text)
             elif heard.kind == hearing.STOP and (self._talking() or self._answering()):
                 self._said, self._last_words = [], time.monotonic()
                 await self._send({"type": "heard", "text": heard.text})
                 await self._interrupt()
                 await self._rest()
             else:
-                await self._answer_to(heard.text, ended)
+                await self._answer_to(heard.text, ended, " ".join(self._said))
+
+    async def _ignore(self, words: str) -> None:
+        self._said = []
+        await self._send({"type": "ignored", "text": words})
+        await self._resume()
 
     async def _understand(self, samples: np.ndarray) -> Optional[hearing.Heard]:
         """Che cosa ha detto l'utente finora, e che cosa farne. None: solo un rumore, o ha ripreso a parlare."""
@@ -309,9 +311,10 @@ class Call:
 
     # --- rispondere ----------------------------------------------------------------------------
 
-    async def _answer_to(self, words: str, ended: float) -> None:
+    async def _answer_to(self, words: str, ended: float, original: str = "") -> None:
         self._said, self._last_words = [], time.monotonic()
-        await self._send({"type": "heard", "text": words})
+        changed = original and _plain(original) != _plain(words)
+        await self._send({"type": "heard", "text": words, **({"original": original} if changed else {})})
         await self._interrupt()
         self._question = words
         self._answer = asyncio.create_task(self._reply(words, ended))
@@ -427,13 +430,16 @@ class Call:
         """L'utente ha detto qualcosa: ciò che l'agente stava dicendo, o preparando, non serve più."""
         self._turn += 1
         answer, sent = self._answer, self._submission
-        self._answer = self._submission = None
+        self._answer = None
         self._saying, self._audible = [], False
         if answer is not None:
             answer.cancel()
             await asyncio.gather(answer, return_exceptions=True)
         if sent is not None:
-            [submission] = await asyncio.gather(sent, return_exceptions=True)
+            # Chiudere adesso la chiamata non deve far perdere il nome della conversazione che sta nascendo: `shield` non annulla
+            # il messaggio, e `run` lo aspetta finché è in `_submission`
+            [submission] = await asyncio.gather(asyncio.shield(sent), return_exceptions=True)
+            self._submission = None
             if isinstance(submission, agent_runner.Submission):
                 await asyncio.to_thread(self._withdraw, submission)
         async with self._sending:
@@ -570,6 +576,10 @@ class Call:
                 await self._socket.send_bytes(sound)
         except (WebSocketDisconnect, RuntimeError):  # RuntimeError: Starlette, su un collegamento già chiuso
             raise HungUp("") from None
+
+
+def _plain(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
 
 
 def _kind(text: str) -> Optional[str]:

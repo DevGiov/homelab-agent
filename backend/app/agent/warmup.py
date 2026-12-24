@@ -8,23 +8,24 @@ from typing import Optional
 
 from app.agent import llm_calls, mode_router
 from app.agent.agent_loop import AgentLoop
-from app.llm import providers
-from app.security import flows
+from app.llm import roles
+from app.security.flows import Tag
 
 logger = logging.getLogger("graph")
 
 GREETING = "Ciao."
 
 
-def warm_call(model: Optional[str], style: str, reasoning_effort: Optional[str] = None) -> None:
-    """Router e prima risposta senza tool di una chiamata, con il provider del contesto. Solo sul motore locale: altrove la
-    cache non è nostra e ogni token si paga. Non solleva."""
-    if getattr(providers.get_provider(), "local_gpu", False) is not True:
-        return
+def warm_call(model: Optional[str], style: str, tag: Tag, reasoning_effort: Optional[str] = None) -> None:
+    """Router e prima risposta senza tool di una chiamata, con il provider del contesto e l'etichetta della conversazione
+    (`tag`), che può mandarle al modello locale. Solo sul motore locale: altrove la cache non è nostra e ogni token si paga.
+    Non solleva."""
     llm_calls.channel_style_var.set(style)
     try:
-        mode_router.route_turn(GREETING, model=model, tag=flows.PUBLIC_TAG, in_call=True)
+        if getattr(llm_calls.choose_provider(model, tag, role=roles.ANSWER).provider, "local_gpu", False) is not True:
+            return
+        mode_router.route_turn(GREETING, model=model, tag=tag, in_call=True)
         AgentLoop(GREETING, "ask", None, thread_id=None, web_prefetch_data=None, images=None, security_mode="auto", tool_groups=[],
-                  tag=flows.PUBLIC_TAG, meta={"reasoning": {"choice": reasoning_effort}}, **llm_calls.agent_loop_llm_fns(model, None)).warm()
+                  tag=tag, meta={"reasoning": {"choice": reasoning_effort}}, **llm_calls.agent_loop_llm_fns(model, None)).warm()
     except Exception as e:  # la chiamata funziona anche a freddo
         logger.warning(f"Istruzioni della chiamata non preparate: {type(e).__name__}")

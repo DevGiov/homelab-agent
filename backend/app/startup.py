@@ -48,7 +48,13 @@ def apply_system_settings() -> None:
             return
         health.stop_sampler()
         health.start_sampler()
-        if system_config.system_settings().automation_scheduler:
+        try:
+            # `get` e non `system_settings`: se la lettura fallisce non si avvia con il predefinito ciò che l'utente ha spento
+            wanted = runtime_settings.get(system_config.SECTION_ID, "automation_scheduler")
+        except Exception as e:
+            logger.error(f"Scheduler delle automazioni lasciato com'è: impostazione non letta ({type(e).__name__})")
+            return
+        if wanted:
             get_scheduler().start()
         else:
             get_scheduler().stop()

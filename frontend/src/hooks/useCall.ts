@@ -10,6 +10,8 @@ export interface ActiveCall {
   state: CallState;
   /** Le ultime parole capite, o sentite e lasciate cadere (`ignored`). */
   heard: string;
+  /** Le parole sentite, se il controllo le ha corrette. */
+  original?: string;
   ignored: boolean;
   muted: boolean;
   startedAt: number;
@@ -100,9 +102,9 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
             return change({ state: event.state });
           case 'heard':
             words = event.text;
-            return change({ heard: event.text, ignored: false });
+            return change({ heard: event.text, original: event.original, ignored: false });
           case 'ignored':
-            return change({ heard: event.text, ignored: true });
+            return change({ heard: event.text, original: undefined, ignored: true });
           case 'turn':
             run.threadId = event.thread_id;
             return callbacks.current.onTurn(event.thread_id, words);

@@ -121,6 +121,11 @@ def test_a_private_conversation_does_not_ask_a_cloud_model(model, cloud):
         assert not flows.can_flow(call["tag"], cloud.destination()).allowed  # così la chiamata passa al modello locale
 
 
+def test_the_start_of_a_private_call_does_not_ask_a_cloud_model(model, cloud):
+    hearing.warm(None, "nuvola", None, "private")
+    assert not flows.can_flow(model.calls[0]["tag"], cloud.destination()).allowed
+
+
 def test_the_question_being_answered_has_the_label_of_the_conversation(model, cloud):
     hearing.check("e poi", Situation("preparing the answer to", "parlami di Roma"), provider="nuvola", sensitivity="public")
     assert "preparing the answer to: «parlami di Roma»" in model.calls[0]["prompt"]
@@ -173,7 +178,11 @@ def test_checks_left_behind_do_not_pile_up(model):
     ("metti 2 e 3", "Metti 2 e 2.", False),
     ("ferma il conteiner 125", "Ferma il container 125.", True),
     ("la v cento con QN4", "la V100 con Qwen4", True),
+    ("parlami di inkling due", "Parlami di Inkling 2.", True),
+    ("riavvia il container centoventicinque", "Riavvia il container 152.", False),
+    ("ferma jellyfin", "Ferma proxmox.", False),
+    ("parlami dei rocky the glasses", "Parlami dei Rokid Glasses.", True),
 ])
-def test_a_number_that_was_heard_is_never_changed(model, heard, corrected, kept):
+def test_a_correction_never_changes_what_a_command_is_about(model, heard, corrected, kept):
     model.answer = Heard(kind="request", text=corrected)
     assert hearing.check(heard, WAITING).text == (corrected if kept else heard)

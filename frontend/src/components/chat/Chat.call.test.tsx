@@ -116,6 +116,9 @@ describe('Chat: la chiamata', () => {
     expect(screen.getByText(/Ignorato: «Grazie\.»/)).toBeTruthy();
     await event({ type: 'heard', text: 'che ore sono' });
     expect(screen.queryByText(/Ignorato/)).toBeNull();
+    expect(screen.queryByText(/Sentito/)).toBeNull();
+    await event({ type: 'heard', text: 'che ore sono', original: 'che ora sono' });
+    expect(screen.getByText('Sentito: «che ora sono»')).toBeTruthy(); // una correzione si vede
     await event({ type: 'turn', thread_id: 't1' });
     expect(onCallTurn).toHaveBeenCalledWith('t1', 'che ore sono');
     await event({ type: 'audio', rate: 22050 });

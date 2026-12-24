@@ -335,8 +335,34 @@ def test_a_broken_off_noise_does_not_cost_the_answer(phone, line, monkeypatch):
     line.until("audio")
     line.say()
     line.until("hold")
+    assert line.until("ignored")["text"] == "e come"
     line.until("resume")
     assert phone.stopped == [] and len(phone.turns) == 1
+
+
+def test_the_start_warms_the_model_with_the_level_of_the_call(monkeypatch):
+    seen = []
+    monkeypatch.setattr(hearing, "warm", lambda *args: seen.append(args))
+    monkeypatch.setattr(call.warmup, "warm_call", lambda model, style, tag, effort: seen.append((model, tag.label, effort)))
+
+    async def warm():
+        options = call.CallOptions(thread_id="t-mai-vista", provider="llamacpp", model="m", sensitivity="private", reasoning_effort="low")
+        call.Call(None, options)._warm_model("t-mai-vista")
+
+    asyncio.run(warm())
+    assert seen == [("t-mai-vista", "llamacpp", "m", "private"), ("m", Label.PRIVATE, "low")]
+    assert thread_store.get_thread_sensitivity("t-mai-vista") is None  # non è ancora una conversazione
+
+
+def test_a_correction_shows_what_was_heard(phone, line):
+    phone.words = ["parlami di qn4", "che ore sono"]
+    phone.verdicts.update({"parlami di qn4": (hearing.REQUEST, "Parlami di Qwen4."), "che ore sono": (hearing.REQUEST, "Che ore sono?")})
+    line.say()
+    assert line.until("heard") == {"type": "heard", "text": "Parlami di Qwen4.", "original": "parlami di qn4"}
+    line.until("turn")
+    line.say()
+    assert line.until("heard") == {"type": "heard", "text": "Che ore sono?"}  # solo la punteggiatura
+    line.until("turn")
 
 
 def test_the_voice_waits_for_a_user_who_is_talking(phone, line):
