@@ -222,19 +222,15 @@ def _new_project(note_ids: Sequence[str], title: str, goal: str, allow_exit: boo
 
 
 def _append(slug: str, note_ids: Sequence[str], allow_exit: bool) -> str:
-    notes, done = _start(note_ids)
+    notes, done = _start(note_ids)  # quelli già scritti nel file risultano `used`: qui restano solo i nuovi
     if done:
         return done
     before = projects.file_before(slug, NOTES_FILE)
     content = before["content"] if before["exists"] else "# Appunti\n"
-    missing = [n for n in notes if _marker(n["id"]) not in content]
     ids = [n["id"] for n in notes]
     store.claim(ids, slug)
-    if missing:
-        projects.write_file(slug, NOTES_FILE, f"{content.rstrip()}\n\n{_lines(missing)}\n", etag=before.get("etag"),
-                            message="appunti", allow_exit=allow_exit, floor=label_of(missing))
-    else:
-        projects.get_summary(slug)
+    projects.write_file(slug, NOTES_FILE, f"{content.rstrip()}\n\n{_lines(notes)}\n", etag=before.get("etag"),
+                        message="appunti", allow_exit=allow_exit, floor=label_of(notes))
     store.mark_used(ids, slug)
     return slug
 
