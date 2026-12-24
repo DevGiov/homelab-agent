@@ -40,7 +40,7 @@ parte perché Piper è GPL-3.0. Il suo indirizzo (`SPEECH_URL`) si imposta solo 
 sta su una rete interna senza uscita verso Internet, e la telemetria di onnxruntime (attiva all'import dalla libreria stessa) è spenta con `ORT_DISABLE_TELEMETRY`, qui e nel backend.
 
 **Il server di ascolto** è il servizio facoltativo [`stt`](../../stt/Dockerfile): llama-server con Cohere Transcribe 2.0 Nano (Apache-2.0), sulla sola CPU, isolato come `tts`. Modello e
-programma hanno versione e impronta fisse. Indirizzo: `LISTEN_URL`, solo nel `.env`. Occupa circa 630 MB di memoria.
+programma hanno versione e impronta fisse. Indirizzo: `LISTEN_URL`, solo nel `.env`. Occupa 430-500 MB di memoria.
 
 Tempi misurati (LFM3-Omni-2B sulla scheda piccola): trascrizione di 5 s di parlato in circa 2 s, con la conversione nel browser; prima parola della
 lettura in 0,8 s; la sintesi dura circa il 90% dell'audio, quindi le frasi si susseguono senza pause. **Se la scheda piccola ha caricato un altro
@@ -113,7 +113,7 @@ che verrà letto», con tre esempi in cifre, le scrive giuste: 5 domande su 5 su
 | «Approfondisci» | 31 / 37 / 32 | 210 / 177 / 207 |
 | «Che ore sono» | 8 | 8 |
 
-**Parole straniere.** Nelle risposte lunghe il modello compresso a 2 bit mette circa una parola inglese o cinese ogni 200-250. Non dipende dal campionamento né dall'istruzione: 140 risposte con
+**Parole straniere.** Nelle risposte lunghe il modello compresso a 2 bit mette circa una parola inglese o cinese ogni 200-250. Non dipende dal campionamento né dall'istruzione: 120 risposte con
 `presence_penalty` 1,5 e 0, `min_p`, temperatura 0,3 e istruzioni in italiano danno lo stesso risultato. Le parole di un altro alfabeto non si leggono (la voce diceva «cinese lettera»); per le altre
 serve un modello meno compresso.
 
@@ -214,6 +214,19 @@ Un rumore in più ora costa solo una pausa di 1-2 secondi: poi la voce riprende.
 ### 5.5 Limiti
 
 L'audio non si salva, quindi il confronto usa registrazioni pubbliche e voci sintetiche: sulla voce dell'utente, con il suo microfono, l'ascolto non è misurato.
+
+### 5.6 L'audio delle chiamate, per un giorno
+
+Deciso dall'utente il 24/12/2026: un'opzione, **spenta di base**, che conserva le frasi delle chiamate per 24 ore, per misurare l'ascolto sulla sua voce.
+
+- **Che cosa:** ogni frase chiusa dal rilevatore di voce, in WAV (16 kHz, mono, 16 bit), con un JSON accanto: quando, conversazione, parole del riconoscitore per quella frase (`heard`), esito e testo
+  del controllo (`kind`, `text`; vuoti se l'utente ha ripreso a parlare prima), che cosa faceva l'assistente (`idle`, `preparing`, `saying`), chi ascoltava. Solo le chiamate: non la dettatura, non Telegram.
+- **Dove:** `CALL_AUDIO_DIR`, che non si cambia dalla UI. La compose di produzione usa un volume in `/var/tmp`, che i backup dei container di solito saltano: una copia di backup terrebbe l'audio ben oltre un giorno.
+- **Quanto:** 24 ore dalla frase, poi si cancella: all'avvio, ogni ora e a ogni nuovo salvataggio. Tetto di 500 MB: oltre, se ne vanno le più vecchie.
+- **Si cancella subito** spegnendo l'opzione, con «Cancella ora», eliminando la conversazione (le sue frasi) o tutte le conversazioni.
+- **Chi lo legge:** è `private`. Nessun tool dell'agente, nessun provider e nessuna route restituisce l'audio: le API dicono solo quante frasi ci sono e quando scade la prossima.
+- **Si vede:** durante la chiamata la barra dice che l'audio viene conservato.
+- Un salvataggio che non riesce non disturba la chiamata. Le parole non vanno nei log.
 
 ## 6. Decisioni
 

@@ -29,7 +29,9 @@ Decisione del maintainer del 27/11/2026:
 | Ricerca web: `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | UI, subito | R2 |
 | Brave Search API: `BRAVE_SEARCH_API_KEY` (credenziale), con interruttore, budget mensile, prezzo per 1.000 richieste e richieste al secondo (sezione `search`, scheda "Ricerca web"; consumo del mese in `mcp.db`, tabella `search_usage`) | UI, subito | W11 ([09-ROUND3](../status/09-ROUND3-2026-12-07.md)) |
 | Agente: `AGENT_OBSERVATION_LIMIT`, `TRUNCATION_LIMIT`, `AGENT_INTERLEAVED_THINKING` | UI, subito | R2 |
-| Servizi: `WATCHDOG_URL`, `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | UI, subito | R2 |
+| Servizi: `WATCHDOG_URL` | UI, subito | R2 |
+| Sandbox: `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | Solo `.env`: la sandbox può ricevere dati `private`, e l'indirizzo decide dove vanno (come `LISTEN_URL` e `SPEECH_URL`) | — |
+| Audio delle chiamate: `CALL_AUDIO_DIR` | Solo `.env` (un percorso di dati); l'interruttore `keep_call_audio` è nella sezione `voice` | [VOICE_DESIGN 5.6](../channels/VOICE_DESIGN.md#56-laudio-delle-chiamate-per-un-giorno) |
 | Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` | UI; il campionatore e lo scheduler si riavviano da soli, se non si può: "dal prossimo riavvio" | R2 |
 | MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` | UI, con riconnessione del client MCP | R3 |
 | Contesto della conversazione: `MEMORY_AUTOCOMPACT` (acceso), `MEMORY_AUTOCOMPACT_THRESHOLD` (0,8; da 0,5 a 0,95) (sezione `memory`, scheda "Memoria") | UI, subito (vale dal turno successivo) | W23 ([11-USAGE](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)) |
@@ -138,3 +140,29 @@ Una scheda sola, «Voce e modelli», con due riquadri. Stesse route delle altre 
   rispondono e quali voci ci sono. `LISTEN_URL` e `SPEECH_URL` non si cambiano dalla UI: decidono dove vanno l'audio e il testo delle risposte.
 - **`models`** ([`agent/role_config.py`](../../backend/app/agent/role_config.py)): un campo per ruolo di servizio, base `ROLE_MODELS`; vuoto = il modello della conversazione, anche se il `.env` ne indica
   uno. Il revisore della modalità auto non c'è, perché usa sempre il modello del turno.
+
+## 11. R2: contratto (24/12/2026)
+
+Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/{sezione}`). Tutto vale subito: nessun campo vuole un riavvio.
+
+| Sezione | Campo | Base (`.env`) | Valori | Conferma (`confirm: true`) |
+| :--- | :--- | :--- | :--- | :--- |
+| `search` (esiste) | `searxng_url` | `SEARXNG_URL` | URL http/https o vuoto (= spento); perde la barra finale | sì, quando cambia verso un indirizzo non vuoto diverso da quello di prima: riceve il testo delle ricerche |
+| | `searxng_engines` | `SEARXNG_ENGINES` | lista di nomi `[a-z0-9 _.-]`, al massimo 20 | |
+| | `primary_lang`, `fallback_lang` | `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | codice come `it` o `en` | |
+| `agent` (nuova) | `observation_limit` | `AGENT_OBSERVATION_LIMIT` | intero 500-50.000 | |
+| | `truncation_limit` | `TRUNCATION_LIMIT` | intero 5.000-400.000, non sotto `observation_limit` | |
+| | `interleaved_thinking` | `AGENT_INTERLEAVED_THINKING` | `auto`, `on`, `off` | |
+| | `watchdog_url` | `WATCHDOG_URL` | URL http/https o vuoto (= spento) | |
+| `system` (nuova) | `metrics_sample_interval_s` | `METRICS_SAMPLE_INTERVAL_S` | 0 (= spento) o 10-3.600 | |
+| | `metrics_retention_days` | `METRICS_RETENTION_DAYS` | intero 1-365 | sì, quando si abbassa: la pulizia cancella le metriche più vecchie |
+| | `automation_scheduler` | `ENABLE_AUTOMATION_SCHEDULER` | bool | |
+
+- **Un valore del `.env` fuori intervallo** vale il predefinito, con il motivo in `env_errors`, come nella sezione `memory`.
+- **`apply` di `system`:** il campionatore e lo scheduler delle automazioni si fermano e ripartono da soli. Spegnere lo scheduler non tocca le run in corso; riaccenderlo rilegge le automazioni. Prima che il servizio sia
+  avviato (`startup.start`) `apply` non avvia nulla.
+- **Stato:** `search` aggiunge se SearXNG risponde; `agent` se il watchdog risponde; `system` se il campionatore e lo scheduler girano davvero.
+- **Le valutazioni** (`app.evals --interleaved`) forzano ancora il pensiero tra i passi per la loro esecuzione, anche se la UI ne ha impostato un altro.
+- **UI:** i campi di SearXNG nella scheda "Ricerca web"; una scheda nuova "Agente" con due riquadri: "Limiti e modelli" (`agent`) e "Metriche e automazioni" (`system`). Con lo scheduler spento la scheda dice che le automazioni
+  programmate non partono.
+- **R3 (MetaMCP):** il server predefinito è già una riga del registro dei server MCP, che si modifica dalla scheda "MCP". Da verificare se manca altro prima di costruire.
