@@ -11,8 +11,9 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitops
+from . import base, gitops
 from .config import Config
+from .repos import ManifestError, declared_branch
 from .store import Store, now
 
 log = logging.getLogger("agent_runner")
@@ -134,6 +135,13 @@ class Runner:
         work = (self.config.workspace_root / "work").resolve()
         return repo == work or work in repo.parents
 
+    def declared_branch(self, repo: Path) -> str | None:
+        try:
+            return declared_branch(self.config.workspace_root, repo, self.config.allow_work)
+        except ManifestError as err:
+            log.warning("%s", err)
+            return None
+
     def event(self, job_id: str, kind: str, data: dict | None = None) -> None:
         self.store.add_event(job_id, kind, data)
 
@@ -236,14 +244,23 @@ class Runner:
         started = loop.time()
         deadline = started + job["minutes"] * 60
 
-        base_sha = await gitops.resolve_commit(repo, job["base_ref"] or "HEAD")
-        if base_sha is None:
+        async with self.lock(repo):
+            fetch_error = await base.update(repo)
+            fetched = fetch_error is None
+            self.store.update(job_id, fetched=fetched, fetch_error=fetch_error)
+            if not fetched:
+                self.event(job_id, "fetch_failed", {"reason": fetch_error})
+            start = await base.choose(repo, job["base_ref"], self.declared_branch(repo), fetched)
+            if start is not None:
+                await gitops.add_worktree(repo, worktree, job["branch"], start.sha)
+        if start is None:
             self._finish(job_id, "failed", f"base_ref non trovato: {job['base_ref'] or 'HEAD'}", None)
             return
-        async with self.lock(repo):
-            await gitops.add_worktree(repo, worktree, job["branch"], base_sha)
-        self.store.update(job_id, base_sha=base_sha)
-        self.event(job_id, "worktree", {"path": str(worktree), "branch": job["branch"], "base_sha": base_sha})
+        base_sha = start.sha
+        found = {"base_sha": start.sha, "base_used": start.ref, "base_date": start.date, "left_out": start.left_out}
+        self.store.update(job_id, **found)
+        self.event(job_id, "worktree", {"path": str(worktree), "branch": job["branch"], **found,
+                                        "fetched": fetched, "fetch_error": fetch_error})
 
         run.phase = "running"
         invocations: list[Invocation] = []

@@ -7,8 +7,8 @@ Il runner non fa push dei job e non fa deploy (l'unico push è quello del reposi
 ## Come lavora un job
 
 1. `POST /jobs` controlla il token, il repository, il comando di test, i limiti e il tetto giornaliero, poi mette il job in coda (`submitted`).
-2. Quando i tetti di parallelismo lo permettono (FIFO per CLI: una CLI al suo tetto non blocca le altre), il job passa a `working`:
-   `git worktree add -b agent/<job_id> <data_dir>/runs/<job_id> <base_ref o HEAD>`.
+2. Quando i tetti di parallelismo lo permettono (FIFO per CLI: una CLI al suo tetto non blocca le altre), il job passa a `working`. Il runner aggiorna il repository dal remoto, sceglie il [commit di partenza](#da-dove-parte-un-job) e crea la worktree:
+   `git worktree add -b agent/<job_id> <data_dir>/runs/<job_id> <commit di partenza>`.
 3. Il runner lancia il wrapper della CLI con `--dir <worktree> --timeout <minuti>m` (per Claude anche `--json`, da cui legge `session_id`), passa il brief sullo **stdin** (`-`), in un **gruppo di processi suo**. Ogni riga di stderr diventa un evento `output`; lo stdout è il rapporto.
 4. Alla fine: `git add --all` nella worktree, `git diff --stat` e la patch rispetto al commit di base (patch troncata a 200 KB). Se il diff tocca un `AGENTS.md` (in qualunque cartella) il job è `failed` con il motivo, i test non girano e il ramo resta sul commit di base.
 5. Se la richiesta ha un `test_command`, gira nella worktree come argv (mai una shell), con un timeout; il runner conserva codice d'uscita e coda dell'output (8 KB). Un test che fallisce non fa fallire il job: è l'esito che l'agente riporta.
@@ -16,6 +16,20 @@ Il runner non fa push dei job e non fa deploy (l'unico push è quello del reposi
 7. La worktree viene rimossa; il ramo resta. `DELETE /jobs/{id}/branch` lo cancella (l'inversa per T3).
 
 Il risultato è `{report, session_id, diff_stat, patch, patch_truncated, changed_paths, tests, commit, seconds, invocations}`; ogni invocazione riporta durata, codice d'uscita e, dove la CLI lo dice, il consumo (`usage` del JSON di Claude, la riga `GROK_USAGE` di grok-delegate).
+
+### Da dove parte un job
+
+Prima di scegliere, sotto il lock del repository: `git fetch --prune origin` (60 s al massimo, nessuna richiesta di credenziali). Il checkout non si tocca: niente `pull`, niente `merge`, i rami locali e i file restano com'erano.
+
+| Richiesta | Parte da |
+| :--- | :--- |
+| Senza `base_ref` | `origin/<ramo dichiarato in workspace.toml>`; se non c'è, `origin/<ramo di default del remoto>`; senza remoto, `HEAD` |
+| `base_ref` è un ramo | `origin/<ramo>`, anche se quello locale è indietro |
+| Ramo solo locale, tag, commit | Così com'è |
+
+- Se il ramo locale ha commit che il remoto non ha, il job parte comunque dal remoto e `left_out` li conta.
+- Se il `fetch` fallisce il job parte da quello che c'è: evento `fetch_failed` con il motivo (senza credenziali), `fetched: false`.
+- Il job e l'evento `worktree` portano `base_used` (il riferimento usato), `base_sha`, `base_date`, `fetched`, `fetch_error`, `left_out`. Per i job di prima questi campi sono `null`.
 
 ### Note
 
@@ -70,10 +84,10 @@ Controlli di `POST /jobs`:
 - `repo` deve risolversi (link simbolici compresi) **dentro** `workspace_root`, non coincidere con la radice ed essere la radice di un repository git: altrimenti 422 `repo_outside_root` / `repo_not_git`.
 - Un repository sotto `work/` non elencato in `allow_work` riceve 403 `work_not_allowed`; uno elencato fa passare al wrapper `--allow-work`.
 - `test_command` deve essere identico a uno dei comandi configurati per quel repository (422 `test_command_not_allowed`).
-- `base_ref` deve essere un commit del repository (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI senza wrapper 422 `unknown_cli`.
+- `base_ref` deve essere un ramo (locale o di `origin`), un tag o un commit del repository; se non si trova, il runner fa un `fetch` e ricontrolla (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI senza wrapper 422 `unknown_cli`.
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
-Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `branch_deleted`.
+Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `branch_deleted`.
 
 ## I progetti
 
