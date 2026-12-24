@@ -79,7 +79,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
         </div>
 
         {/* Sotto sm una griglia a 3 colonne (icona sopra, etichetta sotto): stanno anche a 320 px senza scorrere; da sm righe da 5 */}
-        <div role="tablist" aria-label="Sezioni delle impostazioni" onKeyDown={onTabKeyDown} className="grid grid-cols-3 gap-1 sm:grid-cols-5 bg-panel/80 rounded-xl p-1 border border-border shrink-0">
+        <div role="tablist" aria-label="Sezioni delle impostazioni" onKeyDown={onTabKeyDown} className="grid grid-cols-3 gap-1 sm:grid-cols-4 bg-panel/80 rounded-xl p-1 border border-border shrink-0">
           {tabs.map(({ id, label, icon: Icon, iconColor }, i) => {
             const isActive = activeTab === id;
             return (

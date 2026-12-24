@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 import httpx
 
+from app.core import runtime_settings
 from app.core.config import settings
 from app.mcp.hub import get_mcp_hub
 from app.observability import store, system_config
@@ -85,7 +86,8 @@ class HealthSampler:
             try:
                 sample_once()
                 if time.time() - self._last_purge > PURGE_EVERY_SECONDS:
-                    days = system_config.system_settings().metrics_retention_days
+                    # `get` e non `system_settings`: se la lettura fallisce non si cancella con il predefinito
+                    days = runtime_settings.get(system_config.SECTION_ID, "metrics_retention_days")
                     removed = store.purge_older_than(days)
                     self._last_purge = time.time()
                     if removed:

@@ -50,8 +50,13 @@ def _from_env(validate):
     return parse
 
 
-def _field(key: str, validate, attr: str) -> rs.Field:
-    return rs.Field(key, validate, attr=attr, from_env=_from_env(validate), default=_default(attr))
+def _env_retention(raw: Any) -> int:
+    """Più di un anno vale un anno: con il predefinito (30 giorni) si cancellerebbe quello che si voleva tenere."""
+    return _from_env(_retention)(min(raw, MAX_RETENTION) if isinstance(raw, int) else raw)
+
+
+def _field(key: str, validate, attr: str, from_env=None) -> rs.Field:
+    return rs.Field(key, validate, attr=attr, from_env=from_env or _from_env(validate), default=_default(attr))
 
 
 def _confirm(before: rs.Resolved, after: rs.Resolved) -> Optional[str]:
@@ -75,7 +80,7 @@ def _status(r: rs.Resolved) -> Dict[str, Any]:
 SYSTEM = rs.Section(
     id=SECTION_ID,
     fields=(_field("metrics_sample_interval_s", _interval, "metrics_sample_interval_s"),
-            _field("metrics_retention_days", _retention, "metrics_retention_days"),
+            _field("metrics_retention_days", _retention, "metrics_retention_days", _env_retention),
             _field("automation_scheduler", _scheduler, "enable_automation_scheduler")),
     confirm=_confirm,
     apply=_apply,

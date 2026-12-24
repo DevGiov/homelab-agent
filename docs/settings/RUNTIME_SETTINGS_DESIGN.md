@@ -144,7 +144,7 @@ Una scheda sola, «Voce e modelli», con due riquadri. Stesse route delle altre 
 
 ## 11. R2: come è stato costruito (24/12/2026)
 
-Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/{sezione}`). Tutto vale subito: nessun campo vuole un riavvio. Non provato su un'istanza vera.
+Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/{sezione}`). Tutto vale subito: nessun campo vuole un riavvio.
 
 | Sezione | Campo | Base (`.env`) | Valori | Conferma (`confirm: true`) |
 | :--- | :--- | :--- | :--- | :--- |
@@ -160,7 +160,7 @@ Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route 
 | | `automation_scheduler` | `ENABLE_AUTOMATION_SCHEDULER` | bool | |
 
 - **Lettura:** `runtime_settings.effective(sezione)` dà tutti i campi, con i predefiniti dichiarati se la lettura fallisce; le funzioni di ogni modulo (`searxng_config`, `agent_limits`, `system_settings`, ...) passano da lì. L'agent loop legge i limiti una volta, quando parte o riprende.
-- **Un valore del `.env` fuori intervallo** vale il predefinito, con il motivo in `env_errors`.
+- **Un valore del `.env` fuori intervallo** vale il predefinito, con il motivo in `env_errors`. `METRICS_RETENTION_DAYS` oltre 365 vale 365: il predefinito cancellerebbe metriche che si volevano tenere. Per lo stesso motivo, se la conservazione non si legge la pulizia salta.
 - **Vincolo tra campi** (`Section.check`): una modifica che tocca `observation_limit` o `truncation_limit` e li lascia in conflitto è un 422; se il conflitto viene dal `.env`, il tetto vale il più grande tra il predefinito e `observation_limit`.
 - **`apply`:** `search` svuota la cache delle ricerche e i motori sospesi; `agent` svuota la cache del watchdog; `system` chiama `startup.apply_system_settings`: il campionatore riparte sempre (così una conservazione più corta pulisce subito), lo scheduler si ferma o parte solo se cambia. I job girano sul loop del servizio, che `startup.start` ricorda anche a scheduler spento. Prima di `startup.start` e dopo `stop` non parte nulla.
 - **Stato:** `search.status.searxng_reachable` e `agent.status.watchdog_reachable` (`null` se spenti; una richiesta con 2 s di attesa a ogni lettura della sezione); `system.status.sampler_running` e `scheduler_running`.

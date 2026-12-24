@@ -81,10 +81,10 @@ describe('schede delle impostazioni', () => {
     expect(tab('Generale').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('sotto sm è una griglia a 3 colonne, da sm righe da 5: nessuna scheda fuori dalla cornice', () => {
+  it('sotto sm è una griglia a 3 colonne, da sm righe da 4: nessuna scheda fuori dalla cornice', () => {
     render(<SettingsModal onClose={() => {}} />);
     const cls = screen.getByRole('tablist').className.split(/\s+/);
-    expect(cls).toEqual(expect.arrayContaining(['grid', 'grid-cols-3', 'sm:grid-cols-5']));
+    expect(cls).toEqual(expect.arrayContaining(['grid', 'grid-cols-3', 'sm:grid-cols-4']));
     for (const t of screen.getAllByRole('tab')) {
       expect(t.className.split(/\s+/)).toContain('min-w-0');
     }

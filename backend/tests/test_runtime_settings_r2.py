@@ -397,15 +397,33 @@ def test_the_evals_keep_forcing_their_interleaved_value(monkeypatch, ui, flag, m
     assert reasoning.forced_interleaved is None  # dopo l'esecuzione torna a valere l'impostazione
 
 
-def test_the_purge_uses_the_saved_retention(monkeypatch):
-    _ui("system", metrics_retention_days=5)
+def _purged(monkeypatch):
+    """Con quanti giorni un giro del campionatore pulisce le metriche."""
     purged = []
     monkeypatch.setattr(health, "sample_once", lambda: [])
     monkeypatch.setattr(health.store, "purge_older_than", lambda days: purged.append(days) or 0)
     sampler = health.HealthSampler(10)
     monkeypatch.setattr(sampler._stop, "wait", lambda seconds: sampler._stop.set())
     sampler._loop()
-    assert purged == [5]
+    return purged
+
+
+def test_the_purge_uses_the_saved_retention(monkeypatch):
+    _ui("system", metrics_retention_days=5)
+    assert _purged(monkeypatch) == [5]
+
+
+def test_nothing_is_purged_when_the_retention_cannot_be_read(monkeypatch):
+    def broken(section):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(rs, "snapshot", broken)
+    assert _purged(monkeypatch) == []
+
+
+def test_more_than_a_year_in_env_keeps_a_year(env):
+    env.set("metrics_retention_days", 3650)
+    assert rs.snapshot("system").value("metrics_retention_days") == 365
 
 
 def test_an_unreadable_table_means_the_declared_defaults(env, monkeypatch):
