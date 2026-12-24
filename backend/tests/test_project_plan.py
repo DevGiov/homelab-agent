@@ -1169,7 +1169,9 @@ def test_the_messages_of_the_run_go_to_the_project_thread_created_if_missing(cli
 
     assert thread_of() is not None
     assert thread_store.get_thread_title(thread_of()) == "Progetto: Il NAS"
-    assert thread_texts()[0].startswith("Questa è la conversazione del progetto") and "non è riuscito" in thread_texts()[-1]
+    # Il messaggio del piano e quello del task arrivano da due fili: l'ordine tra loro non conta
+    assert _until(lambda: any("non è riuscito" in text for text in thread_texts()))
+    assert thread_texts()[0].startswith("Questa è la conversazione del progetto")
     assert client.post(f"/v1/projects/{SLUG}/thread").json()["thread_id"] == thread_of()
 
 
