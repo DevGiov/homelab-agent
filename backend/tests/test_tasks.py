@@ -128,6 +128,7 @@ def world(monkeypatch):
     monkeypatch.setattr(manager_module, "_manager", TaskManager())
     w.graph = graph_module.build_graph()
     monkeypatch.setattr(agent_runner, "get_app_graph", lambda: w.graph)
+    monkeypatch.setattr(agent_runner, "get_incognito_graph", lambda: w.graph)
     yield w
     for event in w.gates.values():
         event.set()

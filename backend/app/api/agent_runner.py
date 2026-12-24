@@ -205,7 +205,7 @@ def _turn_in_progress(thread_id: str) -> bool:
     return bool(sess and sess.is_active())
 
 
-def _begin_turn(thread_id: str, sess: StreamSession, incognito: bool) -> None:
+def _begin_turn(thread_id: str, sess: StreamSession, incognito: bool = False) -> None:
     sess.incognito = incognito
     _running[thread_id] = sess
 
