@@ -1,19 +1,21 @@
-import React, { useEffect, useMemo, useRef } from 'react';
-import { Bot, Sparkles } from 'lucide-react';
+import React, { useLayoutEffect, useMemo, useRef } from 'react';
+import { ArrowDown, Bot, Sparkles } from 'lucide-react';
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { TaskSummary } from '../../api/tasks';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import type { CompactionNote as Note } from '../../api/threadContext';
+import { useStickToBottom } from '../../hooks/useStickToBottom';
 import { ChatMessage, type MessageActions } from './ChatMessage';
 import { CompactionNote } from './CompactionNote';
 import { QueuedMessages } from './QueuedMessages';
 import { TaskBlock } from './TaskBlock';
 import { ThinkingIndicator } from './ThinkingIndicator';
+import { pendingApproval } from '../../utils/approvalCard';
 import { groupTaskMessages } from '../../utils/taskBlocks';
+import { STATUS_BUTTON } from '../../theme/statusFill';
 import { placeCompactions } from '../../utils/compactionPlacement';
-import { scrollBehavior } from '../../utils/motion';
 
 interface MessageListProps {
   messages: FormattedMessage[];
@@ -25,8 +27,8 @@ interface MessageListProps {
   actions: MessageActions;
   models: ModelCatalog;
   editDefaults: { mode: AgentMode | 'auto'; model: ModelRef | null };
-  /** Cambia quando la vista va riportata in fondo oltre ai nuovi messaggi (es. immagini allegate). */
-  scrollKey?: unknown;
+  /** In chiamata le frasi arrivano da sole: chi sta rileggendo più su non viene riportato in fondo. */
+  inCall?: boolean;
   /** Messaggi in coda, mostrati dopo la conversazione. */
   queued?: QueuedMessage[];
   onRemoveQueued?: (queueId: string) => void;
@@ -59,29 +61,40 @@ export const MessageList: React.FC<MessageListProps> = ({
   actions,
   models,
   editDefaults,
-  scrollKey,
+  inCall = false,
   queued = [],
   onRemoveQueued,
   compactions = [],
 }) => {
-  const endRef = useRef<HTMLDivElement>(null);
+  const { scroller, content, away, toBottom } = useStickToBottom<HTMLElement>();
   const items = useMemo(() => groupTaskMessages(messages, taskSummaries), [messages, taskSummaries]);
 
   const notes = useMemo(() => placeCompactions(messages, items, compactions), [messages, items, compactions]);
 
-  useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: scrollBehavior() });
-  }, [messages, isLoading, scrollKey, queued.length, compactions.length]);
+  // Aprire una conversazione, o scriverci, porta in fondo anche chi era più su
+  const written = messages.filter((m) => m.sender === 'user').length + queued.length;
+  const seen = useRef({ threadId, written });
+  useLayoutEffect(() => {
+    const before = seen.current;
+    seen.current = { threadId, written };
+    if (before.threadId !== threadId || (written > before.written && !inCall)) toBottom();
+  }, [threadId, written, inCall, toBottom]);
+
+  const last = messages[messages.length - 1];
+  const needsAnswer = Boolean(last && !last.approval_resolved && pendingApproval(last));
 
   return (
-    // Regione con focus: chi usa la tastiera può scorrere i messaggi anche quando non contengono controlli
+    <div className="relative flex-1 min-h-0 flex flex-col">
+    {/* Regione con focus: chi usa la tastiera può scorrere i messaggi anche quando non contengono controlli */}
     <section
+      ref={scroller}
       aria-label="Messaggi"
       tabIndex={0}
-      className="flex-1 overflow-y-auto px-3 sm:px-6 py-4 sm:py-6 stack-y-4 sm:stack-y-6 focus-visible:outline-offset-[-2px]"
+      className="flex-1 overflow-y-auto overscroll-y-contain px-3 sm:px-6 py-4 sm:py-6 focus-visible:outline-offset-[-2px]"
     >
       {messages.length === 0 && queued.length === 0 && !isLoading && <EmptyState />}
 
+      <div ref={content} className="stack-y-4 sm:stack-y-6">
       {items.map((item, at) => {
         const block =
         item.kind === 'task' ? (
@@ -137,7 +150,21 @@ export const MessageList: React.FC<MessageListProps> = ({
           </div>
         </div>
       )}
-      <div ref={endRef} />
+      </div>
     </section>
+
+    {away && messages.length > 0 && (
+      <button
+        type="button"
+        onClick={toBottom}
+        className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 min-h-10 rounded-full border px-4 text-xs font-medium shadow-lg cursor-pointer ${
+          needsAnswer ? `${STATUS_BUTTON.warning} border-transparent` : 'bg-panel border-border text-fg hover:border-accent'
+        }`}
+      >
+        <ArrowDown size={14} aria-hidden="true" />
+        {needsAnswer ? 'Serve una conferma' : 'Ultimi messaggi'}
+      </button>
+    )}
+    </div>
   );
 };

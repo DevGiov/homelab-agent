@@ -1,5 +1,5 @@
-import React, { Suspense, createContext, lazy, useContext, useEffect, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import React, { Suspense, createContext, lazy, memo, useContext, useEffect, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Copy, Check, ExternalLink, Calendar, ImageOff } from 'lucide-react';
 import { ErrorBoundary } from './ErrorBoundary';
@@ -46,180 +46,189 @@ const HEADING_STYLES: Record<number, string> = {
   3: 'text-xs sm:text-sm font-semibold text-accent-text mt-2 mb-1',
 };
 
+/** Il testo intero della risposta, per sapere se il recinto di un blocco è chiuso. */
+const ContentContext = createContext('');
+/** Di quanto scendono i titoli della risposta (vedi `heading`). */
+const HeadingShiftContext = createContext(0);
+
 /**
  * Titoli del testo: nella pagina stanno sotto il titolo della vista (h2), quindi il più alto diventa h3 e gli altri
  * seguono, qualunque sia il livello da cui parte il testo. L'aspetto resta quello del livello scritto.
  */
-function headingComponents(content: string) {
-  const shift = 3 - shallowestHeading(content);
-  const heading = (written: number) => ({ children }: { children?: React.ReactNode }) =>
-    React.createElement(`h${Math.min(6, written + shift)}`, { className: HEADING_STYLES[written] }, children);
-  return { h1: heading(1), h2: heading(2), h3: heading(3), h4: heading(4), h5: heading(5), h6: heading(6) };
-}
+const heading = (written: number) =>
+  function MarkdownHeading({ children }: { children?: React.ReactNode }) {
+    const shift = useContext(HeadingShiftContext);
+    return React.createElement(`h${Math.min(6, written + shift)}`, { className: HEADING_STYLES[written] }, children);
+  };
+
+/**
+ * Come si disegna ogni elemento del testo. Sta fuori dal componente: con funzioni nuove a ogni disegno React ricostruirebbe
+ * tutta la risposta a ogni parola che arriva, e un telefono non sta al passo (si perderebbe anche il tasto "Dati" di un grafico,
+ * o il testo sotto il dito di chi scorre).
+ */
+const COMPONENTS: Components = {
+  h1: heading(1), h2: heading(2), h3: heading(3), h4: heading(4), h5: heading(5), h6: heading(6),
+
+  // Styled Paragraphs
+  p: ({ children }) => (
+    <p className="leading-relaxed text-xs sm:text-sm sm:leading-5 text-fg/90 mb-2 font-sans">
+      {children}
+    </p>
+  ),
+
+  // Styled Unordered & Ordered Lists
+  ul: ({ children }) => (
+    <ul className="list-disc list-inside stack-y-1 my-2 text-xs sm:text-sm text-fg/80 pl-1">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="list-decimal list-inside stack-y-1 my-2 text-xs sm:text-sm text-fg/80 pl-1">
+      {children}
+    </ol>
+  ),
+  li: ({ children }) => (
+    <li className="leading-normal">{children}</li>
+  ),
+
+  // Styled Blockquotes
+  blockquote: ({ children }) => (
+    <blockquote className="border-accent bg-panel/50 px-3 py-1.5 my-2 rounded-r-lg text-xs sm:text-sm text-fg/80 italic backdrop-blur-xs">
+      {children}
+    </blockquote>
+  ),
+
+  // Styled Hyperlinks & Event Anchors
+  a: ({ href, children }) => {
+    // #event-<uid> scritto dall'agente: un link alla URL del calendario con l'evento, apribile anche in un'altra scheda
+    if (href?.startsWith('#event-')) {
+      const route = { view: 'calendar', eventUid: href.slice('#event-'.length) } as const;
+      return (
+        <a
+          href={formatRoute(route)}
+          onClick={(e) => {
+            if (!isPlainClick(e)) return;
+            e.preventDefault();
+            navigate(route);
+          }}
+          className="inline-flex items-center gap-1 text-accent-text hover:underline underline-offset-2 transition font-medium cursor-pointer"
+          title="Apri nel Calendario"
+        >
+          <Calendar size={12} className="inline shrink-0" aria-hidden="true" />
+          <span>{children}</span>
+        </a>
+      );
+    }
+    return (
+      // In linea, non inline-flex: un link lungo va a capo come il testo invece di allargare il fumetto
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-accent-text hover:underline underline-offset-2 transition font-medium"
+      >
+        {children}
+        <ExternalLink size={11} className="inline ml-0.5 align-[-1px]" aria-hidden="true" />
+      </a>
+    );
+  },
+
+  // Immagini: quelle dell'app si caricano; quelle di un altro host le scarica il backend, solo da un host ammesso
+  // (W25), perché un'immagine caricata dal browser porterebbe al suo host l'indirizzo dell'utente e quello che c'è
+  // nell'URL, anche dati privati scritti dal modello su istruzione di una pagina letta (ISS-74)
+  img: ({ src, alt }) => {
+    const source = typeof src === 'string' ? src : undefined;
+    if (isLocalImageSource(source)) {
+      return <img src={source} alt={alt ?? ''} loading="lazy" className="max-w-full h-auto rounded-lg my-2" />;
+    }
+    if (source && /^https?:\/\//i.test(source.trim())) {
+      return (
+        <Suspense fallback={null}>
+          <ProxiedImage src={source.trim()} alt={alt} />
+        </Suspense>
+      );
+    }
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 flex-wrap px-2 py-1 my-1 rounded-lg border border-border bg-panel/50 text-xs text-fg-muted"
+        data-testid="blocked-image"
+      >
+        <ImageOff size={12} className="shrink-0" aria-hidden="true" />
+        <span>Immagine non caricata{alt ? `: ${alt}` : ''}</span>
+      </span>
+    );
+  },
+
+  // Styled GFM Tables
+  table: ({ children }) => (
+    <div
+      tabIndex={0}
+      role="group"
+      aria-label="Tabella"
+      className="overflow-x-auto my-3 rounded-xl border border-border shadow-xs bg-panel/40 backdrop-blur-md"
+    >
+      <table className="min-w-full w-max text-left text-xs border-collapse font-sans">
+        {children}
+      </table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-panel/70 text-fg font-semibold border-b border-border uppercase text-xs tracking-wider">
+      {children}
+    </thead>
+  ),
+  tbody: ({ children }) => (
+    <tbody className="stack-divide-y stack-divide-border/60 text-fg/90">
+      {children}
+    </tbody>
+  ),
+  tr: ({ children }) => (
+    <tr className="hover:bg-panel/40 transition-colors">
+      {children}
+    </tr>
+  ),
+  th: ({ children }) => (
+    <th className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] font-medium text-accent-text">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] text-xs leading-relaxed">
+      {children}
+    </td>
+  ),
+
+  code: MarkdownCode,
+  pre: MarkdownPre,
+};
 
 interface MarkdownRendererProps {
   content: string;
   className?: string;
 }
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content, className = '' }) => {
+/** `memo`: durante lo streaming si ridisegna solo il testo che cambia, non i messaggi già scritti. */
+export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className = '' }: MarkdownRendererProps) {
   const rehypePlugins = useHighlightPlugins(content);
   return (
     // overflow-wrap:anywhere: URL e parole senza spazi vanno a capo dentro il fumetto; i blocchi di codice no (white-space: pre),
     // scorrono nel loro riquadro. Le tabelle no: le loro celle tengono una larghezza minima e la tabella scorre di lato
     <div className={`markdown-body stack-y-2 text-fg [overflow-wrap:anywhere] ${className}`}>
       <ContentContext.Provider value={content}>
+      <HeadingShiftContext.Provider value={3 - shallowestHeading(content)}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         rehypePlugins={rehypePlugins}
-        components={{
-          ...headingComponents(content),
-          
-          // Styled Paragraphs
-          p: ({ children }) => (
-            <p className="leading-relaxed text-xs sm:text-sm sm:leading-5 text-fg/90 mb-2 font-sans">
-              {children}
-            </p>
-          ),
-
-          // Styled Unordered & Ordered Lists
-          ul: ({ children }) => (
-            <ul className="list-disc list-inside stack-y-1 my-2 text-xs sm:text-sm text-fg/80 pl-1">
-              {children}
-            </ul>
-          ),
-          ol: ({ children }) => (
-            <ol className="list-decimal list-inside stack-y-1 my-2 text-xs sm:text-sm text-fg/80 pl-1">
-              {children}
-            </ol>
-          ),
-          li: ({ children }) => (
-            <li className="leading-normal">{children}</li>
-          ),
-
-          // Styled Blockquotes
-          blockquote: ({ children }) => (
-            <blockquote className="border-accent bg-panel/50 px-3 py-1.5 my-2 rounded-r-lg text-xs sm:text-sm text-fg/80 italic backdrop-blur-xs">
-              {children}
-            </blockquote>
-          ),
-
-          // Styled Hyperlinks & Event Anchors
-          a: ({ href, children }) => {
-            // #event-<uid> scritto dall'agente: un link alla URL del calendario con l'evento, apribile anche in un'altra scheda
-            if (href?.startsWith('#event-')) {
-              const route = { view: 'calendar', eventUid: href.slice('#event-'.length) } as const;
-              return (
-                <a
-                  href={formatRoute(route)}
-                  onClick={(e) => {
-                    if (!isPlainClick(e)) return;
-                    e.preventDefault();
-                    navigate(route);
-                  }}
-                  className="inline-flex items-center gap-1 text-accent-text hover:underline underline-offset-2 transition font-medium cursor-pointer"
-                  title="Apri nel Calendario"
-                >
-                  <Calendar size={12} className="inline shrink-0" aria-hidden="true" />
-                  <span>{children}</span>
-                </a>
-              );
-            }
-            return (
-              // In linea, non inline-flex: un link lungo va a capo come il testo invece di allargare il fumetto
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-accent-text hover:underline underline-offset-2 transition font-medium"
-              >
-                {children}
-                <ExternalLink size={11} className="inline ml-0.5 align-[-1px]" aria-hidden="true" />
-              </a>
-            );
-          },
-
-          // Immagini: quelle dell'app si caricano; quelle di un altro host le scarica il backend, solo da un host ammesso
-          // (W25), perché un'immagine caricata dal browser porterebbe al suo host l'indirizzo dell'utente e quello che c'è
-          // nell'URL, anche dati privati scritti dal modello su istruzione di una pagina letta (ISS-74)
-          img: ({ src, alt }) => {
-            const source = typeof src === 'string' ? src : undefined;
-            if (isLocalImageSource(source)) {
-              return <img src={source} alt={alt ?? ''} loading="lazy" className="max-w-full h-auto rounded-lg my-2" />;
-            }
-            if (source && /^https?:\/\//i.test(source.trim())) {
-              return (
-                <Suspense fallback={null}>
-                  <ProxiedImage src={source.trim()} alt={alt} />
-                </Suspense>
-              );
-            }
-            return (
-              <span
-                className="inline-flex items-center gap-1.5 flex-wrap px-2 py-1 my-1 rounded-lg border border-border bg-panel/50 text-xs text-fg-muted"
-                data-testid="blocked-image"
-              >
-                <ImageOff size={12} className="shrink-0" aria-hidden="true" />
-                <span>Immagine non caricata{alt ? `: ${alt}` : ''}</span>
-              </span>
-            );
-          },
-
-          // Styled GFM Tables
-          table: ({ children }) => (
-            <div
-              tabIndex={0}
-              role="group"
-              aria-label="Tabella"
-              className="overflow-x-auto my-3 rounded-xl border border-border shadow-xs bg-panel/40 backdrop-blur-md"
-            >
-              <table className="min-w-full w-max text-left text-xs border-collapse font-sans">
-                {children}
-              </table>
-            </div>
-          ),
-          thead: ({ children }) => (
-            <thead className="bg-panel/70 text-fg font-semibold border-b border-border uppercase text-xs tracking-wider">
-              {children}
-            </thead>
-          ),
-          tbody: ({ children }) => (
-            <tbody className="stack-divide-y stack-divide-border/60 text-fg/90">
-              {children}
-            </tbody>
-          ),
-          tr: ({ children }) => (
-            <tr className="hover:bg-panel/40 transition-colors">
-              {children}
-            </tr>
-          ),
-          th: ({ children }) => (
-            <th className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] font-medium text-accent-text">
-              {children}
-            </th>
-          ),
-          td: ({ children }) => (
-            <td className="px-3 py-2 min-w-[7rem] max-w-[22rem] [overflow-wrap:break-word] text-xs leading-relaxed">
-              {children}
-            </td>
-          ),
-
-          // Blocchi di codice, grafici e diagrammi: componenti a identità stabile (fuori da questa funzione), così durante lo
-          // streaming il resto della risposta non li rimonta a ogni token (si perderebbe, per esempio, il tasto "Dati")
-          code: MarkdownCode,
-          pre: MarkdownPre,
-        }}
+        components={COMPONENTS}
       >
         {content}
       </ReactMarkdown>
+      </HeadingShiftContext.Provider>
       </ContentContext.Provider>
     </div>
   );
-};
+});
 
-
-/** Il testo intero della risposta, per sapere se il recinto di un blocco è chiuso. */
-const ContentContext = createContext('');
 
 const RICH_LANGUAGES = ['chart', 'mermaid'];
 

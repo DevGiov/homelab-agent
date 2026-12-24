@@ -304,7 +304,7 @@ export const Chat: React.FC<ChatProps> = ({
         actions={actions}
         models={models}
         editDefaults={{ mode: options.mode, model: options.selection }}
-        scrollKey={attachments.images}
+        inCall={call !== null}
         queued={queuedMessages}
         onRemoveQueued={onRemoveQueued}
         compactions={threadContext.context?.compactions}

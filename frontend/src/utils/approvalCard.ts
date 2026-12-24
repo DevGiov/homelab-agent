@@ -1,5 +1,24 @@
-// Stato della scheda di approvazione: perché non si può più decidere (404, 409, 410) e la sua scadenza.
+// La scheda di approvazione di un messaggio: la richiesta, perché non si può più decidere (404, 409, 410) e la sua scadenza.
+import type { FormattedMessage } from '../api/chat';
 import { ApiError } from '../api/http';
+
+/** Richiesta di approvazione del messaggio: dai campi del messaggio o dal passo della trace che la richiede. */
+export function pendingApproval(msg: FormattedMessage) {
+  const step = msg.execution_trace?.find((t) => t.approval_required);
+  if (!msg.approval_required && !step) return null;
+  const requestId = msg.request_id || step?.request_id;
+  if (!requestId) return null;
+  return {
+    requestId,
+    toolName: msg.tool_used || step?.tool_name || 'tool',
+    argumentsData: step?.args,
+    commandPreview: msg.command_preview || step?.command_preview,
+    commandPrefix: msg.command_prefix || step?.command_prefix,
+    riskReason: msg.risk_reason || step?.risk_reason || msg.approval_prompt,
+    autoReview: msg.auto_review || step?.auto_review,
+    expiresAt: msg.expires_at || step?.expires_at,
+  };
+}
 
 /** Perché la richiesta non si può più decidere: la risposta del backend (404, 409 già risolta, 410) o la scadenza. */
 export interface ClosedApproval {

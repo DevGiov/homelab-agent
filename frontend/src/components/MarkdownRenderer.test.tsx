@@ -191,4 +191,14 @@ describe('immagini nella risposta', () => {
     expect(screen.getByTestId('blocked-image')).toBeTruthy();
     expect(requests).toHaveLength(0);
   });
+
+  it('il testo già scritto resta lo stesso elemento mentre ne arriva altro', () => {
+    const { container, rerender } = render(<MarkdownRenderer content={'# Titolo\n\nPrimo paragrafo.\n\n- voce\n\nSecondo'} />);
+    const before = [...container.querySelectorAll('h3, p, li')];
+    expect(before.length).toBeGreaterThanOrEqual(4);
+    rerender(<MarkdownRenderer content={'# Titolo\n\nPrimo paragrafo.\n\n- voce\n\nSecondo paragrafo.'} />);
+    expect([...container.querySelectorAll('h3, p, li')].slice(0, before.length)).toEqual(before);
+    before.forEach((el) => expect(el.isConnected).toBe(true));
+    expect(container.textContent).toContain('Secondo paragrafo.');
+  });
 });

@@ -1,7 +1,6 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { Lightbulb, ChevronDown } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
-import { scrollBehavior } from '../utils/motion';
 
 interface ReasoningBlockProps {
   content: string;
@@ -49,10 +48,7 @@ const ReasoningBlock: React.FC<ReasoningBlockProps> = ({ content, isStreaming })
       if (!userHasScrolled) {
         requestAnimationFrame(() => {
           if (node) {
-            node.scrollTo({
-              top: node.scrollHeight,
-              behavior: scrollBehavior(),
-            });
+            node.scrollTop = node.scrollHeight; // subito: animato, resterebbe indietro rispetto al testo
           }
         });
       }

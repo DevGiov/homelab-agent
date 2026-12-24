@@ -2,6 +2,7 @@ import React from 'react';
 import { Globe, AlertTriangle, Lock } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
+import { pendingApproval } from '../../utils/approvalCard';
 import { fallbackNotice } from '../../utils/chatMessages';
 import { ExecutionTraceViewer } from '../ExecutionTraceViewer';
 import { InlineApprovalCard } from '../InlineApprovalCard';
@@ -17,24 +18,6 @@ interface AssistantDetailsProps {
   /** Rifà la risposta con il provider da cui il turno ha ripiegato, dopo una conferma. */
   onRedo?: () => void;
   onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
-}
-
-/** Richiesta di approvazione del messaggio: dai campi del messaggio o dal passo della trace che la richiede. */
-function pendingApproval(msg: FormattedMessage) {
-  const step = msg.execution_trace?.find((t) => t.approval_required);
-  if (!msg.approval_required && !step) return null;
-  const requestId = msg.request_id || step?.request_id;
-  if (!requestId) return null;
-  return {
-    requestId,
-    toolName: msg.tool_used || step?.tool_name || 'tool',
-    argumentsData: step?.args,
-    commandPreview: msg.command_preview || step?.command_preview,
-    commandPrefix: msg.command_prefix || step?.command_prefix,
-    riskReason: msg.risk_reason || step?.risk_reason || msg.approval_prompt,
-    autoReview: msg.auto_review || step?.auto_review,
-    expiresAt: msg.expires_at || step?.expires_at,
-  };
 }
 
 /** Avviso dei ricordi pertinenti che il provider del turno non poteva ricevere (SENSITIVITY_DESIGN 9.7). */
