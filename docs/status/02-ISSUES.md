@@ -38,7 +38,7 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-32](#iss-32) | Nelle run l'approvazione non esegue il tool, o lascia la run ferma | S1 | automazioni | ✅ Risolto 2026-11-02 |
 | [ISS-33](#iss-33) | `normalize_proposal`: comportamenti dubbi fissati dai test | S3 | backend/automations | 🟡 Da decidere caso per caso |
 | [ISS-34](#iss-34) | Lo `sync` di un turno in corso manda sempre vuoti tool, traccia e piano | S3 | backend/streaming | ✅ Risolto (tool e traccia 2026-11-30, piano 2026-12-24) |
-| [ISS-35](#iss-35) | La Web UI ignora gli eventi `approval_required` e `status` | S4 | frontend | 🟢 `status` e `step` gestiti da `consumeStream`; resta senza caso `approval_required` |
+| [ISS-35](#iss-35) | La Web UI ignora gli eventi `approval_required` e `status` | S4 | frontend | ✅ Risolto (`status` 2026-12-06, `approval_required` 2026-12-24) |
 | [ISS-36](#iss-36) | Le sessioni di streaming finite restano in memoria | S3 | backend/streaming | ✅ Risolto (2026-12-23) |
 | [ISS-37](#iss-37) | `POST /v1/chat/stop` su un turno già finito salva comunque "interrotta" | S4 | backend/api | ✅ Risolto (T0, 2026-11-30) |
 | [ISS-38](#iss-38) | La ricerca web non porta nel contesto i prodotti che Bing non indicizza | S2 | ricerca web | 🟢 Parte nel codice fatta (2026-11-26); resta un motore in più in SearXNG |
@@ -397,6 +397,7 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 - **Evidenza** (15/11/2026): il backend li emette durante il turno, ma `consumeStream` ([chat.ts](../../frontend/src/api/chat.ts)) non ha un caso per loro: la richiesta di approvazione si vede solo con `final`, e lo stato fermato/in pausa solo dalla risposta delle route di controllo.
 - **Effetto**: oggi nessuno visibile, perché `final` arriva subito dopo l'approvazione; conta per un client che resta agganciato a un turno ripreso o messo in pausa da un altro dispositivo.
 - **Aggiornamento 2026-12-15 (parziale).** Dal 2026-12-06 (`8c481f4`) `consumeStream` ([chat.ts](../../frontend/src/api/chat.ts)) ha un caso per `status` (riga 331, `onStatus`, usato da `useChat.ts`) e per `step` e `progress`. Non ha un caso per `approval_required`, che il backend emette ancora durante il turno (`agent_loop.py`, riga 1185): la scheda arriva solo con `final`.
+- **Risolto 2026-12-24.** `consumeStream` gestisce `approval_required`: la scheda compare sul messaggio in corso e il `final`, che sostituisce il messaggio, la porta una volta sola. Lo `sync` non diceva che una richiesta aspettava: ora ha `approval` (i campi dell'evento). L'evento parte anche quando a sospendersi è un passo di un piano, che prima si annunciava solo con `final`. Resta una finestra di pochi millisecondi tra la scheda e la chiusura del turno in cui una decisione risponde 409 (turno in corso).
 
 ## ISS-36
 **Le sessioni di streaming finite restano in memoria** — S3

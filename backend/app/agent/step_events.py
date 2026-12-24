@@ -114,6 +114,16 @@ def emit_plan(steps: List[str], nodes: List[Dict[str, Any]]) -> None:
         sess.put({"type": "plan", "plan_steps": steps, "plan_structure": {"nodes": nodes}})
 
 
+def emit_approval(tool: str, arguments: Mapping[str, Any], message: str, request: Mapping[str, Any]) -> None:
+    """Il turno si sta sospendendo su una richiesta: chi guarda la vede senza aspettare il `final`. `request`: id, anteprima
+    del comando, motivo, scadenza e parere del revisore, come li dà il guardrail."""
+    sess = current_session_var.get()
+    if sess is not None:
+        keys = ("request_id", "command_preview", "command_prefix", "risk_reason", "expires_at", "auto_review")
+        sess.put({"type": "approval_required", "tool_name": tool, "arguments": dict(arguments), "message": message,
+                  **{key: request.get(key) for key in keys}})
+
+
 def emit_content_reset() -> None:
     """Il testo già trasmesso del messaggio in corso va scartato (nuovo tentativo, pseudo-chiamata di tool): il contenuto
     riparte da zero, il ragionamento resta. La sessione ne azzera `partial_content`, per chi si riaggancia."""

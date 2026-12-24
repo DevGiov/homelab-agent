@@ -1,5 +1,6 @@
 // Trasformazioni pure sui messaggi della chat usate da useChat.
 import type {
+  ApprovalRequest,
   ChatResponse,
   ExecutionTraceItem,
   FormattedMessage,
@@ -65,9 +66,26 @@ export function finalizeMessage(response: ChatResponse, id: string, streamedReas
   return { ...final, id, reasoning_content: final.reasoning_content || streamedReasoning };
 }
 
+/**
+ * Mette sul messaggio in generazione la richiesta di approvazione, con il passo di trace che porterà anche il `final` (che
+ * sostituisce il messaggio: la scheda resta una). La stessa richiesta arrivata due volte non aggiunge un secondo passo.
+ */
+export function withApproval(msg: FormattedMessage, approval: ApprovalRequest): FormattedMessage {
+  const { tool_name, arguments: args, message, ...request } = approval;
+  const trace = msg.execution_trace ?? [];
+  const known = trace.some((t) => t.request_id === request.request_id);
+  return {
+    ...msg,
+    ...request,
+    approval_required: true,
+    approval_prompt: message,
+    execution_trace: known ? trace : [...trace, { tool_name, args, approval_required: true, ...request }],
+  };
+}
+
 /** Applica lo snapshot `sync` (stato accumulato, non un delta) al messaggio in generazione. */
 export function applySnapshot(msg: FormattedMessage, snapshot: StreamSnapshot): FormattedMessage {
-  return {
+  const next: FormattedMessage = {
     ...msg,
     // Lo snapshot è lo stato accumulato, non un delta: se dice `''` (testo scartato da un `content_reset`) vale lui
     reasoning_content: snapshot.reasoning_content ?? msg.reasoning_content ?? '',
@@ -81,6 +99,7 @@ export function applySnapshot(msg: FormattedMessage, snapshot: StreamSnapshot): 
     metrics: snapshot.metrics || msg.metrics,
     fallbacks: snapshot.fallbacks?.length ? snapshot.fallbacks : msg.fallbacks,
   };
+  return snapshot.approval ? withApproval(next, snapshot.approval) : next;
 }
 
 /** Aggiunge un ripiego al modello locale al messaggio, una sola volta per (da, a, motivo). */

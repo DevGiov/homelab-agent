@@ -248,6 +248,7 @@ export interface StreamSnapshot {
   fallbacks?: ProviderFallback[];
   /** L'ultima nota di avanzamento del modello, per chi si riaggancia. */
   progress_note?: string | null;
+  approval?: ApprovalRequest | null;
 }
 
 /** Il messaggio non è partito: il thread aveva un turno attivo e l'invio è andato in coda (posizione da 1). */
@@ -275,6 +276,19 @@ export interface StepEvent {
   ok?: boolean;
 }
 
+/** La richiesta su cui il turno si sta sospendendo (evento `approval_required`, e `approval` nello `sync`). */
+export interface ApprovalRequest {
+  tool_name: string;
+  arguments?: Record<string, any>;
+  message?: string;
+  request_id: string;
+  command_preview?: string;
+  command_prefix?: string;
+  risk_reason?: string;
+  expires_at?: string;
+  auto_review?: AutoReview | null;
+}
+
 /** Il piano in esecuzione (evento `plan`), con lo stato dei passi in `plan_structure.nodes`. */
 export interface PlanEvent {
   plan_steps?: string[];
@@ -298,6 +312,7 @@ export interface StreamHandlers {
   onStep?: (step: StepEvent) => void;
   onProgress?: (progress: ProgressEvent) => void;
   onPlan?: (plan: PlanEvent) => void;
+  onApproval?: (approval: ApprovalRequest) => void;
   /** Pausa o ripresa decise altrove (`paused`, `running`, `stopped`). */
   onStatus?: (status: string) => void;
   onReasoning?: (delta: string) => void;
@@ -339,6 +354,9 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         break;
       case 'plan':
         handlers.onPlan?.({ plan_steps: event.plan_steps, plan_structure: event.plan_structure });
+        break;
+      case 'approval_required':
+        handlers.onApproval?.(event);
         break;
       case 'status':
         handlers.onStatus?.(event.status);

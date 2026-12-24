@@ -48,9 +48,16 @@ from app.agent import agent_prompts as prompts
 from app.agent import tool_groups as groups
 from app.agent import turn_checkpoints
 from app.agent.limits_config import agent_limits
-from app.agent.llm_calls import LLMCallFailed, stream_queue
+from app.agent.llm_calls import LLMCallFailed
 from app.agent.mode_policy import get_mode_policy
-from app.agent.step_events import emit_content_reset, emit_progress, emit_step, progress_note, step_summary
+from app.agent.step_events import (
+    emit_approval,
+    emit_content_reset,
+    emit_progress,
+    emit_step,
+    progress_note,
+    step_summary,
+)
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
@@ -1248,9 +1255,7 @@ class AgentLoop:
                 {"step_id": step_id, "tool_name": tool_name, "arguments": arguments, "reasoning": reasoning,
                  "call_tag": call_tag.to_dict() if call_tag is not None else None, "original": original,
                  "call_id": call_id}))
-        q = stream_queue.get()
-        if q:
-            q.put({"type": "approval_required", "tool_name": tool_name, "arguments": arguments, "message": message, **approval})
+        emit_approval(tool_name, arguments, message, approval)
 
         self.execution_trace.append({"step_id": step_id, "tool_name": tool_name, "args": arguments, "result": res,
                                      "reasoning": reasoning, "approval_required": True, "approval_prompt": message, **approval})

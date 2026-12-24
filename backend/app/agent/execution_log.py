@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.agent import llm_calls, tool_catalog, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
-from app.agent.step_events import emit_plan, emit_step, step_summary
+from app.agent.step_events import emit_approval, emit_plan, emit_step, step_summary
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
@@ -399,6 +399,8 @@ class _PlanRun:
     def _suspend(self, step: Dict[str, Any], guard: Dict[str, Any]) -> Dict[str, Any]:
         """Il passo chiede conferma: salva lo stato del piano e chiude il turno in attesa della decisione."""
         turn_checkpoints.save(guard["request_id"], "plan", self._checkpoint())
+        log = self.execution_log[-1]
+        emit_approval(log.tool_name, log.args, guard.get("message"), guard)
         self.exec_lines.append(f"{step.get('id', 1)}. ⏸️ `{step.get('description', '')}` — In attesa di approvazione: "
                                f"`{guard.get('risk_reason')}`")
         approval = {

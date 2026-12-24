@@ -33,6 +33,7 @@ import {
   mirrorToVersion,
   nowTime,
   webPrefetchFromEvent,
+  withApproval,
   withFallback,
   type ChatDiagnostics,
 } from '../utils/chatMessages';
@@ -253,6 +254,7 @@ export function useChat(
         update((m) => ({ ...m, ...plan }));
         setDiagnostics((d) => ({ ...d, activePlan: plan.plan_steps, activePlanStructure: plan.plan_structure }));
       },
+      onApproval: (approval) => update((m) => withApproval(m, approval)),
       // Pausa e ripresa decise da un altro dispositivo
       onStatus: (status) => {
         if (status === 'paused') setIsPaused(true);

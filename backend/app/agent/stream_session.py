@@ -66,6 +66,8 @@ class StreamSession:
         self._step_notes: Dict[Any, str] = {}
         # Quando è iniziato ogni passo ancora aperto, per (indice, tool): ne esce `duration_ms` all'evento di fine (W17)
         self._step_started: Dict[Tuple[Any, Any], List[float]] = {}
+        # La richiesta su cui il turno si sta sospendendo (evento `approval_required`), per lo `sync`
+        self.approval: Optional[Dict[str, Any]] = None
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
@@ -213,6 +215,8 @@ class StreamSession:
                 self.partial_content += event.get("delta", "")
             elif ev_type == "content_reset":
                 self.partial_content = ""
+            elif ev_type == "approval_required":
+                self.approval = {k: v for k, v in event.items() if k != "type"}
             elif ev_type == "plan":
                 self.plan_steps = event.get("plan_steps")
                 self.plan_structure = event.get("plan_structure")
@@ -331,6 +335,7 @@ class StreamSession:
             "execution_trace": self.execution_trace,
             "plan_steps": self.plan_steps,
             "plan_structure": self.plan_structure,
+            "approval": self.approval,
             "is_paused": self.is_paused(),
             "metrics": self.get_metrics(),
             "fallbacks": list(self.fallbacks),

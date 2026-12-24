@@ -351,6 +351,52 @@ describe('useChat — piano in esecuzione (ISS-34)', () => {
   });
 });
 
+describe('useChat — approvazione durante il turno (ISS-35)', () => {
+  const pending = {
+    tool_name: 'stop_container',
+    arguments: { vmid: 1 },
+    message: 'Confermi?',
+    request_id: 'apr_1',
+    command_preview: 'pct stop 1',
+    expires_at: '2030-01-01T00:00:00+00:00',
+  };
+  const step = { tool_name: 'stop_container', args: { vmid: 1 }, approval_required: true, request_id: 'apr_1' };
+
+  async function attached(events: Array<object | string>) {
+    let stream!: ReturnType<typeof openSseResponse>;
+    mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [user()], is_active: true }),
+      [`GET /v1/threads/${THREAD}/stream`]: (_req, init) => (stream = openSseResponse(events, init?.signal)),
+    });
+    const hook = renderHook(() => useChat(THREAD));
+    await waitFor(() => expect(hook.result.current.currentMessages.at(-1)?.request_id).toBe('apr_1'));
+    return { ...hook, push: (more: object[]) => stream.push(more) };
+  }
+  const requests = (m?: FormattedMessage) => m?.execution_trace?.filter((t) => t.request_id === 'apr_1') ?? [];
+
+  it('l\'evento `approval_required` mette la richiesta sul messaggio prima del `final`, che la porta una volta sola', async () => {
+    const { result, push } = await attached([{ type: 'sync', content: '' }, { type: 'approval_required', ...pending }]);
+    const message = () => result.current.currentMessages.at(-1);
+    expect(message()).toMatchObject({ approval_required: true, approval_prompt: 'Confermi?', command_preview: 'pct stop 1' });
+    expect(requests(message())).toMatchObject([step]);
+
+    act(() => push([finalEvent('Confermi?', { approval_required: true, request_id: 'apr_1', execution_trace: [step] })]));
+    await waitFor(() => expect(message()?.content).toBe('Confermi?'));
+    expect(requests(message())).toHaveLength(1);
+    expect(result.current.currentMessages.filter((m) => m.approval_required)).toHaveLength(1);
+  });
+
+  it('chi si aggancia dopo l\'evento la trova nello `sync`, e un secondo evento non la raddoppia', async () => {
+    const earlier = { step_id: 1, tool_name: 'list_containers', ok: true };
+    const { result, push } = await attached([{ type: 'sync', content: '', execution_trace: [earlier], approval: pending }]);
+    act(() => push([{ type: 'approval_required', ...pending }, { type: 'content', delta: 'x' }]));
+    const message = () => result.current.currentMessages.at(-1);
+    await waitFor(() => expect(message()?.content).toBe('x'));
+    expect(message()?.execution_trace).toMatchObject([earlier, step]);
+    expect(message()?.execution_trace).toHaveLength(2);
+  });
+});
+
 describe('useChat — eventi dello stream', () => {
   async function turnWith(events: Array<object | string>) {
     mockBackend({
