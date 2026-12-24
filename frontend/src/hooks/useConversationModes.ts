@@ -157,11 +157,11 @@ export function useConversationModes(threadId: string | null, { incognitoThread,
   return {
     controls,
     dialog: { request, onAnswer: answer, onExtra: keep },
-    /** Cosa mettere nell'invio: in una conversazione salvata le modalità stanno già sul backend. */
+    /** Cosa mettere nell'invio. In una conversazione salvata la bozza è vuota: le modalità stanno già sul backend. */
     sendModes: () => ({
       incognito,
-      ...(!threadId && !incognito && draft.isolated ? { isolated: true } : {}),
-      ...(!threadId && !incognito && draft.clean ? { clean: true } : {}),
+      ...(!incognito && draft.isolated ? { isolated: true } : {}),
+      ...(!incognito && draft.clean ? { clean: true } : {}),
     }),
     markSent: () => {
       if (!threadId) sent.current = true;

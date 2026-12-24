@@ -819,7 +819,7 @@ export function useChat(
               model: override ? override.model : userMsg.model,
               provider_grant: override?.grant,
               // Un turno in incognito si rifà in incognito: senza, la domanda e la risposta finirebbero nella cronologia
-              incognito: userMsg.incognito || incognitoRef.current.has(threadId),
+              incognito: userMsg.incognito,
               web_search: userMsg.webSearch,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
@@ -835,7 +835,7 @@ export function useChat(
                 const final = finalizeMessage(response, assistantMsgId, streamedReasoning);
                 const finalVersions = versions.map((v, idx) => (idx === versionIndex ? extractMessageVersion(final) : v));
                 update((m) => ({ ...m, ...final, versions: finalVersions, versionIndex }));
-                if (!userMsg.incognito && !incognitoRef.current.has(threadId)) saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
+                if (!userMsg.incognito) saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
               },
               // Il thread aveva già un turno: la richiesta è in coda, e lo storico riletto a suo tempo rimette la risposta com'era
               onQueued: (event) => {
@@ -875,7 +875,7 @@ export function useChat(
       const versionIndex = versions.length - 1;
       const editedMsg: FormattedMessage = { ...userMsg, content, mode, provider, model, reasoningEffort, timestamp, versions, versionIndex };
       messageUpdater(currentThreadId, userMsgId)(() => editedMsg);
-      if (!userMsg.incognito && !incognitoRef.current.has(currentThreadId)) saveMessageVersions(currentThreadId, userMsgId, versions, versionIndex);
+      if (!userMsg.incognito) saveMessageVersions(currentThreadId, userMsgId, versions, versionIndex);
 
       const nextMsg = msgs[userIndex + 1];
       if (nextMsg?.sender === 'assistant') {
@@ -889,8 +889,6 @@ export function useChat(
           model,
           images: userMsg.images,
           securityMode: userMsg.security_mode,
-          incognito: userMsg.incognito,
-          webSearch: userMsg.webSearch,
         });
       }
     },

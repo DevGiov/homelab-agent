@@ -17,7 +17,7 @@ export const MemorySwitches: React.FC<{ memory: MemoryControls }> = ({ memory })
     <div role="group" aria-labelledby={`${id}-title`} className="stack-y-2">
       <div id={`${id}-title`} className="text-xs font-semibold text-fg-muted">Memoria della chat</div>
       {MODES.map((mode) => {
-        const checked = memory.incognito || memory[mode];
+        const checked = memory[mode];
         const reason = memory.locked[mode];
         const disabled = reason !== undefined;
         return (
