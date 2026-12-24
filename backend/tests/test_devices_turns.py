@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from test_channels import FakeChannel, FakeGraph
 from test_tasks import _status, _until, world  # noqa: F401
 
-from app.agent import mode_router
+from app.agent import llm_calls, mode_router
 from app.agent.mode_router import RouteDecision
+from app.agent.stream_session import StreamSession
 from app.api import agent_runner
 from app.api.main import api
 from app.channels import hub as hub_module
@@ -18,7 +19,7 @@ from app.channels.call import FAILED, PRIVATE_DATA
 from app.core.config import settings
 from app.devices import conversation, message, profile, registry
 from app.devices import phone as to_phone
-from app.llm import providers
+from app.llm import providers, roles
 from app.memory import thread_store
 from app.registry.search_security import GUARD_CLOSE
 from app.security import approvals, flows
@@ -301,3 +302,27 @@ def test_a_message_is_never_delegated(world):  # noqa: F811
     reply = send(key, {"text": "avvia il server"})
     assert reply.json()["text"] == "fatto: avvia il server"
     assert store.thread_tasks(reply.json()["thread_id"]) == []
+
+
+# --- L'etichetta del testo trasmesso --------------------------------------------------------------------------
+
+def test_the_streamed_text_carries_the_label_of_its_prompt(monkeypatch):
+    """È l'etichetta che la chiamata di un dispositivo guarda prima di leggere una frase."""
+    def chat(self, messages, stream_callback=None, **kwargs):
+        if stream_callback:
+            stream_callback({"type": "content", "delta": "parola "})
+        return {"content": "parola", "reasoning_content": "", "metrics": {}}
+
+    monkeypatch.setattr(providers.LLMProvider, "chat", chat)
+    session = StreamSession("t-etichetta")
+    token = llm_calls.stream_queue.set(session)
+    try:
+        llm_calls.call_llm("x", tag=flows.tag_of("private", "prova"), role=roles.ANSWER, stream_mode="none")
+        assert session.content_tag is None
+        llm_calls.call_llm("x", tag=flows.PUBLIC_TAG, role=roles.ANSWER)
+        assert session.content_tag.label == flows.Label.PUBLIC and session.partial_content == "parola "
+        llm_calls.call_llm("x", tag=flows.tag_of("internal", "prova"), role=roles.ANSWER)
+        llm_calls.call_llm("x", tag=flows.PUBLIC_TAG, role=roles.ANSWER)
+        assert session.content_tag.label == flows.Label.INTERNAL  # sale e non scende
+    finally:
+        llm_calls.stream_queue.reset(token)
