@@ -330,6 +330,8 @@ def test_note_add_keeps_the_label_and_the_origin_of_the_call(current):
         == ("private", True, "chat", thread, None)
     assert run("note_add", {"text": "provare la RICETTA"}, thread)["message"] == service.ALREADY_THERE
     assert run("note_add", {"text": " "}, thread)["code"] == "invalid"
+    # In una chat pubblica resta dell'utente, come se l'avesse scritto nella pagina
+    assert store.get(run("note_add", {"text": "Dipingere il cancello"}, thread)["note_id"])["label"] == "internal"
 
 
 def test_note_add_says_where_it_was_asked(current):

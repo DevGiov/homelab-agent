@@ -51,8 +51,9 @@ def later(minutes: float = 11) -> datetime:
 
 
 def refs(prompt: str) -> dict:
-    """Testo -> codice (N1, PR1) come li vede il modello."""
-    return {text: code for code, text in re.findall(r"^((?:N|PR)\d+): (.*)$", prompt, re.MULTILINE)}
+    """Testo -> codice (N1, PR1) come li vede il modello; di un progetto il solo titolo."""
+    return {text.split(" (già dentro: ")[0]: code
+            for code, text in re.findall(r"^((?:N|PR)\d+): (.*)$", prompt, re.MULTILINE)}
 
 
 def grouping(*groups):
@@ -139,6 +140,20 @@ def test_only_the_most_recent_notes_are_grouped(env):
     prompt = suggest_calls(env)[0]["prompt"]
     assert "numero 00" not in prompt and "numero 01" not in prompt
     assert prompt.index("numero 02") < prompt.index("numero 61")
+
+
+def test_a_project_shows_some_of_the_notes_it_already_has(env):
+    pstore.create("verde", "Verde 2027")
+    pstore.create("vuoto", "Cantina")
+    already = [note(f"Dentro {n}") for n in range(suggest.INSIDE_NOTES + 2)]
+    hidden = service.add("Detto in incognito", origin="chat", tag=flows.PUBLIC_TAG, isolated=True)[0]
+    store.mark_used([n["id"] for n in already] + [hidden["id"]], "verde")
+    note("Uno"), note("Due")
+    search(env)
+    going = suggest_calls(env)[0]["prompt"].split("Progetti in corso:")[1]
+    line = next(row for row in going.splitlines() if "Verde 2027" in row)
+    assert line.count("Dentro ") == suggest.INSIDE_NOTES and "incognito" not in going
+    assert next(row for row in going.splitlines() if "Cantina" in row).endswith(": Cantina")
 
 
 def test_notes_of_an_isolated_or_incognito_chat_are_not_grouped(env):

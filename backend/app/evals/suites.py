@@ -710,7 +710,7 @@ def run_suggest(case: Dict[str, Any], model: str) -> Outcome:
     from app.notes import suggest
 
     notes = [{"id": str(i), "text": text} for i, text in enumerate(case["notes"], start=1)]
-    projects = [{"slug": f"p{i}", "title": p["title"]} for i, p in enumerate(case["projects"], start=1)]
+    projects = [{"slug": f"p{i}", **p} for i, p in enumerate(case["projects"], start=1)]
     return grade_suggest(case, suggest.group(notes, projects, model=model, role=roles.EVAL))
 
 

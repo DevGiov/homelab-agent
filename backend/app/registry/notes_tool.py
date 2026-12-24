@@ -50,8 +50,10 @@ class NotesRegistry(BaseToolRegistry):
         device = origin.device_var.get()
         source = "device" if device else "telegram" if origin.channel_var.get() == "telegram" else "chat"
         incognito = chat_modes.incognito_turn()
+        # Un appunto è dell'utente: mai sotto `internal`, come quello scritto a mano
+        tag = flows.join(flows.current_call_tag(), flows.tag_of(flows.Label.INTERNAL, "appunto"))
         try:
-            note, created = service.add(args.get("text"), origin=source, tag=flows.current_call_tag(),
+            note, created = service.add(args.get("text"), origin=source, tag=tag,
                                         thread_id=None if incognito else chat_modes.current_conversation(),
                                         name=device.get("name") if device else None, isolated=incognito)
         except service.NoteError as e:

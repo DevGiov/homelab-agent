@@ -34,7 +34,7 @@ Non è la memoria: la memoria tiene fatti sull'utente e si riempie da sola; un a
 `suggest` mette insieme gli appunti aperti. Gira nel lavoratore della percezione, che c'è sempre, **anche a percezione spenta**: 10 minuti dopo l'ultimo appunto nuovo, se ce ne sono almeno due e l'insieme è cambiato dall'ultima volta, al massimo una volta all'ora. Oppure subito, su richiesta.
 
 - **Solo il modello locale**, con la chiamata della percezione (`perception.model.ask`: privata, non attendibile, di fondo), ruolo nuovo `suggest`.
-- **Riceve** gli appunti aperti (al più 60, i più recenti; non quelli nati in una chat isolata o in incognito) e i titoli dei progetti non finiti. **Risponde** con gruppi: titolo, obiettivo in una o due frasi, gli appunti, il progetto esistente a cui si aggiungono (o nessuno), il perché.
+- **Riceve** gli appunti aperti (al più 60, i più recenti; non quelli nati in una chat isolata o in incognito) e i progetti non finiti (il titolo e fino a quattro appunti già dentro). **Risponde** con gruppi: titolo, obiettivo in una o due frasi, gli appunti, il progetto esistente a cui si aggiungono (o nessuno), il perché.
 - **Il codice controlla:** un progetto nuovo vuole almeno due appunti, un'aggiunta almeno uno; un appunto sta in un gruppo solo; un riferimento inventato si toglie; un gruppo i cui appunti stavano tutti in una stessa proposta scartata non si ripropone. Se una proposta in attesa ha già alcuni di quegli appunti, si aggiorna quella.
 - **Nel dubbio niente:** una proposta fuori posto è peggio di una mancata.
 

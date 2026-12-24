@@ -25,6 +25,8 @@ MIN_NOTES = 2
 MAX_NOTES = 60  # i più recenti
 NOTE_CHARS = 500  # di un appunto lungo basta l'inizio per capire di che parla
 MAX_GROUPS = 10
+# Di un progetto in corso il titolo può dire poco: qualche appunto che c'è già dentro dice di che si tratta
+INSIDE_NOTES, INSIDE_CHARS = 4, 160
 MAX_TITLE, MAX_GOAL, MAX_REASON = 120, 600, 300
 MAX_TOKENS = 2048
 QUIET = timedelta(minutes=10)  # dall'ultimo appunto nuovo
@@ -32,7 +34,7 @@ EVERY = timedelta(hours=1)
 OUTAGE_RETRY = timedelta(minutes=5)
 
 SYSTEM_PROMPT = """Sei l'assistente personale dell'utente. Ricevi i suoi appunti aperti (idee, propositi e informazioni che \
-ha fatto segnare) e i progetti che ha già in corso. Decidi se qualche appunto fa nascere un progetto nuovo o va aggiunto a \
+ha fatto segnare) e i progetti che ha già in corso, alcuni con degli appunti già dentro. Decidi se qualche appunto fa nascere un progetto nuovo o va aggiunto a \
 un progetto che c'è. Nulla viene fatto senza la sua conferma.
 
 Un gruppo è:
@@ -103,14 +105,20 @@ def validate(answer: Suggestion, note_refs: Mapping[str, str],
     return kept
 
 
+def _described(project: Mapping[str, Any]) -> str:
+    title = " ".join(project["title"].split())
+    inside = [" ".join(text.split())[:INSIDE_CHARS] for text in list(project.get("inside") or [])[:INSIDE_NOTES]]
+    return f"{title} (già dentro: {'; '.join(inside)})" if inside else title
+
+
 def group(notes: Sequence[Mapping[str, Any]], projects: Sequence[Mapping[str, Any]], *, model: Optional[str] = None,
           role: str = roles.SUGGEST, aborted: Callable[[], bool] = lambda: False) -> List[Found]:
-    """I gruppi tra `notes` (`id`, `text`), anche come aggiunte a `projects` (`slug`, `title`). Solleva InvalidAnswer se la
-    risposta non è valida, e le eccezioni della chiamata se non riesce."""
+    """I gruppi tra `notes` (`id`, `text`), anche come aggiunte a `projects` (`slug`, `title` e, se ci sono, i testi già
+    dentro: `inside`). Solleva InvalidAnswer se la risposta non è valida, e le eccezioni della chiamata se non riesce."""
     note_refs = {f"N{i}": n for i, n in enumerate(notes, start=1)}
     project_refs = {f"PR{i}": p for i, p in enumerate(projects, start=1)}
     said = "\n".join(f"{ref}: {' '.join(n['text'].split())[:NOTE_CHARS]}" for ref, n in note_refs.items())
-    going = "\n".join(f"{ref}: {' '.join(p['title'].split())}" for ref, p in project_refs.items())
+    going = "\n".join(f"{ref}: {_described(p)}" for ref, p in project_refs.items())
     prompt = (f"Appunti aperti:\n{llm.guarded(said)}\n\n"
               f"Progetti in corso:\n{llm.guarded(going) if going else 'nessuno'}\n\n"
               "Scrivi i gruppi.")
@@ -176,6 +184,7 @@ def due(now: datetime) -> bool:
 def run(now: datetime, aborted: Callable[[], bool] = lambda: False) -> None:
     """Una ricerca. Non solleva: un errore del modello lascia tutto com'è, e si riprova."""
     global _requested, _running
+    from app.notes import service
     from app.perception import proposals
 
     with _lock:
@@ -184,7 +193,11 @@ def run(now: datetime, aborted: Callable[[], bool] = lambda: False) -> None:
         notes = eligible()
         if len(notes) < MIN_NOTES:
             return
-        going = [p for p in projects_store.list_all() if p["phase"] != "done"]
+        inside: Dict[str, List[str]] = {}
+        for note in store.search("used")[0]:
+            if not service.hidden(note):
+                inside.setdefault(note["project_slug"], []).append(note["text"])
+        going = [{**p, "inside": inside.get(p["slug"])} for p in projects_store.list_all() if p["phase"] != "done"]
         found = group(notes, going, aborted=aborted)
         dismissed = store.dismissed_sets()
         proposals.record_projects([f for f in found if not any(set(f.note_ids) <= d for d in dismissed)], now)
