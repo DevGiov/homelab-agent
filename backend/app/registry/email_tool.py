@@ -12,6 +12,8 @@ import logging
 import os
 import uuid
 from datetime import datetime, timezone
+from email.message import EmailMessage
+from email.policy import default as default_policy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +22,16 @@ from app.core.config import settings
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.email")
+
+
+def _snippet(msg: EmailMessage, limit: int = 200) -> str:
+    """L'inizio del testo: la parte semplice di un messaggio a più parti, senza gli allegati."""
+    part = msg.get_body(preferencelist=("plain", "html"))
+    try:
+        text = part.get_content() if part else ""
+    except (LookupError, ValueError):  # una codifica dichiarata che non esiste
+        text = ""
+    return " ".join(str(text).split())[:limit]
 
 
 class EmailRegistry(BaseToolRegistry):
@@ -128,7 +140,7 @@ class EmailRegistry(BaseToolRegistry):
                     mail = imaplib.IMAP4(imap_host, imap_port, timeout=12.0)
 
                 mail.login(imap_user, imap_pass)
-                mail.select("INBOX")
+                mail.select("INBOX", readonly=True)  # leggere un'email da qui non la segna come letta
                 search_criteria = "UNSEEN" if unread_only else "ALL"
                 status, data = mail.search(None, search_criteria)
                 if status == "OK" and data[0]:
@@ -139,13 +151,13 @@ class EmailRegistry(BaseToolRegistry):
                         status, msg_data = mail.fetch(mid, "(RFC822)")
                         if status == "OK":
                             raw_email = msg_data[0][1]
-                            msg = email.message_from_bytes(raw_email)
+                            msg = email.message_from_bytes(raw_email, policy=default_policy)
                             results.append({
                                 "id": mid.decode("utf-8", errors="ignore"),
                                 "from": msg.get("From", "Sconosciuto"),
                                 "subject": msg.get("Subject", "(Nessun oggetto)"),
                                 "date": msg.get("Date", ""),
-                                "body_snippet": str(msg.get_payload()[:200]),
+                                "body_snippet": _snippet(msg),
                                 "unread": True,
                             })
                     mail.close()
