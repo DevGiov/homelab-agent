@@ -33,7 +33,7 @@ describe('scheda Assistente', () => {
     const card = screen.getByTestId('assistant-card');
     expect(card.textContent).toContain('Come si chiama. Vuoto: nessun nome.');
     expect(card.textContent).toContain(
-      'Come vuoi che sia e che ti risponda: tono, lunghezza, cosa evitare. Arriva a ogni modello, anche a quelli cloud: non scrivere dati su di te, per quelli c\'è il Profilo.',
+      'Come vuoi che sia e che ti risponda: tono, lunghezza, cosa evitare. Arriva a ogni modello, anche a quelli cloud: non scrivere dati su di te, il controllo riconosce solo i più comuni (email, telefoni, password). Per quelli c\'è il Profilo.',
     );
     expect(card.textContent).toContain('6 / 600');
     expect(screen.getByTestId('origin-name').textContent).not.toBe(screen.getByTestId('origin-persona').textContent);

@@ -199,8 +199,8 @@ describe('useChat in incognito: cosa il backend deve tenere', () => {
     await start(hook, requests);
     await act(() => hook.result.current.handleSendMessage('seconda', INCOGNITO));
     await act(() => hook.result.current.handleSendMessage('terza', INCOGNITO));
-    // Un messaggio nuovo non lo porta
-    for (const r of streams(requests)) expect(r.body).not.toHaveProperty('incognito_keep');
+    // Anche un messaggio nuovo lo porta: il backend capisce se ha perso la conversazione
+    expect(streams(requests).map((r) => r.body.incognito_keep)).toEqual([0, 2, 4]);
 
     await act(() => hook.result.current.handleRegenerateMessage(hook.result.current.currentMessages[3].id));
     expect(streams(requests)[3].body).toMatchObject({ input: 'seconda', incognito: true, incognito_keep: 2 });
@@ -221,8 +221,8 @@ describe('useChat in incognito: cosa il backend deve tenere', () => {
     await act(() => hook.result.current.handleSendMessage('fallisce', INCOGNITO));
     await act(() => hook.result.current.handleSendMessage('terza', INCOGNITO));
     await act(() => hook.result.current.handleRegenerateMessage(hook.result.current.currentMessages[5].id));
-    // Prima di «terza»: prima, ok, fallisce (l'avviso di errore no)
-    expect(streams(requests)[3].body.incognito_keep).toBe(3);
+    // Prima di «terza»: prima e ok. «fallisce» non è arrivato e l'avviso di errore il backend non l'ha
+    expect(streams(requests)[3].body.incognito_keep).toBe(2);
   });
 
   it('una conversazione salvata non manda incognito_keep e non toglie messaggi', async () => {

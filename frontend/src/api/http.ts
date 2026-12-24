@@ -113,6 +113,13 @@ export function formatDetail(detail: unknown): string | null {
   return null;
 }
 
+/** Il codice dell'errore (`detail.code`) di una risposta del backend, se c'è. */
+export function errorCode(err: unknown): string | null {
+  if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== 'object') return null;
+  const code = (err.detail as { code?: unknown }).code;
+  return typeof code === 'string' ? code : null;
+}
+
 export async function errorFromResponse(res: Response): Promise<ApiError> {
   const text = await res.text().catch(() => '');
   let detail: unknown = null;

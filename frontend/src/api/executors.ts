@@ -1,5 +1,5 @@
 // Esecutore esterno (T5a): lo stato del runner, i repository e la creazione di un task esterno.
-import { ApiError, http } from './http';
+import { ApiError, errorCode, http } from './http';
 import type { ExecutorCli, ExecutorLimits } from './settings';
 import type { TaskSummary } from './tasks';
 
@@ -42,6 +42,9 @@ export interface ExternalTaskRequest {
   allow_exit?: boolean;
   /** Lo slug di un progetto (T4a): il task ne usa la cartella come contesto. */
   project?: string;
+  /** Le modalità della conversazione da cui parte: il backend le salva con il lavoro. */
+  isolated?: boolean;
+  clean?: boolean;
 }
 
 export const EXTERNAL_REQUEST_MAX = 8000;
@@ -59,13 +62,6 @@ export const EXTERNAL_ERROR_MESSAGES: Record<string, string> = {
   daily_limit: 'Questo agente ha raggiunto il limite di lavori di oggi.',
   unknown_project: 'Il progetto non esiste più: aggiorna la pagina.',
 };
-
-/** Il codice dell'errore (`detail.code`) di una risposta del backend, se c'è. */
-export function errorCode(err: unknown): string | null {
-  if (!(err instanceof ApiError) || !err.detail || typeof err.detail !== 'object') return null;
-  const code = (err.detail as { code?: unknown }).code;
-  return typeof code === 'string' ? code : null;
-}
 
 /** `{message, can_override}` di un 409 `flow_denied`, altrimenti `null`. */
 export function flowDenied(err: unknown): { message: string; canOverride: boolean } | null {

@@ -4,6 +4,7 @@ import { Chat } from './components/chat/Chat';
 import { ToolLog } from './ToolLog';
 import { useThreads } from './hooks/useThreads';
 import { useChat } from './hooks/useChat';
+import { useConversationChoices } from './hooks/useConversationChoices';
 import { navigate, useRoute } from './hooks/useRoute';
 import { documentTitle, formatRoute, HOME, viewRoute, type AppView, type Route } from './utils/route';
 import { useDiagnosticsPanel } from './hooks/useDiagnosticsPanel';
@@ -32,6 +33,9 @@ const MetricsView = lazy(() =>
   import('./components/metrics/MetricsView').then((m) => ({ default: m.MetricsView })),
 );
 
+// Ogni quanto si riprova a controllare una conversazione che né l'elenco né la cronologia hanno confermato
+const CHECK_RETRY_MS = 3000;
+
 function MainLayout() {
   const appName = useAssistantName();
   const route = useRoute();
@@ -46,7 +50,9 @@ function MainLayout() {
     refreshAfterTurn,
     registerThread,
     forgetThread,
+    isKnownThread,
     isMissingThread,
+    markEmpty,
     deleteThread,
     deleteAllThreads,
   } = useThreads();
@@ -65,6 +71,9 @@ function MainLayout() {
     if (isUrlThreadMissing) navigate(HOME, { replace: true });
   }, [isUrlThreadMissing]);
 
+  // Le modalità e il livello mostrati: stanno qui perché la chat si smonta passando a un'altra vista
+  const choices = useConversationChoices(currentThreadId);
+
   // Il primo messaggio dà l'id alla conversazione nuova: / diventa /c/<id> al posto della voce corrente, così
   // indietro non riporta a una chat vuota
   const handleThreadCreated = useCallback(
@@ -78,6 +87,7 @@ function MainLayout() {
   const {
     currentMessages,
     currentTasks,
+    savedHistory,
     isIncognitoThread,
     queuedMessages,
     handleRemoveQueued,
@@ -100,7 +110,19 @@ function MainLayout() {
     loadThreadHistory,
     handleApprovalResolved,
     diagnostics,
-  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn, forgetThread);
+  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn, forgetThread, choices);
+
+  // Senza l'elenco, di una URL non si sa se sia una conversazione salvata o un incognito ricaricato: finché la cronologia
+  // non lo dice non ci si scrive
+  const isUnverified = currentThreadId !== null && !isKnownThread(currentThreadId) && savedHistory[currentThreadId] !== 'saved';
+  useEffect(() => {
+    if (isUnverified && savedHistory[currentThreadId!] === 'empty') markEmpty(currentThreadId!);
+  }, [isUnverified, currentThreadId, savedHistory, markEmpty]);
+  useEffect(() => {
+    if (!isUnverified) return;
+    const timer = setInterval(() => void loadThreadHistory(currentThreadId!), CHECK_RETRY_MS);
+    return () => clearInterval(timer);
+  }, [isUnverified, currentThreadId, loadThreadHistory]);
   // Le conversazioni in incognito non si elencano: servono solo a tenere aperta la loro URL
   const listedThreads = threads.filter((t) => !t.incognito);
 
@@ -222,6 +244,8 @@ function MainLayout() {
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
             incognitoThread={isIncognitoThread}
+            choices={choices}
+            unverified={isUnverified}
             onThreadModesSaved={() => void loadThreads(true)}
             messages={currentMessages}
             taskSummaries={currentTasks}
