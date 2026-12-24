@@ -11,7 +11,7 @@ testo in cui i rilevatori trovano un segreto o un dato personale. I dati su di s
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, List
+from typing import Any
 
 from app.core import runtime_settings as rs
 from app.security import detectors
@@ -29,19 +29,8 @@ class Identity:
     persona: str = ""
 
 
-def _person_names() -> List[str]:
-    """Le persone note alla memoria, per i rilevatori."""
-    from app.memory import facts  # import locale: le impostazioni si registrano prima della memoria
-
-    try:
-        return [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
-    except Exception as e:
-        logger.warning(f"Persone della memoria non lette: {e}")
-        return []
-
-
 def _checked(text: str) -> str:
-    if text and detectors.scan(text, _person_names()):
+    if detectors.scan(text):
         raise rs.invalid("Questo testo arriva a ogni modello, anche a quelli cloud: non può contenere password, chiavi o dati "
                          "personali. Quelli su di te vanno nel profilo.")
     return text
