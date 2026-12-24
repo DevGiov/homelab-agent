@@ -1,6 +1,7 @@
-"""Sandboxed Code Runner per Automations & Loops (Milestone M5).
+"""Gli script Python degli step di automazione.
 
-Gestisce l'esecuzione sicura di script e workflow Python custom:
+Girano in un processo separato, che però vede gli stessi file e la stessa rete del backend: non è una sandbox. Per questo
+si eseguono solo gli script dell'installazione (`script_file`), mai un file che un tool dell'agente può aver scritto.
 - Validazione formale del manifest (manifest.yaml)
 - Analisi statica AST di sicurezza per prevenire shell injection e monkey-patching
 - Esecuzione isolata in subprocess protetto con variabili d'ambiente controllate
@@ -18,7 +19,7 @@ from typing import Any, Dict, List, Optional, Union
 
 import yaml
 
-from app.core.config import BACKEND_DIR
+from app.core.config import BACKEND_DIR, settings
 
 logger = logging.getLogger("automations.code_runner")
 
@@ -117,6 +118,17 @@ def ast_security_check(code_str: str) -> List[str]:
     return violations
 
 
+def script_file(path: Union[str, Path]) -> Optional[Path]:
+    """Lo script, se è tra quelli del programma (`app/automations/loops`) o dell'installazione (`automation_scripts_dir`).
+    Un artefatto o un file caricato non lo è: li scrive anche il modello, e qui il codice non è isolato."""
+    app_dir = Path(BACKEND_DIR) / "app"
+    for base, root in ((app_dir, app_dir / "automations" / "loops"), (settings.automation_scripts_dir, settings.automation_scripts_dir)):
+        candidate = (Path(base) / path).resolve()
+        if candidate.is_file() and candidate.is_relative_to(Path(root).resolve()):
+            return candidate
+    return None
+
+
 class SandboxedCodeRunner:
     """Esegue codice Python in un processo separato a basso privilegio con timeout e controlli."""
 
@@ -132,12 +144,12 @@ class SandboxedCodeRunner:
         secrets_whitelist: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Esegue uno script Python dopo verifica AST e ne raccoglie l'output strutturato."""
-        script_path = Path(script_path).resolve()
-        if not script_path.exists():
+        requested, script_path = script_path, script_file(script_path)
+        if script_path is None:
             return {
                 "success": False,
                 "status": "failed",
-                "error": f"Script non trovato: {script_path}",
+                "error": f"Script non trovato tra quelli dell'installazione: {requested}",
                 "output": None,
             }
 

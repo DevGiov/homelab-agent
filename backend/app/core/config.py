@@ -224,6 +224,11 @@ class Settings(BaseSettings):
         return str(Path(self.data_dir) / "artifacts")
 
     @property
+    def automation_scripts_dir(self) -> str:
+        """Gli script degli step di codice: ci scrive solo chi gestisce l'installazione, mai un tool."""
+        return str(Path(self.data_dir) / "automation_scripts")
+
+    @property
     def uploads_dir(self) -> str:
         return str(Path(self.data_dir) / "uploads")
 

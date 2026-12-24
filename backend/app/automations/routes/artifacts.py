@@ -1,6 +1,5 @@
 """Artefatti prodotti dalle run: ricerca, download, preferiti e protezione."""
 import logging
-import os
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query
@@ -52,10 +51,10 @@ async def download_artifact(artifact_id: str):
     art = artifacts_db.get_artifact(artifact_id, db_path=settings.automations_db_path)
     if not art:
         raise HTTPException(status_code=404, detail="Artefatto non trovato.")
-    uri = art["storage_uri"]
-    if not os.path.exists(uri):
+    file = artifacts_db.stored_file(art["storage_uri"])
+    if file is None:
         raise HTTPException(status_code=404, detail="File non presente sullo storage.")
-    return FileResponse(uri, media_type=art.get("mime_type", "application/octet-stream"), filename=art["name"])
+    return FileResponse(file, media_type=art.get("mime_type", "application/octet-stream"), filename=art["name"])
 
 
 @router.patch("/artifacts/{artifact_id}/favorite")

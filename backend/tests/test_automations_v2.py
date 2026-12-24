@@ -22,12 +22,12 @@ from app.automations.models import (
     RunStatus,
 )
 from app.automations.runner import AutomationRunner
+from app.core.config import settings
 from app.registry.automations_tool import AutomationRegistry
 
 
 class TestAutomationsV2(unittest.TestCase):
     def setUp(self):
-        from app.core.config import settings
         self.orig_data_dir = settings.data_dir
         self.test_dir = tempfile.mkdtemp()
         settings.data_dir = self.test_dir
@@ -35,7 +35,6 @@ class TestAutomationsV2(unittest.TestCase):
         schema_db.init_automations_db(self.db_path)
 
     def tearDown(self):
-        from app.core.config import settings
         settings.data_dir = self.orig_data_dir
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
@@ -48,10 +47,11 @@ class TestAutomationsV2(unittest.TestCase):
             "title": "Daily Briefing 1",
             "name": "briefing_1.md",
             "mime_type": "text/markdown",
-            "storage_uri": os.path.join(self.test_dir, "briefing_1.md"),
+            "storage_uri": os.path.join(settings.artifacts_dir, "briefing_1.md"),
             "size_bytes": 128,
             "created_at": "2026-09-20T10:00:00Z",
         }
+        os.makedirs(settings.artifacts_dir, exist_ok=True)
         with open(art1["storage_uri"], "w") as f:
             f.write("# Briefing 1 Content")
 

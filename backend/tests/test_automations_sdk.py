@@ -22,8 +22,15 @@ from app.automations.models import (
     TriggerType,
 )
 from app.automations.runner import AutomationRunner
+from app.core.config import settings
 from sdk.context import AutomationContext
 from sdk.decorators import step, workflow
+
+
+def _script(name):
+    """Dove chi gestisce l'installazione mette gli script: altrove non si eseguono."""
+    os.makedirs(settings.automation_scripts_dir, exist_ok=True)
+    return os.path.join(settings.automation_scripts_dir, name)
 
 
 class TestAutomationsSDKAndCodeRunner(unittest.TestCase):
@@ -144,7 +151,7 @@ def run(ctx):
 
     def test_sandboxed_code_runner_execution(self):
         """Verifica l'esecuzione reale di uno script Python sandboxed tramite subprocess."""
-        script_file = os.path.join(self.tmp_dir, "safe_script.py")
+        script_file = _script("safe_script.py")
         with open(script_file, "w", encoding="utf-8") as f:
             f.write("""
 def run(ctx):
@@ -183,7 +190,7 @@ def run(ctx):
 
     def test_sandboxed_code_runner_timeout_enforcement(self):
         """Verifica che uno script che va in loop infinito venga terminato rigidamente al timeout."""
-        script_file = os.path.join(self.tmp_dir, "infinite_loop.py")
+        script_file = _script("infinite_loop.py")
         with open(script_file, "w", encoding="utf-8") as f:
             f.write("""
 import time
@@ -203,7 +210,7 @@ def run(ctx):
 
     def test_end_to_end_runner_with_custom_code_step(self):
         """Verifica l'esecuzione di uno step CUSTOM_CODE all'interno di un workflow persistente."""
-        script_file = os.path.join(self.tmp_dir, "e2e_code.py")
+        script_file = _script("e2e_code.py")
         with open(script_file, "w", encoding="utf-8") as f:
             f.write("""
 def run(ctx):

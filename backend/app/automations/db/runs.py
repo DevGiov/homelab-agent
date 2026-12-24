@@ -1,10 +1,10 @@
 """Run delle automazioni e relativi step (`automation_runs`, `step_runs`), retention e contatori per i limiti."""
 import json
 import logging
-import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from app.automations.db.artifacts import read_content, remove_file
 from app.automations.db.connection import get_db_connection
 
 logger = logging.getLogger("automations.db")
@@ -76,15 +76,7 @@ def get_run(run_id: str, db_path: Optional[str] = None) -> Optional[Dict[str, An
             art["is_preserved"] = bool(art.get("is_preserved", 0))
             art["is_favorite"] = bool(art.get("is_favorite", 0))
             if "content" not in art or not art["content"]:
-                storage_uri = art.get("storage_uri", "")
-                if storage_uri and os.path.isfile(storage_uri):
-                    try:
-                        with open(storage_uri, "r", encoding="utf-8", errors="replace") as f:
-                            art["content"] = f.read()
-                    except Exception:
-                        art["content"] = ""
-                else:
-                    art["content"] = ""
+                art["content"] = read_content(art.get("storage_uri"))
             artifacts.append(art)
         d["artifacts"] = artifacts
 
@@ -233,12 +225,7 @@ def delete_run(run_id: str, force: bool = False, db_path: Optional[str] = None) 
         # Elimina file fisici degli artefatti associati
         cursor.execute("SELECT storage_uri FROM artifacts WHERE run_id = ?", (run_id,))
         for art_row in cursor.fetchall():
-            s_uri = art_row["storage_uri"]
-            if s_uri and os.path.isfile(s_uri):
-                try:
-                    os.remove(s_uri)
-                except Exception:
-                    pass
+            remove_file(art_row["storage_uri"])
 
         cursor.execute("DELETE FROM automation_runs WHERE run_id = ?", (run_id,))
         conn.commit()
@@ -296,12 +283,7 @@ def bulk_delete_runs(status: Optional[str] = None, older_than_days: Optional[int
         placeholders = ",".join("?" for _ in target_run_ids)
         cursor.execute(f"SELECT storage_uri FROM artifacts WHERE run_id IN ({placeholders})", tuple(target_run_ids))
         for art_row in cursor.fetchall():
-            s_uri = art_row["storage_uri"]
-            if s_uri and os.path.isfile(s_uri):
-                try:
-                    os.remove(s_uri)
-                except Exception:
-                    pass
+            remove_file(art_row["storage_uri"])
 
         cursor.execute(f"DELETE FROM automation_runs WHERE run_id IN ({placeholders})", tuple(target_run_ids))
         deleted_count = cursor.rowcount

@@ -81,6 +81,7 @@ Assessment del 2026-10-26. Severità: **S1** bug attivo in produzione · **S2** 
 | [ISS-75](11-USAGE-2026-12-15.md#iss-75) | Il backend girava in UTC: data e ora dell'agente, "oggi" del calendario e `HH:MM` dei messaggi sfasati | — | deploy/configurazione | ✅ Risolto con `TZ` e verificato dal vivo (2026-12-15) |
 | [ISS-76](11-USAGE-2026-12-15.md#iss-76-openrouter-added-from-the-ui-did-not-work-found-and-fixed-15122026) | OpenRouter aggiunto dalla UI non funzionava: indirizzo con il suffisso dell'endpoint, salute sempre "ok", capacità non lette, router che non decideva | — | provider cloud | ✅ Risolto e verificato dal vivo (2026-12-15); resta che alcuni modelli gratuiti ragionano senza limiti e hanno limiti di richieste a monte |
 | [ISS-77](11-USAGE-2026-12-15.md#iss-77-deleting-a-conversation-left-its-intermediate-data-found-and-fixed-15122026) | Eliminare una conversazione lasciava i dati intermedi (`writes` di LangGraph e checkpoint dei task) | — | backend/memoria | ✅ Risolto (2026-12-15); le righe già rimaste non si toccano: cancellarle aspetta l'utente |
+| [ISS-78](#iss-78) | Uno step di automazione eseguiva qualunque file `.py`, anche un artefatto scritto dal modello, dentro il backend; un artefatto poteva indicare qualunque file | S2 | automazioni, sicurezza | ✅ Risolto (2026-12-24) |
 
 I documenti [10](10-USAGE-2026-12-14.md) e [11](11-USAGE-2026-12-15.md) non assegnano una severità a ISS-62…77: la colonna resta vuota (—) finché non la decide il maintainer.
 
@@ -475,3 +476,10 @@ La divisione di `normalize_proposal` (G3) non ha cambiato il comportamento: i te
 
 ## ISS-47 … ISS-61
 Evidenze, cause con file e righe, correzioni proposte e piano (F1-F10): [06-USAGE-2026-12-06.md](06-USAGE-2026-12-06.md).
+
+## ISS-78
+**Uno step di automazione eseguiva qualunque file `.py`; un artefatto poteva indicare qualunque file** — S2 · ✅ Risolto
+
+- **Evidenza** (lettura del codice, 24/12/2026): uno step di codice girava lo script indicato da `script_path`, qualunque fosse. Il processo è separato ma vede i file e la rete del backend, `.env` compreso, e l'analisi del codice vieta solo poche chiamate. L'agente può scrivere un file `.py` con `save_artifact` e proporre un'automazione che lo esegue: la conferma mostrava il percorso, non il codice. Era una via attorno a [ISS-18](#iss-18). Inoltre il percorso di un artefatto creato da uno script non era controllato: da lì si poteva scaricare, o cancellare, un file qualunque. Nessuna automazione dell'istanza in uso aveva step di codice.
+- **Fatto**: si eseguono solo gli script del programma (`app/automations/loops`) e quelli in `<DATA_DIR>/automation_scripts`, che nessun tool scrive ([code_runner.py](../../backend/app/automations/code_runner.py), `script_file`); i file degli artefatti si leggono, scaricano e cancellano solo dentro la loro directory ([artifacts.py](../../backend/app/automations/db/artifacts.py), `stored_file`). Collegamenti simbolici e `..` compresi. Test: `tests/test_automation_files.py`.
+- **Resta**: uno script dell'installazione gira ancora senza isolamento; per eseguire codice del modello c'è la sandbox (ISS-73).

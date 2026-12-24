@@ -1,10 +1,11 @@
 """Artefatti prodotti dalle run (`artifacts`)."""
 import logging
-import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.automations.db.connection import get_db_connection
+from app.core.config import settings
 
 logger = logging.getLogger("automations.db")
 
@@ -25,9 +26,36 @@ def artifact_source(art: Dict[str, Any]) -> str:
     return SOURCE_AUTOMATION
 
 
-def _file_size(storage_uri: Optional[str]) -> int:
+def stored_file(storage_uri: Optional[str]) -> Optional[Path]:
+    """Il file di un artefatto, se c'è ed è nella directory degli artefatti. L'indirizzo può venire da uno script: da qui non
+    si legge, non si scarica e non si cancella nient'altro."""
+    if not storage_uri:
+        return None
+    path = Path(storage_uri).resolve()
+    return path if path.is_file() and path.is_relative_to(Path(settings.artifacts_dir).resolve()) else None
+
+
+def read_content(storage_uri: Optional[str]) -> str:
+    file = stored_file(storage_uri)
     try:
-        return os.path.getsize(storage_uri) if storage_uri and os.path.isfile(storage_uri) else 0
+        return file.read_text(encoding="utf-8", errors="replace") if file else ""
+    except OSError:
+        return ""
+
+
+def remove_file(storage_uri: Optional[str]) -> None:
+    file = stored_file(storage_uri)
+    if file:
+        try:
+            file.unlink()
+        except OSError as e:
+            logger.warning(f"File dell'artefatto non cancellato: {type(e).__name__}")
+
+
+def _file_size(storage_uri: Optional[str]) -> int:
+    file = stored_file(storage_uri)
+    try:
+        return file.stat().st_size if file else 0
     except OSError:
         return 0
 
@@ -117,15 +145,7 @@ def get_artifact(artifact_id: str, db_path: Optional[str] = None, include_conten
         if not include_content:
             art["content"] = ""
         elif "content" not in art or not art["content"]:
-            storage_uri = art.get("storage_uri", "")
-            if storage_uri and os.path.isfile(storage_uri):
-                try:
-                    with open(storage_uri, "r", encoding="utf-8", errors="replace") as f:
-                        art["content"] = f.read()
-                except Exception:
-                    art["content"] = ""
-            else:
-                art["content"] = ""
+            art["content"] = read_content(art.get("storage_uri"))
         return art
     finally:
         conn.close()
@@ -321,12 +341,7 @@ def delete_artifact(artifact_id: str, force: bool = False, db_path: Optional[str
             return False
         if bool(row["is_preserved"]) and not force:
             return False
-        storage_uri = row["storage_uri"]
-        if storage_uri and os.path.isfile(storage_uri):
-            try:
-                os.remove(storage_uri)
-            except Exception:
-                pass
+        remove_file(row["storage_uri"])
         cursor.execute("DELETE FROM artifacts WHERE artifact_id = ?", (artifact_id,))
         conn.commit()
         return cursor.rowcount > 0
