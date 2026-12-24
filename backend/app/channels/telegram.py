@@ -1,7 +1,8 @@
 """Il canale Telegram (fase C1, docs/channels/CHANNELS_DESIGN.md): testo in arrivo e in uscita, con long polling.
 
 - **Ricezione**: un thread chiama `getUpdates` in attesa lunga (nessun webhook, nessuna porta aperta). L'offset conferma
-  gli update già letti; un errore aspetta sempre di più (fino a un minuto); `stop` conferma quelli gestiti e chiude.
+  gli update già letti; un errore aspetta sempre di più (fino a un minuto); `stop` interrompe l'attesa, conferma quelli
+  gestiti e chiude.
 - **Chi può scrivere**: solo gli utenti di `TELEGRAM_ALLOWED_USERS`, solo in chat privata con il bot. Gli altri messaggi
   (e i pulsanti premuti da altri) si contano e si scartano senza leggerne il testo.
 - **Uscita**: il hub decide cosa può partire (regola di sensibilità); qui si manda l'HTML di Telegram, con "sta
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import re
+import socket
 import threading
 import time
 from collections import Counter
@@ -134,6 +136,38 @@ class _BotTransport(httpx.BaseTransport):
         self._inner.close()
 
 
+class _LongPoll:
+    """La connessione della `getUpdates` in attesa, per interromperla allo stop: chiudere il client non sveglia un
+    thread fermo in lettura, lo `shutdown` del socket sì. `trace` è quello di httpcore e prende il socket da ogni
+    connessione nuova; serve un client tutto suo, così la connessione è sempre quella dell'attesa."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._socket: Optional[socket.socket] = None
+        self._cut = False
+
+    def trace(self, event: str, info: Dict[str, Any]) -> None:
+        if event in ("connection.connect_tcp.complete", "connection.start_tls.complete"):
+            with self._lock:
+                self._socket = info["return_value"].get_extra_info("socket")
+                if self._cut:
+                    self._shutdown()
+
+    def cut(self) -> None:
+        with self._lock:
+            self._cut = True
+            self._shutdown()
+
+    def _shutdown(self) -> None:
+        if self._socket is None:
+            return
+        try:
+            # Quello del socket semplice anche con TLS: `SSLSocket.shutdown` toglie lo stato TLS sotto chi sta leggendo
+            socket.socket.shutdown(self._socket, socket.SHUT_RDWR)
+        except OSError:
+            pass  # già chiusa
+
+
 def _bot_transport() -> httpx.BaseTransport:
     """Il trasporto verso la Bot API (i test lo sostituiscono con una Bot API finta)."""
     return httpx.HTTPTransport()
@@ -146,11 +180,11 @@ def _make_bot_client(token: str, transport: Optional[httpx.BaseTransport] = None
 
 
 def _api_call(client: httpx.Client, token: str, method: str, params: Dict[str, Any],
-              read_timeout: Optional[float] = None) -> Any:
+              read_timeout: Optional[float] = None, extensions: Optional[Dict[str, Any]] = None) -> Any:
     """Una chiamata alla Bot API: il risultato, o TelegramError con il messaggio già ripulito dal token."""
     timeout = httpx.Timeout(15.0, read=read_timeout) if read_timeout else httpx.USE_CLIENT_DEFAULT
     try:
-        response = client.post(f"/{method}", json=params, timeout=timeout)
+        response = client.post(f"/{method}", json=params, timeout=timeout, extensions=extensions)
     except httpx.HTTPError as e:
         raise TelegramError(redact(f"{method}: {type(e).__name__}: {e}", token)) from None
     try:
@@ -198,6 +232,7 @@ class TelegramChannel(Channel):
         self._client: Optional[httpx.Client] = None
         self._thread: Optional[threading.Thread] = None
         self._stopping = threading.Event()
+        self._long_poll = _LongPoll()
         self._lock = threading.Lock()  # offset e gestione di un lotto di update
         self._offset: Optional[int] = None  # il prossimo update da chiedere
         self._acked: Optional[int] = None  # l'offset che Telegram ha già ricevuto (update precedenti confermati)
@@ -229,6 +264,7 @@ class TelegramChannel(Channel):
         for name in _FILTERED_LOGGERS:
             logging.getLogger(name).addFilter(self._filter)
         self._stopping = threading.Event()
+        self._long_poll = _LongPoll()
         self._client = self._make_client()
         self._thread = threading.Thread(target=self._poll_loop, name="telegram-poll", daemon=True)
         self._thread.start()
@@ -238,11 +274,12 @@ class TelegramChannel(Channel):
         if thread is None:
             return
         self._stopping.set()
-        # Una getUpdates nuova conferma gli update già gestiti e chiude quella in attesa (Telegram ne tiene una sola)
-        self._acknowledge()
+        # Gli update di una risposta interrotta non sono confermati: Telegram li ridà al prossimo avvio
+        self._long_poll.cut()
         thread.join(STOP_JOIN_SECONDS)
         if thread.is_alive():
             logger.warning("Il ciclo di Telegram non si è fermato in tempo: si chiude il client")
+        self._acknowledge()  # a ciclo fermo l'offset è quello definitivo
         client, self._client, self._thread = self._client, None, None
         if client is not None:
             client.close()
@@ -269,12 +306,13 @@ class TelegramChannel(Channel):
 
     # --- chiamate alla Bot API -------------------------------------------------------------------
 
-    def _call(self, method: str, params: Dict[str, Any], read_timeout: Optional[float] = None) -> Any:
-        client = self._client
+    def _call(self, method: str, params: Dict[str, Any], read_timeout: Optional[float] = None,
+              client: Optional[httpx.Client] = None, extensions: Optional[Dict[str, Any]] = None) -> Any:
+        client = client or self._client
         if client is None:
             raise TelegramError(f"{method}: canale fermo")
         try:
-            return _api_call(client, self._token, method, params, read_timeout)
+            return _api_call(client, self._token, method, params, read_timeout, extensions)
         except TelegramError as e:
             self.last_error = str(e)
             raise
@@ -330,7 +368,11 @@ class TelegramChannel(Channel):
     # --- ricezione -------------------------------------------------------------------------------
 
     def _poll_loop(self) -> None:
-        stopping = self._stopping
+        with self._make_client() as client:
+            self._poll(client)
+
+    def _poll(self, client: httpx.Client) -> None:
+        stopping, long_poll = self._stopping, self._long_poll
         failures = 0
         while not stopping.is_set():
             with self._lock:
@@ -339,7 +381,8 @@ class TelegramChannel(Channel):
             if offset is not None:
                 params["offset"] = offset
             try:
-                updates = self._call("getUpdates", params, read_timeout=self._poll_timeout + 15)
+                updates = self._call("getUpdates", params, read_timeout=self._poll_timeout + 15, client=client,
+                                     extensions={"trace": long_poll.trace})
             except TelegramError as e:
                 if stopping.is_set():
                     break
