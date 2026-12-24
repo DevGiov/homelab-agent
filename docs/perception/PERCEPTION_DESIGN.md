@@ -173,7 +173,7 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 | `readings` | Ultimo valore di ogni misura | Sempre |
 | `counts`, `state` | Numeri per giorno e ultimo errore (solo il tipo) | Sempre |
 
-Il testo cancellato viene sovrascritto (`secure_delete`). Nessun testo di un'osservazione va nei log. La pulizia gira ogni 10 minuti, anche a percezione spenta.
+Il testo cancellato viene sovrascritto (`secure_delete`). Nessun testo di un'osservazione va nei log: nemmeno quando il server del modello risponde con un errore che lo ripete (di quella risposta restano stato HTTP e tipo dell'errore). La pulizia gira ogni 10 minuti, anche a percezione spenta.
 
 ## 12. Impostazioni
 
