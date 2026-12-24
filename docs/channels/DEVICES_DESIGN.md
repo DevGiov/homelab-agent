@@ -64,7 +64,7 @@ Primo messaggio, senza altri campi: `{"type": "start", "device_key": "...", "pro
 - Chiave sconosciuta o dispositivo spento: `{"type": "error", "message": "..."}` e chiusura 1008. Un primo messaggio di un'altra forma: solo 1008.
 - Il dispositivo disattivato, eliminato o con una chiave nuova, anche a metà chiamata: `{"type": "ended", "reason": "..."}`. Non esce e non entra altro. Il turno che lavorava per lui si ferma. Un lavoro già mandato in background continua.
 - Una nuova chiamata dello stesso dispositivo chiude solo la sua di prima.
-- Attraverso il proxy del frontend il WebSocket non passa ancora (ha l'aggiornamento solo per `/v1/voice/call`): il dispositivo si collega al backend.
+- Il dispositivo si collega al backend o allo stesso indirizzo della Web UI: il proxy del frontend inoltra anche questo WebSocket.
 
 ### Il messaggio (`POST /v1/devices/message`)
 
