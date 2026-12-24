@@ -144,7 +144,7 @@ def unable(thread_id: Optional[str], provider: Optional[str] = None, model: Opti
     """Perché adesso non si può parlare in questa conversazione, o None."""
     if not voice.can_listen() or not voice.can_speak():
         return "Per una chiamata servono chi ascolta e una voce: sceglili nelle impostazioni, in «Voce e modelli»."
-    if incognito_store.has(start.thread_id):
+    if incognito_store.has(thread_id):
         return "Questa conversazione è in incognito e una chiamata la salverebbe: aprine un'altra."
     try:
         require_provider(turn_selection(thread_id, provider, model)[0])
