@@ -57,7 +57,10 @@ class Handler(BaseHTTPRequestHandler):
             while time.monotonic() < deadline and not self.server.closing.is_set() and self.server.latest is me:
                 try:
                     result = self.server.batches.get(timeout=0.02)
-                    break
+                    if self.server.latest is me:
+                        break
+                    self.server.batches.put(result)  # è arrivata un'altra attesa: questi update sono suoi
+                    result = []
                 except queue.Empty:
                     pass
         body = json.dumps({"ok": True, "result": result}).encode()
