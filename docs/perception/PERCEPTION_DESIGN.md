@@ -25,6 +25,7 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 | `speaker` | `user`, `other`, `unknown`: senza un riconoscimento vero è `unknown` |
 | `place` | La stanza del dispositivo, se c'è |
 | `media` | Un riferimento temporaneo a un'immagine; mai l'audio |
+| `requested` | Il dispositivo ha sentito il tasto o la parola di attivazione; predefinito no |
 
 `POST /v1/observations`, fino a 100 alla volta, idempotente sull'`id`. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
 
@@ -32,9 +33,10 @@ Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non 
 
 ## 3. Regole e filtro
 
-- **Regole**, senza modello: doppioni, testo vuoto, limite per minuto, orari di silenzio della fonte, soglie per le misure.
+- **Regole**, senza modello: doppioni, testo vuoto, limite per minuto, orari di silenzio della fonte, modalità di ascolto (sezione 6), soglie per le misure.
 - **Filtro**: ruolo `gate`, un modello piccolo sempre carico. Risponde con le categorie: `task` (una cosa da fare), `commitment` (una promessa), `person`, `topic` (un argomento da ricordare), `done` (una cosa fatta), `alert` (richiede attenzione), o niente. Ciò che non ha categorie si cancella subito.
 - Misura del 24/12/2026, 30 frasi italiane, un modello da 2 miliardi di parametri su una GPU da 2 GB: 14 utili su 15 passate, 14 rumori su 15 scartati, 0,5 s a frase (al massimo 0,8 s). Da rifare su parlato vero.
+- Misura del 24/12/2026 sulla suite `gate` (73 casi, sezione 9), stesso modello piccolo, prompt attuale: nessuna frase utile persa; passa il rumore nel 40% dei casi (50% sui casi tenuti da parte, cioè tutto il rumore). L'obiettivo del 15% non è raggiunto. I prompt provati che riducono il rumore perdono frasi utili. Il modello grande, sui 43 casi di sviluppo di allora: nessuna persa, rumore 7%.
 - Il filtro sbaglia in due modi con costi diversi: una frase inutile che passa costa un po' di modello grande, una utile persa non torna. Nel dubbio passa.
 
 ## 4. Episodi ed estrazione
@@ -45,6 +47,7 @@ Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non 
 
 ## 5. Proposte
 
+- Una proposta in attesa non sparisce in silenzio: resta 30 giorni. Dopo i giorni di conservazione perde le parole citate (restano titolo, dettagli, motivo e data). Ogni proposta dice quando scade (`expires_at`).
 - Una casella nella Web UI, e un riepilogo al giorno sul canale scelto. Si accetta, si modifica o si scarta; accettare esegue il tool normale, con le sue conferme.
 - **Interrompere è l'eccezione**: solo `alert`, con orari di silenzio e un massimo al giorno (predefinito 3).
 - Accettate e scartate sono la misura di quanto serve, per fonte e per tipo.
@@ -59,7 +62,15 @@ Ogni fonte ha una modalità, scelta dall'utente:
 | `scheduled` | In certi orari (una lezione, una riunione) |
 | `continuous` | Sempre, con una pausa evidente sul dispositivo e nella Web UI |
 
-L'audio non si conserva mai: si trascrive e si butta. Il testo che non passa il filtro si cancella subito, quello passato dopo 7 giorni; restano le proposte accettate. Ascoltare altre persone ha regole di legge e di rispetto: `continuous` lo dice quando si accende, e nessuno si identifica dalla voce o dal viso.
+Il server impone ciò che può, e solo per il parlato (`speech`):
+
+- `on_request`: passa solo un'osservazione con `requested: true`;
+- `scheduled`: la fonte ha i suoi orari (`scheduled_hours`, `HH:MM-HH:MM`, ora di Roma). Dentro gli orari passa tutto; fuori, solo ciò che è `requested`. Senza orari vale come `on_request`;
+- `continuous`: passa tutto.
+
+Ciò che non passa non si salva: si conta (`mode_discarded`). Gli orari di silenzio valgono prima della modalità, anche per ciò che è `requested`.
+
+L'audio non si conserva mai: si trascrive e si butta. Il testo che non passa il filtro si cancella subito, quello passato dopo 7 giorni; restano le proposte accettate, e quelle in attesa per 30 giorni senza le parole citate. Ascoltare altre persone ha regole di legge e di rispetto: `continuous` lo dice quando si accende, e nessuno si identifica dalla voce o dal viso.
 
 ## 7. Immagini
 
@@ -76,6 +87,10 @@ Una telecamera non manda video: chi riconosce il movimento o una persona è la t
 ## 9. Verifica
 
 Una suite `gate` in `app/evals` con frasi italiane inventate, comprese quelle ambigue (dubbi, ipotesi, frasi alla radio), e una `extraction` che conta proposte giuste, inventate e perse. Una proposta inventata vale il doppio di una persa.
+
+Ogni suite ha casi di sviluppo e casi tenuti da parte (`split: "held_out"`), riportati separati: `gate` 43 + 30, `extraction` 16 + 8. Sui tenuti da parte non si aggiustano i prompt. Nel `gate`, `noise` è la quota di tutti i casi in cui passa del rumore, `noise_rate` la quota dei soli casi di rumore.
+
+Misura del 24/12/2026 di `extraction` con il modello grande locale: 24 su 24, nessuna inventata, nessuna persa (l'ultima correzione del prompt è stata fatta sui casi di sviluppo).
 
 ## 10. Cosa è costruito
 
@@ -96,7 +111,7 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 
 ### Regole
 
-Nell'ordine: fonte spenta, osservazione vuota, doppione (stesso contenuto dalla stessa fonte entro 10 secondi), orari di silenzio della fonte, più di 30 osservazioni al minuto per fonte, soglie delle misure.
+Nell'ordine: fonte spenta, osservazione vuota, doppione (stesso contenuto dalla stessa fonte entro 10 secondi), orari di silenzio della fonte, modalità di ascolto, più di 30 osservazioni al minuto per fonte, soglie delle misure.
 
 Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. Senza soglie passa quando il valore cambia. Con `min` e `max` passa quando esce dall'intervallo o ci rientra. Con `change` passa anche quando si allontana di tanto dall'ultimo valore passato.
 
@@ -135,8 +150,8 @@ Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. S
 | `observations` | In attesa del filtro o passate | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
 | `seen` | Id e impronta, senza testo | I giorni di conservazione |
 | `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
-| `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Le accettate restano; le altre i giorni di conservazione |
-| `sources` | Modalità, silenzio, soglie | Sempre |
+| `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Accettate: sempre. Scartate: i giorni di conservazione. In attesa: 30 giorni, senza citazione dopo quelli di conservazione |
+| `sources` | Modalità, orari, silenzio, soglie | Sempre |
 | `readings` | Ultimo valore di ogni misura | Sempre |
 | `counts`, `state` | Numeri per giorno e ultimo errore (solo il tipo) | Sempre |
 
@@ -162,9 +177,7 @@ Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PE
 | `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
 | `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |
 | `GET /v1/perception/sources` | `{"sources": [...]}`; una fonte compare al primo invio |
-| `PATCH /v1/perception/sources/{source_id}` | `mode`, `enabled`, `quiet_hours`, `thresholds` (sostituisce tutte) |
+| `PATCH /v1/perception/sources/{source_id}` | `mode`, `enabled`, `quiet_hours`, `scheduled_hours`, `thresholds` (sostituisce tutte) |
 | `GET /v1/perception/status` | Impostazioni, conteggi totali e di oggi, ciò che aspetta, ultimo errore |
 
-Il `mode` di una fonte si conserva e si mostra. Il server non lo impone: lo rispetta il dispositivo.
-
-Le suite `gate` (43 casi) ed `extraction` (16 casi) sono in `app/evals/cases/`. Non sono ancora state provate con un modello vero.
+Ogni proposta ha anche `expires_at` (ora UTC; nullo per le accettate).
