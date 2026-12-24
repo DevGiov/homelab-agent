@@ -8,11 +8,13 @@ export type ProposalResult =
   | { kind: 'calendar_event'; uid: string; status?: string }
   | { kind: 'memory'; fact_id: number; created: boolean }
   | { kind: 'conversation'; thread_id: string }
-  | { kind: 'acknowledged' };
+  | { kind: 'acknowledged' }
+  | { kind: 'note'; created?: boolean }
+  | { kind: 'project'; slug: string };
 
 export interface Proposal {
   id: string;
-  /** `task`, `calendar_event`, `memory`, `question`, `alert`; il backend può aggiungerne. */
+  /** `task`, `calendar_event`, `memory`, `question`, `alert`, `note`, `project`; il backend può aggiungerne. */
   type: string;
   status: ProposalStatus;
   title: string;
@@ -32,12 +34,17 @@ export interface Proposal {
   interrupt: boolean;
   expires_at: string | null;
   result: ProposalResult | null;
+  /** Solo per `project`: gli appunti da cui nasce e il progetto a cui si aggiungono (null o assente: uno nuovo). */
+  notes?: Array<{ id: string; text: string }>;
+  project?: { slug: string; title: string } | null;
 }
 
 export interface ProposalEdits {
   title?: string;
   details?: string;
   date?: string;
+  /** Il sì alla domanda del controllo delle uscite (409 `flow_denied`). */
+  allow_exit?: boolean;
 }
 
 export interface ProposalPage {

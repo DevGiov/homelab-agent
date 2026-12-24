@@ -8,6 +8,7 @@ import {
   type ProposalEdits,
 } from '../../api/perception';
 import { errorCode } from '../../api/http';
+import { PROJECT_ERROR_MESSAGES, withExitConfirm } from '../../api/projects';
 import { notifyProposalsChanged } from '../../hooks/proposalEvents';
 import { formatApiError } from '../../utils/error';
 
@@ -124,11 +125,16 @@ export function useProposalList(tab: ProposalTab) {
     }
   };
 
-  const accept = async (proposal: Proposal, edits: ProposalEdits) => {
+  /** `ask`: la domanda quando il controllo delle uscite chiede un sì; con un no la proposta resta com'era. */
+  const accept = async (proposal: Proposal, edits: ProposalEdits, ask: (reason: string) => Promise<boolean>) => {
     const { id } = proposal;
     setCard(id, { busy: true });
     try {
-      const answer = await acceptProposal(id, edits);
+      const answer = await withExitConfirm((allowExit) => acceptProposal(id, allowExit ? { ...edits, allow_exit: true } : edits), ask);
+      if (!answer) {
+        setCard(id, null);
+        return;
+      }
       setLoaded((current) => current && { ...current, items: current.items.map((p) => (p.id === id ? answer.proposal : p)) });
       setCard(id, { already: answer.already });
       if (answer.proposal.status !== 'pending') countOut(id, false);
@@ -136,7 +142,9 @@ export function useProposalList(tab: ProposalTab) {
     } catch (err) {
       const code = errorCode(err);
       const stale = code !== null && STALE.has(code);
-      setCard(id, { error: { code, message: formatApiError(err) }, stale });
+      // Un progetto accettato passa dal runner: i suoi errori hanno le parole di quelli dei progetti
+      const message = (proposal.type === 'project' && code && PROJECT_ERROR_MESSAGES[code]) || formatApiError(err);
+      setCard(id, { error: { code, message }, stale });
       if (stale) {
         countOut(id, false);
         notifyProposalsChanged();

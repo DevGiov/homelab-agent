@@ -1,10 +1,11 @@
 import React, { useId, useState } from 'react';
 import { Loader2, Pencil, TriangleAlert } from 'lucide-react';
 import type { Proposal, ProposalEdits } from '../../api/perception';
+import { NoteLines } from '../notes/NoteLines';
 import { touchButtonClass, touchFieldClass, touchPrimaryClass } from '../settings/touchStyles';
 import { ProposalResultLine } from './ProposalResultLine';
 import { expiryText, proposalDate, repeatedText, whenText } from './proposalText';
-import { proposalKind } from './proposalTypes';
+import { acceptLabel, proposalKind } from './proposalTypes';
 import type { CardState } from './useProposalList';
 
 interface Draft {
@@ -49,6 +50,10 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
   const [typed, setTyped] = useState<Partial<Draft>>({});
   const draft = { ...draftOf(proposal), ...typed };
   const change = (field: keyof Draft, value: string) => setTyped((t) => ({ ...t, [field]: value }));
+  const isProject = proposal.type === 'project';
+  // Aggiungendo appunti a un progetto che c'è, titolo e obiettivo sono i suoi: non si correggono
+  const editable = !(isProject && proposal.project);
+  const notes = isProject && Array.isArray(proposal.notes) ? proposal.notes : [];
 
   if (state.dismissal) {
     return (
@@ -70,7 +75,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
 
   const pending = proposal.status === 'pending';
   // Una proposta decisa o superata torna a mostrare titolo e dettagli
-  const editing = modifying && pending && !state.stale;
+  const editing = modifying && editable && pending && !state.stale;
   const urgent = pending && proposal.interrupt && proposal.type === 'alert';
   const expiry = expiryText(proposal.expires_at);
   // Un appuntamento senza data si apre da solo sulla data
@@ -106,6 +111,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
         </div>
       )}
 
+      {notes.length > 0 && <NoteLines notes={notes} label="Dagli appunti" />}
       {proposal.reason && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">Perché: {proposal.reason}</p>}
       {proposal.quote && (
         <figure className="border-l-2 border-border pl-2">
@@ -114,7 +120,8 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
         </figure>
       )}
       <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
-        {[source, whenText(proposal.observed_at)].filter(Boolean).join(' · ')}
+        {/* Un progetto nasce dagli appunti, non da ciò che una fonte ha sentito */}
+        {[isProject ? '' : source, whenText(proposal.observed_at)].filter(Boolean).join(' · ')}
       </p>
       {expiry && <p className="text-xs text-amber-300">{expiry}</p>}
 
@@ -127,13 +134,13 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
                 <input id={`${id}-title`} value={draft.title} maxLength={120} onChange={(e) => change('title', e.target.value)} className={touchFieldClass} />
               </div>
               <div className="stack-y-1">
-                <label htmlFor={`${id}-details`} className="text-xs font-semibold text-fg">Dettagli</label>
+                <label htmlFor={`${id}-details`} className="text-xs font-semibold text-fg">{isProject ? 'Obiettivo' : 'Dettagli'}</label>
                 <textarea id={`${id}-details`} value={draft.details} maxLength={600} rows={3} onChange={(e) => change('details', e.target.value)} className={`${touchFieldClass} py-2`} />
               </div>
             </>
           )}
           {askDate && !draft.day && <p className="text-xs text-fg">Scegli il giorno per metterlo in calendario.</p>}
-          <div className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2">
+          {(askDate || !kind.noDate) && <div className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-2">
             <div className="stack-y-1 min-w-0">
               <label htmlFor={`${id}-day`} className="text-xs font-semibold text-fg">Giorno</label>
               <input id={`${id}-day`} type="date" value={draft.day} onChange={(e) => change('day', e.target.value)} className={touchFieldClass} />
@@ -142,7 +149,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
               <label htmlFor={`${id}-time`} className="text-xs font-semibold text-fg">Ora (facoltativa)</label>
               <input id={`${id}-time`} type="time" value={draft.time} disabled={!draft.day} onChange={(e) => change('time', e.target.value)} className={touchFieldClass} />
             </div>
-          </div>
+          </div>}
         </div>
       )}
 
@@ -160,21 +167,23 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
 
       {pending && !state.stale && (
         <div className="flex flex-wrap gap-2">
-          <button type="button" disabled={blocked} onClick={() => onAccept(editsOf(proposal, typed))} className={touchPrimaryClass}>
-            {state.busy && <Loader2 size={14} className="animate-spin" aria-hidden="true" />}
-            {kind.accept}
+          <button type="button" disabled={blocked} onClick={() => onAccept(editable ? editsOf(proposal, typed) : {})} className={`${touchPrimaryClass} py-2 max-w-full [overflow-wrap:anywhere]`}>
+            {state.busy && <Loader2 size={14} className="animate-spin shrink-0" aria-hidden="true" />}
+            {acceptLabel(proposal)}
           </button>
-          <button
-            type="button"
-            disabled={state.busy}
-            onClick={() => {
-              if (editing) setTyped({});
-              setModifying(!editing);
-            }}
-            className={touchButtonClass}
-          >
-            {editing ? 'Annulla le modifiche' : (<><Pencil size={14} aria-hidden="true" /> Modifica</>)}
-          </button>
+          {editable && (
+            <button
+              type="button"
+              disabled={state.busy}
+              onClick={() => {
+                if (editing) setTyped({});
+                setModifying(!editing);
+              }}
+              className={touchButtonClass}
+            >
+              {editing ? 'Annulla le modifiche' : (<><Pencil size={14} aria-hidden="true" /> Modifica</>)}
+            </button>
+          )}
           <button type="button" disabled={state.busy} onClick={onDismiss} className={touchButtonClass}>
             Scarta
           </button>
@@ -184,7 +193,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
       {proposal.status === 'accepted' && (
         <div className="stack-y-1 border-t border-border pt-2">
           {state.already && <p className="text-xs text-fg-muted">Era già stata accettata.</p>}
-          <ProposalResultLine result={proposal.result} onOpenConversation={onOpenConversation} />
+          <ProposalResultLine proposal={proposal} onOpenConversation={onOpenConversation} />
           {proposal.decided_at && <p className="text-xs text-fg-muted">Accettata {whenText(proposal.decided_at)}</p>}
         </div>
       )}

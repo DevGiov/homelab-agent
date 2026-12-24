@@ -1,7 +1,11 @@
 import React, { useEffect, useId, useState } from 'react';
 import { Inbox, Loader2, Menu, RefreshCw } from 'lucide-react';
 import { listDevices, type Device } from '../../api/devices';
+import type { Proposal, ProposalEdits } from '../../api/perception';
+import { useConfirm } from '../../hooks/useConfirm';
+import { notesExitQuestion } from '../../utils/exitQuestion';
 import { sourceName } from '../../utils/sourceName';
+import { ConfirmDialog } from '../ConfirmDialog';
 import { touchButtonClass } from '../settings/touchStyles';
 import { ProposalCard } from './ProposalCard';
 import { ProposalsEmpty } from './ProposalsEmpty';
@@ -23,6 +27,11 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenConversation
   const [tab, setTab] = useState<ProposalTab>('pending');
   const [devices, setDevices] = useState<Device[]>([]);
   const list = useProposalList(tab);
+  const { confirm, dialog } = useConfirm();
+  const accept = (proposal: Proposal, edits: ProposalEdits) =>
+    list.accept(proposal, edits, (reason) =>
+      confirm(proposal.type === 'project' ? notesExitQuestion(reason) : { message: reason, confirmLabel: 'Invia lo stesso' }),
+    );
 
   useEffect(() => {
     // Servono solo a dare un nome alle fonti: senza, si vede il loro id
@@ -31,6 +40,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenConversation
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-background">
+      <ConfirmDialog {...dialog} />
       <div className="p-2.5 sm:p-3.5 border-b border-border bg-panel-header/40 backdrop-blur-md flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           {onOpenMobileSidebar && (
@@ -43,7 +53,7 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenConversation
           </div>
           <div className="min-w-0">
             <h2 className="font-semibold text-sm text-fg leading-tight truncate">Proposte</h2>
-            <p className="text-xs text-fg-muted mt-0.5 hidden md:block">Ciò che l'ascolto suggerisce: niente si fa senza il tuo sì</p>
+            <p className="text-xs text-fg-muted mt-0.5 hidden md:block">Ciò che l'ascolto e gli appunti suggeriscono: niente si fa senza il tuo sì</p>
           </div>
         </div>
         <button type="button" onClick={list.reload} className={touchButtonClass} title="Aggiorna" aria-label="Aggiorna le proposte">
@@ -84,9 +94,9 @@ export const ProposalsView: React.FC<ProposalsViewProps> = ({ onOpenConversation
                 <ProposalCard
                   key={proposal.id}
                   proposal={proposal}
-                  source={sourceName(proposal.source_id, devices)}
+                  source={sourceName(proposal.source_id ?? '', devices)}
                   state={list.cards[proposal.id] ?? {}}
-                  onAccept={(edits) => void list.accept(proposal, edits)}
+                  onAccept={(edits) => void accept(proposal, edits)}
                   onDismiss={() => list.dismiss(proposal.id)}
                   onUndo={() => list.undo(proposal.id)}
                   onReload={list.reload}

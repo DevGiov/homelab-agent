@@ -31,7 +31,7 @@ export const ProposalsEmpty: React.FC = () => {
         <>
           <p className="max-w-sm">
             Con l'ascolto acceso, ciò che i tuoi dispositivi sentono e rilevano diventa proposte: cose da fare, appuntamenti,
-            cose da ricordare. È spento, quindi non arriva niente.
+            cose da ricordare. È spento: dai dispositivi non arriva niente, solo i progetti suggeriti dai tuoi appunti.
           </p>
           <button type="button" onClick={() => setSettingsOpen(true)} className={touchPrimaryClass}>
             Apri le impostazioni dell'ascolto
