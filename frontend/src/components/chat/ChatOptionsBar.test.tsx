@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { ChatOptionsBar } from './ChatOptionsBar';
+import type { MemoryControls } from './MemorySwitches';
 
 vi.mock('../ModelSelector', () => ({ ModelSelector: () => <div data-testid="model-selector" /> }));
 
@@ -16,8 +17,6 @@ function fakeOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
     setDelegation: vi.fn(),
     webSearch: 'auto',
     setWebSearch: vi.fn(),
-    incognito: false,
-    setIncognito: vi.fn(),
     reasoningEffort: 'auto',
     setReasoningEffort: vi.fn(),
     selection: null,
@@ -25,6 +24,15 @@ function fakeOptions(overrides: Partial<ChatOptions> = {}): ChatOptions {
     ...overrides,
   } as unknown as ChatOptions;
 }
+
+const fakeMemory = (overrides: Partial<MemoryControls> = {}): MemoryControls => ({
+  isolated: false,
+  clean: false,
+  incognito: false,
+  locked: {},
+  toggle: vi.fn(),
+  ...overrides,
+});
 
 const models = { providers: [], refreshModels: vi.fn() } as unknown as ModelCatalog;
 
@@ -42,8 +50,8 @@ describe('opzioni dell\'invio', () => {
   });
 
   it('le scelte diverse dal default restano visibili come chip, e una chip apre il pannello', () => {
-    const options = fakeOptions({ securityMode: 'dangerous', incognito: true, webSearch: 'on', delegation: 'never', reasoningEffort: 'high' });
-    render(<ChatOptionsBar options={options} models={models} level="internal" onLevelChange={vi.fn()} />);
+    const options = fakeOptions({ securityMode: 'dangerous', webSearch: 'on', delegation: 'never', reasoningEffort: 'high' });
+    render(<ChatOptionsBar options={options} models={models} level="internal" onLevelChange={vi.fn()} memory={fakeMemory({ incognito: true, isolated: true, clean: true })} />);
     const chips = screen.getAllByTestId(/^option-change-/).map((c) => c.textContent);
     expect(chips).toEqual(['Dangerous', 'Dati interni', 'Incognito', 'Web: sempre', 'In background: mai', 'Ragionamento: alto']);
     fireEvent.click(screen.getByTestId('option-change-security'));
@@ -53,7 +61,8 @@ describe('opzioni dell\'invio', () => {
   it('il pannello cambia le opzioni e mostra la spiegazione della scelta attiva', () => {
     const options = fakeOptions();
     const onLevelChange = vi.fn();
-    render(<ChatOptionsBar options={options} models={models} level="public" onLevelChange={onLevelChange} />);
+    const memory = fakeMemory();
+    render(<ChatOptionsBar options={options} models={models} level="public" onLevelChange={onLevelChange} memory={memory} />);
     fireEvent.click(screen.getByRole('button', { name: 'Opzioni' }));
     const dialog = screen.getByRole('dialog');
     expect(dialog.textContent).toContain('Un revisore (lo stesso modello della chat) decide le conferme: approva, rifiuta o chiede a te.');
@@ -71,7 +80,7 @@ describe('opzioni dell\'invio', () => {
     fireEvent.click(within(screen.getByRole('group', { name: 'Ricerca web' })).getByRole('button', { name: 'Mai' }));
     expect(options.setWebSearch).toHaveBeenCalledWith('off');
     fireEvent.click(screen.getByRole('checkbox', { name: /Incognito/ }));
-    expect(options.setIncognito).toHaveBeenCalledWith(true);
+    expect(memory.toggle).toHaveBeenCalledWith('incognito', true);
     fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'high' } });
     expect(options.setReasoningEffort).toHaveBeenCalledWith('high');
     fireEvent.change(screen.getByRole('combobox', { name: 'Ragionamento' }), { target: { value: 'auto' } });

@@ -88,7 +88,7 @@ describe('useChat — invio', () => {
     const onThreadCreated = vi.fn();
     const { result } = renderHook(() => useChat(null, onThreadCreated));
     await act(() => result.current.handleSendMessage('ciao', { execute: true }));
-    expect(onThreadCreated).toHaveBeenCalledWith(expect.stringMatching(/^thread_\d+$/), 'ciao');
+    expect(onThreadCreated).toHaveBeenCalledWith(expect.stringMatching(/^thread_\d+$/), 'ciao', undefined);
   });
 
   it('su evento `error` sostituisce il placeholder con un messaggio di errore', async () => {

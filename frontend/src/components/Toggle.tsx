@@ -10,16 +10,29 @@ interface ToggleProps {
   title?: string;
   /** Nome accessibile dell'interruttore: senza, un lettore di schermo non sa cosa accende. */
   label?: string;
+  /** Per legarlo a un'etichetta visibile fuori dall'interruttore. */
+  id?: string;
+  /** Id del testo che lo spiega. */
+  describedBy?: string;
 }
 
 /** Interruttore on/off con i colori del tema. */
-export const Toggle: React.FC<ToggleProps> = ({ checked, onChange, activeClass = 'peer-checked:bg-accent', size = 'md', disabled, title, label }) => {
+export const Toggle: React.FC<ToggleProps> = ({ checked, onChange, activeClass = 'peer-checked:bg-accent', size = 'md', disabled, title, label, id, describedBy }) => {
   const track = size === 'sm' ? 'w-8 h-4 after:h-3 after:w-3' : 'w-9 h-5 after:h-4 after:w-4';
   return (
     <label className={`relative inline-flex items-center cursor-pointer ${disabled ? 'opacity-50 pointer-events-none' : ''}`} title={title}>
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} aria-label={label} className="sr-only peer" />
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        aria-label={label}
+        aria-describedby={describedBy}
+        className="sr-only peer"
+      />
       <div
-        className={`${track} bg-border rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:shadow-xs after:transition-all ${activeClass}`}
+        className={`${track} bg-border rounded-full peer peer-checked:after:translate-x-full after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:shadow-xs after:transition-all peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${activeClass}`}
       />
     </label>
   );

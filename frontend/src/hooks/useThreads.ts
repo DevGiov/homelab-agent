@@ -12,7 +12,9 @@ const TITLE_REFRESH_MS = 6000;
 const LOCAL_TITLE_CHARS = 60;
 
 /** Voce locale di una conversazione appena nata, finché l'elenco del backend non la porta: il titolo è l'inizio del primo messaggio. */
-function localThread(threadId: string, firstMessage?: string, active = true): ThreadItem {
+function localThread(threadId: string, firstMessage?: string, active = true, incognito = false): ThreadItem {
+  // Il testo di una conversazione in incognito non finisce nel titolo della scheda né nella cronologia del browser
+  if (incognito) return { thread_id: threadId, title: 'Conversazione in incognito', last_message: null, checkpoint_count: 0, incognito };
   const text = (firstMessage ?? '').replace(/\s+/g, ' ').trim();
   const title = text.length > LOCAL_TITLE_CHARS ? `${text.slice(0, LOCAL_TITLE_CHARS - 1)}…` : text;
   return { thread_id: threadId, title: title || undefined, last_message: null, checkpoint_count: 0, is_active: active };
@@ -80,9 +82,14 @@ export function useThreads() {
   }, [verifyHealth, loadThreads]);
 
   /** Una conversazione appena creata da questa pagina esiste anche se l'elenco non la mostra ancora. */
-  const registerThread = useCallback((threadId: string, firstMessage?: string, active = true) => {
-    setCreated((prev) => (prev.some((t) => t.thread_id === threadId) ? prev : [localThread(threadId, firstMessage, active), ...prev]));
+  const registerThread = useCallback((threadId: string, firstMessage?: string, active = true, incognito = false) => {
+    setCreated((prev) => (prev.some((t) => t.thread_id === threadId) ? prev : [localThread(threadId, firstMessage, active, incognito), ...prev]));
     setError(null);
+  }, []);
+
+  /** Toglie una conversazione nata in questa pagina e non salvata. */
+  const forgetThread = useCallback((threadId: string) => {
+    setCreated((prev) => prev.filter((t) => t.thread_id !== threadId));
   }, []);
 
   /** Vero quando l'elenco è arrivato e la conversazione non c'è: eliminata, o un link a una che non è mai esistita. */
@@ -120,6 +127,7 @@ export function useThreads() {
     loadThreads,
     refreshAfterTurn,
     registerThread,
+    forgetThread,
     isMissingThread,
     deleteThread,
     deleteAllThreads,

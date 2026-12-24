@@ -43,6 +43,7 @@ function MainLayout() {
     loadThreads,
     refreshAfterTurn,
     registerThread,
+    forgetThread,
     isMissingThread,
     deleteThread,
     deleteAllThreads,
@@ -65,8 +66,8 @@ function MainLayout() {
   // Il primo messaggio dà l'id alla conversazione nuova: / diventa /c/<id> al posto della voce corrente, così
   // indietro non riporta a una chat vuota
   const handleThreadCreated = useCallback(
-    (threadId: string, firstMessage: string) => {
-      registerThread(threadId, firstMessage);
+    (threadId: string, firstMessage: string, incognito?: boolean) => {
+      registerThread(threadId, firstMessage, true, incognito);
       navigate({ view: 'chat', threadId }, { replace: true });
     },
     [registerThread],
@@ -75,6 +76,7 @@ function MainLayout() {
   const {
     currentMessages,
     currentTasks,
+    isIncognitoThread,
     queuedMessages,
     handleRemoveQueued,
     isBusyElsewhere,
@@ -96,7 +98,9 @@ function MainLayout() {
     loadThreadHistory,
     handleApprovalResolved,
     diagnostics,
-  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn);
+  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn, forgetThread);
+  // Le conversazioni in incognito non si elencano: servono solo a tenere aperta la loro URL
+  const listedThreads = threads.filter((t) => !t.incognito);
 
   // Dove porta ogni vista: la chat riapre l'ultima conversazione
   const routeForView = (view: AppView): Route => (view === 'chat' ? { view, threadId: currentThreadId } : viewRoute(view));
@@ -175,7 +179,7 @@ function MainLayout() {
         } transition-transform duration-300 ease-in-out flex shrink-0`}
       >
         <ThreadList
-          threads={threads}
+          threads={listedThreads}
           currentThreadId={currentThreadId}
           onSelectThread={(id) => {
             openThread(id);
@@ -215,6 +219,8 @@ function MainLayout() {
             threadLevel={threadLevel}
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
+            incognitoThread={isIncognitoThread}
+            onThreadModesSaved={() => void loadThreads(true)}
             messages={currentMessages}
             taskSummaries={currentTasks}
             queuedMessages={queuedMessages}
@@ -266,7 +272,7 @@ function MainLayout() {
         ) : currentView === 'memory' ? (
           <LazyBoundary title="Errore nella vista memoria">
             <MemoryView
-              threads={threads}
+              threads={listedThreads}
               onOpenThread={openThread}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
             />
