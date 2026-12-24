@@ -11,6 +11,7 @@ from app.agent import mode_router as router
 from app.agent.agent_loop import run_agent_loop
 from app.agent.nodes import chat, plan
 from app.core import runtime_settings as rs
+from app.memory import facts
 from app.security import flows
 
 # Ciò che un prompt comune non deve nominare: porterebbe lì ogni risposta
@@ -149,3 +150,13 @@ def test_values_are_tidied(clean, value, saved):
 def test_values_that_would_leak_or_overflow_are_refused(clean, value):
     with pytest.raises(rs.SettingsError):
         clean(value)
+
+
+@pytest.mark.parametrize("key", ["persona", "name"])
+def test_the_settings_refuse_the_name_of_a_person_known_in_memory(monkeypatch, key):
+    """Il testo arriva a ogni modello: i rilevatori conoscono le persone della memoria, come per i messaggi."""
+    monkeypatch.setattr(facts, "list_entities", lambda **k: [{"name": "Ludovica"}] if k.get("entity_type") == "person" else [])
+    field = identity.ASSISTANT.field(key)
+    with pytest.raises(rs.SettingsError):
+        field.validate("Ludovica")
+    assert field.validate("Aiuto") == "Aiuto"
