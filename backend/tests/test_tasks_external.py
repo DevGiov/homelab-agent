@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.agent.mode_policy import get_mode_policy
+from app.agent.stream_session import remove_session
 from app.api.main import api
 from app.core import runtime_settings
 from app.core.config import settings
@@ -506,6 +507,7 @@ def test_an_external_task_takes_no_slot_of_the_local_and_cloud_ones(client, on, 
     def fake_work(self, task, sess, resume):
         started.append(task["task_id"])
         release.wait(10)
+        remove_session(manager_module.task_key(task["task_id"]))  # come il lavoratore vero: chiude il turno
         with self._lock:
             self._runs.pop(task["task_id"], None)
 
