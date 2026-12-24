@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -272,9 +273,11 @@ def test_a_stopped_runner_leaves_no_fetch_behind(cloned, tmp_path):
         task = asyncio.create_task(gitops.fetch(cloned.path))
         while not (pid.exists() and pid.read_text().strip()):
             await asyncio.sleep(0.02)
+        stopped = time.monotonic()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+        assert time.monotonic() - stopped < 10, "killed, not waited for"
 
     asyncio.run(stop_while_fetching())
     wait_until(lambda: process_gone(int(pid.read_text())), 5, "the fetch to die")
