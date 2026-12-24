@@ -21,6 +21,7 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
     incognito: options.incognito,
     isolated: options.isolated,
     clean: options.clean,
+    incognito_keep: options.incognitoKeep,
     web_search: options.webSearch,
     images,
     security_mode: options.securityMode,

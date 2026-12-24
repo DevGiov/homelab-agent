@@ -13,6 +13,8 @@ export interface BriefOptions {
   provider?: string;
   model?: string;
   incognito?: boolean;
+  /** Solo per una conversazione nuova con Pulita accesa: di quella salvata il backend sa già. */
+  clean?: boolean;
   sensitivity?: SensitivityLevel;
 }
 
@@ -23,5 +25,6 @@ export const improveRequest = (text: string, options: BriefOptions = {}): Promis
     provider: options.provider,
     model: options.model,
     incognito: options.incognito,
+    clean: options.clean,
     sensitivity: options.sensitivity,
   });

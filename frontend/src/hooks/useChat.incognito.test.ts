@@ -189,3 +189,49 @@ describe('useChat in incognito', () => {
     expect(hook.result.current.currentMessages).toEqual([]);
   });
 });
+
+describe('useChat in incognito: cosa il backend deve tenere', () => {
+  const ok = () => mockBackend({ 'POST /v1/invoke_stream': () => sseResponse([final('ok'), '[DONE]']) });
+
+  it('rigenerare e modificare dicono quanti messaggi vengono prima, e quelli dopo spariscono', async () => {
+    const { requests } = ok();
+    const hook = renderChat();
+    await start(hook, requests);
+    await act(() => hook.result.current.handleSendMessage('seconda', INCOGNITO));
+    await act(() => hook.result.current.handleSendMessage('terza', INCOGNITO));
+    // Un messaggio nuovo non lo porta
+    for (const r of streams(requests)) expect(r.body).not.toHaveProperty('incognito_keep');
+
+    await act(() => hook.result.current.handleRegenerateMessage(hook.result.current.currentMessages[3].id));
+    expect(streams(requests)[3].body).toMatchObject({ input: 'seconda', incognito: true, incognito_keep: 2 });
+    expect(hook.result.current.currentMessages).toHaveLength(4);
+
+    await act(() => hook.result.current.handleEditPrompt(hook.result.current.currentMessages[0].id, { content: 'corretta' }));
+    expect(streams(requests)[4].body).toMatchObject({ input: 'corretta', incognito: true, incognito_keep: 0 });
+    expect(texts(hook)).toEqual(['user: corretta', 'assistant: ok']);
+  });
+
+  it('gli avvisi di errore non si contano; modificando una domanda senza risposta resta solo quella nuova', async () => {
+    let posts = 0;
+    const { requests } = mockBackend({
+      'POST /v1/invoke_stream': () => (++posts === 2 ? jsonResponse({ detail: 'rotto' }, 500) : sseResponse([final('ok'), '[DONE]'])),
+    });
+    const hook = renderChat();
+    await start(hook, requests);
+    await act(() => hook.result.current.handleSendMessage('fallisce', INCOGNITO));
+    await act(() => hook.result.current.handleSendMessage('terza', INCOGNITO));
+    await act(() => hook.result.current.handleRegenerateMessage(hook.result.current.currentMessages[5].id));
+    // Prima di «terza»: prima, ok, fallisce (l'avviso di errore no)
+    expect(streams(requests)[3].body.incognito_keep).toBe(3);
+  });
+
+  it('una conversazione salvata non manda incognito_keep e non toglie messaggi', async () => {
+    const { requests } = ok();
+    const hook = renderChat();
+    await start(hook, requests, { execute: true });
+    await act(() => hook.result.current.handleSendMessage('seconda', { execute: true }));
+    await act(() => hook.result.current.handleRegenerateMessage(hook.result.current.currentMessages[1].id));
+    expect(streams(requests)[2].body).not.toHaveProperty('incognito_keep');
+    expect(hook.result.current.currentMessages).toHaveLength(4);
+  });
+});

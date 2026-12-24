@@ -217,6 +217,7 @@ export const Chat: React.FC<ChatProps> = ({
         provider: options.selection?.provider,
         model: options.selection?.model,
         incognito,
+        clean: memory.sendModes().clean,
         sensitivity: conversation.level,
       });
     } catch (err) {

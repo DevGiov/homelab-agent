@@ -51,6 +51,8 @@ export interface ChatRequest {
   /** Si salvano nella conversazione prima del turno; assenti lasciano quello che c'è. Con `incognito` si ignorano. */
   isolated?: boolean;
   clean?: boolean;
+  /** Rigenerazione o modifica in incognito: quanti messaggi vengono prima di quello inviato. */
+  incognito_keep?: number;
   web_search?: WebSearchMode;
   images?: string[];
   security_mode?: SecurityMode;

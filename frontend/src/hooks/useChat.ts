@@ -153,6 +153,8 @@ export interface SendOptions {
   provider?: string;
   model?: string;
   incognito?: boolean;
+  /** Solo per la modifica in incognito (ChatRequest.incognito_keep). */
+  incognitoKeep?: number;
   isolated?: boolean;
   clean?: boolean;
   webSearch?: WebSearchMode;
@@ -784,6 +786,14 @@ export function useChat(
       ];
       const versionIndex = versions.length - 1;
       const update = messageUpdater(threadId, assistantMsgId);
+      // In incognito il backend ricorda solo ciò che gli si dice di tenere: i messaggi prima della domanda che si rifà (gli
+      // avvisi di errore non li ha mai avuti). Quelli dopo li dimentica, e spariscono anche di qui
+      let keep: number | undefined;
+      if (userMsg.incognito) {
+        const userIndex = msgs.slice(0, astIndex).map((m) => m.sender).lastIndexOf('user');
+        keep = msgs.slice(0, userIndex).filter((m) => !m.isError).length;
+        updateThread(threadId, (all) => all.slice(0, astIndex + 1));
+      }
       update((m) => ({
         ...m,
         content: '',
@@ -820,6 +830,7 @@ export function useChat(
               provider_grant: override?.grant,
               // Un turno in incognito si rifà in incognito: senza, la domanda e la risposta finirebbero nella cronologia
               incognito: userMsg.incognito,
+              incognito_keep: keep,
               web_search: userMsg.webSearch,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
@@ -854,7 +865,7 @@ export function useChat(
       }
       await followQueue();
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
   );
 
   const handleEditPrompt = useCallback(
@@ -881,6 +892,9 @@ export function useChat(
       if (nextMsg?.sender === 'assistant') {
         await handleRegenerateMessage(nextMsg.id, editedMsg);
       } else {
+        const keep = userMsg.incognito ? msgs.slice(0, userIndex).filter((m) => !m.isError).length : undefined;
+        // In incognito il messaggio vecchio esce dal ricordo del backend: resta solo quello nuovo, aggiunto dall'invio
+        if (userMsg.incognito) updateThread(currentThreadId, (all) => all.slice(0, userIndex));
         await handleSendMessage(content, {
           mode,
           execute: true,
@@ -889,10 +903,12 @@ export function useChat(
           model,
           images: userMsg.images,
           securityMode: userMsg.security_mode,
+          incognito: userMsg.incognito,
+          incognitoKeep: keep,
         });
       }
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, handleRegenerateMessage, handleSendMessage]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, handleRegenerateMessage, handleSendMessage]
   );
 
   /** Una richiesta di approvazione è stata decisa: dalla scheda nel messaggio o dal pannello laterale. */

@@ -214,6 +214,29 @@ describe('Memoria della chat: conversazione nuova', () => {
   });
 });
 
+describe('Memoria della chat: «Migliora»', () => {
+  const improve = async (props: Partial<React.ComponentProps<typeof Chat>>, before: () => void) => {
+    const { requests } = mockBackend({
+      'GET /v1/models': () => jsonResponse(MODELS),
+      'POST /v1/brief': () => jsonResponse({ prompt: 'meglio', question: null }),
+    });
+    renderChat(props);
+    before();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Messaggio' }), { target: { value: 'testo' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Migliora la richiesta' }));
+    await waitFor(() => expect(requests.some((r) => r.path === '/v1/brief')).toBe(true));
+    return requests.find((r) => r.path === '/v1/brief')!.body;
+  };
+
+  it('in una conversazione nuova con Pulita dice clean', async () => {
+    expect((await improve({}, () => fireEvent.click(toggle('Pulita')))).clean).toBe(true);
+  });
+
+  it('senza Pulita non lo dice', async () => {
+    expect(await improve({}, () => {})).not.toHaveProperty('clean');
+  });
+});
+
 describe('Memoria della chat: conversazione salvata', () => {
   it('legge le modalità dalla conversazione e Incognito è fermo, con il motivo', async () => {
     await savedChat({ clean: true });
