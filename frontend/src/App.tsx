@@ -325,7 +325,12 @@ function MainLayout() {
           </LazyBoundary>
         ) : route.view === 'projects' ? (
           <LazyBoundary title="Errore nella vista progetti">
-            <ProjectsView slug={route.slug} onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)} />
+            <ProjectsView
+              slug={route.slug}
+              tab={route.tab}
+              onOpenConversation={(threadId) => void openListedThread(threadId)}
+              onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+            />
           </LazyBoundary>
         ) : route.view === 'task' ? (
           <LazyBoundary title="Errore nella pagina dell'attività">

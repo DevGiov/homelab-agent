@@ -13,6 +13,7 @@ import { MemoryBanner } from './MemoryBanner';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
 import { improveRequest } from '../../api/brief';
+import { createNote, noteErrorMessage } from '../../api/notes';
 import { useFeedback } from '../../hooks/useFeedback';
 import { useCall } from '../../hooks/useCall';
 import { useSpeech } from '../../hooks/useSpeech';
@@ -40,6 +41,7 @@ import { swapFor, swapRequest } from '../../utils/modelSwap';
 import { usageBeforeCompaction, usageOf } from '../../utils/contextUsage';
 import { runSlashCommand } from '../../utils/slashCommands';
 import { joinTags, type SensitivityLevel } from '../../utils/sensitivity';
+import { NOTES_ROUTE } from '../../utils/route';
 
 interface ChatProps {
   currentThreadId: string | null;
@@ -188,6 +190,26 @@ export const Chat: React.FC<ChatProps> = ({
     const created = await threadContext.newChat();
     if (created) onOpenNewThread?.(created.threadId, created.title);
   };
+  /** `/note`: un appunto senza turno e senza messaggio. `false` = il testo resta nel campo. */
+  const takeNote = async (text: string) => {
+    if (!text) {
+      notify('error', 'Scrivi il testo dopo il comando: /note comprare le viti.');
+      return false;
+    }
+    try {
+      const { created } = await createNote(text);
+      // Da una chat che non lascia tracce l'appunto ne lascia una: lo si dice
+      const outside = incognito || isolated;
+      const saved = created
+        ? outside ? 'Appunto salvato fuori da questa chat.' : 'Appunto salvato.'
+        : outside ? "C'era già tra gli appunti, fuori da questa chat." : "C'era già tra gli appunti.";
+      notify('success', saved, { label: 'Vedi gli appunti', route: NOTES_ROUTE });
+      return true;
+    } catch (err) {
+      notify('error', noteErrorMessage(err, 'Appunto non salvato'));
+      return false;
+    }
+  };
   const runCommand = (text: string) =>
     runSlashCommand(text, {
       compact: async () => {
@@ -195,6 +217,7 @@ export const Chat: React.FC<ChatProps> = ({
         else await threadContext.compact();
       },
       say: (help) => notify('success', help),
+      note: takeNote,
     });
   // Etichetta mostrata: il livello scelto, unito a quella dell'ultima risposta (motivi compresi)
   const levelTag = conversation.level === 'public'

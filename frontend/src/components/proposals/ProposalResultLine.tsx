@@ -1,16 +1,26 @@
 import React from 'react';
 import { ArrowRight, Check } from 'lucide-react';
-import type { ProposalResult } from '../../api/perception';
+import type { Proposal } from '../../api/perception';
 import { navigate } from '../../hooks/useRoute';
-import { formatRoute, isPlainClick, viewRoute, type Route } from '../../utils/route';
+import { formatRoute, isPlainClick, NOTES_ROUTE, viewRoute, type Route } from '../../utils/route';
 
 interface Shown {
   text: string;
   link?: { label: string; route: Route; open?: () => void };
 }
 
-function shown(result: ProposalResult | null, onOpenConversation: (threadId: string) => void): Shown {
+function shown({ type, result, project }: Proposal, onOpenConversation: (threadId: string) => void): Shown {
+  // Accettare un appunto lo crea, comunque il server chiami il risultato
+  if (type === 'note' || result?.kind === 'note') {
+    const already = result?.kind === 'note' && result.created === false;
+    return { text: already ? 'Era già tra gli appunti.' : 'Segnato tra gli appunti.', link: { label: 'Apri gli appunti', route: NOTES_ROUTE } };
+  }
   switch (result?.kind) {
+    case 'project':
+      return {
+        text: project ? `Aggiunto a ${project.title || project.slug}.` : 'Progetto creato.',
+        link: { label: 'Apri il progetto', route: { view: 'projects', slug: result.slug } },
+      };
     case 'calendar_event':
       return { text: 'Messo in calendario.', link: { label: "Apri l'evento", route: { view: 'calendar', eventUid: result.uid } } };
     case 'memory':
@@ -35,14 +45,14 @@ function shown(result: ProposalResult | null, onOpenConversation: (threadId: str
 }
 
 /** Cosa è successo accettando, con il link per andarci. */
-export const ProposalResultLine: React.FC<{ result: ProposalResult | null; onOpenConversation: (threadId: string) => void }> = ({
-  result,
+export const ProposalResultLine: React.FC<{ proposal: Proposal; onOpenConversation: (threadId: string) => void }> = ({
+  proposal,
   onOpenConversation,
 }) => {
-  const { text, link } = shown(result, onOpenConversation);
+  const { text, link } = shown(proposal, onOpenConversation);
   return (
     <div className="flex flex-wrap items-center gap-x-3 text-xs">
-      <p role="status" className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+      <p role="status" className="flex items-center gap-1.5 text-emerald-400 font-semibold min-w-0 [overflow-wrap:anywhere]">
         <Check size={14} aria-hidden="true" className="shrink-0" /> {text}
       </p>
       {link && (

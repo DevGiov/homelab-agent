@@ -102,7 +102,7 @@ describe('accettare', () => {
   });
 
   it('un tipo che non si conosce ha un nome neutro e funziona', async () => {
-    const { posts } = setup({ list: [proposal({ type: 'project' })] });
+    const { posts } = setup({ list: [proposal({ type: 'ricetta' })] });
     const scope = await card();
     expect(scope.getByText('Proposta')).toBeTruthy();
     fireEvent.click(button(scope, 'Accetta'));
@@ -445,5 +445,135 @@ describe('elenco', () => {
   it('accesa, con fonti, niente da decidere', async () => {
     setup({ list: [], sources: [{ source_id: 'x' }] });
     expect(await screen.findByText("Non c'è niente da decidere.")).toBeTruthy();
+  });
+});
+
+describe('appunti e progetti', () => {
+  const NOTES = [
+    { id: 'note_1', text: 'Imparare a fare il pane' },
+    { id: 'note_2', text: 'Comprare la farina buona' },
+  ];
+  const project = (over: Partial<Proposal> = {}) =>
+    proposal({ type: 'project', title: 'Il pane fatto in casa', details: 'Sfornare una pagnotta', quote: '', source_id: 'appunti_interni', notes: NOTES, project: null, ...over });
+  const created = (_body: unknown, current: Proposal) => accepted(current, { kind: 'project', slug: 'il-pane' });
+  const denied = (canOverride: boolean) =>
+    jsonResponse({ detail: { code: 'flow_denied', message: 'Uscita verso il repository dei progetti.', can_override: canOverride } }, 409);
+  const dialog = () => within(screen.getByRole('alertdialog'));
+
+  it('un appunto: «Segnalo», senza date, e il risultato porta agli appunti', async () => {
+    const { posts } = setup({ list: [proposal({ type: 'note' })], accept: (_b, current) => accepted(current, { kind: 'note' }) });
+    const scope = await card();
+    expect(scope.getByText('Appunto')).toBeTruthy();
+    fireEvent.click(button(scope, 'Modifica'));
+    expect(scope.getByLabelText('Titolo')).toBeTruthy();
+    expect(scope.queryByLabelText('Giorno')).toBeNull();
+    fireEvent.click(button(scope, 'Segnalo'));
+    expect(await scope.findByText('Segnato tra gli appunti.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri gli appunti' }).getAttribute('href')).toBe('/progetti?scheda=appunti');
+    expect(posts()[0].body).toEqual({});
+  });
+
+  it('un appunto che c’era già lo dice, e un risultato di altra forma porta comunque agli appunti', async () => {
+    setup({
+      list: [proposal({ type: 'note' }), proposal({ id: 'prp_2', type: 'note' })],
+      accept: (_b, current) => accepted(current, current.id === 'prp_1' ? { kind: 'note', created: false } : { kind: 'acknowledged' }),
+    });
+    for (const [id, text] of [['prp_1', 'Era già tra gli appunti.'], ['prp_2', 'Segnato tra gli appunti.']]) {
+      const scope = await card(id);
+      fireEvent.click(button(scope, 'Segnalo'));
+      expect(await scope.findByText(text)).toBeTruthy();
+      expect(scope.getByRole('link', { name: 'Apri gli appunti' })).toBeTruthy();
+    }
+  });
+
+  it('un progetto nuovo: gli appunti da cui nasce, niente citazione né fonte, «Crea il progetto»', async () => {
+    const { posts } = setup({ list: [project()], accept: created });
+    const scope = await card();
+    expect(scope.getByText('Progetto')).toBeTruthy();
+    expect(within(scope.getByRole('list', { name: 'Dagli appunti' })).getAllByRole('listitem').map((li) => li.textContent)).toEqual(NOTES.map((n) => n.text));
+    expect(scope.queryByText('Parole ascoltate')).toBeNull();
+    expect(scope.queryByText(/appunti_interni/)).toBeNull();
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    expect(await scope.findByText('Progetto creato.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri il progetto' }).getAttribute('href')).toBe('/progetti/il-pane');
+    expect(posts()[0].body).toEqual({});
+  });
+
+  it('«Modifica» corregge titolo e obiettivo, e parte solo ciò che è cambiato', async () => {
+    const { posts } = setup({ list: [project()], accept: created });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Modifica'));
+    expect(scope.queryByLabelText('Giorno')).toBeNull();
+    expect(scope.queryByLabelText('Dettagli')).toBeNull();
+    type(scope, 'Obiettivo', 'Una pagnotta a settimana');
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    await scope.findByText('Progetto creato.');
+    expect(posts()[0].body).toEqual({ details: 'Una pagnotta a settimana' });
+  });
+
+  it('un’aggiunta: «Aggiungi a <titolo>», niente «Modifica»', async () => {
+    const { posts } = setup({ list: [project({ project: { slug: 'cucina', title: 'Cucina nuova' } })], accept: (_b, current) => accepted(current, { kind: 'project', slug: 'cucina' }) });
+    const scope = await card();
+    expect(scope.queryByRole('button', { name: 'Modifica' })).toBeNull();
+    fireEvent.click(button(scope, 'Aggiungi a Cucina nuova'));
+    expect(await scope.findByText('Aggiunto a Cucina nuova.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri il progetto' }).getAttribute('href')).toBe('/progetti/cucina');
+    expect(posts()[0].body).toEqual({});
+  });
+
+  it('senza `notes` né `project`, o con campi in più, la scheda regge', async () => {
+    setup({ list: [{ ...proposal({ type: 'project' }), novita: { a: 1 } } as Proposal] });
+    const scope = await card();
+    expect(button(scope, 'Crea il progetto')).toBeTruthy();
+    expect(scope.queryByRole('list', { name: 'Dagli appunti' })).toBeNull();
+  });
+
+  it('dati privati: chiede, e col sì rimanda le stesse correzioni con allow_exit', async () => {
+    const { posts } = setup({ list: [project()], accept: (body, current) => (body.allow_exit ? created(body, current) : denied(true)) });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Modifica'));
+    type(scope, 'Titolo', 'Pane');
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    expect(await screen.findByRole('alertdialog')).toBeTruthy();
+    expect(dialog().getByText(/repository git/).textContent).toContain('Uscita verso il repository dei progetti.');
+    expect(posts()).toHaveLength(1);
+    fireEvent.click(dialog().getByRole('button', { name: 'Invia lo stesso' }));
+    expect(await scope.findByText('Progetto creato.')).toBeTruthy();
+    expect(posts().map((r) => r.body)).toEqual([{ title: 'Pane' }, { title: 'Pane', allow_exit: true }]);
+  });
+
+  it('con un no la proposta resta in attesa', async () => {
+    const { posts } = setup({ list: [project()], accept: () => denied(true) });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(button(scope, 'Crea il progetto').disabled).toBe(false));
+    expect(scope.queryByRole('alert')).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('senza can_override spiega soltanto', async () => {
+    const { posts } = setup({ list: [project()], accept: () => denied(false) });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    expect((await scope.findByRole('alert')).textContent).toBe('Uscita verso il repository dei progetti.');
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it('il runner non risponde: il suo errore, e la proposta resta', async () => {
+    setup({ list: [project()], accept: fail(502, 'runner_unreachable', 'testo del server') });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    expect((await scope.findByRole('alert')).textContent).toContain('Il runner non risponde');
+    expect(button(scope, 'Crea il progetto').disabled).toBe(false);
+  });
+
+  it('già accettata altrove: il risultato, non un errore', async () => {
+    setup({ list: [project()], accept: (_b, current) => accepted(current, { kind: 'project', slug: 'il-pane' }, true) });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Crea il progetto'));
+    expect(await scope.findByText('Era già stata accettata.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri il progetto' })).toBeTruthy();
   });
 });

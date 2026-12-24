@@ -7,8 +7,8 @@ export type Route =
   | { view: 'chat'; threadId: string | null }
   /** `eventUid`: l'evento aperto da un link della chat. */
   | { view: 'calendar'; eventUid: string | null }
-  /** `slug`: il progetto aperto; null è l'elenco. */
-  | { view: 'projects'; slug: string | null }
+  /** `slug`: il progetto aperto; null è l'elenco. `tab`: la scheda «Appunti», accanto all'elenco. */
+  | { view: 'projects'; slug: string | null; tab?: 'notes' }
   /** La pagina di un task in background (W17): `taskId` è sempre presente. */
   | { view: 'task'; taskId: string }
   /** `artifactId`: l'artefatto aperto nell'archivio da un link (la scheda di una chat, W24). */
@@ -46,6 +46,12 @@ const THREAD_SEGMENT = 'c';
 const TASK_SEGMENT = 'attivita';
 const EVENT_PARAM = 'evento';
 const ARTIFACT_PARAM = 'artefatto';
+// Una query e non un percorso: `/progetti/appunti` è il progetto che si chiama così
+const TAB_PARAM = 'scheda';
+const NOTES_TAB = 'appunti';
+
+/** La scheda «Appunti» della pagina Progetti. */
+export const NOTES_ROUTE: Route = { view: 'projects', slug: null, tab: 'notes' };
 
 /** La pagina iniziale: la chat su una conversazione nuova. */
 export const HOME: Route = { view: 'chat', threadId: null };
@@ -95,7 +101,7 @@ export function parseRoute(url: string): Route {
   if (segments.length === 1) {
     const view = SLUG_VIEWS.get(segments[0]);
     if (view === 'calendar') return { view, eventUid: new URLSearchParams(query).get(EVENT_PARAM) || null };
-    if (view === 'projects') return { view, slug: null };
+    if (view === 'projects') return new URLSearchParams(query).get(TAB_PARAM) === NOTES_TAB ? NOTES_ROUTE : { view, slug: null };
     if (view === 'automations') {
       const artifactId = new URLSearchParams(query).get(ARTIFACT_PARAM);
       return artifactId ? { view, artifactId } : { view };
@@ -115,7 +121,8 @@ export function formatRoute(route: Route): string {
         ? `/${VIEW_SLUGS.calendar}?${new URLSearchParams({ [EVENT_PARAM]: route.eventUid })}`
         : `/${VIEW_SLUGS.calendar}`;
     case 'projects':
-      return route.slug ? `/${VIEW_SLUGS.projects}/${encodeURIComponent(route.slug)}` : `/${VIEW_SLUGS.projects}`;
+      if (route.slug) return `/${VIEW_SLUGS.projects}/${encodeURIComponent(route.slug)}`;
+      return route.tab === 'notes' ? `/${VIEW_SLUGS.projects}?${TAB_PARAM}=${NOTES_TAB}` : `/${VIEW_SLUGS.projects}`;
     case 'task':
       return `/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
     case 'automations':
@@ -136,7 +143,9 @@ export function documentTitle(route: Route, threadTitle?: string | null, appName
         : 'Nuova conversazione'
       : route.view === 'projects' && route.slug
         ? `${route.slug} · ${VIEW_LABELS.projects}`
-        : route.view === 'task'
+        : route.view === 'projects' && route.tab === 'notes'
+          ? `Appunti · ${VIEW_LABELS.projects}`
+          : route.view === 'task'
           ? 'Attività'
           : VIEW_LABELS[route.view];
   return `${place} · ${appName}`;
