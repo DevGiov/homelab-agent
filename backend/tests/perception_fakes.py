@@ -75,7 +75,7 @@ def proposing(*items):
 def obs(id_: str, text: str = "devo comprare il caffè", *, minutes: float = 0, source: str = "cucina-1",
         kind: str = "speech", **fields) -> Dict[str, Any]:
     return {"id": id_, "source_id": source, "at": (T0 + timedelta(minutes=minutes)).isoformat(), "kind": kind,
-            "text": text, **fields}
+            "text": text, "requested": True, **fields}
 
 
 def db_bytes() -> bytes:

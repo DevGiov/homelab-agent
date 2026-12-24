@@ -122,6 +122,37 @@ def test_quiet_hours_of_the_source_discard(env):
     assert ingest(obs("b", "altra cosa"))["discarded"] == 1
 
 
+@pytest.mark.parametrize("mode, hours, hour, requested, heard", [
+    ("on_request", "", "18:00", False, False), ("on_request", "", "18:00", True, True),
+    ("on_request", "17:00-19:00", "18:00", False, False),
+    ("continuous", "", "03:00", False, True),
+    ("scheduled", "17:00-19:00", "18:00", False, True), ("scheduled", "17:00-19:00", "19:00", False, False),
+    ("scheduled", "17:00-19:00", "19:00", True, True), ("scheduled", "", "18:00", False, False),
+    ("scheduled", "22:00-07:00", "23:30", False, True),
+])
+def test_speech_is_heard_as_the_mode_of_the_source_says(mode, hours, hour, requested, heard):
+    said = observation(at=f"2026-10-15T{hour}:00+02:00", requested=requested)
+    decision = rules.check(said, rules.SourcePolicy(mode=mode, scheduled_hours=hours))
+    assert decision.keep is heard and decision.reason == ("" if heard else "not_requested")
+
+
+@pytest.mark.parametrize("kind", ["event", "reading", "image"])
+def test_the_mode_is_only_about_speech(kind):
+    assert rules.check(observation(kind=kind, requested=False), rules.SourcePolicy()).keep
+
+
+def test_what_was_not_asked_is_counted_never_stored_and_can_be_asked_again(env):
+    _, _, calls = env
+    result = ingest(obs("a", "frase zafferano", requested=False))
+    assert result == {"received": 1, "queued": 0, "discarded": 1, "duplicates": 0}
+    assert b"zafferano" not in db_bytes()
+    assert counts()["mode_discarded"] == 1 and counts()["rules_discarded"] == 1
+    # La stessa frase subito dopo, questa volta chiesta, non è un doppione
+    assert ingest(obs("b", "frase zafferano", minutes=3 / 60))["queued"] == 1
+    drain()
+    assert len(gate_prompts(calls)) == 1 and "frase zafferano" not in gate_prompts(calls)[0].split("ATTUALE:")[0]
+
+
 def reading(id_, value, minutes, name="temperatura"):
     return obs(id_, "", minutes=minutes, kind="reading", data={"name": name, "value": value})
 

@@ -124,7 +124,7 @@ def test_a_source_appears_with_the_on_request_mode_and_can_be_changed(client):
 def test_a_source_change_is_validated(client):
     client.post("/v1/observations", json={"observations": [obs("a")]})
     path = "/v1/perception/sources/cucina-1"
-    for body in ({"mode": "sempre"}, {"quiet_hours": "25:00-07:00"}, {"quiet_hours": "notte"},
+    for body in ({"mode": "sempre"}, {"quiet_hours": "25:00-07:00"}, {"quiet_hours": "notte"}, {"scheduled_hours": "9-12"},
                  {"thresholds": {"t": {"change": 0}}}, {"clearance": "private"}):
         assert client.patch(path, json=body).status_code == 422, body
     assert client.patch("/v1/perception/sources/mai-vista", json={"enabled": False}).status_code == 404
@@ -149,6 +149,26 @@ def test_the_status_counts_every_stage(env, client):
     assert {k: status["counts"].get(k) for k in expected} == expected
     assert status["today"] == status["counts"]
     assert waiting["observations"] == 3 and status["last_error"]["stage"] == "gate"
+
+
+def test_a_source_listens_as_its_mode_says(env, client):
+    def send(id_, minutes, **fields):
+        body = {"observations": [obs(id_, f"frase {id_}", minutes=minutes, **fields)]}
+        return client.post("/v1/observations", json=body).json()["queued"]
+
+    path = "/v1/perception/sources/cucina-1"
+    assert send("a", 0) == 1
+    changed = client.patch(path, json={"mode": "scheduled", "scheduled_hours": "18:00-19:00"}).json()
+    assert (changed["mode"], changed["scheduled_hours"]) == ("scheduled", "18:00-19:00")
+    assert [send("b", 1, requested=False), send("c", 90, requested=False), send("d", 91, requested=True)] == [1, 0, 1]
+    assert client.patch(path, json={"mode": "on_request"}).json()["scheduled_hours"] == "18:00-19:00"
+    assert send("e", 2, requested=False) == 0
+    client.patch(path, json={"mode": "continuous"})
+    assert send("f", 92, requested=False) == 1
+    assert client.get("/v1/perception/status").json()["counts"]["mode_discarded"] == 2
+    for value in ("true", 1, None):
+        body = {"observations": [obs("g", requested=value)]}
+        assert client.post("/v1/observations", json=body).status_code == 422
 
 
 # --- Accettare e scartare ----------------------------------------------------------------------------
@@ -211,6 +231,15 @@ def test_accepting_a_task_or_a_question_starts_a_conversation_once(env, client, 
     tag = turn["extra_tag"]
     assert turn["sensitivity"] == "private" and tag.untrusted and tag.label == flows.Label.PRIVATE
     assert flows.is_forwarded(tag)
+
+
+def test_a_proposal_without_its_words_can_still_be_accepted(env, client, turns):
+    item = propose(env, client, proposal(title="Percezione senza parole"))["Percezione senza parole"]
+    assert item["expires_at"] > item["created_at"]
+    with store.connect() as conn:
+        conn.execute("UPDATE proposals SET quote = ''")  # come dopo i giorni di conservazione
+    assert accept(client, item).json()["proposal"]["expires_at"] is None
+    assert "Parole ascoltate:" not in turns[0]["task"] and "Percezione senza parole" in turns[0]["task"]
 
 
 def test_an_alert_is_only_acknowledged(env, client, turns):

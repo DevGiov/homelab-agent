@@ -347,26 +347,67 @@ def test_an_injection_can_at_most_become_a_proposal(env):
 
 # --- Conservazione -----------------------------------------------------------------------------------
 
-def test_what_passed_is_deleted_after_the_retention_days_and_accepted_proposals_stay(env):
-    local, _, _ = env
-    local.extract_answer = proposing(proposal(title="zafferano da tenere", type="alert", quote="frase zafferano"),
-                                     proposal(title="curcuma in attesa", quote="frase zafferano"),
-                                     proposal(title="curcuma scartata", type="memory", quote="frase zafferano"))
-    received = datetime.now(timezone.utc)
-    ingest(obs("a", "frase zafferano"), now=received)
-    drain(now_at(0))
+def decided(env):
+    """Tre proposte: una accettata, una in attesa, una scartata. Restituisce quando sono nate."""
+    local = env[0]
+    local.extract_answer = proposing(
+        proposal(title="zafferano da tenere", type="alert", quote="frase zafferano"),
+        proposal(title="curcuma in attesa", details="il dettaglio", quote="parole cardamomo"),
+        proposal(title="pepe scartato", type="memory", quote="frase zafferano"))
+    ingest(obs("a", "frase zafferano"), obs("b", "parole cardamomo", minutes=1), now=now_at(1))
+    drain(now_at(1))
     drain(now_at(10))
     by_title = {p["title"]: p["id"] for p in pending()}
     proposals.accept(by_title["zafferano da tenere"])
-    proposals.dismiss(by_title["curcuma scartata"])
-    created = now_at(10)
-    pipeline.purge(received + timedelta(days=7) - timedelta(minutes=1))
-    assert len(table("observations")) == 1
-    pipeline.purge(max(received, created) + timedelta(days=7, minutes=1))
+    proposals.dismiss(by_title["pepe scartato"])
+    return now_at(10)
+
+
+def by_title():
+    return {p["title"]: p for p in proposals.list_proposals()[0]}
+
+
+def test_what_passed_is_deleted_after_the_retention_days_and_accepted_proposals_stay(env):
+    created = decided(env)
+    pipeline.purge(now_at(1) + timedelta(days=7) - timedelta(minutes=1))
+    assert len(table("observations")) == 2 and len(by_title()) == 3
+    assert by_title()["curcuma in attesa"]["quote"] == "parole cardamomo"
+    pipeline.purge(created + timedelta(days=7, minutes=1))
     assert table("observations") == [] and table("seen") == [] and table() == []
-    assert [p["title"] for p in proposals.list_proposals()[0]] == ["zafferano da tenere"]
-    assert b"curcuma" not in db_bytes()
-    assert store.counts()["expired"] == 3 and store.counts()["received"] == 1
+    assert set(by_title()) == {"zafferano da tenere", "curcuma in attesa"}
+    assert by_title()["zafferano da tenere"]["quote"] == "frase zafferano"
+    assert b"cardamomo" not in db_bytes() and b"pepe" not in db_bytes()
+    assert store.counts()["expired"] == 3 and store.counts()["received"] == 2
+
+
+def test_a_pending_proposal_stays_thirty_days_without_its_words(env):
+    created = decided(env)
+    pipeline.purge(created + timedelta(days=30) - timedelta(minutes=1))
+    waiting = by_title()["curcuma in attesa"]
+    assert (waiting["status"], waiting["quote"], waiting["details"], waiting["reason"]) == (
+        "pending", "", "il dettaglio", "lo ha detto")
+    pipeline.purge(created + timedelta(days=30, minutes=1))
+    assert set(by_title()) == {"zafferano da tenere"}
+
+
+def test_thirty_days_is_the_limit_for_a_pending_proposal_even_with_a_longer_retention(env):
+    created = decided(env)
+    rs.update("perception", {"fields": {"retention_days": 60}})
+    pipeline.purge(created + timedelta(days=30, minutes=1))
+    assert set(by_title()) == {"zafferano da tenere", "pepe scartato"}
+
+
+def test_a_proposal_says_when_it_expires(env):
+    created = decided(env)
+
+    def stamp_in(days):
+        return store.stamp(created + timedelta(days=days))
+
+    assert {t: p["expires_at"] for t, p in by_title().items()} == {
+        "zafferano da tenere": None, "curcuma in attesa": stamp_in(30), "pepe scartato": stamp_in(7)}
+    rs.update("perception", {"fields": {"retention_days": 2}})
+    assert by_title()["pepe scartato"]["expires_at"] == stamp_in(2)
+    assert by_title()["curcuma in attesa"]["expires_at"] == stamp_in(30)
 
 
 def test_retention_days_come_from_the_settings_and_purge_runs_when_disabled(env):

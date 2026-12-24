@@ -61,6 +61,9 @@ def _receive(observation: Observation, now: datetime) -> str:
                                (observation.source_id, measure)).fetchone()
             previous = rules.Reading(*row) if row else None
         decision = rules.check(observation, policy, duplicate=duplicate, recent=recent, previous=previous)
+        if decision.reason == "not_requested":
+            digest = ""  # non ascoltata: la stessa frase chiesta subito dopo non è un doppione
+            store.count(conn, "mode_discarded")
         conn.execute("INSERT INTO seen (id, source_id, at, received_at, digest, kept) VALUES (?, ?, ?, ?, ?, ?)",
                      (observation.id, observation.source_id, at, received, digest, int(decision.keep)))
         if decision.reading:
@@ -174,13 +177,14 @@ def process_next(now: Optional[datetime] = None) -> bool:
 # --- Conservazione -----------------------------------------------------------------------------------
 
 def purge(now: Optional[datetime] = None) -> None:
-    """Cancella ciò che ha passato i giorni di conservazione: restano le proposte accettate (e i conteggi). Gira anche
-    a percezione spenta."""
-    cutoff = store.stamp((now or _now()) - timedelta(days=config.values()["retention_days"]))
+    """Cancella ciò che ha passato i giorni di conservazione: restano le proposte accettate, quelle in attesa senza le
+    parole citate (app.perception.proposals) e i conteggi. Gira anche a percezione spenta."""
+    now = now or _now()
+    days = config.values()["retention_days"]
+    cutoff = store.stamp(now - timedelta(days=days))
     with store.LOCK, store.connect() as conn:
         expired = conn.execute("DELETE FROM observations WHERE received_at < ?", (cutoff,)).rowcount
-        expired += conn.execute("DELETE FROM proposals WHERE status IN ('pending', 'dismissed') AND created_at < ?",
-                                (cutoff,)).rowcount
+        expired += proposals.purge(conn, now, days)
         conn.execute("DELETE FROM seen WHERE received_at < ?", (cutoff,))
         conn.execute("DELETE FROM episodes WHERE last_added_at < ?", (cutoff,))
         store.count(conn, "expired", expired)

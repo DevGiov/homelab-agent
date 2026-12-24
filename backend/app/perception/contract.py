@@ -55,6 +55,8 @@ class Observation(BaseModel):
     place: Optional[str] = Field(default=None, max_length=MAX_PLACE)
     # Riferimento temporaneo a un'immagine, non il contenuto: `data:...;base64,` non passa il formato
     media: Optional[str] = Field(default=None, max_length=MAX_MEDIA, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
+    # Il dispositivo ha sentito il tasto o la parola di attivazione (conta per il parlato: app.perception.rules)
+    requested: StrictBool = False
 
     @field_validator("data")
     @classmethod

@@ -35,6 +35,7 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_seen_source ON seen (source_id, at)",
     "CREATE TABLE IF NOT EXISTS sources (source_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'on_request',"
     " enabled INTEGER NOT NULL DEFAULT 1, quiet_hours TEXT NOT NULL DEFAULT '',"
+    " scheduled_hours TEXT NOT NULL DEFAULT '',"
     " thresholds_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, last_seen TEXT)",
     "CREATE TABLE IF NOT EXISTS readings (source_id TEXT NOT NULL, name TEXT NOT NULL, value REAL NOT NULL,"
     " passed_value REAL, zone TEXT NOT NULL, PRIMARY KEY (source_id, name))",

@@ -85,6 +85,7 @@ class SourceChanges(BaseModel):
     mode: Optional[Literal["on_request", "scheduled", "continuous"]] = None
     enabled: Optional[bool] = None
     quiet_hours: Optional[str] = Field(default=None, max_length=11)
+    scheduled_hours: Optional[str] = Field(default=None, max_length=11)
     thresholds: Optional[Dict[str, ThresholdInput]] = Field(default=None, max_length=20)
 
 
@@ -97,11 +98,12 @@ def get_sources() -> Dict[str, Any]:
 def patch_source(source_id: str, changes: SourceChanges) -> Dict[str, Any]:
     """Cambia solo i campi dati; `thresholds` sostituisce tutte le soglie."""
     values = changes.model_dump(exclude_none=True)
-    if "quiet_hours" in values:
-        try:
-            values["quiet_hours"] = config.quiet_hours(values["quiet_hours"])
-        except SettingsError as e:
-            raise _error(e.status, e.code, e.message) from e
+    try:
+        for key in ("quiet_hours", "scheduled_hours"):
+            if key in values:
+                values[key] = config.quiet_hours(values[key], key)
+    except SettingsError as e:
+        raise _error(e.status, e.code, e.message) from e
     source = sources.update(source_id, values) if len(source_id) <= MAX_ID else None
     if source is None:
         raise _error(404, "not_found", "La fonte non esiste.")

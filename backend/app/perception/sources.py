@@ -1,5 +1,5 @@
-"""Le fonti: nascono alla prima osservazione con i valori di base, l'utente ne cambia modalità, silenzio, soglie o le
-spegne. La modalità la applica il dispositivo, che sa se è stato premuto un tasto o che ora è."""
+"""Le fonti: nascono alla prima osservazione con i valori di base, l'utente ne cambia modalità, orari, soglie o le
+spegne. La modalità la applicano le regole (app.perception.rules), con ciò che il dispositivo dichiara (`requested`)."""
 import json
 import sqlite3
 from dataclasses import asdict
@@ -13,13 +13,14 @@ MODES = ("on_request", "scheduled", "continuous")
 
 def _policy(row: sqlite3.Row) -> SourcePolicy:
     thresholds = {name: Threshold(**values) for name, values in json.loads(row["thresholds_json"]).items()}
-    return SourcePolicy(bool(row["enabled"]), row["quiet_hours"], thresholds)
+    return SourcePolicy(bool(row["enabled"]), row["mode"], row["quiet_hours"], row["scheduled_hours"], thresholds)
 
 
 def _view(row: sqlite3.Row) -> Dict[str, Any]:
     policy = _policy(row)
-    return {"source_id": row["source_id"], "mode": row["mode"], "enabled": policy.enabled,
-            "quiet_hours": policy.quiet_hours, "thresholds": {k: asdict(v) for k, v in policy.thresholds.items()},
+    return {"source_id": row["source_id"], "mode": policy.mode, "enabled": policy.enabled,
+            "quiet_hours": policy.quiet_hours, "scheduled_hours": policy.scheduled_hours,
+            "thresholds": {k: asdict(v) for k, v in policy.thresholds.items()},
             "created_at": row["created_at"], "last_seen": row["last_seen"]}
 
 
@@ -43,9 +44,9 @@ def list_sources() -> List[Dict[str, Any]]:
 
 
 def update(source_id: str, changes: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """`changes`: `mode`, `enabled`, `quiet_hours`, `thresholds` (tutte, al posto di quelle di prima), già validati.
-    None se la fonte non c'è."""
-    columns = {key: changes[key] for key in ("mode", "quiet_hours") if key in changes}
+    """`changes`: `mode`, `enabled`, `quiet_hours`, `scheduled_hours`, `thresholds` (tutte, al posto di quelle di prima),
+    già validati. None se la fonte non c'è."""
+    columns = {key: changes[key] for key in ("mode", "quiet_hours", "scheduled_hours") if key in changes}
     if "enabled" in changes:
         columns["enabled"] = int(changes["enabled"])
     if "thresholds" in changes:

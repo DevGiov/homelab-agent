@@ -1,5 +1,5 @@
-"""Le regole, senza modello: fonte spenta, testo vuoto, doppioni, orari di silenzio, limite per minuto, soglie delle
-misure. Funzioni pure: chi le chiama dice cosa si sa già della fonte, senza dire quale fonte sia."""
+"""Le regole, senza modello: fonte spenta, testo vuoto, doppioni, orari di silenzio, modalità di ascolto, limite per
+minuto, soglie delle misure. Funzioni pure: chi le chiama dice cosa si sa già della fonte, senza dire quale fonte sia."""
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -27,7 +27,9 @@ class Threshold:
 @dataclass(frozen=True)
 class SourcePolicy:
     enabled: bool = True
+    mode: str = "on_request"  # on_request | scheduled | continuous
     quiet_hours: str = ""
+    scheduled_hours: str = ""  # quando ascolta una fonte `scheduled`
     thresholds: Mapping[str, Threshold] = field(default_factory=dict)
 
 
@@ -42,7 +44,7 @@ class Reading:
 @dataclass(frozen=True)
 class Decision:
     keep: bool
-    reason: str = ""  # disabled | empty | duplicate | quiet | rate | threshold
+    reason: str = ""  # disabled | empty | duplicate | quiet | not_requested | rate | threshold
     measure: str = ""
     reading: Optional[Reading] = None
 
@@ -52,13 +54,21 @@ def digest(observation: Observation) -> str:
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def in_quiet(quiet_hours: str, at: datetime) -> bool:
-    """Se `at`, ora di Roma, è dentro `HH:MM-HH:MM` (anche a cavallo della mezzanotte)."""
-    if not quiet_hours:
+def in_hours(hours: str, at: datetime) -> bool:
+    """Se `at`, ora di Roma, è dentro `HH:MM-HH:MM` (anche a cavallo della mezzanotte). Vuoto: mai."""
+    if not hours:
         return False
-    start, end = quiet_hours.split("-")
+    start, end = hours.split("-")
     now = at.astimezone(LOCAL_ZONE).strftime("%H:%M")
     return start <= now < end if start <= end else now >= start or now < end
+
+
+def _listens(observation: Observation, policy: SourcePolicy) -> bool:
+    """La modalità vale per il parlato: senza il tasto o la parola di attivazione passa solo da una fonte `continuous`, o
+    `scheduled` nelle sue ore."""
+    if observation.kind != "speech" or observation.requested or policy.mode == "continuous":
+        return True
+    return policy.mode == "scheduled" and in_hours(policy.scheduled_hours, observation.at)
 
 
 def measure_of(observation: Observation) -> Optional[str]:
@@ -96,8 +106,10 @@ def check(observation: Observation, policy: SourcePolicy, *, duplicate: bool = F
         return Decision(False, "empty")
     if duplicate:
         return Decision(False, "duplicate")
-    if in_quiet(policy.quiet_hours, observation.at):
+    if in_hours(policy.quiet_hours, observation.at):
         return Decision(False, "quiet")
+    if not _listens(observation, policy):
+        return Decision(False, "not_requested")
     if recent >= RATE_PER_MINUTE:
         return Decision(False, "rate")
     measure = measure_of(observation)
