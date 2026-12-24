@@ -20,6 +20,8 @@ EVAL = "eval"
 AUTO_REVIEW = "auto_review"
 BRIEF = "brief"
 HEARING = "hearing"
+GATE = "gate"
+EXTRACT = "extract"
 
 # Ruolo -> cosa fa la chiamata
 ROLE_DESCRIPTIONS: Dict[str, str] = {
@@ -38,6 +40,8 @@ ROLE_DESCRIPTIONS: Dict[str, str] = {
     AUTO_REVIEW: "Revisore della modalità auto: approva, rifiuta o chiede all'utente una richiesta di approvazione",
     BRIEF: "Riscrittura di una richiesta grezza in una completa, che l'utente legge prima di inviarla",
     HEARING: "Controllo di ciò che si è sentito a voce: parole sbagliate, rumori, frasi a metà",
+    GATE: "Filtro della percezione: se ciò che un dispositivo ha colto vale la pena (solo locale; meglio un modello piccolo)",
+    EXTRACT: "Estrazione della percezione: le proposte da un episodio ascoltato (solo locale)",
 }
 
 VALID_ROLES = frozenset(ROLE_DESCRIPTIONS)

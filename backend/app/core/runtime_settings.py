@@ -37,7 +37,7 @@ logger = logging.getLogger("runtime_settings")
 SECTION_MODULES = ("app.channels.config", "app.tasks.config", "app.executors.config", "app.registry.search_config",
                    "app.security.auto_mode_config", "app.memory.context_config", "app.channels.voice_config",
                    "app.agent.role_config", "app.agent.limits_config", "app.observability.system_config",
-                   "app.mcp.config", "app.agent.identity")
+                   "app.mcp.config", "app.agent.identity", "app.perception.config")
 
 SECRETS_KEY = "__secrets__"
 

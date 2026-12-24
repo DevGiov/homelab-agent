@@ -1,0 +1,149 @@
+"""Archivio della percezione, in `perception.db` nella directory dei dati.
+
+- `observations`: solo ciò che le regole hanno tenuto. `pending` aspetta il filtro, `passed` è in un episodio. Ciò che il
+  filtro scarta si cancella subito: `secure_delete` sovrascrive le pagine, il testo non resta nel file.
+- `seen`: per ogni id ricevuto, senza testo (un'impronta per i doppioni): l'idempotenza vale anche per gli scartati.
+- `sources`: modalità, orari di silenzio, soglie di ogni fonte. `readings`: l'ultimo valore di ogni misura.
+- `episodes`: `open`, `closed` (da estrarre), `done`, `failed`.
+- `proposals`: `pending`, `accepting`, `accepted`, `dismissed`.
+- `counts`: quanti per giorno e per passo (mai testo). `state`: l'ultimo errore.
+
+Gli istanti sono UTC in ISO 8601, sempre con la stessa forma: si confrontano come testo.
+"""
+import json
+import sqlite3
+import threading
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+from app.core.config import settings
+from app.perception.contract import LOCAL_ZONE, Observation
+
+# Una scrittura alla volta nel processo: controllo e scrittura delle regole vanno insieme
+LOCK = threading.RLock()
+
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS observations (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, at TEXT NOT NULL,"
+    " received_at TEXT NOT NULL, payload_json TEXT NOT NULL, state TEXT NOT NULL, categories_json TEXT,"
+    " gate_failed INTEGER NOT NULL DEFAULT 0, episode_id INTEGER)",
+    "CREATE INDEX IF NOT EXISTS idx_observations_state ON observations (state, at)",
+    "CREATE INDEX IF NOT EXISTS idx_observations_episode ON observations (episode_id, at)",
+    "CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, at TEXT NOT NULL,"
+    " received_at TEXT NOT NULL, digest TEXT NOT NULL, kept INTEGER NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS idx_seen_source ON seen (source_id, at)",
+    "CREATE TABLE IF NOT EXISTS sources (source_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'on_request',"
+    " enabled INTEGER NOT NULL DEFAULT 1, quiet_hours TEXT NOT NULL DEFAULT '',"
+    " thresholds_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, last_seen TEXT)",
+    "CREATE TABLE IF NOT EXISTS readings (source_id TEXT NOT NULL, name TEXT NOT NULL, value REAL NOT NULL,"
+    " passed_value REAL, zone TEXT NOT NULL, PRIMARY KEY (source_id, name))",
+    "CREATE TABLE IF NOT EXISTS episodes (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL,"
+    " state TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT NOT NULL, last_added_at TEXT NOT NULL,"
+    " size INTEGER NOT NULL DEFAULT 0, chars INTEGER NOT NULL DEFAULT 0, closed_reason TEXT,"
+    " attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TEXT)",
+    "CREATE INDEX IF NOT EXISTS idx_episodes_state ON episodes (state, source_id)",
+    "CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, type TEXT NOT NULL, status TEXT NOT NULL,"
+    " title TEXT NOT NULL, details TEXT NOT NULL, quote TEXT NOT NULL, date_said TEXT NOT NULL, date TEXT NOT NULL,"
+    " reason TEXT NOT NULL, source_id TEXT NOT NULL, observed_at TEXT NOT NULL, created_at TEXT NOT NULL,"
+    " updated_at TEXT NOT NULL, decided_at TEXT, merged INTEGER NOT NULL DEFAULT 0,"
+    " interrupt INTEGER NOT NULL DEFAULT 0, result_json TEXT)",
+    "CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, created_at)",
+    "CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,"
+    " PRIMARY KEY (day, name))",
+    "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+)
+
+
+def stamp(at: Optional[datetime] = None) -> str:
+    """L'istante (adesso, senza argomento) nella forma dell'archivio."""
+    at = at or datetime.now(timezone.utc)
+    return at.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+@contextmanager
+def connect() -> Iterator[sqlite3.Connection]:
+    """Una transazione: tutta o niente."""
+    path = Path(settings.perception_db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), timeout=10)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA secure_delete = ON")
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with connect() as conn:
+        for statement in _SCHEMA:
+            conn.execute(statement)
+
+
+def observation_of(row: sqlite3.Row) -> Observation:
+    return Observation.model_validate_json(row["payload_json"])
+
+
+def add_observation(conn: sqlite3.Connection, observation: Observation, received_at: str) -> None:
+    conn.execute("INSERT INTO observations (id, source_id, at, received_at, payload_json, state)"
+                 " VALUES (?, ?, ?, ?, ?, 'pending')",
+                 (observation.id, observation.source_id, stamp(observation.at), received_at,
+                  observation.model_dump_json()))
+
+
+def next_pending() -> Optional[Observation]:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM observations WHERE state = 'pending' ORDER BY at, rowid LIMIT 1").fetchone()
+    return observation_of(row) if row else None
+
+
+def delete_observation(observation_id: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM observations WHERE id = ?", (observation_id,))
+
+
+def episode_observations(episode_id: int) -> List[Observation]:
+    with connect() as conn:
+        rows = conn.execute("SELECT * FROM observations WHERE episode_id = ? ORDER BY at, rowid", (episode_id,)).fetchall()
+    return [observation_of(r) for r in rows]
+
+
+# --- Conteggi e stato --------------------------------------------------------------------------------
+
+def count(conn: sqlite3.Connection, name: str, value: int = 1) -> None:
+    if not value:
+        return
+    day = datetime.now(LOCAL_ZONE).date().isoformat()
+    conn.execute("INSERT INTO counts (day, name, value) VALUES (?, ?, ?)"
+                 " ON CONFLICT(day, name) DO UPDATE SET value = value + excluded.value", (day, name, value))
+
+
+def counts(day: Optional[str] = None) -> Dict[str, int]:
+    where, params = (" WHERE day = ?", (day,)) if day else ("", ())
+    with connect() as conn:
+        rows = conn.execute(f"SELECT name, SUM(value) AS value FROM counts{where} GROUP BY name", params).fetchall()
+    return {r["name"]: r["value"] for r in rows}
+
+
+def set_error(stage: str, error: str) -> None:
+    """L'ultimo errore: il passo e il tipo, mai un messaggio (potrebbe ripetere il testo di un'osservazione)."""
+    with connect() as conn:
+        conn.execute("INSERT OR REPLACE INTO state (key, value) VALUES ('last_error', ?)",
+                     (json.dumps({"stage": stage, "error": error, "at": stamp()}),))
+
+
+def last_error() -> Optional[Dict[str, Any]]:
+    with connect() as conn:
+        row = conn.execute("SELECT value FROM state WHERE key = 'last_error'").fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def waiting() -> Dict[str, int]:
+    queries = {"observations": "SELECT COUNT(*) FROM observations WHERE state = 'pending'",
+               "episodes_open": "SELECT COUNT(*) FROM episodes WHERE state = 'open'",
+               "episodes_closed": "SELECT COUNT(*) FROM episodes WHERE state = 'closed'",
+               "proposals": "SELECT COUNT(*) FROM proposals WHERE status = 'pending'"}
+    with connect() as conn:
+        return {name: conn.execute(sql).fetchone()[0] for name, sql in queries.items()}

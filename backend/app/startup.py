@@ -26,6 +26,8 @@ from app.llm import costs, provider_config
 from app.memory import facts, hybrid_search, procedures, profile, thread_store, vector_store
 from app.observability import health, system_config
 from app.observability.store import init_metrics_db
+from app.perception import pipeline as perception
+from app.perception import store as perception_store
 from app.projects import store as projects_store
 from app.registry import search_quota
 from app.registry.manager import get_registry_manager
@@ -94,6 +96,8 @@ def init_storage() -> None:
     # tasks.db: task in background e i loro eventi
     task_store.init_db()
     projects_store.init_db()
+    # perception.db: osservazioni, episodi, proposte
+    perception_store.init_db()
     # I provider dal .env e dalla configurazione della UI (provider_configs in mcp.db)
     provider_config.load_all()
     logger.info(f"Dati in {settings.data_dir}: directory e schemi pronti")
@@ -115,6 +119,8 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     apply_system_settings()
     call_audio.start_cleaner()
     memory_consolidation.start_scheduler()
+    # A percezione spenta il lavoratore cancella solo ciò che è scaduto
+    perception.start()
     hub = channel_hub.get_hub()
     # I canali configurati (UI, altrimenti .env; senza credenziali non si registrano e non partono)
     telegram_channel.register_configured(hub)
@@ -165,6 +171,7 @@ def stop() -> None:
     channel_hub.get_hub().stop()
     call_audio.stop_cleaner()
     memory_consolidation.stop_scheduler()
+    perception.stop()
     with _services_lock:
         _serving = False
         health.stop_sampler()

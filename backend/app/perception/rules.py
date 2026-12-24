@@ -1,0 +1,107 @@
+"""Le regole, senza modello: fonte spenta, testo vuoto, doppioni, orari di silenzio, limite per minuto, soglie delle
+misure. Funzioni pure: chi le chiama dice cosa si sa già della fonte, senza dire quale fonte sia."""
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Mapping, Optional
+
+from app.perception.contract import LOCAL_ZONE, Observation, normalize
+
+# Lo stesso contenuto entro questo tempo è un doppione (un reinvio, un sensore che scatta due volte)
+DUPLICATE_WINDOW = timedelta(seconds=10)
+# Osservazioni tenute per fonte in un minuto, contato sull'ora dell'osservazione: un invio in ritardo non è un'alluvione
+RATE_PER_MINUTE = 30
+RATE_WINDOW = timedelta(seconds=60)
+
+
+@dataclass(frozen=True)
+class Threshold:
+    """Soglie di una misura. `min`/`max`: passa quando il valore esce o rientra nell'intervallo. `change`: passa quando
+    si scosta almeno di tanto dall'ultimo passato."""
+    min: Optional[float] = None
+    max: Optional[float] = None
+    change: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class SourcePolicy:
+    enabled: bool = True
+    quiet_hours: str = ""
+    thresholds: Mapping[str, Threshold] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Reading:
+    """Lo stato di una misura dopo l'ultima lettura."""
+    value: float
+    passed_value: Optional[float]
+    zone: str  # below | in | above
+
+
+@dataclass(frozen=True)
+class Decision:
+    keep: bool
+    reason: str = ""  # disabled | empty | duplicate | quiet | rate | threshold
+    measure: str = ""
+    reading: Optional[Reading] = None
+
+
+def digest(observation: Observation) -> str:
+    content = [observation.kind, normalize(observation.text), observation.data, observation.media]
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def in_quiet(quiet_hours: str, at: datetime) -> bool:
+    """Se `at`, ora di Roma, è dentro `HH:MM-HH:MM` (anche a cavallo della mezzanotte)."""
+    if not quiet_hours:
+        return False
+    start, end = quiet_hours.split("-")
+    now = at.astimezone(LOCAL_ZONE).strftime("%H:%M")
+    return start <= now < end if start <= end else now >= start or now < end
+
+
+def measure_of(observation: Observation) -> Optional[str]:
+    """Il nome della misura di una lettura numerica (`data.value`, con `data.name`), o None se non lo è."""
+    value = observation.data.get("value")
+    if observation.kind != "reading" or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return str(observation.data.get("name") or "value")
+
+
+def _reading(value: float, threshold: Optional[Threshold], previous: Optional[Reading]) -> tuple:
+    """(passa, stato nuovo). Senza soglie passa un valore diverso dal precedente."""
+    zone = "in"
+    if threshold and threshold.min is not None and value < threshold.min:
+        zone = "below"
+    if threshold and threshold.max is not None and value > threshold.max:
+        zone = "above"
+    passed_value = previous.passed_value if previous else None
+    if threshold is None or (threshold.min is None and threshold.max is None and threshold.change is None):
+        passes = previous is None or value != previous.value
+    else:
+        passes = zone != (previous.zone if previous else "in")
+        if threshold.change is not None:
+            passes = passes or passed_value is None or abs(value - passed_value) >= threshold.change
+    return passes, Reading(value, value if passes else passed_value, zone)
+
+
+def check(observation: Observation, policy: SourcePolicy, *, duplicate: bool = False, recent: int = 0,
+          previous: Optional[Reading] = None) -> Decision:
+    """`duplicate`: lo stesso contenuto c'è già nella finestra. `recent`: osservazioni tenute nell'ultimo minuto.
+    `previous`: lo stato della stessa misura."""
+    if not policy.enabled:
+        return Decision(False, "disabled")
+    if not observation.text.strip() and not observation.data:
+        return Decision(False, "empty")
+    if duplicate:
+        return Decision(False, "duplicate")
+    if in_quiet(policy.quiet_hours, observation.at):
+        return Decision(False, "quiet")
+    if recent >= RATE_PER_MINUTE:
+        return Decision(False, "rate")
+    measure = measure_of(observation)
+    if measure is None:
+        return Decision(True)
+    passes, state = _reading(float(observation.data["value"]), policy.thresholds.get(measure), previous)
+    return Decision(passes, "" if passes else "threshold", measure, state)
