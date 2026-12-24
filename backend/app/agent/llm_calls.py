@@ -45,11 +45,13 @@ INSTRUCTION_ROLES = (roles.ANSWER, roles.SELECT_TOOL, roles.PLAN)
 
 class LLMCallFailed(LLMUnavailableError):
     """Una chiamata al modello è fallita: `kind` è il `error_kind` del risultato (model_unavailable, parameter_rejected,
-    overloaded; None = generico), che decide la frase per l'utente."""
+    overloaded, server_error; None = generico), che decide la frase per l'utente. `partial`: il testo che l'utente aveva
+    già visto quando lo stream è fallito."""
 
-    def __init__(self, reason: str, kind: Optional[str] = None):
+    def __init__(self, reason: str, kind: Optional[str] = None, partial: str = ""):
         super().__init__(reason)
         self.kind = kind
+        self.partial = partial
 
 
 FALLBACK_LABEL = "label"
@@ -315,6 +317,14 @@ def call_llm(
                     q.put(ev)
             return None
 
+        def _new_attempt():
+            nonlocal draft
+            if draft is not None:
+                draft = ""  # il limite della bozza vale per la risposta nuova, non per la somma delle due
+
+        # Il provider riprova dopo un errore del server solo se l'utente non ha ancora visto del testo
+        _cb.shows_content = stream_mode in ("all", "content_only")
+        _cb.new_attempt = _new_attempt
         stream_callback = _cb
 
     sess = current_session_var.get()
@@ -396,6 +406,7 @@ def call_llm_structured(
     )
 
     last_error = None
+    grammar = _grammar_schema(schema_cls)
     effective_max_tokens = max_tokens
     MAX_TOKENS_CAP = 16384
     for attempt in range(1, max_retries + 1):
@@ -420,7 +431,7 @@ def call_llm_structured(
             stream_mode="reasoning_only",
             reasoning_phase=reasoning_phase,
             images=images,
-            json_schema=_grammar_schema(schema_cls),
+            json_schema=grammar,
             history=history,
             tag=tag,
             role=role,
@@ -432,6 +443,8 @@ def call_llm_structured(
         if raw_res.get("error"):
             # Timeout o errore del server: un nuovo tentativo ripartirebbe da zero sullo stesso server occupato
             raise LLMCallFailed(raw_res["error"], raw_res.get("error_kind"))
+        if raw_res.get("server_retry"):
+            grammar = None  # il server ha fallito con la generazione vincolata: anche i tentativi dopo ne fanno a meno
 
         raw = raw_res.get("content", "") if isinstance(raw_res, dict) else ""
         if not raw:

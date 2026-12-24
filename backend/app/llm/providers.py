@@ -236,6 +236,11 @@ class LLMProvider(ABC):
         `fallback`: il motivo per cui questo provider non è quello che l'utente aveva scelto (`label`, `budget`),
         se la chiamata è un ripiego (app.agent.llm_calls.choose_provider). Finisce nelle metriche.
 
+        Se il server fallisce a metà dello stream il risultato ha `error_kind` `server_error`, dopo un solo nuovo
+        tentativo senza `response_format` (`server_retry`: True). Non si riprova se del testo è già arrivato a
+        `stream_callback` (di base lo si presume visto; `shows_content` False sulla callback dice di no): allora è in
+        `partial_content`, mai in `content`.
+
         `tools` (funzioni OpenAI) e `tool_choice` (di base `auto`): tool calling nativo. Le chiamate di tool arrivano nel
         risultato come `tool_calls`: [{"id", "name", "arguments": stringa JSON}]. Se il modello non li supporta (segnato
         così, o un 400 con `param` uguale a `tools` o `tool_choice`) il risultato ha `tools_unsupported`: True e il
@@ -267,6 +272,45 @@ class LLMProvider(ABC):
                 sess.context.note_prompt(role, messages, tools)
             except Exception as e:
                 logger.debug(f"Forma del prompt non registrata: {e}")
+
+        def account(result: Dict[str, Any], started: float) -> None:
+            """Contesto, ragionamento e metriche di un tentativo: un nuovo tentativo si conta a parte."""
+            metrics = result.get("metrics") or {}
+            if sess is not None and metrics.get("prompt_tokens"):
+                # Anche i provider che non passano le metriche dalla sessione (il massimo non cambia se già registrato)
+                try:
+                    sess.context.note_prompt_tokens(metrics["prompt_tokens"], role)
+                except Exception as e:
+                    logger.debug(f"Prompt della chiamata non registrato: {e}")
+            # Una chiamata con i tool che ne chiede è un passo di selezione, anche quando il chiamante la fa con il ruolo
+            # della risposta (il passo nativo dell'agent loop scrive la risposta quando smette di chiedere tool)
+            recorded_role = roles.SELECT_TOOL if tools and result.get("tool_calls") else role
+            sent = self.sent_reasoning(model, reasoning)
+            # Il JSON che ricopia il piano steso non è la fase del piano
+            if sess is not None and not result.get("error") and not (role == roles.PLAN and json_schema):
+                sess.reasoning_used.note(recorded_role, reasoning.level, sent, metrics.get("reasoning_tokens"))
+            record_llm_call(
+                provider=self.name,
+                model=model,
+                role=recorded_role,
+                effort=reasoning.level,
+                effort_sent=sent,
+                reasoning_tokens=metrics.get("reasoning_tokens"),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                prompt_tokens=metrics.get("prompt_tokens", 0),
+                cached_tokens=metrics.get("cached_tokens", 0),
+                completion_tokens=metrics.get("completion_tokens", 0),
+                prompt_ms=metrics.get("prompt_ms"),
+                completion_ms=metrics.get("completion_ms"),
+                error=result.get("error"),
+                label=tag.label.key,
+                destination=destination.id,
+                fallback=fallback,
+            )
+
+        # Il testo arriva a chi guarda? Lo dice la callback (app.agent.llm_calls); senza indicazioni si presume di sì
+        visible = stream_callback is not None and getattr(stream_callback, "shows_content", True)
+        partial = ""
         role_token = current_llm_role_var.set(role)
         try:
             # Il provider locale serve una richiesta alla volta: la conversazione passa davanti ai task (app.tasks.gate).
@@ -278,9 +322,38 @@ class LLMProvider(ABC):
                 if tools and not self.supports_tools(model):
                     result = {**_failed("tool calling nativo non supportato dal modello"), "tools_unsupported": True}
                 else:
-                    result = self._chat(messages, model=model, max_tokens=max_tokens, reasoning=reasoning,
-                                        stream_callback=stream_callback, json_mode=json_mode, json_schema=json_schema,
-                                        **extra)
+                    request = {"model": model, "max_tokens": max_tokens, "reasoning": reasoning,
+                               "stream_callback": stream_callback, **extra}
+                    result = self._chat(messages, json_mode=json_mode, json_schema=json_schema, **request)
+                    # `partial_content` c'è solo se è fallito lo stream: conta solo se il testo è stato mostrato
+                    stream_failed = "partial_content" in result
+                    text = result.pop("partial_content", "")
+                    partial = text if visible else ""
+                    retry = result.get("error_kind") == llm_errors.SERVER_ERROR and not partial.strip()
+                    if stream_failed:
+                        again = "nuovo tentativo" + (" senza response_format" if json_mode or json_schema else "")
+                        logger.warning(f"[{self.name}] stream fallito (modello '{model}', fase '{role}'): "
+                                       f"{result['error']}; {again if retry else 'nessun altro tentativo'}")
+                    if retry:
+                        account(result, start)
+                        if sess is not None and sess.is_stopped():
+                            # Fermato tra l'errore e il nuovo tentativo: uno stop non è un errore
+                            return {"content": "", "reasoning_content": result["reasoning_content"],
+                                    "metrics": result["metrics"]}
+                        getattr(stream_callback, "new_attempt", lambda: None)()
+                        if stream_callback and result["reasoning_content"]:
+                            stream_callback({"type": "reasoning", "delta": "\n\n"})
+                        start = time.monotonic()
+                        # Senza vincolo sull'output: la generazione vincolata è la causa probabile, e chi vuole un JSON
+                        # lo chiede già nel prompt e lo valida
+                        result = self._chat(messages, json_mode=False, json_schema=None, **request)
+                        stream_failed = "partial_content" in result
+                        text = result.pop("partial_content", "")
+                        partial = text if visible else ""
+                        result["server_retry"] = True
+                        if stream_failed:
+                            logger.warning(f"[{self.name}] stream fallito anche al secondo tentativo (modello '{model}', "
+                                           f"fase '{role}'): {result['error']}")
         except gate.GateAborted:
             result = _failed("task fermato prima della chiamata al modello")
         finally:
@@ -289,38 +362,9 @@ class LLMProvider(ABC):
             # La struttura dell'errore dice che il rifiuto è dei tool: da qui in poi niente tool per questo modello
             mark_tools_unsupported(self.name, model)
             result["tools_unsupported"] = True
-        metrics = result.get("metrics") or {}
-        if sess is not None and metrics.get("prompt_tokens"):
-            # Anche i provider che non passano le metriche dalla sessione (il massimo non cambia se già registrato)
-            try:
-                sess.context.note_prompt_tokens(metrics["prompt_tokens"], role)
-            except Exception as e:
-                logger.debug(f"Prompt della chiamata non registrato: {e}")
-        # Una chiamata con i tool che ne chiede è un passo di selezione, anche quando il chiamante la fa con il ruolo
-        # della risposta (il passo nativo dell'agent loop scrive la risposta quando smette di chiedere tool)
-        recorded_role = roles.SELECT_TOOL if tools and result.get("tool_calls") else role
-        sent = self.sent_reasoning(model, reasoning)
-        # Il JSON che ricopia il piano steso non è la fase del piano
-        if sess is not None and not result.get("error") and not (role == roles.PLAN and json_schema):
-            sess.reasoning_used.note(recorded_role, reasoning.level, sent, metrics.get("reasoning_tokens"))
-        record_llm_call(
-            provider=self.name,
-            model=model,
-            role=recorded_role,
-            effort=reasoning.level,
-            effort_sent=sent,
-            reasoning_tokens=metrics.get("reasoning_tokens"),
-            duration_ms=int((time.monotonic() - start) * 1000),
-            prompt_tokens=metrics.get("prompt_tokens", 0),
-            cached_tokens=metrics.get("cached_tokens", 0),
-            completion_tokens=metrics.get("completion_tokens", 0),
-            prompt_ms=metrics.get("prompt_ms"),
-            completion_ms=metrics.get("completion_ms"),
-            error=result.get("error"),
-            label=tag.label.key,
-            destination=destination.id,
-            fallback=fallback,
-        )
+        if partial.strip():
+            result["partial_content"] = partial
+        account(result, start)
         return result
 
     def sent_reasoning(self, model: Optional[str], reasoning: Reasoning) -> Optional[str]:
@@ -1072,6 +1116,9 @@ class OpenAICompatProvider(LLMProvider):
         first_token_time = None
         # Chiamate di tool a pezzi: indice -> {id, name, arguments (stringa che cresce)}
         tool_calls: Dict[int, Dict[str, str]] = {}
+        # Il motivo e la classe di un errore del server nello stream; `finished`: è arrivata la fine della risposta
+        failure: Optional[Tuple[str, Optional[str]]] = None
+        finished = False
         for line in res.iter_lines():
             if sess:
                 if sess.is_stopped():
@@ -1080,7 +1127,10 @@ class OpenAICompatProvider(LLMProvider):
                 sess.pause_event.wait(timeout=300)
                 if sess.is_stopped():
                     break
-            if not line.startswith("data: ") or line == "data: [DONE]":
+            if line == "data: [DONE]":
+                finished = True
+                continue
+            if not line.startswith("data: "):
                 continue
             try:
                 chunk = json.loads(line[6:])
@@ -1088,9 +1138,15 @@ class OpenAICompatProvider(LLMProvider):
                     raw_usage = chunk["usage"]
                 if chunk.get("timings"):
                     timings = chunk["timings"]
+                if chunk.get("error"):
+                    failure = llm_errors.stream_error(chunk["error"])
                 choices = chunk.get("choices")
                 if choices:
-                    delta = choices[0].get("delta", {})
+                    if choices[0].get("finish_reason"):
+                        finished = True
+                        if choices[0]["finish_reason"] == "error" and failure is None:
+                            failure = llm_errors.stream_error(None)
+                    delta = choices[0].get("delta") or {}
                     r_part = delta.get("reasoning_content")
                     if r_part:
                         if first_token_time is None:
@@ -1109,12 +1165,22 @@ class OpenAICompatProvider(LLMProvider):
                         _accumulate_tool_calls(tool_calls, delta["tool_calls"])
             except Exception as e:
                 logger.warning(f"[{self.name}] SSE parse error: {e}")
+            if failure:
+                break
             if cut:
                 if not tool_calls:
                     break  # chiusa la connessione, il server smette di generare
                 cut = False
 
-        for kind, text in splitter.flush():
+        if sess and sess.is_stopped():
+            failure = None  # uno stop chiude lo stream dove vuole: non è un errore
+        elif failure is None and not finished and not cut and self.llama_cpp:
+            # llama.cpp chiude ogni risposta con `finish_reason` e `[DONE]`: senza nessuno dei due è a metà. Per gli altri
+            # server non è verificato e lo stream chiuso vale come completo
+            failure = ("il server ha chiuso lo stream prima della fine", llm_errors.SERVER_ERROR)
+
+        # Di uno stream fallito il pezzo trattenuto (l'inizio di un tag) non si mostra
+        for kind, text in [] if failure else splitter.flush():
             if kind == "reasoning":
                 inline_reasoning += text
                 if stream_callback:
@@ -1176,6 +1242,10 @@ class OpenAICompatProvider(LLMProvider):
             stream_callback({"type": "metrics", "metrics": metrics})
         elif sess:
             sess.record_metrics(metrics)
+        if failure:
+            # Niente `content` né chiamate di tool: chi legge il risultato non li scambia per una risposta intera
+            return _failed(*failure, metrics=metrics, reasoning_content=reasoning_acc.strip(),
+                           partial_content=content_acc.strip())
         result = {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), "metrics": metrics}
         calls = _finish_tool_calls(tool_calls)
         if calls:

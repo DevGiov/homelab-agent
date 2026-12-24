@@ -4,12 +4,14 @@ Il provider classifica l'errore (`error_kind` nel risultato fallito) e `user_mes
 modello non abilitato sull'account e un parametro rifiutato non si risolvono riprovando, un sovraccarico sì.
 """
 import json
+import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional, Tuple
 
 MODEL_UNAVAILABLE = "model_unavailable"  # il modello non è disponibile per l'account (HTTP 403 del cloud)
 PARAMETER_REJECTED = "parameter_rejected"  # il modello non accetta un parametro della richiesta (HTTP 400 con `param`)
 OVERLOADED = "overloaded"  # sovraccarico, limite di richieste, timeout, rete: riprovare può bastare
+SERVER_ERROR = "server_error"  # il server ha fallito a metà dello stream: il provider riprova una volta
 
 # Valori di `error.code` (formato OpenAI) con cui un 400 dice che un valore o un parametro non è accettato
 REJECTION_CODES = ("invalid_value", "unsupported_parameter")
@@ -51,6 +53,20 @@ def kind_of(error: HttpError) -> Optional[str]:
     if error.status == 429 or error.status >= 500:
         return OVERLOADED
     return None
+
+
+def stream_error(error: Any) -> Tuple[str, Optional[str]]:
+    """Motivo e classe di un evento di errore dentro uno stream (`error` oggetto o stringa). Del messaggio del server non
+    si riporta niente: può citare il testo generato, e il motivo finisce nei log. Restano `type` e `code`, se sono
+    etichette. Un `code` 4xx è un errore della richiesta, che ripetuta fallirebbe ancora: non è un errore del server."""
+    fields = error if isinstance(error, dict) else {}
+    labels = [str(v) for v in (fields.get("type"), fields.get("code"))
+              if v is not None and re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", str(v))]
+    reason = "errore del server durante la risposta" + (f" ({' '.join(labels)})" if labels else "")
+    code = str(fields.get("code"))
+    if code.isdigit() and 400 <= int(code) < 500:
+        return reason, kind_of(HttpError(int(code)))
+    return reason, SERVER_ERROR
 
 
 def user_message(kind: Optional[str], reason: str) -> str:

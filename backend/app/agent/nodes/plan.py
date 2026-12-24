@@ -219,7 +219,7 @@ def plan_graph_node(state: AgentState) -> AgentState:
     if isinstance(llm_plan_res, dict) and llm_plan_res.get("error"):
         # Il modello non ha scritto il piano: il turno si chiude con la frase di errore, non con un piano vuoto
         error = str(llm_plan_res["error"])
-        message = user_message_for_llm_error(error, llm_plan_res.get("error_kind"))
+        message = user_message_for_llm_error(error, llm_plan_res.get("error_kind"), llm_plan_res.get("partial_content", ""))
         return {"plan": {"mode": "plan", "tool_needed": False, "direct_answer": message}, "final_response": message,
                 "reasoning_content": llm_plan_res.get("reasoning_content") or None, "error": error}
     llm_plan = llm_plan_res.get("content", "") if isinstance(llm_plan_res, dict) else ""

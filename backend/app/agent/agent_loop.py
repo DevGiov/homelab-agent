@@ -169,8 +169,9 @@ def _content(res: Any) -> Tuple[str, str]:
     return (res or ""), ""
 
 
-def user_message_for_llm_error(reason: str, kind: Optional[str] = None) -> str:
-    """Frase in chat quando il modello non completa la richiesta.
+def user_message_for_llm_error(reason: str, kind: Optional[str] = None, partial: str = "") -> str:
+    """Frase in chat quando il modello non completa la richiesta. `partial`: il testo già mostrato prima dell'errore,
+    che resta sopra la frase.
 
     La memoria della GPU è un caso a parte: il modello non è troppo pesante per il testo,
     è il grafo dell'immagine che non entra, e llama-swap chiude il processo. Poi il tipo di errore: un modello non
@@ -178,7 +179,9 @@ def user_message_for_llm_error(reason: str, kind: Optional[str] = None) -> str:
     """
     if reason == GPU_MEMORY_REASON:
         return "L'immagine non è entrata nella memoria della GPU e il modello è stato chiuso."
-    return llm_errors.user_message(kind, reason)
+    message = llm_errors.user_message(kind, reason)
+    shown = clean_synthesis_content(partial) or partial.strip()
+    return f"{shown}\n\n{message}" if shown else message
 
 
 def _llm_error(res: Any) -> Optional[str]:
@@ -189,6 +192,11 @@ def _llm_error(res: Any) -> Optional[str]:
 
 def _llm_error_kind(res: Any) -> Optional[str]:
     return res.get("error_kind") if isinstance(res, dict) else None
+
+
+def _shown_text(res: Any) -> str:
+    """Il testo che l'utente ha visto di una risposta fallita a metà."""
+    return str(res.get("partial_content") or "") if isinstance(res, dict) else ""
 
 
 # Ciò che il loop ha accumulato: si salva quando si sospende e si ripristina quando riprende
@@ -598,7 +606,7 @@ class AgentLoop:
             res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self._answer_level(), reasoning_phase=phase,
                                    tag=self.tag, role=roles.ANSWER)
             if isinstance(res, dict) and res.get("error"):
-                raise LLMCallFailed(res["error"], _llm_error_kind(res))
+                raise LLMCallFailed(res["error"], _llm_error_kind(res), _shown_text(res))
             content, reasoning = _content(res)
             if reasoning:
                 self.reasonings.append((phase, reasoning))
@@ -624,12 +632,12 @@ class AgentLoop:
         except LLMUnavailableError as e:
             # Nessun altro tentativo: il server è occupato o fermo e una nuova richiesta si accoderebbe
             logger.error(f"Agent loop interrotto: il modello non ha completato la richiesta ({e})")
-            return self._llm_failure(str(e), getattr(e, "kind", None))
+            return self._llm_failure(str(e), getattr(e, "kind", None), getattr(e, "partial", ""))
 
-    def _llm_failure(self, reason: str, kind: Optional[str] = None) -> Dict[str, Any]:
+    def _llm_failure(self, reason: str, kind: Optional[str] = None, partial: str = "") -> Dict[str, Any]:
         """Il turno si chiude per un errore del modello: la frase per l'utente è la risposta, `error` dice al client che è
         un errore e non una risposta (nel `final` diventa `isError`)."""
-        return {**self._result(user_message_for_llm_error(reason, kind)), "llm_unavailable": True, "error": reason}
+        return {**self._result(user_message_for_llm_error(reason, kind, partial)), "llm_unavailable": True, "error": reason}
 
     def _selection_system_prompt(self) -> str:
         return prompts.tool_selection_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools), self._guides(None))
@@ -756,7 +764,7 @@ class AgentLoop:
             self._leave_native()
             return "fallback", None
         if err := _llm_error(res):
-            raise LLMCallFailed(err, _llm_error_kind(res))
+            raise LLMCallFailed(err, _llm_error_kind(res), _shown_text(res))
         content, reasoning = _content(res)
         if reasoning:
             self.reasonings.append((phase, reasoning))
@@ -901,8 +909,8 @@ class AgentLoop:
         chiamate a tool scritte come testo (ISS-28) il testo mostrato si toglie e il passo si ripete, una volta.
         Un passo senza testo né chiamate (il motore che chiude lo stream senza un token) si ripete com'è, una volta.
         `reask`: il testo non è stato trasmesso e la risposta si richiede al livello della risposta, che è più alto;
-        se quella chiamata fallisce resta il testo del passo, tranne quando è stato interrotto (`cut`): una risposta a metà
-        sembrerebbe intera."""
+        se quella chiamata fallisce resta il testo del passo, tranne quando è stato interrotto (`cut`: una risposta a metà
+        sembrerebbe intera) o quando l'utente ha già visto parte della nuova risposta, che allora resta, interrotta."""
         answer = clean_synthesis_content(content)
         if is_pseudo_tool_call(answer):
             emit_content_reset()
@@ -917,7 +925,7 @@ class AgentLoop:
             try:
                 result = self._final_answer(step_id)
             except LLMUnavailableError as e:
-                if cut:
+                if cut or getattr(e, "partial", ""):
                     raise
                 logger.warning(f"Step {step_id}: risposta al livello '{self._answer_level()}' non riuscita ({e}): "
                                "resta quella del passo")
@@ -988,7 +996,7 @@ class AgentLoop:
             )
             if res:
                 if err := _llm_error(res):
-                    return self._llm_failure(err, _llm_error_kind(res))
+                    return self._llm_failure(err, _llm_error_kind(res), _shown_text(res))
                 raw, reasoning = _content(res)
                 return {"final_response": clean_synthesis_content(raw) or raw, "execution_trace": [], "reasoning_content": reasoning,
                         "tag": self.tag.to_dict()}
@@ -1008,7 +1016,7 @@ class AgentLoop:
             role=roles.ANSWER,
         )
         if err := _llm_error(res):
-            return self._llm_failure(err, _llm_error_kind(res))
+            return self._llm_failure(err, _llm_error_kind(res), _shown_text(res))
         content, reasoning = _content(res)
         return {"final_response": content or "Richiesta completata.", "execution_trace": self.execution_trace,
                 "reasoning_content": reasoning, "tag": self.tag.to_dict()}

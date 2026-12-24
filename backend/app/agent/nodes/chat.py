@@ -48,7 +48,7 @@ def chat_graph_node(state: AgentState) -> AgentState:
     if isinstance(ans_res, dict) and ans_res.get("error"):
         # Una richiesta solo visiva non passa dal loop: la stessa frase, altrimenti la chat resta vuota
         error = str(ans_res["error"])
-        ans = user_message_for_llm_error(error, ans_res.get("error_kind"))
+        ans = user_message_for_llm_error(error, ans_res.get("error_kind"), ans_res.get("partial_content", ""))
         reasoning = ans_res.get("reasoning_content", "") or ""
     else:
         raw_ans = ans_res.get("content", "") if isinstance(ans_res, dict) else (ans_res or "")

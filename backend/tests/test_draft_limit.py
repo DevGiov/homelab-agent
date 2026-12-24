@@ -29,6 +29,7 @@ def ask(lines, limit=20, **provider_args):
         for line in lines:
             read.append(line)
             yield line
+        yield "data: [DONE]"  # la fine che il motore locale scrive sempre; non è tra le righe contate
 
     response = MagicMock(status_code=200)
     response.iter_lines.return_value = stream()
