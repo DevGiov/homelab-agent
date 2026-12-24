@@ -8,6 +8,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
+from app.agent.stream_session import current_session_var
 from app.memory import thread_store
 
 logger = logging.getLogger("turn_checkpoints")
@@ -32,6 +33,10 @@ def _conn():
 def save(request_id: str, kind: str, state: Dict[str, Any]) -> bool:
     """False se lo stato non si può salvare: la richiesta resta valida, ma il lavoro non riprenderà."""
     now = datetime.now(timezone.utc)
+    # Le fasi già fatte: il messaggio del turno ripreso deve mostrare anche quelle
+    sess = current_session_var.get()
+    if sess is not None:
+        state = {**state, "reasoning_used": sess.reasoning_used.snapshot()}
     try:
         conn = _conn()
         try:

@@ -21,6 +21,13 @@ def _announce_mode(mode: str) -> None:
         sess.set_mode(mode)
 
 
+def _record_reasoning_inputs(difficulty: Optional[str], choice: Optional[str]) -> None:
+    """Difficoltà e scelta dell'utente vanno alla sessione del turno: finiscono nel messaggio e le legge `inspect_image`."""
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.reasoning_used.set_inputs(difficulty, choice)
+
+
 def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None) -> AgentState:
     """Classifies user task into one of 4 modes (chat, ask, act, plan) and evaluates web prefetch.
 
@@ -29,6 +36,7 @@ def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None)
     if preset and preset.get("mode"):
         logger.info(f"Mode Router: decisione del turno che ha creato il task, mode='{preset['mode']}'")
         _announce_mode(preset["mode"])
+        _record_reasoning_inputs(preset.get("difficulty"), state.get("reasoning_effort"))
         return {"mode": preset["mode"], "route_decision": preset, "difficulty": preset.get("difficulty")}
     task = state.get("task", "")
     force_mode = state.get("force_mode")
@@ -54,6 +62,7 @@ def mode_router_node(state: AgentState, config: Optional[RunnableConfig] = None)
     )
     logger.info(f"Mode Router decision: mode='{decision.mode}', web_search_needed={decision.web_search_needed}, query='{decision.web_search_query}' (has_images={has_images}, prev_mode={previous_mode})")
     _announce_mode(decision.mode)
+    _record_reasoning_inputs(decision.difficulty, state.get("reasoning_effort"))
     route_decision = decision.to_dict()
     delegation = delegation_of({**state, "mode": decision.mode, "route_decision": route_decision}, config)
     if delegation is not None:

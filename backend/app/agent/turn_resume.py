@@ -2,6 +2,7 @@
 from typing import Any, Dict
 
 from app.agent.state import AgentState
+from app.agent.stream_session import current_session_var
 from app.agent.turn_reasoning import TurnReasoning
 from app.security import flows
 
@@ -57,6 +58,9 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
     from app.agent.execution_log import resume_plan
 
     state = checkpoint["state"]
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.reasoning_used.restore(meta_of(checkpoint).get("reasoning"), state.get("reasoning_used"))
     if checkpoint["kind"] == "plan":
         return resume_plan(state, request_id, approved)
     meta = state["constructor"]["meta"]

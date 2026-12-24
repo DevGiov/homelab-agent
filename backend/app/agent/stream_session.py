@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 
 from app.agent import background_gate
 from app.agent.context_usage import ContextUsage
+from app.agent.reasoning_record import ReasoningRecord
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +55,8 @@ class StreamSession:
         self.tok_per_s = 0.0
         # Quanto contesto usa il turno (finestra, prompt più grande, blocchi del prompt): `context_usage` delle metriche
         self.context = ContextUsage()
+        # Il ragionamento usato dalle chiamate del turno: `reasoning` delle metriche
+        self.reasoning_used = ReasoningRecord()
 
         self.reasoning_content = ""
         self.partial_content = ""
@@ -179,6 +182,9 @@ class StreamSession:
         usage = self.context.snapshot()
         if usage is not None:
             metrics["context_usage"] = usage
+        reasoning = self.reasoning_used.snapshot()
+        if reasoning is not None:
+            metrics["reasoning"] = reasoning
         return metrics
 
     def put(self, event: Any) -> None:

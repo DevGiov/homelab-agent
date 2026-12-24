@@ -291,14 +291,19 @@ class LLMProvider(ABC):
                 sess.context.note_prompt_tokens(metrics["prompt_tokens"], role)
             except Exception as e:
                 logger.debug(f"Prompt della chiamata non registrato: {e}")
+        # Una chiamata con i tool che ne chiede è un passo di selezione, anche quando il chiamante la fa con il ruolo
+        # della risposta (il passo nativo dell'agent loop scrive la risposta quando smette di chiedere tool)
+        recorded_role = roles.SELECT_TOOL if tools and result.get("tool_calls") else role
+        sent = self.sent_reasoning(model, reasoning)
+        # Il JSON che ricopia il piano steso non è la fase del piano
+        if sess is not None and not result.get("error") and not (role == roles.PLAN and json_schema):
+            sess.reasoning_used.note(recorded_role, reasoning.level, sent, metrics.get("reasoning_tokens"))
         record_llm_call(
             provider=self.name,
             model=model,
-            # Una chiamata con i tool che ne chiede è un passo di selezione, anche quando il chiamante la fa con il
-            # ruolo della risposta (il passo nativo dell'agent loop scrive la risposta quando smette di chiedere tool)
-            role=roles.SELECT_TOOL if tools and result.get("tool_calls") else role,
+            role=recorded_role,
             effort=reasoning.level,
-            effort_sent=self.sent_reasoning(model, reasoning),
+            effort_sent=sent,
             reasoning_tokens=metrics.get("reasoning_tokens"),
             duration_ms=int((time.monotonic() - start) * 1000),
             prompt_tokens=metrics.get("prompt_tokens", 0),
