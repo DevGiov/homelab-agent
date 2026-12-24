@@ -57,7 +57,7 @@ export const ProjectsView: React.FC<Props> = ({ slug, tab, onOpenConversation, o
       {onOpenMobileSidebar && (
         <button
           onClick={onOpenMobileSidebar}
-          className="md:hidden p-1.5 text-fg-muted hover:text-fg hover:bg-panel rounded-lg transition shrink-0 cursor-pointer"
+          className="md:hidden min-h-10 min-w-10 flex items-center justify-center text-fg-muted hover:text-fg hover:bg-panel rounded-lg transition shrink-0 cursor-pointer"
           title="Apri menu principale"
         >
           <Menu size={20} />

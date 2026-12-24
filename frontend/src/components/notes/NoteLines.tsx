@@ -17,9 +17,10 @@ export const NoteLines: React.FC<Props> = ({ notes, label, onRemove }) => (
     <ul aria-label={label} className="stack-y-1">
       {notes.map((note) => (
         <li key={note.id} className="flex items-start gap-2 min-w-0">
-          <p className="flex-1 min-w-0 border-l-2 border-border pl-2 py-1 text-xs text-fg whitespace-pre-line line-clamp-3 [overflow-wrap:anywhere]">
-            {note.text}
-          </p>
+          {/* Il margine sta fuori dal paragrafo: con `line-clamp` dentro un padding spunta la riga tagliata */}
+          <div className="flex-1 min-w-0 border-l-2 border-border pl-2 py-1">
+            <p className="text-xs text-fg whitespace-pre-line line-clamp-3 [overflow-wrap:anywhere]">{note.text}</p>
+          </div>
           {onRemove && (
             <button type="button" onClick={() => onRemove(note.id)} className={`shrink-0 min-w-10 ${touchButtonClass}`} aria-label={`Togli dalla scelta: ${note.text.slice(0, 60)}`}>
               <X size={14} aria-hidden="true" />
