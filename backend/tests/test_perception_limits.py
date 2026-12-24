@@ -2,11 +2,12 @@
 Il provider del modello è finto."""
 import logging
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from perception_fakes import T0, WINDOW, drain, extract_prompts, obs, rows, setup, teardown
+from perception_fakes import T0, WINDOW, drain, extract_prompts, gate_prompts, obs, rows, setup, teardown
 
 from app.api.main import api
 from app.perception import extraction, limits, model, pipeline, store
@@ -95,6 +96,22 @@ def test_a_row_that_cannot_be_read_is_set_aside_and_the_others_go_on(env):
     assert store.waiting()["observations"] == 0
     pipeline.purge(datetime.now(timezone.utc) + timedelta(days=36500))
     assert rows("SELECT * FROM observations") == []
+
+
+def test_a_row_that_fails_does_not_reach_the_prompts_of_the_next_ones(env, monkeypatch):
+    _, _, calls = env
+    add = pipeline.episodes.add
+
+    def failing(observation, *args):
+        if observation.id == "guasta":
+            raise ValueError("riga guasta")
+        return add(observation, *args)
+
+    monkeypatch.setattr(pipeline.episodes, "add", failing)
+    ingest(obs("guasta", "frase zafferano"), obs("dopo", "seconda frase", minutes=1))
+    drain(T0)
+    assert states() == {"guasta": "failed", "dopo": "passed"}
+    assert "zafferano" not in gate_prompts(calls)[-1]
 
 
 def test_an_episode_that_raises_is_set_aside_and_the_others_are_extracted(env, monkeypatch):
@@ -222,23 +239,29 @@ def test_the_queue_of_the_filter_has_a_ceiling(clock, monkeypatch):
     assert send({}, *batch("b", 2, "studio")).status_code == 202
 
 
-def test_many_requests_at_once_do_not_pass_the_limit(clock, monkeypatch):
-    monkeypatch.setattr(limits, "API_PER_MINUTE", 20)
-    outcomes = []
+def test_many_requests_at_once_do_not_pass_the_limits(clock, monkeypatch):
+    monkeypatch.setattr(limits, "MAX_WAITING", 5)
+    receive = pipeline._receive
+
+    def slow(*args):  # fra il controllo e la scrittura passa del tempo: le altre richieste non ci si infilano
+        time.sleep(0.02)
+        return receive(*args)
+
+    monkeypatch.setattr(pipeline, "_receive", slow)
+    refusals = []
 
     def one(i):
         try:
             ingest(obs(f"c{i}", f"frase {i}", source=f"fonte-{i}"))
-            outcomes.append(True)
-        except limits.Refused:
-            outcomes.append(False)
+        except limits.Refused as e:
+            refusals.append(e.code)
 
-    threads = [threading.Thread(target=one, args=(i,)) for i in range(60)]
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(20)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert outcomes.count(True) == 20 and outcomes.count(False) == 40 and len(rows("SELECT * FROM seen")) == 20
+    assert refusals == ["queue_full"] * 15 and len(rows("SELECT * FROM observations")) == 5
 
 
 # --- Di chi è un id --------------------------------------------------------------------------------------------
