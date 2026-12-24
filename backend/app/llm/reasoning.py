@@ -117,11 +117,16 @@ def profile_for(model: Optional[str]) -> Profile:
     return next((profile for pattern, profile in PROFILES if re.search(pattern, name)), UNKNOWN)
 
 
-def interleaved_for(model: Optional[str]) -> bool:
-    """Se l'agent loop rimanda al modello il pensiero dei passi precedenti: dal profilo, salvo AGENT_INTERLEAVED_THINKING."""
-    from app.core.config import settings
+# Forzatura per questo processo (`app.evals --interleaved`): vince sulla UI e sul `.env`
+forced_interleaved: Optional[str] = None
 
-    override = settings.agent_interleaved_thinking.strip().lower()
+
+def interleaved_for(model: Optional[str]) -> bool:
+    """Se l'agent loop rimanda al modello il pensiero dei passi precedenti: dal profilo, salvo l'impostazione
+    `interleaved_thinking` della sezione `agent`."""
+    from app.agent import limits_config
+
+    override = forced_interleaved or limits_config.interleaved_thinking()
     if override in ("on", "off"):
         return override == "on"
     return profile_for(model).interleaved

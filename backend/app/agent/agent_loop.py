@@ -4,7 +4,7 @@
 chiamate, anti-loop, ragionamenti accumulati) e ogni fase è un metodo. I testi dei prompt stanno in
 `agent_prompts.py`.
 
-Ogni risultato di tool è tenuto due volte: intero per la sintesi finale e accorciato a AGENT_OBSERVATION_LIMIT
+Ogni risultato di tool è tenuto due volte: intero per la sintesi finale e accorciato a `observation_limit` (sezione `agent`)
 nello storico che i passi di selezione rileggono, così un elenco lungo non fa crescere ogni prompt successivo.
 
 Lo storico arriva al modello in due forme, a seconda del profilo del modello (`interleaved`):
@@ -47,6 +47,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 from app.agent import agent_prompts as prompts
 from app.agent import tool_groups as groups
 from app.agent import turn_checkpoints
+from app.agent.limits_config import agent_limits
 from app.agent.llm_calls import LLMCallFailed, stream_queue
 from app.agent.mode_policy import get_mode_policy
 from app.agent.step_events import emit_content_reset, emit_progress, emit_step, progress_note, step_summary
@@ -54,7 +55,6 @@ from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.agent.turn_reasoning import TurnReasoning, above, large_results
-from app.core.config import settings
 from app.core.text_utils import clean_synthesis_content
 from app.llm import llm_errors, roles
 from app.llm.providers import GPU_MEMORY_REASON, LLMUnavailableError
@@ -256,6 +256,8 @@ class AgentLoop:
         # Il tool_call_id della chiamata in corso: i suoi risultati e le sue note entrano come messaggi `tool` con questo id
         self._call_id: Optional[str] = None
         self.now = prompts.current_time()
+        # Letti una volta per loop (anche quello ripreso dopo un'approvazione)
+        self.limits = agent_limits()
 
         self.policy = get_mode_policy(mode)
         # Gli ingressi del livello di ragionamento (scelta dell'utente, difficoltà del router) vengono dal turno; la
@@ -449,8 +451,8 @@ class AgentLoop:
 
     def _observation_text(self) -> str:
         text = "\n".join(self.observations)
-        if len(text) > settings.truncation_limit:
-            text = text[:settings.truncation_limit] + "\n... [observations truncated for brevity]"
+        if len(text) > self.limits.truncation_limit:
+            text = text[:self.limits.truncation_limit] + "\n... [observations truncated for brevity]"
         return text
 
     def _remember(self, entry: str, native_entry: Optional[str] = None):
@@ -542,11 +544,11 @@ class AgentLoop:
             self.tag = flows.join(self.tag, result)
             if result.untrusted:
                 self.untrusted_texts.append([tool_name, full])
-            short_clean = full if len(full) <= settings.agent_observation_limit else full[:settings.agent_observation_limit] + "\n..."
+            short_clean = full if len(full) <= self.limits.observation_limit else full[:self.limits.observation_limit] + "\n..."
             self.clean_context.append({"text": f"{header} -> {_guarded(tool_name, short_clean)}",
                                        "tag": flows.join(call_tag, result).to_dict()})
         self.observations.append(f"{header} -> {_guarded(tool_name, full)}")
-        limit = settings.agent_observation_limit
+        limit = self.limits.observation_limit
         short = full
         if len(full) > limit:
             short = (f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters. The final answer is written "
@@ -557,12 +559,12 @@ class AgentLoop:
 
     def _native_result(self, header: str, tool_name: str, full: str) -> Optional[str]:
         """Il risultato come messaggio `tool` del loop nativo. Chi lo legge scrive anche la risposta: non c'è una sintesi
-        a parte sui risultati interi, quindi vale il tetto della sintesi (TRUNCATION_LIMIT per tutti i risultati del
-        turno, ma almeno AGENT_OBSERVATION_LIMIT per ognuno)."""
+        a parte sui risultati interi, quindi vale il tetto della sintesi (`truncation_limit` per tutti i risultati del
+        turno, ma almeno `observation_limit` per ognuno)."""
         if not self.native:
             return None
         used = sum(len(m.get("content") or "") for m in self.turn_messages if m.get("role") == "tool")
-        limit = max(settings.agent_observation_limit, settings.truncation_limit - used)
+        limit = max(self.limits.observation_limit, self.limits.truncation_limit - used)
         text = full if len(full) <= limit else f"{full[:limit]}\n... [result truncated to {limit} of {len(full)} characters]"
         return f"{header} -> {_guarded(tool_name, text)}"
 

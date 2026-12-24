@@ -29,10 +29,19 @@ class AutomationScheduler:
         self.scheduler = AsyncIOScheduler()
         self.runner = AutomationRunner(db_path=self.db_path)
         self._is_running = False
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
 
     @property
     def is_running(self) -> bool:
         return self._is_running
+
+    def bind_loop(self) -> None:
+        """Ricorda il loop del chiamante, se ne ha uno: un avvio successivo da un thread senza loop (le impostazioni
+        della UI) pianifica i job lì, e non su un loop che nessuno fa girare."""
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
 
     def start(self):
         """Avvia lo scheduler e carica i trigger attivi dal database."""
@@ -41,9 +50,9 @@ class AutomationScheduler:
             return
 
         try:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
+            self.bind_loop()
+            loop = self._loop
+            if loop is None or loop.is_closed():
                 loop = asyncio.new_event_loop()
                 asyncio.set_event_loop(loop)
 
@@ -64,10 +73,12 @@ class AutomationScheduler:
 
         try:
             self.scheduler.shutdown(wait=False)
-            self._is_running = False
             logger.info("APScheduler arrestato.")
         except Exception as e:
             logger.error(f"Errore durante l'arresto dello scheduler: {e}", exc_info=True)
+        finally:
+            # Anche se l'arresto fallisce (loop chiuso) un avvio successivo ne crea uno nuovo
+            self._is_running = False
 
     def sync_triggers(self):
         """Sincronizza tutti i job cron dal database persistente."""

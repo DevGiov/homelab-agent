@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, quote, urljoin, urlparse
 
 import requests
 
-from app.core.config import settings
 from app.registry import search_config, search_quota
 
 logger = logging.getLogger(__name__)
@@ -116,9 +115,8 @@ def parse_unresponsive_engines(unresponsive: Any) -> Tuple[Tuple[str, str], ...]
 
 
 def get_searxng_url() -> Optional[str]:
-    """URL di SearXNG dalle settings; vuoto = provider disabilitato."""
-    url = settings.searxng_url
-    return url.rstrip("/") if url else None
+    """URL di SearXNG (impostazioni della ricerca); vuoto = provider disabilitato."""
+    return search_config.searxng_config().url or None
 
 # Motori che SearXNG ha dichiarato sospesi ("Suspended: ..."): non si interrogano per questa finestra, perché una
 # richiesta in più non li riattiva e fa solo lavorare gli altri
@@ -126,10 +124,6 @@ SUSPENSION_WINDOW_S = 600
 _monotonic = time.monotonic
 _suspended: Dict[str, float] = {}
 _suspended_lock = threading.Lock()
-
-
-def _configured_engines() -> List[str]:
-    return [e.strip() for e in (settings.searxng_engines or "").split(",") if e.strip()]
 
 
 def note_suspended_engines(engines: Iterable[Tuple[str, str]], now: Optional[float] = None) -> None:
@@ -173,7 +167,7 @@ def search_searxng_api(
     if not url:
         return ProviderResults()
 
-    configured = _configured_engines()
+    configured = search_config.searxng_config().engines
     down = suspended_engines()
     active = [e for e in configured if e.lower() not in down]
     if configured and not active:

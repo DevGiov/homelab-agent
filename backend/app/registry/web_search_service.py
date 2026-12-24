@@ -16,7 +16,6 @@ import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from typing import Any, Callable, Dict, List, Optional
 
-from app.core.config import settings
 from app.registry import search_cache, search_config
 from app.registry.search_content import (
     extract_key_points,
@@ -189,7 +188,8 @@ def search_with_fallback(
     engines: List[tuple] = []
     discarded = 0
     judge = RelevanceJudge()
-    primary_lang, fallback_lang = settings.search_primary_lang, settings.search_fallback_lang
+    searxng_cfg = search_config.searxng_config()
+    primary_lang, fallback_lang = searxng_cfg.primary_lang, searxng_cfg.fallback_lang
     brave_found = False
 
     def brave(q: str, lang: str):

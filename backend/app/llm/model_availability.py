@@ -1,4 +1,4 @@
-"""Quali modelli si possono usare secondo il watchdog (WATCHDOG_URL).
+"""Quali modelli si possono usare secondo il watchdog (`watchdog_url` della sezione `agent`, base WATCHDOG_URL).
 
 Il watchdog non deve mai poter fermare l'agent: se non risponde, o non conosce un modello, non c'è alcuna restrizione.
 """
@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 
 import httpx
 
-from app.core.config import settings
+from app.agent import limits_config
 
 logger = logging.getLogger(__name__)
 
@@ -26,11 +26,12 @@ _was_reachable = True
 
 def _fetch() -> Dict[str, Dict[str, Any]]:
     global _was_reachable
-    if not settings.watchdog_url:
+    url = limits_config.watchdog_url()
+    if not url:
         return {}
     try:
         with httpx.Client(timeout=TIMEOUT_S) as client:
-            res = client.get(f"{settings.watchdog_url.rstrip('/')}/v1/availability")
+            res = client.get(f"{url.rstrip('/')}/v1/availability")
         res.raise_for_status()
         models = res.json().get("models")
         _was_reachable = True

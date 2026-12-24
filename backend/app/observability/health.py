@@ -15,11 +15,13 @@ import httpx
 
 from app.core.config import settings
 from app.mcp.hub import get_mcp_hub
-from app.observability import store
+from app.observability import store, system_config
+from app.registry import search_config
 
 logger = logging.getLogger("health_sampler")
 
 PROBE_TIMEOUT_SECONDS = 5.0
+STATUS_TIMEOUT_SECONDS = 2.0  # lo stato nelle impostazioni: la scheda aspetta la risposta
 PURGE_EVERY_SECONDS = 24 * 3600
 
 
@@ -32,18 +34,19 @@ class Target:
 
 
 def targets() -> List[Target]:
+    searxng_url = search_config.searxng_config().url
     return [
         Target("llamacpp", f"{settings.llama_cpp_url.rstrip('/')}/models", require_200=True),
         # SearXNG è opzionale: senza URL non c'è niente da controllare
-        *([Target("searxng", settings.searxng_url)] if settings.searxng_url else []),
+        *([Target("searxng", searxng_url)] if searxng_url else []),
         *(Target(f"mcp:{s.id}", s.url) for s in get_mcp_hub().servers() if s.enabled),
     ]
 
 
-def probe(target: Target) -> Dict[str, object]:
+def probe(target: Target, timeout: float = PROBE_TIMEOUT_SECONDS) -> Dict[str, object]:
     start = time.monotonic()
     try:
-        with httpx.Client(timeout=PROBE_TIMEOUT_SECONDS, follow_redirects=True) as client:
+        with httpx.Client(timeout=timeout, follow_redirects=True) as client:
             res = client.get(target.url, headers=target.headers)
         ok = res.status_code == 200 if target.require_200 else res.status_code < 500
         error = None if ok else f"HTTP {res.status_code}"
@@ -61,7 +64,7 @@ def sample_once() -> List[Dict[str, object]]:
 
 
 class HealthSampler:
-    """Thread daemon: un campione ogni `metrics_sample_interval_s` secondi, pulizia una volta al giorno."""
+    """Thread daemon: un campione ogni `interval_s` secondi, pulizia una volta al giorno (anche subito dopo l'avvio)."""
 
     def __init__(self, interval_s: int):
         self.interval_s = interval_s
@@ -82,10 +85,11 @@ class HealthSampler:
             try:
                 sample_once()
                 if time.time() - self._last_purge > PURGE_EVERY_SECONDS:
-                    removed = store.purge_older_than(settings.metrics_retention_days)
+                    days = system_config.system_settings().metrics_retention_days
+                    removed = store.purge_older_than(days)
                     self._last_purge = time.time()
                     if removed:
-                        logger.info(f"Metriche più vecchie di {settings.metrics_retention_days} giorni rimosse: {removed} righe")
+                        logger.info(f"Metriche più vecchie di {days} giorni rimosse: {removed} righe")
             except Exception as e:
                 logger.warning(f"Campionamento salute non riuscito: {e}")
             self._stop.wait(self.interval_s)
@@ -96,9 +100,14 @@ _sampler: Optional[HealthSampler] = None
 
 def start_sampler() -> None:
     global _sampler
-    if settings.metrics_sample_interval_s > 0 and _sampler is None:
-        _sampler = HealthSampler(settings.metrics_sample_interval_s)
+    interval = system_config.system_settings().metrics_sample_interval_s
+    if interval > 0 and _sampler is None:
+        _sampler = HealthSampler(interval)
         _sampler.start()
+
+
+def sampler_running() -> bool:
+    return _sampler is not None and _sampler._thread is not None and _sampler._thread.is_alive()
 
 
 def stop_sampler() -> None:

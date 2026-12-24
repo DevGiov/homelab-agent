@@ -168,14 +168,14 @@ def test_selection_system_prompt_is_stable_and_history_comes_last(manager):
 
 
 def test_long_results_are_shortened_for_selection_but_complete_for_synthesis(manager, monkeypatch):
-    monkeypatch.setattr(settings, "agent_observation_limit", 50)
+    monkeypatch.setattr(settings, "agent_observation_limit", 500)
     manager.execute_tool.return_value = {"containers": list(range(500))}
     select = _selections(ToolSelection(tool_needed=True, tool_name="list_containers"), _done())
     llm = _llm("Sintesi sui dati completi.")
 
     res = run_agent_loop("elenca i container", "act", call_llm_fn=llm, call_llm_structured_fn=select)
 
-    assert "result truncated to 50" in select.call_args.kwargs["prompt"]
+    assert "result truncated to 500" in select.call_args.kwargs["prompt"]
     assert "499" not in select.call_args.kwargs["prompt"]
     # La selezione vede dati troncati e non scrive la risposta: la sintesi parte dai risultati interi
     assert res["final_response"] == "Sintesi sui dati completi."

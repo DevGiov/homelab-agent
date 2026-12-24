@@ -7,16 +7,18 @@
 - **Tabella `runtime_settings` in `mcp.db`**: `(section, key, value_json, updated_at)`; una riga assente vale il `.env`.
   Le credenziali di una sezione stanno in una riga sola, `(section, "__secrets__")`, cifrate con `secret_box`: senza
   API_SECRET_KEY non si salvano (409 `no_secret_key`).
-- **Lettura**: `get(section, key)` è il valore effettivo (UI, altrimenti `.env`, altrimenti default).
+- **Lettura**: `get(section, key)` è il valore effettivo (UI, altrimenti `.env`, altrimenti default); `effective(section)`
+  sono tutti i campi per chi li usa mentre lavora, con i predefiniti se la lettura fallisce.
 - **Audit**: `settings_update` e `settings_reset` con la sezione e i nomi dei campi, mai i valori delle credenziali.
 
 Le funzioni che cambiano qualcosa (`update`, `reset`) e la vista per le API (`view`) le chiamano solo le API
 dell'utente (app.api.routes.settings, dietro `verify_api_key`); il codice che l'agente esegue legge solo con `get` e
-`snapshot` (tests/test_runtime_settings_api.py lo verifica).
+`snapshot` o `effective` (tests/test_runtime_settings_api.py lo verifica).
 """
 import importlib
 import json
 import logging
+import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -33,7 +35,7 @@ logger = logging.getLogger("runtime_settings")
 # I moduli che dichiarano le sezioni (ognuno ha `SECTIONS`). R2 e R3 aggiungono qui i loro
 SECTION_MODULES = ("app.channels.config", "app.tasks.config", "app.executors.config", "app.registry.search_config",
                    "app.security.auto_mode_config", "app.memory.context_config", "app.channels.voice_config",
-                   "app.agent.role_config")
+                   "app.agent.role_config", "app.agent.limits_config", "app.observability.system_config")
 
 SECRETS_KEY = "__secrets__"
 
@@ -58,6 +60,18 @@ def _identity(value: Any) -> Any:
     return value
 
 
+_HTTP_URL = re.compile(r"^https?://[^\s/?#]+\S*$", re.IGNORECASE)
+
+
+def http_url(key: str, value: Any) -> str:
+    """Un indirizzo http o https senza la barra finale, oppure vuoto (= spento)."""
+    if isinstance(value, str):
+        value = value.strip()
+        if not value or _HTTP_URL.match(value):
+            return value.rstrip("/")
+    raise invalid(f"'{key}' vuole un indirizzo http:// o https://, oppure vuoto.")
+
+
 @dataclass(frozen=True)
 class Field:
     """Un campo. `attr`: l'attributo di `Settings` con il valore di base (None = solo `default`). `validate`: il valore
@@ -73,12 +87,23 @@ class Field:
 
 
 @dataclass(frozen=True)
+class Conflict:
+    """Due campi che non stanno insieme. `keys`: i campi del vincolo (una modifica che ne tocca uno e li lascia in
+    conflitto è un 422). Se il conflitto viene dal `.env`, `key` vale `fallback` e `message` finisce in `env_errors`."""
+    keys: Tuple[str, ...]
+    key: str
+    fallback: Any
+    message: str
+
+
+@dataclass(frozen=True)
 class Section:
     """Una sezione. `secrets`: nome della credenziale -> attributo di `Settings` (il valore del `.env`).
     `secret_validators`: il controllo di una credenziale (senza, basta un testo non vuoto). `parts`: le sezioni che le
     API mostrano dentro questa (`GET /v1/settings/channels` contiene `telegram`); una parte non ha una route sua.
     `confirm(prima, dopo)`: il motivo per cui il cambio va confermato, o None. `apply()`: rende effettivo un
-    salvataggio. `status(valori)`: lo stato da mostrare accanto ai campi."""
+    salvataggio. `status(valori)`: lo stato da mostrare accanto ai campi. `check(valori)`: un vincolo tra campi violato,
+    o None."""
     id: str
     fields: Tuple[Field, ...]
     secrets: Mapping[str, Optional[str]] = field(default_factory=dict)
@@ -87,6 +112,7 @@ class Section:
     confirm: Optional[Callable[["Resolved", "Resolved"], Optional[str]]] = None
     apply: Optional[Callable[[], None]] = None
     status: Optional[Callable[["Resolved"], Dict[str, Any]]] = None
+    check: Optional[Callable[[Mapping[str, Any]], Optional[Conflict]]] = None
 
     def field(self, key: str) -> Optional[Field]:
         return next((f for f in self.fields if f.key == key), None)
@@ -208,6 +234,7 @@ class Resolved:
     secrets: Dict[str, Tuple[str, Optional[str]]]
     secrets_unreadable: bool = False
     env_errors: Dict[str, str] = field(default_factory=dict)
+    conflict: Optional[Conflict] = None
 
     def value(self, key: str) -> Any:
         return self.values[key][0]
@@ -246,7 +273,11 @@ def _resolve(s: Section, row: _Row) -> Resolved:
         except ValueError as e:
             env_errors[f.key] = str(e)
             values[f.key] = (default, source)
-    return Resolved(s, values, secrets, row.unreadable, env_errors)
+    conflict = s.check({key: value for key, (value, _) in values.items()}) if s.check else None
+    if conflict:
+        values[conflict.key] = (conflict.fallback, values[conflict.key][1])
+        env_errors[conflict.key] = conflict.message
+    return Resolved(s, values, secrets, row.unreadable, env_errors, conflict)
 
 
 def snapshot(section_id: str) -> Resolved:
@@ -254,6 +285,18 @@ def snapshot(section_id: str) -> Resolved:
     s = section(section_id)
     with _connect() as conn:
         return _resolve(s, _read(conn, s))
+
+
+def effective(section_id: str) -> Dict[str, Any]:
+    """I valori effettivi dei campi di una sezione, per il codice che li usa mentre lavora: se la lettura fallisce valgono
+    i predefiniti dichiarati."""
+    try:
+        return {key: value for key, (value, _) in snapshot(section_id).values.items()}
+    except Exception as e:
+        logger.warning(f"Impostazioni '{section_id}' non lette, valgono i predefiniti: {e}")
+        s = section(section_id)
+        is_set = {name: False for name in s.secrets}
+        return {f.key: f.default(is_set) if callable(f.default) else f.default for f in s.fields}
 
 
 def get(section_id: str, key: str) -> Any:
@@ -410,6 +453,8 @@ def update(section_id: str, body: Any) -> Dict[str, Any]:
             if not fields and not secrets:
                 continue
             before, after = _resolve(target, row), _resolve(target, new)
+            if after.conflict and set(fields) & set(after.conflict.keys):
+                raise invalid(after.conflict.message)
             reason = target.confirm(before, after) if target.confirm else None
             if reason and not confirm:
                 raise SettingsError(409, "confirm_required", reason)

@@ -24,7 +24,7 @@ from app.core import runtime_settings
 from app.core.config import settings
 from app.llm import costs, provider_config
 from app.memory import facts, hybrid_search, procedures, profile, thread_store, vector_store
-from app.observability import health
+from app.observability import health, system_config
 from app.observability.store import init_metrics_db
 from app.projects import store as projects_store
 from app.registry import search_quota
@@ -34,6 +34,24 @@ from app.tasks import manager as task_manager
 from app.tasks import store as task_store
 
 logger = logging.getLogger("startup")
+
+# `_serving`: vero tra `start` e `stop`. Fuori da lì (test, script) un salvataggio non avvia campionatore né scheduler
+_services_lock = threading.Lock()
+_serving = False
+
+
+def apply_system_settings() -> None:
+    """Campionatore della salute e scheduler delle automazioni secondo la sezione `system` di adesso. Il campionatore
+    riparte sempre (così una conservazione più corta vale subito); lo scheduler acceso non si tocca."""
+    with _services_lock:
+        if not _serving:
+            return
+        health.stop_sampler()
+        health.start_sampler()
+        if system_config.system_settings().automation_scheduler:
+            get_scheduler().start()
+        else:
+            get_scheduler().stop()
 
 
 def configure_logging() -> None:
@@ -84,9 +102,11 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     settings.validate_security()
     init_storage()
     get_registry_manager()
-    if settings.enable_automation_scheduler:
-        get_scheduler().start()
-    health.start_sampler()
+    # Il loop del servizio si ricorda anche a scheduler spento: acceso dalla UI (da un altro thread), i job girano lì
+    get_scheduler().bind_loop()
+    global _serving
+    _serving = True
+    apply_system_settings()
     call_audio.start_cleaner()
     memory_consolidation.start_scheduler()
     hub = channel_hub.get_hub()
@@ -134,10 +154,12 @@ def _warm_embeddings_async(flag: Optional[bool]) -> None:
 
 
 def stop() -> None:
+    global _serving
     task_manager.get_manager().stop_watching()
     channel_hub.get_hub().stop()
-    health.stop_sampler()
     call_audio.stop_cleaner()
     memory_consolidation.stop_scheduler()
-    if settings.enable_automation_scheduler:
+    with _services_lock:
+        _serving = False
+        health.stop_sampler()
         get_scheduler().stop()

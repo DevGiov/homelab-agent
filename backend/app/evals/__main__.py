@@ -65,9 +65,8 @@ def main(argv=None) -> int:
     if missing:
         parser.error(f"modelli non disponibili sul server: {', '.join(missing)}")
 
-    from app.core.config import settings
+    from app.llm import reasoning
 
-    settings.agent_interleaved_thinking = args.interleaved
     eval_suites.answer_level = args.answer_level
     variants = [f"interleaved {args.interleaved}"] if args.interleaved != "auto" else []
     if args.answer_level:
@@ -77,12 +76,17 @@ def main(argv=None) -> int:
         variants.append(f"input {args.input}")
     variant = ", ".join(variants) or None
     reports = []
-    for model in models:
-        report = evaluate_model(model, suites, repeat=max(1, args.repeat), case_ids=_split(args.cases),
-                                progress=lambda line: print(line, flush=True), variant=variant, provider=provider_name)
-        path = save_report(report)
-        print(f"Report salvato: {path} ({report['duration_s']} s)")
-        reports.append(report)
+    # Solo per questa esecuzione: il valore vince sulla UI e sul .env
+    reasoning.forced_interleaved = args.interleaved
+    try:
+        for model in models:
+            report = evaluate_model(model, suites, repeat=max(1, args.repeat), case_ids=_split(args.cases),
+                                    progress=lambda line: print(line, flush=True), variant=variant, provider=provider_name)
+            path = save_report(report)
+            print(f"Report salvato: {path} ({report['duration_s']} s)")
+            reports.append(report)
+    finally:
+        reasoning.forced_interleaved = None
     print()
     print(compare_markdown(reports))
     return 0
