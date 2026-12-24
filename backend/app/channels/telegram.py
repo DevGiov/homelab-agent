@@ -1,10 +1,13 @@
-"""Il canale Telegram (fase C1, docs/channels/CHANNELS_DESIGN.md): testo in arrivo e in uscita, con long polling.
+"""Il canale Telegram (docs/channels/CHANNELS_DESIGN.md): testo, note vocali e foto in arrivo, con long polling.
 
 - **Ricezione**: un thread chiama `getUpdates` in attesa lunga (nessun webhook, nessuna porta aperta). L'offset conferma
   gli update già letti; un errore aspetta sempre di più (fino a un minuto); `stop` interrompe l'attesa, conferma quelli
   gestiti e chiude.
 - **Chi può scrivere**: solo gli utenti di `TELEGRAM_ALLOWED_USERS`, solo in chat privata con il bot. Gli altri messaggi
   (e i pulsanti premuti da altri) si contano e si scartano senza leggerne il testo.
+- **Foto** (o immagini mandate come file): si scaricano e si convertono nel thread del messaggio, come quelle di
+  `POST /v1/upload`. Un album arriva come un update per foto: si raccoglie finché per `ALBUM_WAIT_SECONDS` non ne arrivano
+  altre, poi è un solo turno. Didascalie, nomi e contenuto dei file non vanno nei log.
 - **Uscita**: il hub decide cosa può partire (regola di sensibilità); qui si manda l'HTML di Telegram, con "sta
   scrivendo" mentre il turno gira e i pulsanti "Mostra qui" e quelli dei task e delle approvazioni (callback, i cui dati
   li sceglie il hub) e "Apri nell'app" (link alla Web UI). Un messaggio che risponde a un altro porta il suo id al hub.
@@ -20,15 +23,15 @@ import socket
 import threading
 import time
 from collections import Counter
-from dataclasses import replace
-from typing import Any, Callable, Dict, FrozenSet, List, Optional
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 import httpx
 
 from app.channels import hearing, render, threads, voice
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
 from app.channels.hub import GONE, ChannelHub
-from app.core import runtime_settings
+from app.core import image_utils, runtime_settings
 from app.security.flows import Label, tag_of
 
 logger = logging.getLogger("channels.telegram")
@@ -51,17 +54,27 @@ FORWARD_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forwar
 STYLE_HINT = ("Rispondi in una chat di Telegram, letta spesso dal telefono: vai al punto, con paragrafi brevi; "
               "evita le tabelle larghe.")
 
-START_TEXT = ("Ciao! Scrivimi e ti risponde l'agente.\n"
+START_TEXT = ("Ciao! Scrivimi o mandami una foto e ti risponde l'agente.\n"
               "/nuova apre una conversazione nuova\n"
               "/stop ferma il turno in corso\n"
               "/link dà il link alla conversazione nell'app\n"
               "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota")
-TEXT_ONLY = "Per ora leggo solo messaggi di testo."
-TEXT_AND_VOICE = "Per ora leggo solo messaggi di testo e note vocali."
+START_VOICE_LINE = "Leggo anche le note vocali."
+READS = "Per ora leggo solo messaggi di testo e foto."
+READS_WITH_VOICE = "Per ora leggo solo messaggi di testo, foto e note vocali."
 VOICE_FAILED = "Non sono riuscito a scaricare la nota vocale: riprova."
 VOICE_HEARD = "🎤 {text}"
 VOICE_HEARD_LIMIT = 1000  # caratteri: basta a vedere se si è capito, e sta in un messaggio
 MAX_VOICE_BYTES = 20 * 1024 * 1024  # il limite di getFile per un bot
+MAX_PHOTO_BYTES = 20 * 1024 * 1024  # lo stesso limite
+MAX_ALBUM_PHOTOS = 10  # quante ne ammette un album di Telegram
+ALBUM_WAIT_SECONDS = 1.0  # l'album è completo quando per questo tempo non arrivano altre sue foto
+PHOTO_TOO_LARGE = "L'immagine è troppo grande: al massimo 20 MB."
+PHOTO_FAILED = "Non sono riuscito a leggere l'immagine: riprova."
+ALBUM_FAILED = "Non sono riuscito a leggere le immagini dell'album: rimandale."
+ALBUM_ONE_MISSING = "Un'immagine dell'album non si è potuta leggere: continuo senza."
+ALBUM_MISSING = "{count} immagini dell'album non si sono potute leggere: continuo senza."
+ALBUM_OTHERS = "Dell'album leggo solo le immagini: il resto lo salto."
 REVEAL_GONE = GONE
 # Un messaggio rimasto in coda da Telegram mentre il backend era fermo (fino a 24 h) non avvia un turno da solo
 STALE_MESSAGE_SECONDS = 600
@@ -106,6 +119,48 @@ class TelegramError(Exception):
         super().__init__(message)
         self.code = code
         self.retry_after = retry_after
+
+
+class FileTooLarge(TelegramError):
+    """Un file oltre il limite che il canale accetta."""
+
+
+@dataclass
+class _Album:
+    """I messaggi di un album raccolti finora; `arrived` dice che ne è arrivato un altro durante l'attesa."""
+    messages: List[Dict[str, Any]]
+    arrived: threading.Event = field(default_factory=threading.Event)
+
+
+def _image_of(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Il file dell'immagine del messaggio: la misura più grande di una foto, o un documento con un tipo immagine (la foto
+    mandata "come file"). None se il messaggio non ne ha."""
+    sizes = [s for s in message.get("photo") or [] if isinstance(s, dict)]
+    if sizes:
+        return max(sizes, key=lambda s: (s.get("width", 0) * s.get("height", 0), s.get("file_size", 0)))
+    document = message.get("document")
+    if isinstance(document, dict) and str(document.get("mime_type") or "").startswith("image/"):
+        return document
+    return None
+
+
+def _forwarded(message: Dict[str, Any]) -> bool:
+    return any(name in message for name in FORWARD_FIELDS)
+
+
+def _caption(message: Dict[str, Any]) -> str:
+    caption = message.get("caption")
+    return caption if isinstance(caption, str) else ""
+
+
+def _replied_to(message: Dict[str, Any]) -> Optional[str]:
+    replied = (message.get("reply_to_message") or {}).get("message_id")
+    return str(replied) if isinstance(replied, int) else None
+
+
+def _age(message: Dict[str, Any]) -> float:
+    sent = message.get("date")
+    return time.time() - sent if isinstance(sent, (int, float)) else 0
 
 
 class _BotTransport(httpx.BaseTransport):
@@ -227,7 +282,8 @@ class TelegramChannel(Channel):
         self._transport = transport
         self._poll_timeout = poll_timeout
         self._caps = Capabilities(
-            max_message_length=MAX_MESSAGE_LENGTH, text_format="html", buttons=True, accepted_inputs=("text",),
+            max_message_length=MAX_MESSAGE_LENGTH, text_format="html", buttons=True,
+            accepted_inputs=("text", "photo", "voice"),  # la voce solo con un modello che ascolta
             style_hint=STYLE_HINT, clearance=clearance, confirm_up_to=Label.PRIVATE, max_messages=MAX_MESSAGES)
         self._client: Optional[httpx.Client] = None
         self._thread: Optional[threading.Thread] = None
@@ -241,6 +297,9 @@ class TelegramChannel(Channel):
         self.last_error: Optional[str] = None  # l'ultimo errore della Bot API (già ripulito); None dopo una lettura riuscita
         self._ignored_users: set = set()
         self._sleep: Callable[[float], None] = time.sleep
+        self.album_wait = ALBUM_WAIT_SECONDS
+        self._albums: Dict[Tuple[str, str], _Album] = {}  # (chat, media_group_id): gli album ancora in arrivo
+        self._albums_lock = threading.Lock()  # non `_lock`: chi aspetta un album non ferma il polling
 
     # --- Channel -------------------------------------------------------------------------------
 
@@ -451,23 +510,66 @@ class TelegramChannel(Channel):
             self._ignore("message", user_id)
             return None
         chat_id = str(chat["id"])
-        sent = message.get("date")
-        age = time.time() - sent if isinstance(sent, (int, float)) else 0
+        if message.get("media_group_id"):
+            return self._collect((chat_id, str(message["media_group_id"])), message)
+        age = _age(message)
         if age > STALE_MESSAGE_SECONDS:
             self.ignored["stale"] += 1
             return self._spawn(self._reply, chat_id, STALE_TEXT.format(minutes=int(age // 60)))
         text = message.get("text")
         note = message.get("voice") if voice.can_listen() else None
-        if not isinstance(text, str) and not isinstance(note, dict):
-            return self._spawn(self._reply, chat_id, TEXT_AND_VOICE if voice.can_listen() else TEXT_ONLY)
-        forwarded = any(field in message for field in FORWARD_FIELDS)
+        image = _image_of(message)
+        if not isinstance(text, str) and not isinstance(note, dict) and image is None:
+            return self._spawn(self._reply, chat_id, _reads())
+        forwarded = _forwarded(message)
         if isinstance(text, str) and not forwarded and _START.match(text.strip()):
-            return self._spawn(self._reply, chat_id, START_TEXT)
-        replied = (message.get("reply_to_message") or {}).get("message_id")
-        reply_to = str(replied) if isinstance(replied, int) else None
-        inbound = InboundMessage(CHANNEL_ID, chat_id, str(user_id), text if isinstance(text, str) else "",
-                                 forwarded=forwarded, reply_to=reply_to)
-        return self._spawn(self._run_inbound, inbound, None if isinstance(text, str) else note)
+            return self._spawn(self._reply, chat_id, _start_text())
+        if isinstance(text, str):
+            note = image = None  # un messaggio di testo non porta altro
+        elif image is not None:
+            text, note = _caption(message), None
+        else:
+            text = ""
+        inbound = InboundMessage(CHANNEL_ID, chat_id, str(user_id), text, forwarded=forwarded, reply_to=_replied_to(message))
+        return self._spawn(self._run_inbound, inbound, note, [image] if image is not None else [])
+
+    def _collect(self, key: Tuple[str, str], message: Dict[str, Any]) -> Optional[threading.Thread]:
+        """Un messaggio di un album: il primo avvia il thread che aspetta gli altri, gli altri si aggiungono."""
+        with self._albums_lock:
+            album = self._albums.get(key)
+            if album is not None:
+                album.messages.append(message)
+                album.arrived.set()
+                return None
+            album = self._albums[key] = _Album([message])
+        return self._spawn(self._run_album, key, album)
+
+    def _run_album(self, key: Tuple[str, str], album: _Album) -> None:
+        """Aspetta che l'album sia completo, poi ne fa un turno solo; ciò che non va si dice una volta per tutto l'album."""
+        while True:
+            arrived = album.arrived.wait(self.album_wait)
+            with self._albums_lock:
+                if not arrived and not album.arrived.is_set():
+                    del self._albums[key]
+                    break
+                album.arrived.clear()
+        chat_id = key[0]
+        items = sorted(album.messages, key=lambda m: m.get("message_id", 0))
+        age = max(_age(m) for m in items)
+        if age > STALE_MESSAGE_SECONDS:
+            self.ignored["stale"] += len(items)
+            self._reply(chat_id, STALE_TEXT.format(minutes=int(age // 60)))
+            return
+        images = [image for image in map(_image_of, items) if image is not None]
+        if not images:
+            self._reply(chat_id, _reads())
+            return
+        if len(images) < len(items):
+            self._reply(chat_id, ALBUM_OTHERS)
+        inbound = InboundMessage(
+            CHANNEL_ID, chat_id, str((items[0].get("from") or {}).get("id")), "\n".join(filter(None, map(_caption, items))),
+            forwarded=any(map(_forwarded, items)), reply_to=next(filter(None, map(_replied_to, items)), None))
+        self._run_inbound(inbound, files=images, album=True)
 
     def _on_callback(self, query: Dict[str, Any]) -> Optional[threading.Thread]:
         """Un pulsante premuto: vale solo dall'utente ammesso e nella chat del messaggio che lo porta (il hub controlla
@@ -508,7 +610,7 @@ class TelegramChannel(Channel):
                 for block in response.iter_bytes():
                     data += block
                     if len(data) > limit:
-                        raise TelegramError("file troppo grande")
+                        raise FileTooLarge("file troppo grande")
         except httpx.HTTPError as e:
             raise TelegramError(redact(f"file: {type(e).__name__}: {e}", self._token)) from None
         return bytes(data)
@@ -534,14 +636,48 @@ class TelegramChannel(Channel):
         self._reply(message.chat_id, VOICE_HEARD.format(text=shown))
         return replace(message, text=text)
 
-    def _run_inbound(self, message: InboundMessage, note: Optional[Dict[str, Any]] = None) -> None:
+    def _fetch_image(self, image: Dict[str, Any]) -> str:
+        """L'immagine scaricata e convertita come un caricamento dalla Web UI, come data URL."""
+        size = image.get("file_size")
+        if isinstance(size, int) and size > MAX_PHOTO_BYTES:  # getFile rifiuterebbe: si dice subito perché
+            raise FileTooLarge("file troppo grande")
+        data = self._download(image.get("file_id"), MAX_PHOTO_BYTES)
+        optimized, mime, _, _ = image_utils.optimize_upload(data, content_type=str(image.get("mime_type") or ""))
+        return image_utils.to_data_url(optimized, mime)
+
+    def _see(self, message: InboundMessage, files: Sequence[Dict[str, Any]], album: bool) -> Optional[InboundMessage]:
+        """Il messaggio con le sue immagini. Quelle che non si leggono si dicono all'utente; None se non ne resta nessuna."""
+        images: List[str] = []
+        failure = PHOTO_FAILED
+        for image in files[:MAX_ALBUM_PHOTOS]:
+            try:
+                images.append(self._fetch_image(image))
+            except FileTooLarge:
+                failure = PHOTO_TOO_LARGE
+            except TelegramError as e:
+                logger.warning(f"Immagine non scaricata: {e}")
+            except Exception as e:
+                logger.warning(f"Immagine non letta: {type(e).__name__}")  # solo il tipo: l'errore può citare il file
+        missing = len(files) - len(images)
+        if not images:
+            self._reply(message.chat_id, ALBUM_FAILED if album else failure)
+            return None
+        if missing:
+            self._reply(message.chat_id, ALBUM_ONE_MISSING if missing == 1 else ALBUM_MISSING.format(count=missing))
+        return replace(message, images=tuple(images))
+
+    def _run_inbound(self, message: InboundMessage, note: Optional[Dict[str, Any]] = None,
+                     files: Sequence[Dict[str, Any]] = (), album: bool = False) -> None:
         done = threading.Event()
         typing = threading.Thread(target=self._typing, args=(message.chat_id, done), name="telegram-typing", daemon=True)
         typing.start()
         try:
-            heard = message if note is None else self._hear(message, note)
-            if heard is not None:
-                self._hub.handle_inbound(heard)
+            if note is not None:
+                ready = self._hear(message, note)
+            else:
+                ready = self._see(message, files, album) if files else message
+            if ready is not None:
+                self._hub.handle_inbound(ready)
         finally:
             done.set()
 
@@ -564,6 +700,15 @@ class TelegramChannel(Channel):
         worker = threading.Thread(target=target, args=args, name="telegram-update", daemon=True)
         worker.start()
         return worker
+
+
+def _reads() -> str:
+    """Cosa il bot legge, per chi gli manda altro."""
+    return READS_WITH_VOICE if voice.can_listen() else READS
+
+
+def _start_text() -> str:
+    return f"{START_TEXT}\n{START_VOICE_LINE}" if voice.can_listen() else START_TEXT
 
 
 def _message_id(result: Any) -> Optional[str]:

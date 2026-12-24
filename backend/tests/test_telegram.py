@@ -273,8 +273,8 @@ def test_a_message_queued_while_the_backend_was_down_does_not_start_a_turn(tg):
 
 
 def test_a_message_without_text_gets_a_short_reply(tg):
-    tg.take(message(1, tg.alice, photo=[{"file_id": "f"}]))
-    assert tg.api.texts() == [telegram.TEXT_ONLY] and tg.graph.states == []
+    tg.take(message(1, tg.alice, sticker={"file_id": "f"}))
+    assert tg.api.texts() == [telegram.READS] and tg.graph.states == []
 
 
 # --- Comandi --------------------------------------------------------------------------------------

@@ -109,12 +109,12 @@ def test_a_forwarded_note_stays_untrusted_and_is_never_a_command(bot, local):
 def test_without_a_voice_model_the_channel_reads_only_text(bot, monkeypatch):
     monkeypatch.setattr(settings, "voice_model", "")
     bot.take(note(4, bot.alice))
-    assert bot.api.texts() == [telegram.TEXT_ONLY] and bot.downloads == []
+    assert bot.api.texts() == [telegram.READS] and bot.downloads == []
 
 
 def test_other_media_get_the_list_of_what_is_read(bot, local):
-    bot.take(message(5, bot.alice, photo=[{"file_id": "P"}]))
-    assert bot.api.texts() == [telegram.TEXT_AND_VOICE] and bot.graph.states == []
+    bot.take(message(5, bot.alice, video={"file_id": "P"}))
+    assert bot.api.texts() == [telegram.READS_WITH_VOICE] and bot.graph.states == []
 
 
 def test_a_note_declared_too_long_is_not_downloaded(bot, local):

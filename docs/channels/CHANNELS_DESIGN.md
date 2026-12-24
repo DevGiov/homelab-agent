@@ -1,7 +1,7 @@
 # Canali di interazione: design
 
 **Data:** 15 novembre 2026
-**Stato:** decisioni del maintainer prese il 14/11/2026 ([sezione 3](#3-decisioni)). C0 (interfaccia) costruita il 15/11/2026 ([sezione 7](#7-c0-come-è-stata-costruita)); C1 (Telegram, testo) costruita il 27/11/2026, non ancora provata con un bot vero ([sezione 8](#8-c1-come-è-stata-costruita)).
+**Stato:** decisioni del maintainer prese il 14/11/2026 ([sezione 3](#3-decisioni)). C0 (interfaccia) costruita il 15/11/2026 ([sezione 7](#7-c0-come-è-stata-costruita)); C1 (Telegram, testo) costruita il 27/11/2026, non ancora provata con un bot vero ([sezione 8](#8-c1-come-è-stata-costruita)); di C4 le note vocali il 22/12/2026 ([8.1](#81-note-vocali-prima-parte-di-c4-22122026)) e le foto il 24/12/2026 ([8.2](#82-foto-seconda-parte-di-c4-24122026)).
 **Contesto:** oggi l'agente si raggiunge solo dalla Web UI e risponde solo quando gli si scrive. L'obiettivo è un'interfaccia unica per i canali (Telegram per primo, poi notifiche, voce, schermi, occhiali), con la regola di sensibilità applicata a tutto ciò che esce verso un canale ([SENSITIVITY_DESIGN.md](../sensitivity/SENSITIVITY_DESIGN.md)).
 
 ---
@@ -59,7 +59,7 @@ Il turno sa da quale canale arriva (`channel` nello stato iniziale): la risposta
 
 1. Il canale riconosce l'utente. Telegram: l'id numerico deve stare in `TELEGRAM_ALLOWED_USERS`; gli altri messaggi vengono ignorati e contati, senza salvarne il testo.
 2. Testo come lo scrive l'utente: etichetta della richiesta come oggi (pubblico salvo il livello della conversazione e i rilevatori). Un **messaggio inoltrato** (Telegram lo dice) è testo scritto da altri: entra come non attendibile, come una pagina web.
-3. Foto: scaricata dal canale e passata come immagine della richiesta. Voce: trascritta da un modello del provider locale, poi trattata come testo (fase C4).
+3. Foto: scaricata dal canale e passata come immagine della richiesta, con etichetta `private` e non attendibile ([8.2](#82-foto-seconda-parte-di-c4-24122026)). Voce: trascritta da un modello del provider locale, poi trattata come testo (fase C4).
 4. `start_turn` sul thread della chat. Se il thread ha già un turno in corso, il messaggio non viene salvato e il canale risponde "c'è già un turno in corso: /stop per fermarlo" (oggi la Web UI in quel caso salva il messaggio e si aggancia al turno: per un canale è confuso).
 5. Comandi: `/nuova` (conversazione nuova), `/stop` (ferma il turno), `/link` (link alla conversazione nella Web UI).
 
@@ -104,7 +104,7 @@ Il backend deve raggiungere `api.telegram.org` in uscita. Il client HTTP è codi
 
 - Chi controlla il token controlla il bot: il token sta solo nel `.env` dell'istanza.
 - Un account Telegram compromesso dell'utente ammesso può dare comandi all'agente come la Web UI: per questo "Sempre" non si concede dal canale, e la modalità di sicurezza dei turni da canale è `normal` fissa (non `dangerous`).
-- I messaggi inoltrati e le foto di altri entrano come contenuto non attendibile.
+- I messaggi inoltrati e le foto entrano come contenuto non attendibile; le foto sono anche `private`.
 
 ## 5. Ordine di costruzione
 
@@ -114,7 +114,7 @@ Il backend deve raggiungere `api.telegram.org` in uscita. Il client HTTP è codi
 | **C1. Telegram, testo** | Long polling, utenti ammessi, risposta con il controllo e il pulsante per `private`, `/nuova`, `/stop`, `/link` | Per la prova vera: il token e il proprio id utente |
 | **C2. Approvazioni** | Pulsanti, risoluzione, ripresa del turno, scadenza del canale | Come C1 |
 | **C3. Notifiche** | `NotificationPolicy` letta dal runner, notifiche di fine run e di approvazione in attesa | Come C1 |
-| **C4. Foto e voce** | Note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1); foto come immagini della richiesta (da fare, sezione 9.1); risposte vocali (da decidere, sezione 9.2) | `VOICE_MODEL` nel `.env` |
+| **C4. Foto e voce** | Note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1); foto come immagini della richiesta (fatte il 24/12/2026, sezione 8.2); risposte vocali (da decidere, sezione 9.2) | `VOICE_MODEL` nel `.env` |
 | **C5. Altri canali** | Push self-hosted, endpoint OpenAI-compatibile per Home Assistant, voce (sezione 9.3) | Dopo una misura dei tempi della voce (brief 05) |
 
 ## 6. Punti aperti
@@ -141,7 +141,7 @@ Il 15/11/2026, su `dev`.
 Il 27/11/2026, sul ramo `feat/c1-telegram` (da `dev`). Non ancora provata con un bot vero: servono il token e l'id utente del maintainer.
 
 - **Canale [`telegram.py`](../../backend/app/channels/telegram.py)**: un thread chiama `getUpdates` in attesa lunga (25 s, solo `message` e `callback_query`), nessun webhook e nessuna porta aperta. L'offset avanza a ogni update, anche a uno che non si riesce a gestire (non torna all'infinito). Un errore aspetta 1, 2, 4... fino a 60 s, o quanto chiede Telegram con un 429; per 401 (token rifiutato) e 409 (un'altra istanza o un webhook sul bot) il log dice cosa controllare. `stop` manda una `getUpdates` con `timeout=0`, che conferma gli update già gestiti e chiude l'attesa in corso; un lotto arrivato durante lo stop non si gestisce e non si conferma, quindi Telegram lo ridà al prossimo avvio. Client HTTP: httpx, nessuna dipendenza nuova.
-- **Chi può scrivere**: solo gli id di `TELEGRAM_ALLOWED_USERS`, solo nella chat privata con il bot (tipo `private` e id della chat uguale all'id dell'utente). Gli altri messaggi e i pulsanti premuti da altri si contano (`ignored`) e si scartano; il testo non va nei log, l'id sì, una volta per id, perché serve a chi configura la variabile. I messaggi inoltrati (`forward_origin` e i campi `forward_*` più vecchi) entrano come non attendibili e non sono mai comandi. Un messaggio che il canale non legge (una foto; una nota vocale senza `VOICE_MODEL`) riceve un avviso che dice cosa legge.
+- **Chi può scrivere**: solo gli id di `TELEGRAM_ALLOWED_USERS`, solo nella chat privata con il bot (tipo `private` e id della chat uguale all'id dell'utente). Gli altri messaggi e i pulsanti premuti da altri si contano (`ignored`) e si scartano; il testo non va nei log, l'id sì, una volta per id, perché serve a chi configura la variabile. I messaggi inoltrati (`forward_origin` e i campi `forward_*` più vecchi) entrano come non attendibili e non sono mai comandi. Un messaggio che il canale non legge (un video, un PDF; una nota vocale senza `VOICE_MODEL`) riceve un avviso che dice cosa legge; le foto si leggono dal 24/12/2026 ([8.2](#82-foto-seconda-parte-di-c4-24122026)).
 - **Comandi**: `/nuova`, `/stop` e `/link` restano nel hub; `/start` (e `/help`) li gestisce il canale con un saluto e l'elenco dei comandi, senza turno.
 - **Uscita**: `render.to_telegram_html` porta il Markdown nell'HTML di Telegram. Ogni carattere del testo passa dall'escape e i tag li scrive solo il codice: blocchi di codice in `<pre>` (con `class="language-x"` se la lingua è un nome semplice), tabelle in un `<pre>` con le colonne allineate, citazioni in `<blockquote>`, titoli in grassetto, elenchi con il pallino, link solo `http(s)`, `tg:` e `mailto:`. Una riga i cui tag non sarebbero bilanciati (segni incrociati come `**a *b** c*`) esce come testo semplice con l'escape. La divisione usa `split_markdown` di C0 e poi controlla la lunghezza che Telegram conta (testo visibile, in unità UTF-16: un'emoji vale due); un pezzo che sfora si ridivide. Anteprime dei link spente. Mentre il turno gira il canale manda "sta scrivendo" ogni 4 s (il primo dopo mezzo secondo, così un comando non lo mostra).
 - **Ripiego**: se Telegram rifiuta un messaggio (400: HTML non accettato, o un URL del pulsante che non gli piace) lo si rimanda una volta come testo semplice, con il link in chiaro al posto del pulsante "Apri nell'app". Un 429 con un'attesa fino a 30 s si ritenta una volta.
@@ -176,39 +176,25 @@ Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`http
 - **Configurazione**: `VOICE_MODEL` (vuoto = solo testo) e `VOICE_LANGUAGE`, o dalla Web UI, in «Voce e modelli».
 - **Verifica**: 20 test in `tests/test_voice.py`; 6 mutazioni colte su 6.
 - **Non provato**: una nota vocale vera mandata da Telegram. La catena decodifica, divisione e trascrizione è stata provata nel backend in produzione (4,8 s di OGG in 2,1 s, testo giusto).
-- **Limiti**: solo il campo `voice`; un file audio (`audio`, `document`) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).
+- **Limiti**: solo il campo `voice`; un file audio (`audio`, o mandato come file) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).
 
 La stessa trascrizione serve alla dettatura della Web UI, e la voce legge le risposte: [VOICE_DESIGN](VOICE_DESIGN.md) (23/12/2026), con il progetto della chiamata. Dal 24/12/2026 le
 parole di una nota vocale passano da un controllo che corregge quelle sentite male ([sezione 5.2](VOICE_DESIGN.md#52-il-controllo)).
 
+### 8.2 Foto (seconda parte di C4, 24/12/2026)
+
+- **Cosa si legge** ([telegram.py](../../backend/app/channels/telegram.py)): `photo` (la misura più grande) e `document` con un tipo immagine (la foto mandata "come file"). Il testo è la didascalia, e una didascalia non è mai un comando: né in telegram.py né nel hub, dove un messaggio con immagini non passa da `_COMMAND`. Una foto in risposta a un messaggio di un task è un turno, non una nota: una nota porta solo testo.
+- **Percorso**: download (al più 20 MB, il limite di un bot) e conversione nel thread del messaggio, non nel ciclo di polling, con la stessa funzione di `POST /v1/upload` (`image_utils.optimize_upload`: EXIF, al più 2048 px, HEIC in JPEG). Un file troppo grande o illeggibile riceve un avviso. Contenuto, nomi dei file e didascalie non vanno nei log.
+- **Album**: Telegram manda un update per foto, con lo stesso `media_group_id`. L'album si raccoglie finché per `ALBUM_WAIT_SECONDS` (1 s) non arrivano altre sue foto, poi è un turno solo, con le immagini nell'ordine dei messaggi e le didascalie insieme (al più 10 foto). L'attesa sta in un thread a parte, senza il lock del polling. Le foto che non si scaricano si contano in un avviso e si va avanti con le altre; ciò che non è un'immagine (un video) riceve un avviso solo per tutto l'album; un album rimasto in coda oltre 10 minuti riceve un solo avviso e non parte.
+- **Etichetta**: un'immagine arrivata da un canale è `private` e non attendibile (`hub.IMAGE_REASON`, aggiunta con `extra_tag`; una foto inoltrata resta anche "inoltrata"). Quindi la vede solo un modello che può ricevere dati privati (con un provider cloud il turno ripiega sul locale) e la risposta su Telegram, che arriva a `internal`, chiede "Mostra qui". L'etichetta resta sul messaggio salvato: finché la foto è nella cronologia anche le risposte seguenti di quella conversazione sono private, fino a `/nuova`.
+- **Conservazione**: l'immagine resta nel database della conversazione, come quelle caricate dalla Web UI.
+- **Verifica**: test in `tests/test_telegram_photos.py`, con la Bot API finta.
+- **Non provato**: una foto e un album veri dal telefono; un modello locale senza visione (lo dice al modello `llm_calls`, come per la Web UI).
+- **Limiti**: un messaggio di testo mandato mentre una foto si sta ancora scaricando (o un album si sta raccogliendo) può partire prima di lei.
+
 ## 9. Da costruire
 
-Tre lavori separati, ognuno per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
-
-### 9.1 Foto su Telegram (resto di C4)
-
-**Già pronto:**
-
-- `InboundMessage.images` (data URL) arriva fino al turno: `ChannelHub._handle` accetta un messaggio con sole immagini e le passa a `submit_turn`. Senza testo il compito diventa "Analizza e descrivi l'immagine allegata.".
-- `TelegramChannel._download` scarica un file del bot con un limite di byte e senza far comparire il token negli errori.
-- [`image_utils`](../../backend/app/core/image_utils.py): `optimize_image_bytes` (EXIF, ridimensionamento, HEIC in JPEG), la stessa funzione di `POST /v1/upload`; `normalize_image_data_url` prima dell'invio al modello.
-- `_input_tag` marca già come non attendibile un turno con immagini (possono contenere testo scritto da altri).
-- Se il modello del turno non vede le immagini, `llm_calls` lo dice al modello, che lo spiega all'utente.
-
-**Da scrivere:**
-
-1. In `_on_message`: leggere `photo` (Telegram manda più misure della stessa foto: prendere la più grande) e `document` con un tipo immagine (la foto mandata "come file"). Oggi entrambi ricevono l'avviso `TEXT_ONLY` o `TEXT_AND_VOICE`, da aggiornare insieme ad `accepted_inputs`.
-2. Il testo è in `caption`, non in `text`. Una didascalia come `/nuova` oggi non esiste come caso: decidere se vale come comando (proposta: no, è la didascalia di una foto).
-3. Scaricare e convertire nel thread di lavoro (`_run_inbound`), come `_hear`, non nel ciclo di polling. Un errore dà un avviso all'utente.
-4. **Album:** Telegram manda un messaggio per foto con lo stesso `media_group_id`, e la didascalia di solito sta su uno solo. Senza raggrupparli partirebbe un turno per foto. Proposta: aspettare circa un secondo dall'ultima foto del gruppo, poi un solo turno, con un tetto al numero di foto.
-5. Una foto in risposta a un messaggio di un task: `_note_for_task` porta solo testo, quindi l'immagine andrebbe persa in silenzio. Proposta: con un'immagine il messaggio resta un turno normale.
-
-**Da decidere:**
-
-- **Etichetta della foto.** Oggi un'immagine è `public` e non attendibile: con un provider cloud la foto ci va, a differenza dell'audio (`private`, solo locale). Una foto dal telefono può mostrare documenti o persone. Proposta: `private` per le foto da un canale; conseguenza da valutare, la risposta su Telegram chiederebbe "Mostra qui" (il canale arriva a `internal`).
-- **Conservazione.** `thread_store` salva le immagini del messaggio come data URL nel database della conversazione, quindi la foto resta finché resta la conversazione. L'audio invece non si salva.
-
-**Finito quando:** test con la Bot API finta per foto, documento immagine, album, didascalia, inoltro, file troppo grande, modello senza visione; prova vera dal telefono con una foto e un album; `START_TEXT` e gli avvisi aggiornati.
+Due lavori separati, ognuno per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
 
 ### 9.2 Risposte vocali su Telegram
 

@@ -45,6 +45,10 @@ MAX_PENDING = 100
 
 _COMMAND = re.compile(r"^/(nuova|stop|link|task)(?:@\w+)?$")
 
+# Un'immagine arrivata da un canale: privata (una foto del telefono può mostrare documenti o persone, quindi la vede solo il
+# modello locale) e non attendibile (può contenere testo scritto da altri)
+IMAGE_REASON = "immagine da un canale"
+
 # Un messaggio in coda aspetta fino a tanto che il suo turno parta; poi il turno ha il suo timeout di risposta
 QUEUE_WAIT_SECONDS = 30 * 60
 
@@ -204,23 +208,25 @@ class ChannelHub:
     def _handle(self, channel: Channel, message: InboundMessage) -> None:
         chat_id = message.chat_id
         text = (message.text or "").strip()
-        # Un messaggio inoltrato è testo scritto da altri: non è mai un comando
-        command = None if message.forwarded else _COMMAND.match(text)
+        # Un messaggio inoltrato è testo scritto da altri e il testo di un messaggio con immagini è la loro didascalia: non
+        # sono mai comandi
+        command = None if message.forwarded or message.images else _COMMAND.match(text)
         if command:
             self._command(channel, chat_id, command.group(1))
             return
         if not text and not message.images:
             return
 
-        if message.reply_to and not message.forwarded and text and self._note_for_task(channel, chat_id, message.reply_to, text):
+        # Una nota a un task porta solo testo: con un'immagine il messaggio resta un turno, perché l'immagine non vada persa
+        if message.reply_to and not message.forwarded and not message.images and text \
+                and self._note_for_task(channel, chat_id, message.reply_to, text):
             return
 
         thread_id = threads.current_thread(channel.id, chat_id)
-        extra_tag = flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True) if message.forwarded else None
         try:
             submission = agent_runner.submit_turn(
                 message.text, thread_id, images=list(message.images) or None, channel=channel.id, channel_chat=chat_id,
-                extra_tag=extra_tag, style_hint=channel.capabilities.style_hint)
+                extra_tag=_extra_tag(message), style_hint=channel.capabilities.style_hint)
         except HTTPException as e:
             if isinstance(e.detail, dict) and e.detail.get("code") == "queue_full":
                 self._reply(channel, chat_id, "Troppi messaggi in coda: riprova tra poco.")
@@ -686,6 +692,16 @@ class ChannelHub:
         if not channel.capabilities.buttons:
             message.actions = []
         return [str(m) for m in channel.deliver(chat_id, message) or []]
+
+
+def _extra_tag(message: InboundMessage) -> Optional[Tag]:
+    """Ciò che il canale sa del messaggio e che il turno non può dedurre dal testo."""
+    tags = []
+    if message.forwarded:
+        tags.append(flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True))
+    if message.images:
+        tags.append(flows.tag_of(Label.PRIVATE, IMAGE_REASON, untrusted=True))
+    return flows.join(*tags) if tags else None
 
 
 def _tag(raw: Any) -> Tag:

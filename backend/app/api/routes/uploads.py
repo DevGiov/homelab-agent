@@ -1,5 +1,4 @@
 """Upload e download delle immagini per l'input multimodale."""
-import base64
 import uuid
 from pathlib import Path
 
@@ -31,12 +30,7 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
 
     # Ottimizza, orienta EXIF, ridimensiona a max 2048px e transcodifica HEIC/HEIF a JPEG
     try:
-        opt_bytes, mime, w, h = image_utils.optimize_image_bytes(
-            contents,
-            max_dimension=2048,
-            quality=85,
-            force_jpeg=image_utils.is_heic_or_heif(filename=filename, content_type=content_type, raw_bytes=contents),
-        )
+        opt_bytes, mime, w, h = image_utils.optimize_upload(contents, filename=filename, content_type=content_type)
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Impossibile elaborare l'immagine caricata: {e}") from e
 
@@ -47,8 +41,7 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
     with open(file_path, "wb") as f:
         f.write(opt_bytes)
 
-    encoded_b64 = base64.b64encode(opt_bytes).decode("utf-8")
-    data_url = f"data:{mime};base64,{encoded_b64}"
+    data_url = image_utils.to_data_url(opt_bytes, mime)
 
     return ImageUploadResponse(
         url=f"/v1/uploads/{safe_name}",

@@ -135,6 +135,18 @@ def optimize_image_bytes(
         return out_buf.getvalue(), "image/jpeg", final_w, final_h
 
 
+def optimize_upload(raw_bytes: bytes, filename: str = "", content_type: str = "") -> Tuple[bytes, str, int, int]:
+    """Un'immagine dell'utente, da `POST /v1/upload` o da un canale: al più 2048 px, con HEIC/HEIF in JPEG.
+
+    Ritorna come `optimize_image_bytes`, e solleva se il file non si legge."""
+    return optimize_image_bytes(raw_bytes, max_dimension=2048, quality=85,
+                                force_jpeg=is_heic_or_heif(filename=filename, content_type=content_type, raw_bytes=raw_bytes))
+
+
+def to_data_url(data: bytes, mime: str) -> str:
+    return f"data:{mime};base64,{base64.b64encode(data).decode('utf-8')}"
+
+
 def normalize_image_data_url(data_url: str, max_dimension: int = 1920) -> str:
     """Ridimensiona ogni data URL prima dell'invio al modello.
 
@@ -162,9 +174,8 @@ def normalize_image_data_url(data_url: str, max_dimension: int = 1920) -> str:
             quality=85,
             force_jpeg=False,
         )
-        new_b64 = base64.b64encode(opt_bytes).decode("utf-8")
         logger.info(f"Normalizzata immagine {w}x{h} ({len(raw_bytes)} bytes -> {len(opt_bytes)} bytes) a {mime}")
-        return f"data:{mime};base64,{new_b64}"
+        return to_data_url(opt_bytes, mime)
     except Exception as e:
         logger.warning(f"Errore durante normalizzazione data URL immagine: {e}")
         return data_url
