@@ -61,6 +61,7 @@ START_TEXT = ("Ciao! Scrivimi o mandami una foto e ti risponde l'agente.\n"
               "/nuova apre una conversazione nuova\n"
               "/stop ferma il turno in corso\n"
               "/link dà il link alla conversazione nell'app\n"
+              "/note <testo> salva un appunto\n"
               "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota")
 START_VOICE_LINE = "Leggo anche le note vocali."
 READS = "Per ora leggo solo messaggi di testo e foto."

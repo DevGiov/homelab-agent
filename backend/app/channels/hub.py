@@ -33,6 +33,7 @@ from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.connectors import guard as things_guard
 from app.core import runtime_settings
 from app.memory import thread_store
+from app.notes import service as notes
 from app.security import approvals, audit_log, auto_review, detectors, flows
 from app.security.flows import Label, Tag
 from app.tasks import store as task_store
@@ -51,6 +52,9 @@ REVEAL_TTL_SECONDS = 600
 MAX_PENDING = 100
 
 _COMMAND = re.compile(r"^/(nuova|stop|link|task)(?:@\w+)?$")
+# `/note <testo>` salva un appunto senza modello né turno; il testo può andare su più righe
+_NOTE = re.compile(r"^/note(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
+NOTE_USAGE = "Scrivi l'appunto dopo il comando: /note <testo>"
 
 # Un'immagine arrivata da un canale: privata (una foto del telefono può mostrare documenti o persone, quindi la vede solo il
 # modello locale) e non attendibile (può contenere testo scritto da altri)
@@ -220,9 +224,14 @@ class ChannelHub:
         text = (message.text or "").strip()
         # Un messaggio inoltrato è testo scritto da altri e il testo di un messaggio con immagini è la loro didascalia: non
         # sono mai comandi
-        command = None if message.forwarded or message.images else _COMMAND.match(text)
+        typed = not (message.forwarded or message.images)
+        command = _COMMAND.match(text) if typed else None
         if command:
             self._command(channel, chat_id, command.group(1))
+            return
+        note = _NOTE.match(text) if typed else None
+        if note:
+            self._save_note(channel, chat_id, note.group(1) or "")
             return
         if not text and not message.images:
             return
@@ -313,6 +322,19 @@ class ChannelHub:
         else:  # link
             link = self.thread_link(threads.current_thread(channel.id, chat_id))
             self._reply(channel, chat_id, link or "Nessun link configurato: imposta l'indirizzo della Web UI in Impostazioni > Canali (o WEB_UI_URL nel .env).")
+
+    def _save_note(self, channel: Channel, chat_id: str, text: str) -> None:
+        """La risposta non ripete l'appunto: non esce niente di ciò che l'utente ha scritto."""
+        if not text.strip():
+            self._reply(channel, chat_id, NOTE_USAGE)
+            return
+        try:
+            _, created = notes.add_typed(text, origin=channel.id,
+                                         thread_id=threads.current_thread(channel.id, chat_id))
+        except notes.NoteError as e:
+            self._reply(channel, chat_id, e.message)
+            return
+        self._reply(channel, chat_id, notes.SAVED if created else notes.ALREADY_THERE)
 
     # --- consegna: il controllo di sensibilità --------------------------------------------------
 

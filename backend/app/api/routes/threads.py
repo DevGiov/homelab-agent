@@ -21,6 +21,7 @@ from app.api.schemas import (
 from app.channels import call_audio
 from app.core.config import settings
 from app.memory import chat_modes, forget, thread_store
+from app.notes import store as notes_store
 from app.tasks import store as task_store
 from app.tasks.manager import KEY_PREFIX as TASK_KEY_PREFIX
 from app.tasks.manager import is_task_key
@@ -288,6 +289,7 @@ async def delete_single_thread(thread_id: str):
         conn.close()
         if isolated:
             _keep_isolated([thread_id])
+        notes_store.detach_thread(thread_id, isolated=isolated)
 
         thread_store.delete_thread_messages(thread_id)
 
@@ -311,6 +313,7 @@ async def delete_all_threads():
         conn.commit()
         conn.close()
         _keep_isolated(isolated)
+        notes_store.detach_all(isolated)
 
         thread_store.clear_all_thread_messages()
 
