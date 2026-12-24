@@ -1,8 +1,9 @@
-"""I passi in fila: ricezione (regole), filtro, episodi, estrazione, conservazione, e il lavoratore che li muove.
+"""I passi in fila: ricezione (limiti e regole), filtro, episodi, estrazione, conservazione, e il lavoratore che li muove.
 
 Un lavoratore solo: prima le osservazioni in attesa del filtro, poi un episodio alla volta. Le chiamate al modello
 hanno la precedenza più bassa (app.tasks.gate); l'estrazione aspetta anche che non ci siano turni in corso."""
 import logging
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -10,8 +11,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Deque, Dict, List, Optional, Sequence
 
 from app.agent import background_gate
-from app.perception import config, episodes, extraction, gate, proposals, rules, sources, store
+from app.llm.providers import LLMUnavailableError
+from app.perception import config, episodes, extraction, gate, limits, proposals, rules, sources, store
 from app.perception.contract import LOCAL_ZONE, Observation
+from app.security.flows import FlowDenied
 
 logger = logging.getLogger("perception")
 
@@ -19,6 +22,10 @@ POLL_SECONDS = 2.0
 PURGE_SECONDS = 600.0
 # L'estrazione aspetta i turni in corso, ma un turno rimasto aperto per errore non la ferma per sempre
 MAX_WAIT_SECONDS = 180.0
+# Fallimenti che non sono di ciò che si sta lavorando (il modello non si può chiamare, la rete, il disco o l'archivio non
+# rispondono): si riprova, e non si perde nulla. Con ogni altro errore la riga o l'episodio si mettono da parte: gli altri
+# non aspettano lui
+_OUTAGES = (LLMUnavailableError, FlowDenied, OSError, sqlite3.OperationalError)
 
 _stop = threading.Event()
 _wake = threading.Event()
@@ -79,13 +86,18 @@ def _receive(observation: Observation, now: datetime) -> str:
 
 
 def ingest(observations: Sequence[Observation], now: Optional[datetime] = None) -> Dict[str, int]:
-    """Riceve un gruppo di osservazioni, in ordine di tempo. Idempotente sull'id."""
+    """Riceve un gruppo di osservazioni, in ordine di tempo. Idempotente sull'id. Quelle con un'ora fuori dalla finestra
+    (app.perception.limits) si contano e non entrano; le altre sì."""
     if not config.enabled():
         raise Disabled()
     now = now or _now()
-    result = {"received": len(observations), "queued": 0, "discarded": 0, "duplicates": 0}
-    for observation in sorted(observations, key=lambda o: o.at):
+    timely = [limits.in_utc(o) for o in observations if limits.timely(o, now)]
+    result = {"received": len(observations), "queued": 0, "discarded": 0, "duplicates": 0,
+              "out_of_time": len(observations) - len(timely)}
+    for observation in sorted(timely, key=lambda o: o.at):
         result[_receive(observation, now)] += 1
+    with store.connect() as conn:
+        store.count(conn, "out_of_time", result["out_of_time"])
     _wake.set()
     return result
 
@@ -105,13 +117,16 @@ def _gate_one(observation: Observation, now: datetime) -> None:
         result = gate.classify(observation, _previous(observation), aborted=_stop.is_set)
     if result.failed and _stop.is_set():
         return  # la chiamata è stata interrotta dallo spegnimento: resta in attesa
+    if result.passed:
+        episodes.add(observation, result.categories, result.failed, now)
+    else:
+        store.delete_observation(observation.id)
+    # Il contesto del filtro solo ora: una che non si riesce a lavorare non deve entrare nel prompt di quelle dopo
     _recent.setdefault(observation.source_id, deque(maxlen=gate.CONTEXT_SIZE)).append(observation)
     if not result.passed:
-        store.delete_observation(observation.id)
         with store.connect() as conn:
             store.count(conn, "gate_discarded")
         return
-    episodes.add(observation, result.categories, result.failed, now)
     with store.connect() as conn:
         store.count(conn, "passed")
         store.count(conn, "gate_failed", int(result.failed))
@@ -122,8 +137,8 @@ def _gate_one(observation: Observation, now: datetime) -> None:
 # --- Estrazione --------------------------------------------------------------------------------------
 
 def _extract_one(episode: Dict[str, Any], now: datetime) -> None:
-    observations = store.episode_observations(episode["id"])
     try:
+        observations = store.episode_observations(episode["id"])
         if observations:
             candidates, dropped = extraction.extract(observations, proposals.pending(), aborted=_stop.is_set)
         else:  # già cancellate dalla conservazione
@@ -139,8 +154,13 @@ def _extract_one(episode: Dict[str, Any], now: datetime) -> None:
         if _stop.is_set():
             return
         invalid = isinstance(e, extraction.InvalidAnswer)
-        logger.warning(f"Estrazione dell'episodio {episode['id']} non riuscita ({type(e).__name__}): si riprova")
-        episodes.postpone(episode["id"], now, invalid=invalid)
+        retry = invalid or isinstance(e, _OUTAGES)
+        logger.warning(f"Estrazione dell'episodio {episode['id']} non riuscita ({type(e).__name__}): "
+                       f"{'si riprova' if retry else 'messo da parte'}")
+        if retry:
+            episodes.postpone(episode["id"], now, invalid=invalid)
+        else:
+            episodes.set_aside(episode["id"])
         store.set_error("extract", type(e).__name__)
 
 
@@ -163,9 +183,17 @@ def process_next(now: Optional[datetime] = None) -> bool:
     now = now or _now()
     with _step_lock:
         episodes.close_due(now)
-        observation = store.next_pending()
-        if observation:
-            _gate_one(observation, now)
+        pending = store.next_pending()
+        if pending:
+            try:
+                _gate_one(store.observation_of(pending), now)
+            except _OUTAGES:
+                raise
+            except Exception as e:
+                if not _stop.is_set():
+                    logger.warning(f"Filtro: un'osservazione non si riesce a lavorare ({type(e).__name__}): messa da parte")
+                    store.set_aside(pending["source_id"], pending["id"])
+                    store.set_error("gate", type(e).__name__)
             return True
         episode = episodes.next_to_extract(now)
         if episode and not _conversations_first():

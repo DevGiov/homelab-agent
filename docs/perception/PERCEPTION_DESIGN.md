@@ -27,6 +27,8 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 | `media` | Un riferimento temporaneo a un'immagine; mai l'audio |
 | `requested` | Il dispositivo ha sentito il tasto o la parola di attivazione; predefinito no |
 
+`at` e `until` stanno intorno all'ora del server: al più 7 giorni indietro e 5 minuti avanti, e `until` al più 24 ore dopo `at`. Un'osservazione fuori dalla finestra non entra, le altre del gruppo sì; il server le porta in UTC.
+
 `POST /v1/observations`, fino a 100 alla volta, idempotente sull'`id`. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
 
 Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non è mai un'istruzione, e niente di ciò che contiene fa partire un'azione.
@@ -99,6 +101,7 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 | Modulo | Cosa fa |
 | :--- | :--- |
 | `contract` | L'osservazione, con limiti stretti: testo fino a 2000 caratteri, `data` fino a 20 valori semplici, campi sconosciuti rifiutati |
+| `limits` | Che cosa si accetta di ciò che arriva: la finestra sull'ora |
 | `store` | L'archivio `perception.db` |
 | `rules` | Le regole senza modello |
 | `model` | La chiamata al modello: privata, non attendibile, locale, di fondo |
@@ -123,11 +126,12 @@ Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. S
 - Il filtro vede le 3 osservazioni precedenti della stessa fonte, degli ultimi 5 minuti, anche scartate. Stanno solo in memoria.
 - `event` e `reading` non passano dal modello.
 - Se la chiamata non riesce o la risposta non è valida, l'osservazione passa e il contatore `gate_failed` sale.
+- Un'osservazione che non si riesce a lavorare per un altro errore (non del modello, della rete, del disco o dell'archivio) si mette da parte (`failed`, contatore `observations_failed`) e il lavoro continua con le altre.
 
 ### Episodi ed estrazione
 
 - Un episodio si chiude per 5 minuti di silenzio, 60 osservazioni o 16 000 caratteri, e allo spegnimento. All'avvio si chiudono quelli rimasti aperti.
-- Si estrae un episodio alla volta. Una risposta non valida si riprova dopo 5 minuti, per 3 volte; poi l'episodio resta `failed`. Un modello spento non consuma tentativi.
+- Si estrae un episodio alla volta. Una risposta non valida si riprova dopo 5 minuti, per 3 volte; poi l'episodio resta `failed`. Un modello spento non consuma tentativi. Con ogni altro errore (non della rete, del disco o dell'archivio) l'episodio si mette subito da parte (`failed`).
 - Una proposta vale solo se la citazione sta in una sola osservazione dell'episodio.
 - La data si calcola rispetto all'ora dell'osservazione, ora di Roma.
 - Un doppione di una proposta in attesa (stesso tipo, date compatibili, stesso titolo o indicato dal modello) si unisce a lei.
@@ -147,7 +151,7 @@ Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. S
 
 | Tabella | Cosa | Quanto resta |
 | :--- | :--- | :--- |
-| `observations` | In attesa del filtro o passate | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
+| `observations` | In attesa del filtro, passate o messe da parte (`failed`) | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
 | `seen` | Id e impronta, senza testo | I giorni di conservazione |
 | `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
 | `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Accettate: sempre. Scartate: i giorni di conservazione. In attesa: 30 giorni, senza citazione dopo quelli di conservazione |
@@ -172,7 +176,7 @@ Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PE
 
 | Route | Cosa |
 | :--- | :--- |
-| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`. Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
+| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`, `out_of_time` (con un'ora fuori dalla finestra). Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
 | `GET /v1/proposals?status=&limit=&offset=` | `{"proposals": [...], "total": n}`, dalla più recente |
 | `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
 | `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |

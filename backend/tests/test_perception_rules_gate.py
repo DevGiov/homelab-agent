@@ -102,7 +102,7 @@ def test_quiet_hours_are_rome_time_and_may_cross_midnight(quiet, hour, silent):
 
 def test_the_same_content_within_ten_seconds_is_a_duplicate(env):
     first = ingest(obs("a"), obs("b", "  DEVO comprare   il caffè ", minutes=5 / 60))
-    assert first == {"received": 2, "queued": 1, "discarded": 1, "duplicates": 0}
+    assert first == {"received": 2, "queued": 1, "discarded": 1, "duplicates": 0, "out_of_time": 0}
     # Un altro contenuto, lo stesso dopo la finestra, lo stesso da un'altra origine: non sono doppioni
     later = ingest(obs("c", "compra il latte"), obs("d", minutes=1), obs("e", source="studio"))
     assert later["queued"] == 3
@@ -144,7 +144,7 @@ def test_the_mode_is_only_about_speech(kind):
 def test_what_was_not_asked_is_counted_never_stored_and_can_be_asked_again(env):
     _, _, calls = env
     result = ingest(obs("a", "frase zafferano", requested=False))
-    assert result == {"received": 1, "queued": 0, "discarded": 1, "duplicates": 0}
+    assert result == {"received": 1, "queued": 0, "discarded": 1, "duplicates": 0, "out_of_time": 0}
     assert b"zafferano" not in db_bytes()
     assert counts()["mode_discarded"] == 1 and counts()["rules_discarded"] == 1
     # La stessa frase subito dopo, questa volta chiesta, non è un doppione
@@ -187,7 +187,7 @@ def test_an_id_already_received_is_not_counted_again_even_if_it_was_discarded(en
     drain()
     assert states() == {}
     again = ingest(obs("a"), obs("vuota", "  "))
-    assert again == {"received": 2, "queued": 0, "discarded": 0, "duplicates": 2}
+    assert again == {"received": 2, "queued": 0, "discarded": 0, "duplicates": 2, "out_of_time": 0}
     assert counts()["repeated"] == 2 and states() == {}
 
 

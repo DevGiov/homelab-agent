@@ -1,7 +1,8 @@
 """Archivio della percezione, in `perception.db` nella directory dei dati.
 
-- `observations`: solo ciò che le regole hanno tenuto. `pending` aspetta il filtro, `passed` è in un episodio. Ciò che il
-  filtro scarta si cancella subito: `secure_delete` sovrascrive le pagine, il testo non resta nel file.
+- `observations`: solo ciò che le regole hanno tenuto. `pending` aspetta il filtro, `passed` è in un episodio, `failed` non
+  si è riuscita a lavorare. Ciò che il filtro scarta si cancella subito: `secure_delete` sovrascrive le pagine, il testo non
+  resta nel file.
 - `seen`: per ogni id ricevuto, senza testo (un'impronta per i doppioni): l'idempotenza vale anche per gli scartati.
 - `sources`: modalità, orari di silenzio, soglie di ogni fonte. `readings`: l'ultimo valore di ogni misura.
 - `episodes`: `open`, `closed` (da estrarre), `done`, `failed`.
@@ -94,10 +95,18 @@ def add_observation(conn: sqlite3.Connection, observation: Observation, received
                   observation.model_dump_json()))
 
 
-def next_pending() -> Optional[Observation]:
+def next_pending() -> Optional[sqlite3.Row]:
+    """La riga della prossima osservazione da filtrare: si legge con `observation_of`."""
     with connect() as conn:
-        row = conn.execute("SELECT * FROM observations WHERE state = 'pending' ORDER BY at, rowid LIMIT 1").fetchone()
-    return observation_of(row) if row else None
+        return conn.execute("SELECT * FROM observations WHERE state = 'pending' ORDER BY at, rowid LIMIT 1").fetchone()
+
+
+def set_aside(source_id: str, observation_id: str) -> None:
+    """Un'osservazione che non si riesce a lavorare: resta fino alla conservazione, e non blocca le altre."""
+    with connect() as conn:
+        count(conn, "observations_failed", conn.execute(
+            "UPDATE observations SET state = 'failed' WHERE source_id = ? AND id = ? AND state = 'pending'",
+            (source_id, observation_id)).rowcount)
 
 
 def delete_observation(observation_id: str) -> None:

@@ -76,6 +76,13 @@ def finish(conn: sqlite3.Connection, episode_id: int) -> None:
     conn.execute("UPDATE episodes SET state = 'done' WHERE id = ?", (episode_id,))
 
 
+def set_aside(episode_id: int) -> None:
+    """L'episodio non si riesce a lavorare, e riprovare non cambierebbe nulla: resta `failed` fino alla conservazione."""
+    with store.LOCK, store.connect() as conn:
+        store.count(conn, "extraction_failed",
+                    conn.execute("UPDATE episodes SET state = 'failed' WHERE id = ?", (episode_id,)).rowcount)
+
+
 def postpone(episode_id: int, now: datetime, *, invalid: bool) -> None:
     """L'estrazione non è riuscita: si riprova dopo. `invalid`: il modello ha risposto male, e dopo `MAX_ATTEMPTS` volte
     l'episodio si abbandona."""

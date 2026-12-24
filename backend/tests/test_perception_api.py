@@ -70,7 +70,7 @@ def test_observations_are_accepted_once(client):
     body = {"observations": [obs("a"), obs("b", "altro", minutes=1)]}
     first = client.post("/v1/observations", json=body)
     assert first.status_code == 202
-    assert first.json() == {"received": 2, "queued": 2, "discarded": 0, "duplicates": 0}
+    assert first.json() == {"received": 2, "queued": 2, "discarded": 0, "duplicates": 0, "out_of_time": 0}
     assert client.post("/v1/observations", json=body).json()["duplicates"] == 2
     assert len(rows("SELECT * FROM observations")) == 2
 
