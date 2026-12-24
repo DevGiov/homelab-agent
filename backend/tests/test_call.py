@@ -117,6 +117,8 @@ class World:
     def __init__(self):
         self.words, self.said, self.turns, self.stopped, self.transcribed = [], [], [], [], threading.Event()
         self.speech_seconds = 0.01
+        self.synthesis = threading.Event()  # la sintesi aspetta qui
+        self.synthesis.set()
         self.listening = threading.Event()  # la trascrizione aspetta qui
         self.listening.set()
         self.verdicts, self.checks = {}, []  # parole sentite -> (che cosa farne, parole corrette)
@@ -139,6 +141,7 @@ class World:
 
     def speak(self, text, tag):
         self.said.append((text, tag))
+        self.synthesis.wait(5)
         yield b"\0\0" * int(1000 * self.speech_seconds), 1000
 
     def submit(self, task, thread_id, **options):
@@ -340,9 +343,12 @@ def test_the_voice_waits_for_a_user_who_is_talking(phone, line):
     phone.words, phone.speech_seconds = ["racconta", None, "basta"], 3
     line.say()
     line.until("turn")
-    line.ws.send_bytes(pcm(LOUD, 600))  # riprende a parlare mentre la risposta si prepara
-    line.until("state", state="hearing")
+    phone.synthesis.clear()
     phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    _until(lambda: phone.texts()[-1] == "C'era una volta. ")
+    line.ws.send_bytes(pcm(LOUD, 600))  # riprende a parlare mentre la prima frase si sintetizza
+    line.until("state", state="hearing")
+    phone.synthesis.set()
     line.until("audio")
     assert "hold" in line.kinds()[line.kinds().index("turn"):]
     line.ws.send_bytes(pcm(SILENT, 700))
@@ -356,13 +362,30 @@ def test_an_answer_not_heard_yet_is_still_being_prepared(phone, line):
     phone.words, phone.speech_seconds = ["parlami della luna", "e anche di marte"], 3
     line.say()
     line.until("turn")
+    phone.synthesis.clear()
+    phone.turns[0][1].put({"type": "content", "delta": "La Luna è un satellite. "})
+    _until(lambda: phone.texts()[-1] == "La Luna è un satellite. ")
     line.ws.send_bytes(pcm(LOUD, 600))
     line.until("state", state="hearing")
-    phone.turns[0][1].put({"type": "content", "delta": "La Luna è un satellite. "})
+    phone.synthesis.set()
     line.until("audio")
     line.ws.send_bytes(pcm(SILENT, 700))
     line.until("heard", text="e anche di marte")
     assert phone.checks[-1][0] == hearing.Situation("preparing the answer to", "parlami della luna")
+
+
+def test_nothing_is_synthesised_while_the_user_talks(phone, line):
+    phone.words = ["racconta", None]
+    line.say()
+    line.until("turn")
+    line.ws.send_bytes(pcm(LOUD, 600))
+    line.until("state", state="hearing")
+    phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    time.sleep(0.3)
+    assert phone.texts() == [call.READY]
+    line.ws.send_bytes(pcm(SILENT, 700))
+    line.until("audio")
+    assert phone.texts()[-1] == "C'era una volta. "
 
 
 def test_two_noises_in_a_row_do_not_shorten_the_voice(phone, line):

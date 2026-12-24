@@ -502,6 +502,9 @@ class Call:
 
     async def _read_aloud(self, pieces: asyncio.Queue, turn: int) -> None:
         while (piece := await pieces.get()) is not None:
+            # Mentre l'utente parla non si sintetizza: ascolto e sintesi usano la stessa CPU, e quella frase forse non serve più
+            while self._user_is_talking():
+                await asyncio.sleep(_POLL)
             await self._speak(piece[0], turn, piece[1])
 
     async def _play(self, sound: List[tuple], turn: int) -> None:
