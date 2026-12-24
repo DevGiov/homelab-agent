@@ -26,6 +26,8 @@ export interface ClosedApproval {
   /** Per already_resolved: l'azione registrata (approved | denied). */
   action?: string;
   expiresAt?: string | null;
+  /** La frase del server, se la manda. */
+  message?: string;
 }
 
 /** 404 id sconosciuto, 409 `already_resolved`, 410 scaduta. Un altro 409 (turno in corso) non chiude la scheda. */
@@ -33,13 +35,14 @@ export function closedFromError(err: unknown): ClosedApproval | null {
   if (!(err instanceof ApiError)) return null;
   const detail = (err.detail && typeof err.detail === 'object' ? err.detail : {}) as Record<string, unknown>;
   const code = typeof detail.code === 'string' ? detail.code : null;
+  const message = typeof detail.message === 'string' ? detail.message : undefined;
   if (code === 'already_resolved') {
-    return { code, action: typeof detail.action === 'string' ? detail.action : undefined };
+    return { code, message, action: typeof detail.action === 'string' ? detail.action : undefined };
   }
   if (code === 'expired' || (!code && err.status === 410)) {
-    return { code: 'expired', expiresAt: typeof detail.expires_at === 'string' ? detail.expires_at : null };
+    return { code: 'expired', message, expiresAt: typeof detail.expires_at === 'string' ? detail.expires_at : null };
   }
-  if (code === 'not_found' || (!code && err.status === 404)) return { code: 'not_found' };
+  if (code === 'not_found' || (!code && err.status === 404)) return { code: 'not_found', message };
   return null;
 }
 
