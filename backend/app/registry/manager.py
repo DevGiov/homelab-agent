@@ -18,6 +18,7 @@ from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
+from app.registry.things import ThingsReadRegistry, ThingsRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import (
@@ -58,6 +59,8 @@ class ToolRegistryManager:
         self.register_registry(ProjectsReadRegistry())
         self.register_registry(TasksRegistry())
         self.register_registry(TasksReadRegistry())
+        self.register_registry(ThingsRegistry())
+        self.register_registry(ThingsReadRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry
@@ -148,7 +151,8 @@ class ToolRegistryManager:
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
                 guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
                                                   task=task, provenance=provenance, compensation=compensation,
-                                                  approved_request_id=approved_request.request_id if approved_request else None)
+                                                  approved_request_id=approved_request.request_id if approved_request else None,
+                                                  tag=tag, automation_id=automation_id)
                 if guard is not None:
                     if guard.get("blocked"):
                         audit_log.log_tool_call(
@@ -215,12 +219,18 @@ class ToolRegistryManager:
                 try:
                     result = self._run(reg, tool_name, args, approved_capability, scope_hosts, call_tag, thread_id)
                 except approvals.ApprovalRequired as needed:
-                    if self._capability_preapproved(tool_name, needed.capability, thread_id, security_mode, approved_request):
+                    # Il codice senza sandbox scrive dove leggono le altre conversazioni: da un'isolata o in incognito vale
+                    # solo un permesso di quella chat, e il revisore non decide
+                    chat_only = (needed.capability == approvals.LOCAL_CODE_FALLBACK
+                                 and chat_modes.current(thread_id).isolated)
+                    if self._capability_preapproved(tool_name, needed.capability, thread_id, security_mode, approved_request,
+                                                    chat_only):
                         logger.info(f"Capability '{needed.capability}' per '{tool_name}' già autorizzata: esecuzione")
                         result = self._run(reg, tool_name, args, needed.capability, scope_hosts, call_tag, thread_id)
                     else:
                         guard = approvals.request_runtime_approval(
-                            tool_name, args, needed, thread_id=thread_id, mode=mode, task=task, reviewing=auto
+                            tool_name, args, needed, thread_id=thread_id, mode=mode, task=task,
+                            reviewing=auto and not chat_only
                         )
                         audit_log.log_tool_call(
                             tool_name, args, thread_id=thread_id, mode=mode,
@@ -521,7 +531,10 @@ class ToolRegistryManager:
 
     @staticmethod
     def _capability_preapproved(tool_name: str, capability: str, thread_id: Optional[str],
-                                security_mode: str, approved_request: Optional[approvals.ApprovalRequest]) -> bool:
+                                security_mode: str, approved_request: Optional[approvals.ApprovalRequest],
+                                chat_only: bool = False) -> bool:
+        if chat_only:
+            return permissions.is_command_preapproved(tool_name, capability, thread_id=thread_id, always=False)
         # Un'approvazione emessa per l'esecuzione normale del tool non vale per la capability runtime
         if approved_request is None and (security_mode or "").lower() in ("dangerous", "bypass-dangerous", "bypass"):
             return True

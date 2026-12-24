@@ -1,6 +1,7 @@
 """Conversazioni isolate, pulite e in incognito (docs/memory/CHAT_MODES_DESIGN.md): un test per ogni riga delle regole.
 
 Le modalità si leggono dal database vero (in una cartella di test); il modello è finto, nessuna rete."""
+import json
 import logging
 import threading
 import uuid
@@ -9,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_tasks import _idle, _turn, client, thread, world  # noqa: F401
 
@@ -19,12 +21,15 @@ from app.agent.agent_loop import AgentLoop
 from app.agent.nodes import respond
 from app.agent.nodes.plan import _plan_tools
 from app.agent.nodes.retrieve_memory import recent_turns_node, retrieve_memory_node
-from app.agent.stream_session import create_session, current_session_var, remove_session
+from app.agent.stream_session import create_session, current_session_var, get_session, remove_session
 from app.api import agent_runner
+from app.api.approval_resolution import resolve_request
 from app.api.main import api
+from app.api.routes import voice as voice_routes
 from app.calendar import db as calendar_db
 from app.core.config import settings
 from app.evals.suites import memory_sandbox
+from app.executors import service as executors
 from app.llm import providers
 from app.memory import (
     chat_modes,
@@ -43,6 +48,7 @@ from app.registry.manager import ToolRegistryManager
 from app.security import approvals, audit_log, auto_review, flows, permissions, policy
 from app.security.auto_review import ReviewContext
 from app.security.provenance import Provenance
+from app.tasks import manager as task_manager
 from app.tasks import store as task_store
 
 SECRET = "pappagallo-viola-7731"
@@ -247,6 +253,34 @@ def test_project_read_leaves_out_the_jobs_of_isolated_conversations(monkeypatch)
     finally:
         current_session_var.reset(token)
     assert read["tasks"] == [] and read["items"] == [{"task_id": "tsk_h", "reason": None}]
+
+
+@pytest.mark.parametrize("reader", ["isolated", "clean", None])
+def test_project_read_hides_the_files_of_a_job_born_where_it_cannot_be_read(monkeypatch, reader):
+    there = _conversation("x", isolated=reader == "isolated")
+    here = _conversation("y", clean=reader == "clean")
+    job = task_store.create(there, "lavoro", "act", {}, "locale", {"label": "public"})["task_id"]
+    own = task_store.create(here, "lavoro", "act", {}, "locale", {"label": "public"})["task_id"]
+    files = [{"path": p} for p in ("README.md", f"tasks/{job}/brief.md", f"tasks/{job}/report.md", f"tasks/{own}/report.md")]
+    events = [{"type": "file", "data": {"path": f"tasks/{job}/report.md", "task_id": job}},
+              {"type": "file", "data": {"path": f"tasks/{job}/brief.md", "by": "user"}},
+              {"type": "phase", "data": {"to": "plan"}}]
+    state = {k: "x" for k in ("slug", "title", "phase", "code_repo", "code_branch", "created_at", "updated_at")}
+    state.update(files=files, files_error=None, events=events, items=[], tasks=[])
+    monkeypatch.setattr(projects_tool.service, "detail", lambda slug: state)
+    monkeypatch.setattr(projects_tool.service, "read_file", lambda slug, path: {"path": path, "content": SECRET})
+    token = current_session_var.set(MagicMock(thread_id=here))
+    try:
+        listed = projects_tool.ProjectsRegistry._read({"slug": "p"})
+        report = projects_tool.ProjectsRegistry._read({"slug": "p", "path": f"tasks/{job}/report.md"})
+        mine = projects_tool.ProjectsRegistry._read({"slug": "p", "path": f"tasks/{own}/report.md"})
+    finally:
+        current_session_var.reset(token)
+    hidden = reader is not None
+    assert [f["path"] for f in listed["files"]] == [f["path"] for f in files if not (hidden and job in f["path"])]
+    assert listed["events"] == (events[2:] if hidden else events)
+    assert (report.get("code") == "file_not_found" and SECRET not in str(report)) is hidden
+    assert mine["content"] == SECRET
 
 
 def test_a_conversation_from_the_summary_keeps_the_modes():
@@ -835,3 +869,393 @@ def test_the_pages_of_a_search_are_fetched_as_part_of_the_turn():
             patch("app.registry.search_relevance.relevance_provider", return_value=None), _incognito_turn():
         service.execute_search("nas")
     assert seen == [True]
+
+
+# --- Incognito: nessun lavoro affidato fuori -------------------------------------------------------------------
+
+@pytest.fixture
+def runner(monkeypatch):
+    """Gli esecutori pronti, senza runner: nessun controllo, nessun task parte."""
+    monkeypatch.setattr(executors, "_check", lambda *a, **k: None)
+    monkeypatch.setattr(task_manager, "schedule", lambda: [])
+
+
+def _external(**body):
+    return TestClient(api).post("/v1/tasks/external", json={"cli": "claude", "repo": "r", "request": "fallo", **body})
+
+
+@pytest.mark.parametrize("incognito", [False, True])
+def test_no_external_job_is_offered_or_started_in_incognito(runner, incognito):
+    tid = _id() if incognito else _conversation("x")
+    tools = [{"name": "start_external_task"}]
+    with (_incognito_turn() if incognito else nullcontext()):
+        offered = chat_modes.offered_tools(tools, tid)
+        result = _run("start_external_task", {"cli": "claude", "repo": "r", "request": "fallo"}, thread_id=tid,
+                      security="dangerous", registries=("executors",))
+    assert offered == ([] if incognito else tools)
+    assert bool(result.get("blocked_by_guardrail")) is incognito
+    assert bool(task_store.list_tasks("all", tid)) is not incognito
+
+
+def test_the_external_job_form_refuses_an_incognito_conversation(runner):
+    tid = _id("incognito")
+    brief = f"{SECRET}-{uuid.uuid4().hex}"
+    incognito_store.add(tid, "user", "x", tag={"label": "public"})
+    res = _external(thread_id=tid, request=brief, isolated=False)
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "incognito"
+    assert _files_with(brief) == [] and task_store.list_tasks("all", tid) == []
+    assert not thread_store.conversation_exists(tid) and chat_modes.of_thread(tid) == chat_modes.ChatModes()
+
+
+def test_the_external_job_form_saves_the_modes_before_the_job(runner, monkeypatch):
+    tid = _id()
+    seen = []
+    monkeypatch.setattr(executors, "_check", lambda *a, **k: seen.append(chat_modes.of_thread(tid)))
+    res = _external(thread_id=tid, isolated=True, clean=True)
+    assert res.status_code == 201 and seen == [chat_modes.ChatModes(True, True)]  # nessuna seconda conferma
+    assert not chat_modes.visible(tid, "altra")
+    assert _external(thread_id=tid).status_code == 201 and seen[-1] == chat_modes.ChatModes(True, True)
+    new = _external(isolated=True).json()["thread_id"]
+    assert chat_modes.of_thread(new) == chat_modes.ChatModes(True, False)
+
+
+@pytest.mark.parametrize("action", ["approve", "deny"])
+def test_an_incognito_approval_without_its_turn_is_not_answered_on_disk(action):
+    tid = _id("incognito")
+    incognito_store.add(tid, "user", "x", tag={"label": "public"})
+    with _incognito_turn():
+        guard = policy.enforce_guardrails("calendar_create_event", EVENT, thread_id=tid, mode="act",
+                                          security_mode="normal")
+    before = _events()
+    with pytest.raises(HTTPException) as refused:
+        resolve_request(guard["request_id"], action)
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "incognito"
+    assert thread_store.get_history(tid) == [] and _events() == before
+
+
+# --- Isolata: il codice fuori dalla sandbox --------------------------------------------------------------------
+
+def _approve(**over):
+    return {"phase": "on", "decision": "approve", "reason": "ok", "rule": None, "model": "m", "class": "x", **over}
+
+
+@pytest.fixture
+def no_sandbox(monkeypatch):
+    """Il registro dei tool con la sandbox che non c'è; `ran` è il codice eseguito nel backend."""
+    manager = ToolRegistryManager()
+    sandbox_ = manager._registries["code"]._sandbox
+    ran = []
+    monkeypatch.setattr(sandbox_, "execute_code", lambda *a, **k: {"sandbox_unavailable": True, "error": "spenta"})
+    monkeypatch.setattr(sandbox_, "execute_local", lambda code, **k: ran.append(code) or {"stdout": "ok"})
+    return manager, ran
+
+
+def _python(manager, tid, security):
+    return manager.execute_tool("python_interpreter", {"code": "print(1)"}, ["code"], thread_id=tid, mode="act",
+                                security_mode=security, tag=flows.PUBLIC_TAG,
+                                review=ReviewContext(request="conta", conversation_id=tid, provider="locale-finto"))
+
+
+@pytest.mark.parametrize("who", ["isolated", "incognito", "task"])
+@pytest.mark.parametrize("security", ["normal", "auto", "dangerous"])
+def test_unsandboxed_code_asks_in_an_isolated_or_incognito_conversation(monkeypatch, no_sandbox, who, security):
+    """Neanche `dangerous`, un permesso "per sempre" o il revisore la fanno partire: vale un permesso di quella chat."""
+    manager, ran = no_sandbox
+    tid = _id() if who == "incognito" else _conversation("x", isolated=True)
+    if who == "task":
+        tid = f"task:{task_store.create(tid, 'x', 'act', {}, 'locale', {'label': 'public'})['task_id']}"
+    reviewer = MagicMock(return_value=_approve())
+    monkeypatch.setattr(auto_review, "review", reviewer)
+    permissions.grant_permission("python_interpreter", "always")
+    permissions.grant_permission("python_interpreter", "always", command_prefix=approvals.LOCAL_CODE_FALLBACK)
+    try:
+        with (_incognito_turn() if who == "incognito" else nullcontext()):
+            result = _python(manager, tid, security)
+            assert result["approval_required"] and result["command_prefix"] == approvals.LOCAL_CODE_FALLBACK
+            assert ran == [] and approvals.get_approval_request(result["request_id"]).status == "pending"
+            reviewer.assert_not_called()
+            permissions.grant_permission("python_interpreter", "thread", tid,
+                                         command_prefix=approvals.LOCAL_CODE_FALLBACK)
+            assert _python(manager, tid, security) == {"stdout": "ok"} and ran == ["print(1)"]
+    finally:
+        for granted in permissions.list_granted_permissions()["always"]:
+            if granted["tool_name"] == "python_interpreter":
+                permissions.revoke_permission(granted["id"])
+
+
+def test_the_reviewer_of_the_tool_call_does_not_decide_the_unsandboxed_run(monkeypatch, no_sandbox):
+    manager, ran = no_sandbox
+    tid = _conversation("x", isolated=True)
+    reviewer = MagicMock(return_value=_approve())
+    monkeypatch.setattr(auto_review, "review", reviewer)
+    result = _python(manager, tid, "auto")
+    assert result["approval_required"] and result["command_prefix"] == approvals.LOCAL_CODE_FALLBACK and ran == []
+    assert reviewer.call_count == 1  # la chiamata al tool, non l'esecuzione fuori dalla sandbox
+    approvals.resolve_approval(result["request_id"], "approve")  # la singola approvazione dell'utente la esegue
+    assert manager.execute_approved_tool(result["request_id"]) == {"stdout": "ok"} and ran == ["print(1)"]
+
+
+def test_unsandboxed_code_of_a_normal_conversation_follows_the_security_mode(no_sandbox):
+    manager, ran = no_sandbox
+    assert _python(manager, _conversation("x"), "dangerous") == {"stdout": "ok"} and ran == ["print(1)"]
+
+
+# --- Isolata: dimenticare --------------------------------------------------------------------------------------
+
+def _isolate(tid, forget_=True, isolated=True):
+    return TestClient(api).patch(f"/v1/threads/{tid}/modes", json={"isolated": isolated, "forget": forget_})
+
+
+def test_what_was_said_only_in_isolated_conversations_is_forgotten():
+    first, second = _conversation("x"), _conversation("y")
+    text, step = f"Il gatto si chiama {uuid.uuid4().hex}", f"1. {uuid.uuid4().hex} passo comune"
+    fact, _ = facts.add_fact(text, thread_id=first)
+    assert facts.add_fact(text, thread_id=second) == (fact, False)
+    proposal, _ = procedures.propose("plan_template", "Comune", step, thread_id=first)
+    assert procedures.propose("plan_template", "Comune", step, thread_id=second) == (proposal, False)
+    assert _isolate(first).json()["forgotten"] == 0  # l'ha detto anche una conversazione normale
+    assert facts.get_fact(fact) and procedures.get_procedure(proposal)
+    assert TestClient(api).get(f"/v1/threads/{second}/modes").json()["remembered"] == 2
+    assert _isolate(second).json()["forgotten"] == 2
+    assert facts.get_fact(fact) is None and procedures.get_procedure(proposal) is None
+
+
+def test_a_fact_confirmed_by_hand_is_kept_even_if_every_conversation_is_isolated(sandbox):
+    tid = _conversation("x")
+    fact, _ = facts.add_fact(f"Fatto {uuid.uuid4().hex}", thread_id=tid)
+    facts.confirm(fact, None)
+    step = f"1. {uuid.uuid4().hex} passo a mano"
+    proposal, _ = procedures.propose("plan_template", "A mano", step, thread_id=tid)
+    procedures.propose("plan_template", "A mano", step)
+    assert _isolate(tid).json()["forgotten"] == 0
+    assert facts.get_fact(fact) and procedures.get_procedure(proposal)
+
+
+def _two_facts(messages, related, model=None):
+    return [mc.FactOperation(op="add", message=1, fact="Il primo fatto parla di mele"),
+            mc.FactOperation(op="add", message=1, fact="La seconda cosa riguarda un treno")]
+
+
+def _consolidate_with(propose, add_fact=None):
+    with patch.object(mc, "propose_operations", side_effect=propose), \
+            patch.object(mc, "content_labels", lambda texts, model=None: [None] * len(texts)), \
+            (patch.object(facts, "add_fact", add_fact) if add_fact else nullcontext()):
+        mc.consolidate_messages()
+
+
+@pytest.mark.parametrize("moment", ["after", "before"])
+@pytest.mark.parametrize("forgotten", [False, True])
+def test_isolating_while_the_consolidation_writes_stops_it(sandbox, moment, forgotten):
+    """La PATCH arriva prima o dopo la scrittura del primo fatto: il secondo non si scrive, e con «dimentica» non resta
+    nemmeno ciò che è arrivato dopo il «dimentica»."""
+    tid = _conversation("A. B.")
+    real, calls = facts.add_fact, []
+
+    def add(*args, **kwargs):
+        calls.append(args)
+        if moment == "before":
+            _isolate(tid, forgotten)
+        result = real(*args, **kwargs)
+        if moment == "after":
+            _isolate(tid, forgotten)
+        return result
+
+    _consolidate_with(_two_facts, add)
+    assert len(calls) == 1
+    assert len(facts.thread_facts(tid)) == (0 if forgotten else 1)
+    assert thread_store.get_consolidated(tid) == 0
+
+
+def test_a_consolidation_that_fails_after_the_forget_leaves_nothing(sandbox):
+    tid = _conversation("A. B.")
+    real = facts.add_fact
+
+    def add(*args, **kwargs):
+        _isolate(tid)
+        real(*args, **kwargs)
+        raise RuntimeError("si ferma a metà")
+
+    with pytest.raises(RuntimeError):
+        _consolidate_with(_two_facts, add)
+    assert facts.thread_facts(tid) == []
+
+
+def test_a_fact_replaced_while_the_user_forgets_is_valid_again(sandbox):
+    # pubblico: senza etichetta il fatto è privato e a questo livello non si mostra al modello
+    old, _ = facts.add_fact("La chiave di scorta sta nel cassetto rosso", sensitivity="public")
+    tid = _conversation("La chiave di scorta ora sta nel cassetto blu.")
+    real = facts.supersede_fact
+
+    def supersede(*args, **kwargs):
+        _isolate(tid)
+        return real(*args, **kwargs)
+
+    update = mc.FactOperation(op="update", message=1, fact="La chiave di scorta sta nel cassetto blu", replaces=old)
+    with patch.object(mc, "_related_facts", return_value=[facts.get_fact(old)]), \
+            patch.object(facts, "supersede_fact", supersede):
+        _consolidate_with(lambda *a, **k: [update])
+    assert facts.thread_facts(tid) == [] and facts.get_fact(old)["invalid_at"] is None
+
+
+@pytest.mark.parametrize("write", ["update", "invalidate"])
+def test_no_fact_is_superseded_once_the_conversation_is_isolated(sandbox, write):
+    """Isolata tenendo ciò che c'è: il fatto di prima non si tocca più."""
+    old, _ = facts.add_fact("La chiave di scorta sta nel cassetto rosso", sensitivity="public")
+    tid = _conversation("La chiave di scorta ora sta nel cassetto blu.")
+    real = facts.add_fact
+
+    def add(*args, **kwargs):  # con `update` si isola tra il fatto nuovo e la sostituzione
+        result = real(*args, **kwargs)
+        _isolate(tid, False)
+        return result
+
+    def propose(messages, related, model=None):
+        if write == "invalidate":
+            _isolate(tid, False)
+            return [mc.FactOperation(op="invalidate", message=1, replaces=old)]
+        return [mc.FactOperation(op="update", message=1, fact="La chiave di scorta sta nel cassetto blu", replaces=old)]
+
+    with patch.object(mc, "_related_facts", return_value=[facts.get_fact(old)]):
+        _consolidate_with(propose, add)
+    assert facts.get_fact(old)["invalid_at"] is None
+
+
+@pytest.mark.parametrize("then", ["isolated", "forgotten", "normal again"])
+def test_the_mark_does_not_advance_over_a_conversation_isolated_while_the_model_reads(sandbox, monkeypatch, then):
+    monkeypatch.setattr(mc, "CHUNK_MESSAGES", 2)
+    tid = _conversation("La chiave sta nel cassetto blu.", "La bici è in cantina.")
+    read = []
+
+    def propose(messages, related, model=None):
+        read.append(messages)
+        _isolate(tid, then != "isolated")
+        if then == "normal again":
+            _isolate(tid, False, isolated=False)
+        return []
+
+    _consolidate_with(propose)
+    assert len(read) == 1  # il blocco dopo non si legge
+    assert thread_store.get_consolidated(tid) == 0
+    chat_modes.set_modes(tid, isolated=False)
+    assert mc.pending() == {"messages": 4, "threads": 1}
+
+
+# --- Incognito: il server ha perso dei messaggi ----------------------------------------------------------------
+
+def _post(tid, text, path, **body):
+    """Il turno come lo chiede il client: la risposta, o quella dell'evento `final` dello stream."""
+    web = TestClient(api)
+    body = {"input": text, "thread_id": tid, "incognito": True, **body}
+    if path == "sync":
+        return web.post("/v1/chat", json=body).json()
+    res = web.post("/v1/invoke_stream", json=body)
+    events = [json.loads(line[6:]) for line in res.text.splitlines() if line.startswith("data: {")]
+    assert _idle(tid)
+    return next(e for e in events if e["type"] == "final")["response"]
+
+
+@pytest.mark.parametrize("path", ["stream", "sync"])
+def test_the_answer_says_when_the_server_has_lost_messages(model, path):
+    tid = _id("incognito")
+    assert not _post(tid, "uno", path, incognito_keep=0)["incognito_lost"]
+    assert not _post(tid, "due", path, incognito_keep=2)["incognito_lost"]
+    incognito_store.clear()  # scaduta, o il servizio è ripartito
+    assert _post(tid, "tre", path, incognito_keep=4)["incognito_lost"] is True
+    assert not _post(tid, "quattro", path, incognito_keep=2)["incognito_lost"]
+    assert _post(tid, "cinque", path, incognito_keep=5)["incognito_lost"] is True  # un messaggio mai arrivato
+    assert not _post(tid, "rifatto", path, incognito_keep=2)["incognito_lost"]  # ne ha di più: si taglia e basta
+    assert [text for role, text in _messages(tid) if role == "user"] == ["tre", "rifatto"]
+    assert not _post(tid, "senza numero", path)["incognito_lost"]
+
+
+# --- Incognito: la sessione del turno non resta ----------------------------------------------------------------
+
+def test_deleting_an_incognito_chat_drops_the_finished_session(model):
+    tid = _id("incognito")
+    model.answers = [f"risposta {SECRET}"]
+    _say(tid, f"domanda {SECRET}")
+    web = TestClient(api)
+    assert get_session(tid) is not None
+    assert web.delete(f"/v1/incognito/{tid}").status_code == 204
+    assert get_session(tid) is None and SECRET not in web.get(f"/v1/threads/{tid}/stream").text
+
+
+@pytest.mark.parametrize("gone", ["deleted", "expired"])
+@pytest.mark.parametrize("path", ["stream", "sync"])
+def test_the_session_of_a_turn_whose_incognito_chat_is_gone_does_not_stay(monkeypatch, gone, path):
+    tid = _id("incognito")
+
+    class Graph:
+        def invoke(self, state, config=None):
+            if gone == "deleted":
+                agent_runner.discard_incognito(tid)
+            else:
+                incognito_store.delete(tid)
+            return {"final_response": SECRET, "mode": "chat", "tag": flows.PUBLIC_TAG.to_dict()}
+
+    monkeypatch.setattr(agent_runner, "get_incognito_graph", Graph)
+    if path == "sync":
+        agent_runner.run_agent_flow("x", tid, model="m", incognito=True)
+    else:
+        _turn("x", tid, incognito=True)
+    assert get_session(tid) is None
+
+
+# --- Incognito: un turno normale sullo stesso id ---------------------------------------------------------------
+
+@pytest.mark.parametrize("method, url, body", [
+    ("post", "/v1/chat", {"input": "x", "thread_id": "{tid}"}),
+    ("post", "/v1/ask", {"input": "x", "thread_id": "{tid}", "isolated": True}),
+    ("post", "/v1/invoke_stream", {"input": "x", "thread_id": "{tid}", "clean": True}),
+    ("patch", "/v1/threads/{tid}/title", {"title": "x"}),
+    ("post", "/v1/threads/{tid}/title/generate", None),
+    ("put", "/v1/threads/{tid}/sensitivity", {"level": "private"}),
+    ("patch", "/v1/threads/{tid}/modes", {"isolated": True}),
+    ("post", "/v1/threads/{tid}/messages/m1/version", {"version_index": 1}),
+    ("post", "/v1/threads/{tid}/messages/m1/versions_data", {"versions": [], "version_index": 0}),
+])
+def test_nothing_is_saved_under_the_id_of_an_incognito_chat(model, method, url, body):
+    tid = _id("incognito")
+    incognito_store.add(tid, "user", SECRET, tag={"label": "public"})
+    if body and "thread_id" in body:
+        body = {**body, "thread_id": tid}
+    res = TestClient(api).request(method, url.format(tid=tid), json=body)
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "incognito", res.text
+    assert not thread_store.conversation_exists(tid) and chat_modes.of_thread(tid) == chat_modes.ChatModes()
+    assert thread_store.get_thread_sensitivity(tid) is None
+
+
+def test_a_normal_message_is_not_queued_behind_an_incognito_turn(monkeypatch):
+    tid = _id("incognito")
+    gate, entered = threading.Event(), threading.Event()
+
+    class Graph:
+        def invoke(self, state, config=None):
+            entered.set()
+            assert gate.wait(5)
+            return {"final_response": "ok", "mode": "chat", "tag": flows.PUBLIC_TAG.to_dict()}
+
+    monkeypatch.setattr(agent_runner, "get_incognito_graph", Graph)
+    agent_runner.submit_turn("uno", tid, model="m", incognito=True)
+    assert entered.wait(5)
+    try:
+        with pytest.raises(HTTPException) as refused:
+            agent_runner.submit_turn("due", tid, model="m")
+        assert refused.value.detail["code"] == "incognito" and agent_runner.queued_count(tid) == 0
+    finally:
+        gate.set()
+        assert _idle(tid)
+    with pytest.raises(HTTPException):
+        agent_runner.start_turn("tre", tid, model="m")
+    assert thread_store.get_history(tid) == []
+
+
+def test_a_call_does_not_start_on_an_incognito_chat():
+    tid = _id("incognito")
+    incognito_store.add(tid, "user", "x", tag={"label": "public"})
+    with patch.object(voice_routes.voice, "can_listen", return_value=True), \
+            patch.object(voice_routes.voice, "can_speak", return_value=True), \
+            patch.object(voice_routes, "valid_api_key", return_value=True), \
+            patch.object(voice_routes, "require_provider"):
+        assert "incognito" in voice_routes._refusal(voice_routes.CallStart(type="start", thread_id=tid))
+        assert voice_routes._refusal(voice_routes.CallStart(type="start", thread_id=_conversation("y"))) is None

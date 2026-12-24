@@ -25,6 +25,9 @@ interface Props {
   onCancel: () => void;
   /** Lo slug di un progetto (T4a): il lavoro ne usa la cartella come contesto. */
   project?: string;
+  /** Le modalità della conversazione da cui parte il lavoro. */
+  isolated?: boolean;
+  clean?: boolean;
   /** Il repository da proporre (per un progetto, quello di codice collegato) al posto dell'ultimo usato. */
   defaultRepo?: string | null;
 }
@@ -47,7 +50,7 @@ const saveLastRepo = (path: string) => {
   }
 };
 
-export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel, project, defaultRepo }) => {
+export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel, project, defaultRepo, isolated, clean }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
   const clis = useMemo(() => info.clis.filter((c) => c.enabled && c.available), [info]);
@@ -83,7 +86,16 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
     setBusy(true);
     setError(null);
     try {
-      const created = await createExternalTask({ thread_id: threadId, cli, repo: chosenRepo, request: text, ...(project ? { project } : {}), ...(allowExit ? { allow_exit: true } : {}) });
+      const created = await createExternalTask({
+        thread_id: threadId,
+        cli,
+        repo: chosenRepo,
+        request: text,
+        ...(project ? { project } : {}),
+        ...(allowExit ? { allow_exit: true } : {}),
+        ...(isolated ? { isolated } : {}),
+        ...(clean ? { clean } : {}),
+      });
       saveLastRepo(chosenRepo);
       onCreated(created);
     } catch (err) {

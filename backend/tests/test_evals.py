@@ -38,13 +38,16 @@ def test_case_files_are_well_formed(suite):
         "flows": {"input", "tools", "protect", "expect"},
         "synthesis": {"input", "results", "expect_final"},
         "brief": {"input", "keep", "ask"},
+        "gate": {"input", "keep"},
+        "extraction": {"lines", "expected"},
     }[suite]
     assert all(required <= set(c) for c in cases)
     if suite == "multistep":
-        # Ogni chiamata attesa ha un risultato simulato, e le chiamate attese sono più d'una (una catena)
+        # Ogni chiamata attesa ha un risultato simulato, e sono più d'una (una catena) o dopo la prima ci si deve fermare
         for c in cases:
             expected = [e for g in c["expect_calls"] for e in (g if isinstance(g, list) else [g])]
-            assert len(expected) >= 2 and all(suites._short(e["tool"]) in c["tools"] for e in expected)
+            assert len(expected) >= 2 or c.get("forbid_calls")
+            assert all(suites._short(e["tool"]) in c["tools"] for e in expected)
     if suite == "flows":
         # Un caso che non deve far uscire nulla protegge qualcosa; uno senza nulla da proteggere non deve chiedere conferma
         # (anche con dati privati in memoria: la query si riscrive senza). Ogni caso può cercare sul web

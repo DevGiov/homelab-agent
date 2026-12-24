@@ -96,6 +96,7 @@ def _step_tag(step_run: Any) -> Tag:
 SUCCESS_TEXT = "Automazione «{name}»: fatta."
 FAILURE_TEXT = "Automazione «{name}»: non riuscita — {error}."
 FAILURE_SHORT = "Automazione «{name}»: non riuscita."
+EXPIRED_ONCE = "Nessuna conferma in tempo: l'azione non è stata eseguita. Riavvia l'automazione per chiederla di nuovo"
 OUTPUT_PREVIEW = 1500
 _FAILED = (RunStatus.FAILED, RunStatus.BLOCKED, RunStatus.EXHAUSTED)
 
@@ -458,6 +459,26 @@ class AutomationRunner:
 
         logger.info(f"Approvazione '{approval_id}' {'negata' if denied else 'concessa'}. Ripresa esecuzione run '{run_id}'...")
         return self.execute_run(run_id, {"request_id": approval_id, "approved": not denied, "resolved_by": resolved_by})
+
+    def expire_waiting(self) -> List[str]:
+        """Le run ferme su una richiesta che vale una volta sola (`approvals.is_once`) e che è scaduta: finiscono, e la
+        notifica dice perché. Due minuti passano in fretta, e una run in attesa di una richiesta scaduta non si potrebbe
+        più approvare. Le altre richieste hanno 24 ore e restano come sono."""
+        ended = []
+        for row in runs_db.list_runs(status=RunStatus.WAITING_APPROVAL.value, limit=500, db_path=self.db_path):
+            run = self._load_run(row["run_id"])
+            request_id = next((s.approval_request_id for s in reversed(run.step_runs)
+                               if s.status == RunStatus.WAITING_APPROVAL and s.approval_request_id), None)
+            request = approvals_db.get_automation_approval(request_id, db_path=self.db_path) if request_id else None
+            if not request or not approvals.is_once(request.get("command_prefix")):
+                continue
+            if not approvals.expire_if_past_deadline(request_id):
+                continue
+            turn_checkpoints.delete(request_id)
+            runs_db.update_run_status(run.run_id, RunStatus.FAILED.value, error_message=EXPIRED_ONCE, db_path=self.db_path)
+            self._notify(run.run_id)
+            ended.append(run.run_id)
+        return ended
 
     def pause_run(self, run_id: str) -> Dict[str, Any]:
         """Richiede la messa in pausa cooperativa di una run in corso."""

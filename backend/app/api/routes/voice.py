@@ -6,8 +6,7 @@ L'audio va solo al provider locale e non si salva, con un'eccezione scelta dall'
 parte appena è pronto, e chiudere la connessione ferma la sintesi."""
 import asyncio
 import itertools
-import logging
-from typing import Literal, Optional
+from typing import Callable, Literal, Optional, Tuple, Type, Union
 from urllib.parse import urlsplit
 
 from fastapi import (
@@ -27,12 +26,11 @@ from pydantic import BaseModel, Field, ValidationError
 from app.api.agent_runner import turn_selection
 from app.api.deps import valid_api_key, verify_api_key
 from app.channels import call_audio, hearing, voice
-from app.channels.call import Call, CallOptions
+from app.channels.call import WEB, Call, CallOptions, CallProfile, serve
 from app.core.config import settings
 from app.llm.providers import ProviderUnavailableError, require_provider
+from app.memory import incognito_store
 from app.security.flows import FlowDenied, Label, tag_of
-
-logger = logging.getLogger("channels.call")
 
 # La chiamata ha un router suo: un WebSocket del browser non può mandare intestazioni, e la chiave sta nel primo messaggio
 call_router = APIRouter(tags=["voice"])
@@ -142,55 +140,57 @@ def _own_page(ws: WebSocket) -> bool:
     return not origin or origin in settings.cors_origins or urlsplit(origin).hostname == urlsplit(f"//{ws.headers.get('host', '')}").hostname
 
 
-def _refusal(start: CallStart) -> Optional[str]:
-    if not valid_api_key(start.api_key):
-        return "Chiave API mancante o non valida."
+def unable(thread_id: Optional[str], provider: Optional[str] = None, model: Optional[str] = None) -> Optional[str]:
+    """Perché adesso non si può parlare in questa conversazione, o None."""
     if not voice.can_listen() or not voice.can_speak():
         return "Per una chiamata servono chi ascolta e una voce: sceglili nelle impostazioni, in «Voce e modelli»."
+    if incognito_store.has(thread_id):
+        return "Questa conversazione è in incognito e una chiamata la salverebbe: aprine un'altra."
     try:
-        require_provider(turn_selection(start.thread_id, start.provider, start.model)[0])
+        require_provider(turn_selection(thread_id, provider, model)[0])
     except ProviderUnavailableError as e:
         return str(e)
     return None
 
 
-_current_call: Optional[Call] = None
+def _refusal(start: CallStart) -> Optional[str]:
+    if not valid_api_key(start.api_key):
+        return "Chiave API mancante o non valida."
+    return unable(start.thread_id, start.provider, start.model)
+
+
+# Il motivo del rifiuto, oppure ingresso, opzioni e profilo della chiamata
+Prepared = Union[str, Tuple[str, CallOptions, CallProfile]]
+
+
+async def take_call(ws: WebSocket, schema: Type[BaseModel], prepare: Callable[[BaseModel], Prepared]) -> None:
+    """Il primo messaggio di una chiamata, il rifiuto o la chiamata (`app.channels.call`). `prepare` gira in un thread."""
+    await ws.accept()
+    try:
+        try:
+            start = schema.model_validate_json(await asyncio.wait_for(ws.receive_text(), CALL_START_SECONDS))
+        except (asyncio.TimeoutError, ValidationError, KeyError):
+            await ws.close(1008)
+            return
+        prepared = await asyncio.to_thread(prepare, start)
+        if isinstance(prepared, str):
+            await ws.send_json({"type": "error", "message": prepared})
+            await ws.close(1008)
+            return
+        entry, options, profile = prepared
+        await serve(Call(ws, options, profile), entry)
+    except (WebSocketDisconnect, RuntimeError):
+        pass  # chi chiamava ha già chiuso
+
+
+def _prepare(start: CallStart) -> Prepared:
+    return _refusal(start) or (WEB, CallOptions(**start.model_dump(exclude={"type", "api_key"})), CallProfile())
 
 
 @call_router.websocket("/v1/voice/call")
 async def voice_call(ws: WebSocket):
-    """Una chiamata alla volta: una nuova chiude quella prima (un telefono che ha perso la rete la lascia aperta)."""
-    global _current_call
+    """La chiamata della Web UI: una alla volta, oltre a quelle dei dispositivi."""
     if not _own_page(ws):
         await ws.close(1008)
         return
-    await ws.accept()
-    reason = ""
-    try:
-        try:
-            start = CallStart.model_validate_json(await asyncio.wait_for(ws.receive_text(), CALL_START_SECONDS))
-        except (asyncio.TimeoutError, ValidationError, KeyError):
-            await ws.close(1008)
-            return
-        refused = await asyncio.to_thread(_refusal, start)
-        if refused:
-            await ws.send_json({"type": "error", "message": refused})
-            await ws.close(1008)
-            return
-        if _current_call is not None:
-            _current_call.hang_up("La chiamata continua su un altro dispositivo.")
-        call = _current_call = Call(ws, CallOptions(**start.model_dump(exclude={"type", "api_key"})))
-        logger.info("Chiamata iniziata")
-        try:
-            reason = await call.run()
-        except Exception as e:
-            logger.error(f"Chiamata interrotta: {e}", exc_info=True)
-            reason = "La chiamata si è interrotta per un errore."
-        finally:
-            if _current_call is call:
-                _current_call = None
-            logger.info("Chiamata finita")
-        await ws.send_json({"type": "ended", "reason": reason})
-        await ws.close()
-    except (WebSocketDisconnect, RuntimeError):
-        pass  # il browser ha già chiuso
+    await take_call(ws, CallStart, _prepare)

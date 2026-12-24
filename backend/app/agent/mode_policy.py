@@ -44,7 +44,8 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "ask": ModePolicy(
         mode="ask",
         max_tool_calls=5,
-        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read", "tasks_read"],
+        allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read", "tasks_read",
+                            "things_read"],
         allow_react_loop=True,
         thinking=ThinkingPolicy(answer="low", select="low"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5)
@@ -52,7 +53,8 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "act": ModePolicy(
         mode="act",
         max_tool_calls=10,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks",
+                            "things"],
         allow_react_loop=True,
         # La sintesi di molti risultati parte più in alto della scelta dei tool, che gira a ogni passo
         thinking=ThinkingPolicy(answer="medium", select="low"),
@@ -61,7 +63,8 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
     "plan": ModePolicy(
         mode="plan",
         max_tool_calls=15,
-        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
+        allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks",
+                            "things"],
         allow_react_loop=True,
         thinking=ThinkingPolicy(answer="medium", select="medium", plan="high"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5, verify_facts=True, episodes_k=5, templates_k=3)

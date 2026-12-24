@@ -888,8 +888,9 @@ def test_every_job_done_moves_the_project_to_verify_with_a_message(client, env):
     wait_phase("verify")
 
     assert statuses() == {"aa": "done", "bb": "done"}
-    phases = [e["data"] for e in pstore.events(SLUG) if e["type"] == "phase"]
-    assert phases[-1] == {"from": "running", "to": "verify", "by": "agent"}
+    # L'evento si scrive subito dopo la fase: sotto carico si può leggere la fase prima dell'evento
+    moved = {"from": "running", "to": "verify", "by": "agent"}
+    assert _until(lambda: [e["data"] for e in pstore.events(SLUG) if e["type"] == "phase"][-1] == moved)
     done_text = "Tutti i lavori del piano sono finiti: controlla il risultato e porta il progetto a Fatto."
     assert _until(lambda: thread_texts()[-1] == done_text)
     assert thread_texts().count(done_text) == 1

@@ -357,7 +357,7 @@ def test_a_task_is_created_with_its_message_in_a_new_conversation(client, on, mg
 
     assert res.status_code == 201
     summary = res.json()
-    assert summary["executor"] == "claude" and summary["repo"] == REPO and summary["external"] is None
+    assert summary["executor"] == "claude" and summary["repo"] == REPO
     assert summary["mode"] == "act" and summary["provider"] is None
     task = store.get(summary["task_id"])
     assert task["tag"]["label"] == "public"

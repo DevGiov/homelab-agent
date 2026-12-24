@@ -30,9 +30,10 @@ from app.agent.stream_session import StreamSession, get_session
 from app.api import agent_runner
 from app.channels import messages, render, speech, threads, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
+from app.connectors import guard as things_guard
 from app.core import runtime_settings
 from app.memory import thread_store
-from app.security import audit_log, auto_review, detectors, flows
+from app.security import approvals, audit_log, auto_review, detectors, flows
 from app.security.flows import Label, Tag
 from app.tasks import store as task_store
 
@@ -109,6 +110,7 @@ APPROVAL_EXPIRED = "Richiesta scaduta."
 APPROVAL_CLOSED = "Richiesta già decisa."
 APPROVAL_BUSY = "La chat ha un altro turno in corso: riprova quando finisce."
 PREVIEW_LIMIT = 300
+THING_LIMIT = 1200
 
 
 # Il livello come aggettivo di "dati", per gli avvisi
@@ -467,9 +469,9 @@ class ChannelHub:
                       thread_id: Optional[str] = None, task_id: Optional[str] = None, run_id: Optional[str] = None,
                       details: Optional[Dict[str, Any]] = None, request: Optional[str] = None) -> None:
         """Il messaggio con il tool, l'anteprima accorciata degli argomenti, il motivo e i pulsanti Approva, Per questa
-        chat (non per le run) e Rifiuta. L'anteprima è un'uscita: se il livello del canale non la lascia partire, e il
-        modello locale non dice che non rivela le parti riservate del turno (design 9.9), solo "Serve una conferma" con
-        il link e nessun pulsante di risposta."""
+        chat (non per le run, né per una richiesta che vale una volta sola) e Rifiuta. L'anteprima è un'uscita: se il
+        livello del canale non la lascia partire, e il modello locale non dice che non rivela le parti riservate del turno
+        (design 9.9), solo "Serve una conferma" con il link e nessun pulsante di risposta."""
         link = self.runs_link() if run_id else (self.thread_link(thread_id) if thread_id else None)
         details = details or (_approval_details(request_id) if request_id else None)
         approval_tag = _tag(tag)
@@ -485,7 +487,7 @@ class ChannelHub:
         else:
             self._record(channel, audit_thread, approval_tag.label, outcome, text)
             actions = [Action("callback", "Approva", f"{APPROVAL_PREFIX}once:{request_id}")]
-            if not run_id:
+            if not run_id and not approvals.is_once(details.get("command_prefix")):
                 # Una run non ha una chat: "per questa chat" non ha senso, e la risoluzione delle run non lo conosce
                 actions.append(Action("callback", "Per questa chat", f"{APPROVAL_PREFIX}chat:{request_id}"))
             actions.append(Action("callback", "Rifiuta", f"{APPROVAL_PREFIX}deny:{request_id}"))
@@ -812,11 +814,10 @@ def _revert_actions(task_id: str) -> List[Action]:
 
 def _approval_details(request_id: str) -> Optional[Dict[str, Any]]:
     """Tool, argomenti, anteprima e motivo della richiesta (in memoria, o la riga salvata); None se non c'è."""
-    from app.security import approvals
     req = approvals.get_approval_request(request_id)
     if req is not None:
         return {"tool_name": req.tool_name, "arguments": req.arguments, "command_preview": req.command_preview,
-                "risk_reason": req.risk_reason, "auto_review": req.auto_review}
+                "command_prefix": req.command_prefix, "risk_reason": req.risk_reason, "auto_review": req.auto_review}
     from app.automations.db import approvals as approvals_db
     try:
         row = approvals_db.get_automation_approval(request_id)
@@ -828,10 +829,16 @@ def _approval_details(request_id: str) -> Optional[Dict[str, Any]]:
 
 def _approval_text(details: Dict[str, Any]) -> str:
     preview = details.get("command_preview") or json.dumps(details.get("arguments") or {}, ensure_ascii=False, default=str)
-    preview, _ = detectors.redact_secrets(_shorten(preview, PREVIEW_LIMIT))
-    lines = [f"Serve una conferma per {details.get('tool_name') or 'un tool'}.", f"Argomenti: {preview}"]
+    is_thing = details.get("tool_name") == things_guard.ACT
+    # Su cosa agisce e da dove viene la richiesta si leggono interi: chi approva da qui non vede altro
+    limit = THING_LIMIT if is_thing else PREVIEW_LIMIT
+    preview, _ = detectors.redact_secrets(_shorten(preview, limit))
+    if is_thing:
+        lines = [f"Serve una conferma. {preview}"]  # l'anteprima è già una frase: "Apri: Cancello (esterno)"
+    else:
+        lines = [f"Serve una conferma per {details.get('tool_name') or 'un tool'}.", f"Argomenti: {preview}"]
     if details.get("risk_reason"):
-        lines.append(f"Motivo: {_shorten(details['risk_reason'], PREVIEW_LIMIT)}")
+        lines.append(f"Motivo: {_shorten(details['risk_reason'], limit)}")
     auto = details.get("auto_review")
     if isinstance(auto, dict) and auto.get("reason"):
         reason, _ = detectors.redact_secrets(_shorten(str(auto["reason"]), PREVIEW_LIMIT))

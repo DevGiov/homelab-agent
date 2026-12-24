@@ -15,9 +15,18 @@ import { TaskControls } from '../chat/TaskControls';
 import { TaskStatusChip } from '../chat/TaskCard';
 import { ExternalTaskForm } from './ExternalTaskForm';
 
+/** Cosa la conversazione aperta concede a un lavoro esterno nuovo. */
+export interface ExternalScope {
+  /** Perché da qui non si avvia, se non si può. */
+  blocked?: string;
+  isolated?: boolean;
+  clean?: boolean;
+}
+
 interface TasksPanelProps {
   /** La conversazione aperta: un lavoro esterno nuovo si aggiunge a quella. */
   threadId?: string | null;
+  conversation?: ExternalScope;
   tasks: TaskSummary[];
   onClose: () => void;
   /** Un comando è andato a buon fine: si rilegge l'elenco. */
@@ -176,7 +185,7 @@ export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChange
 };
 
 /** Pannello "Attività": i task attivi e quelli finiti di recente, ognuno con il link alla sua conversazione. Cassetto a destra, a tutta larghezza sotto `sm`. */
-export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, tasks, onClose, onChanged }) => {
+export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, conversation = {}, tasks, onClose, onChanged }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [executors, setExecutors] = useState<ExecutorsInfo | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -226,7 +235,8 @@ export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, tasks, 
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-4 stack-y-4">
-          {executors?.ready && !formOpen && (
+          {executors?.ready && conversation.blocked && <p className="text-xs text-fg-muted">{conversation.blocked}</p>}
+          {executors?.ready && !conversation.blocked && !formOpen && (
             <button
               type="button"
               onClick={() => setFormOpen(true)}
@@ -235,10 +245,12 @@ export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, tasks, 
               <Plus size={12} aria-hidden="true" /> Nuovo lavoro esterno
             </button>
           )}
-          {executors?.ready && formOpen && (
+          {executors?.ready && !conversation.blocked && formOpen && (
             <ExternalTaskForm
               info={executors}
               threadId={threadId}
+              isolated={conversation.isolated}
+              clean={conversation.clean}
               onCancel={() => setFormOpen(false)}
               onCreated={() => {
                 setFormOpen(false);

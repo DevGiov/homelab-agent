@@ -98,20 +98,23 @@ def history(thread_id: Optional[str]) -> List[Dict[str, Any]]:
         return [dict(m) for m in chat.messages if m["content"]] if chat else []
 
 
-def truncate(thread_id: str, keep: Optional[int]) -> None:
-    """Il client rifà un messaggio (rigenerazione o modifica) e dice quanti messaggi vengono prima: quelli restano, gli
-    altri si dimenticano. None, o più di quanti ce ne sono: non cambia nulla."""
+def truncate(thread_id: str, keep: Optional[int]) -> bool:
+    """Il client dice quanti messaggi vengono prima di quello che manda: quelli restano, gli altri si dimenticano (ha
+    rigenerato o modificato). True se ne ha meno di quelli (scaduta, servizio ripartito, un messaggio mai arrivato): non
+    cambia nulla, come con None."""
     with _lock:
         chat = _chat(thread_id)
-        if chat is None or keep is None:
-            return
+        if keep is None:
+            return False
+        count = chat.dropped + len(chat.messages) if chat else 0
+        if keep >= count:
+            return keep > count
         position = max(keep - chat.dropped, 0)
-        if position >= len(chat.messages):
-            return
         del chat.messages[position:]
         # Un turno fermo di quei messaggi non riprende: via anche le sue richieste di approvazione
         chat.pending.clear()
         approvals.discard_thread(thread_id)
+        return False
 
 
 def level(thread_id: str) -> Optional[str]:

@@ -906,6 +906,18 @@ def get_last_message(thread_id: str) -> Optional[str]:
         return None
 
 
+def last_message_time(thread_id: str) -> Optional[float]:
+    """Quando è stato salvato l'ultimo messaggio della conversazione (secondi dall'epoca), None se non ne ha."""
+    conn = _get_conn()
+    try:
+        # `created_at` è CURRENT_TIMESTAMP, in UTC
+        row = conn.execute("SELECT MAX(CAST(strftime('%s', created_at) AS INTEGER)) FROM thread_messages WHERE thread_id = ?",
+                           (thread_id,)).fetchone()
+    finally:
+        conn.close()
+    return row[0]
+
+
 def delete_thread_messages(thread_id: str):
     """Elimina i messaggi, il riassunto e lo stato di consolidamento di un thread (i fatti già estratti restano)."""
     if not thread_id:

@@ -91,7 +91,8 @@ class Budget(BaseModel):
 class ExecutionPolicy(BaseModel):
     execution_identity: str = Field(default="automation-default-sa", description="Identità/Service Account per permessi")
     allowed_tools: List[str] = Field(default_factory=list, description="Allowlist rigida di tool invocabili")
-    allowed_registries: List[str] = Field(default_factory=lambda: ["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar"])
+    allowed_registries: List[str] = Field(default_factory=lambda: ["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar",
+                                                                     "things"])
     security_mode: str = Field(default="auto", description="safest | normal | auto | dangerous")
     require_approval_for: List[str] = Field(default_factory=list, description="Azioni che forzano l'approval gate")
     target_scopes: Dict[str, List[str]] = Field(

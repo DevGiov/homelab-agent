@@ -19,8 +19,10 @@ from app.security.secret_box import decrypt_secrets, encrypt_secrets
 BUILTIN_SERVER_ID = "metamcp"
 SERVER_ID_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 
-ToolRisk = Literal["auto", "view", "confirm", "blocked"]
-TOOL_RISKS = ("auto", "view", "confirm", "blocked")
+# `free` («Libero»): un'azione che l'utente ha scelto di non farsi chiedere. Parte senza conferma tranne in `safest` e
+# dalle chat isolate; resta un'azione (non è di sola lettura), quindi conta come effetto (docs/home/HOME_DESIGN.md, 1)
+ToolRisk = Literal["auto", "view", "free", "confirm", "blocked"]
+TOOL_RISKS = ("auto", "view", "free", "confirm", "blocked")
 
 
 @dataclass
@@ -78,15 +80,35 @@ def _connect() -> Iterator[sqlite3.Connection]:
         CREATE TABLE IF NOT EXISTS mcp_tool_settings (
             tool_name TEXT PRIMARY KEY,
             enabled INTEGER NOT NULL DEFAULT 1,
-            risk TEXT NOT NULL DEFAULT 'auto' CHECK (risk IN ('auto', 'view', 'confirm', 'blocked'))
+            risk TEXT NOT NULL DEFAULT 'auto'
         );
         """
     )
+    _drop_risk_check(conn)
     try:
         yield conn
         conn.commit()
     finally:
         conn.close()
+
+
+def _drop_risk_check(conn: sqlite3.Connection) -> None:
+    """La prima tabella elencava i rischi ammessi in un vincolo, che SQLite non sa cambiare: si ricrea senza, con le sue
+    righe. I valori li controlla `save_tool_setting`."""
+    declared = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'mcp_tool_settings'").fetchone()["sql"]
+    if "CHECK" not in declared:
+        return
+    conn.executescript(
+        """
+        BEGIN IMMEDIATE;
+        ALTER TABLE mcp_tool_settings RENAME TO mcp_tool_settings_old;
+        CREATE TABLE mcp_tool_settings (
+            tool_name TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, risk TEXT NOT NULL DEFAULT 'auto');
+        INSERT INTO mcp_tool_settings SELECT tool_name, enabled, risk FROM mcp_tool_settings_old;
+        DROP TABLE mcp_tool_settings_old;
+        COMMIT;
+        """
+    )
 
 
 def _row_to_server(row: sqlite3.Row) -> MCPServer:

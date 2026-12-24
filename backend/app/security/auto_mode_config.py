@@ -54,6 +54,10 @@ CLASSES = (
                 "Modifiche reversibili o locali chieste dall'utente: eventi del calendario, file e fasi dei progetti, "
                 "codice nella sandbox, richieste di download, sessioni delle app, il bot di gioco. "
                 "Approvabili solo se la richiesta dell'utente chiedeva quel tipo di azione.", "auto"),
+    ActionClass("thing_action", "Cose della casa e dei servizi",
+                "Un'azione su una cosa a cui hai dato il livello «Con conferma» (prese, sirena, climatizzatori...). "
+                "Approvabile solo se la richiesta dell'utente la chiedeva. Le cose protette non passano mai dal revisore.",
+                "auto"),
     ActionClass("infra_light", "Infrastruttura non distruttiva",
                 "Avviare un container, fare uno snapshot, avviare un'automazione, creare un calendario, importare un "
                 "feed. Approvabili solo se la richiesta dell'utente chiedeva quel tipo di azione.", "auto"),

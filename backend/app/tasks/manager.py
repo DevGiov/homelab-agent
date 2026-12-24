@@ -59,6 +59,7 @@ from app.agent.llm_calls import (
 from app.agent.stream_session import StreamSession, create_session, current_session_var, get_session, remove_session
 from app.channels.base import VOICE
 from app.core import runtime_settings
+from app.devices import origin
 from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
@@ -278,6 +279,7 @@ class TaskManager:
         }
         if task["origin_channel"]:
             state["channel"] = task["origin_channel"]
+        state["device"] = options.get("device")
         return state
 
     def _resumed_state(self, task: Dict[str, Any], resume: _Resume) -> Dict[str, Any]:
@@ -301,6 +303,7 @@ class TaskManager:
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
         channel_style_var.set(task["options"].get("style_hint") or None)
+        origin.device_var.set(task["options"].get("device"))
         rich_answer_var.set(task["origin_channel"] in (None, VOICE))  # solo la Web UI disegna i blocchi `chart` e `mermaid`
         turn_instruction_var.set(project_execution.thread_instruction(task["thread_id"]))
         providers.turn_provider_var.set(task["provider"])
@@ -450,7 +453,8 @@ class TaskManager:
     def _notify(self, task: Dict[str, Any], text: str, tag: Optional[Dict[str, Any]], withheld: Optional[str] = None) -> None:
         """Il task nato da un canale manda lì l'esito, con il controllo della risposta di un turno (`withheld`: l'avviso
         se il livello del canale non lo lascia passare)."""
-        if not task["origin_channel"] or not task["origin_chat"]:
+        # A un dispositivo (`voice` con una chat) non si scrive: il risultato è nella conversazione, e una chiamata lo dice
+        if not task["origin_channel"] or not task["origin_chat"] or task["origin_channel"] == VOICE:
             return
         from app.channels.hub import get_hub
         try:
@@ -464,6 +468,10 @@ class TaskManager:
         """Il task nato da un canale chiede lì l'approvazione, con i pulsanti (C2); l'anteprima passa il controllo con
         l'etichetta del task in quel momento."""
         if not task["origin_channel"] or not task["origin_chat"] or not request_id:
+            return
+        if task["origin_channel"] == VOICE:  # chiesta a un dispositivo: la conferma va al telefono
+            from app.devices import phone
+            phone.ask(request_id, tag, task["thread_id"], task_id=task["task_id"], request=task.get("request"))
             return
         from app.channels.hub import get_hub
         try:
@@ -540,6 +548,11 @@ class TaskManager:
                 self.expire_waiting()
             except Exception as e:
                 logger.error(f"Controllo della scadenza delle approvazioni dei task non riuscito: {e}", exc_info=True)
+            try:
+                from app.automations.runner import AutomationRunner
+                AutomationRunner().expire_waiting()
+            except Exception as e:
+                logger.error(f"Controllo della scadenza delle approvazioni delle run non riuscito: {e}", exc_info=True)
 
     def _pending_request(self, task_id: str) -> Optional[str]:
         """La richiesta di approvazione che il task aspetta (l'ultima chiesta)."""

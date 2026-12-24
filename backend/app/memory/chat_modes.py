@@ -6,7 +6,7 @@ qualcosa che passa da una conversazione all'altra, o deve sapere in che modalit�
 """
 import contextvars
 from dataclasses import dataclass
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 from app.memory import thread_store
 from app.registry.base import current_thread_var
@@ -19,6 +19,8 @@ incognito_var: contextvars.ContextVar[bool] = contextvars.ContextVar("incognito_
 _NOT_IN_CLEAN = {"recall_memory": "legge la memoria delle altre conversazioni",
                  "search_conversations": "cerca nelle altre conversazioni"}
 _NOT_IN_ISOLATED = {"propose_procedure": "salva in memoria qualcosa di questa conversazione"}
+# L'esito di un lavoro esterno si scrive nella conversazione: in incognito la porterebbe su disco
+_NOT_IN_INCOGNITO = {"start_external_task": "salva il lavoro e la sua risposta nella conversazione"}
 
 
 @dataclass(frozen=True)
@@ -86,6 +88,13 @@ def isolated_threads() -> Set[str]:
     return thread_store.isolated_thread_ids()
 
 
+def held_only_by(thread_id: str, sources: Iterable[str], isolated: Set[str]) -> bool:
+    """Ciò che è stato detto nelle conversazioni `sources` regge solo su `thread_id`: le altre, se ci sono, sono isolate e
+    non contano. "" è l'utente a mano, che conta sempre."""
+    sources = set(sources)
+    return thread_id in sources and sources - {thread_id} <= isolated
+
+
 def visible(origin: Optional[str], thread_id: Optional[str] = None) -> bool:
     """Ciò che è nato nella conversazione `origin` si può leggere da quella di `thread_id` (o del turno in corso)."""
     here = conversation_of(thread_id) if thread_id else current_conversation()
@@ -98,6 +107,8 @@ def visible(origin: Optional[str], thread_id: Optional[str] = None) -> bool:
 def refusal(tool_name: str, thread_id: Optional[str] = None) -> Optional[str]:
     """Perché il tool non si esegue in questa conversazione, o None. Vale all'esecuzione, non solo nell'elenco inviato al
     modello."""
+    if tool_name in _NOT_IN_INCOGNITO and incognito_turn():
+        return f"Chat in incognito: questo strumento {_NOT_IN_INCOGNITO[tool_name]}, che qui non si salva."
     if tool_name not in _NOT_IN_CLEAN and tool_name not in _NOT_IN_ISOLATED:
         return None
     modes = current(conversation_of(thread_id))

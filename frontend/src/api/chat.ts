@@ -51,7 +51,7 @@ export interface ChatRequest {
   /** Si salvano nella conversazione prima del turno; assenti lasciano quello che c'è. Con `incognito` si ignorano. */
   isolated?: boolean;
   clean?: boolean;
-  /** Rigenerazione o modifica in incognito: quanti messaggi vengono prima di quello inviato. */
+  /** Solo in incognito, a ogni turno: quanti messaggi della conversazione vengono prima di quello inviato. */
   incognito_keep?: number;
   web_search?: WebSearchMode;
   images?: string[];
@@ -192,6 +192,8 @@ export interface ChatResponse {
   task?: TaskRef | null;
   /** Il messaggio nasce da un task (la presa in carico o il risultato). */
   task_id?: string | null;
+  /** La conversazione in incognito era scaduta: il backend non ricorda i messaggi prima di questo turno. */
+  incognito_lost?: boolean;
 }
 
 export interface MessageVersion {
@@ -239,6 +241,10 @@ export interface FormattedMessage extends MessageVersion {
   /** Solo sui messaggi dell'utente mandati da qui: come è partito il turno, per rifarlo allo stesso modo. */
   incognito?: boolean;
   webSearch?: WebSearchMode;
+  /** Mandato da qui e mai arrivato al backend (in incognito non si conta). */
+  unsent?: boolean;
+  /** Prima di questa risposta l'agente in incognito ha perso i messaggi. */
+  incognito_lost?: boolean;
   /** Solo mentre il turno è in corso: il passo di un tool che sta girando (evento `step`). */
   liveStep?: { tool?: string; summary?: string };
   /** Solo mentre il turno è in corso: l'ultima nota di avanzamento del modello (evento `progress`). */
@@ -316,6 +322,8 @@ export interface ProgressEvent {
 }
 
 export interface StreamHandlers {
+  /** La richiesta è arrivata: il backend ha risposto e lo stream si apre. */
+  onOpen?: () => void;
   /** Ogni evento decodificato, prima del suo handler (il tipo, es. `content` o `queued`). */
   onEvent?: (type: string) => void;
   /** Byte ricevuti dallo stream, anche solo un `: ping`. */
@@ -350,6 +358,7 @@ export class StreamError extends Error {
 async function consumeStream(response: Response, handlers: StreamHandlers): Promise<void> {
   if (!response.ok) throw await errorFromResponse(response);
   if (!response.body) throw new StreamError('ReadableStream non supportato da questo browser.');
+  handlers.onOpen?.();
 
   for await (const event of readSseEvents(response.body, handlers.onActivity)) {
     handlers.onEvent?.(event.type);

@@ -173,6 +173,89 @@ class TestPolicy:
         assert guard["blocked"] and "bloccato" in guard["reason"]
 
 
+FREE = "creative__app_command"
+
+
+class TestFreeTool:
+    """«Libero» (docs/home/HOME_DESIGN.md, fase H0): nessuna conferma, ma resta un'azione."""
+
+    @pytest.fixture(autouse=True)
+    def free_tool(self):
+        from app.security import permissions
+
+        add_extra_server()
+        store.save_tool_setting(FREE, ToolSetting(risk="free"))
+        yield
+        permissions.revoke_thread_permissions("t-free")
+
+    @pytest.mark.parametrize("mode", ["auto", "normal", "dangerous"])
+    def test_it_runs_without_a_confirmation(self, mode):
+        assert enforce_guardrails(FREE, {"luce": "studio"}, security_mode=mode, thread_id="t-free") is None
+
+    def test_safest_still_asks(self):
+        assert enforce_guardrails(FREE, {}, security_mode="safest", thread_id="t-free")["approval_required"]
+
+    @pytest.mark.parametrize("mode", ["auto", "normal", "dangerous"])
+    def test_an_isolated_conversation_asks_and_the_user_decides(self, mode, monkeypatch):
+        from app.memory import chat_modes
+        from app.security import approvals, policy
+
+        monkeypatch.setattr(chat_modes, "current", lambda thread_id=None: chat_modes.ChatModes(isolated=True))
+        guard = enforce_guardrails(FREE, {}, security_mode=mode, thread_id="t-free")
+        assert guard["risk_reason"].startswith(policy.ISOLATED_REASON)
+        assert approvals.get_approval_request(guard["request_id"]).status == "pending"
+
+    def test_it_is_still_an_action(self):
+        from app.agent import tool_catalog
+        from app.security import policy
+
+        assert not is_view_tool(FREE) and policy.classify_tool(FREE) == "risky"
+        assert policy.leaves_trace(FREE) and tool_catalog.is_modifying(FREE)
+        assert policy.get_tool_metadata(FREE) == {
+            "risk": "risky", "action_type": "execute", "category": "other", "read_only": False,
+            "requires_approval": False, "reversible": False}
+        definition = tool_catalog.native_tool_definitions([{"name": FREE, "description": "comando"}])[0]
+        assert definition["function"]["description"].startswith("[EXECUTE]")
+
+    def test_the_effect_is_recorded_and_the_reviewer_is_not_called(self, monkeypatch):
+        from app.agent import tool_catalog
+        from app.registry.manager import get_registry_manager
+        from app.security import auto_review
+
+        monkeypatch.setattr(auto_review, "review", lambda *a, **kw: pytest.fail("il revisore non si chiama"))
+        with tool_catalog.collect_effects() as collected:
+            result = get_registry_manager().execute_tool(FREE, {"luce": "studio"}, ["mcp"], thread_id="t-free",
+                                                         mode="act", security_mode="auto")
+        assert result == {"ok": "app_command"}
+        assert [e["effect"]["tool"] for e in collected.items] == [FREE]
+
+    def test_an_automation_runs_it_without_a_confirmation(self):
+        from app.registry.manager import get_registry_manager
+
+        result = get_registry_manager().execute_tool(FREE, {}, ["mcp"], mode="act", security_mode="auto",
+                                                     automation_id="auto_luci", run_id="run_1", step_run_id="sr_1")
+        assert result == {"ok": "app_command"}
+
+    def test_a_dangerous_command_stays_blocked(self):
+        store.save_tool_setting("proxmox-mcp__exec_lxc_command", ToolSetting(risk="free"))
+        guard = enforce_guardrails("proxmox-mcp__exec_lxc_command", {"command": "rm -rf /"}, security_mode="normal")
+        assert guard["blocked"]
+
+    def test_a_database_that_listed_the_old_values_accepts_it_and_keeps_its_rows(self):
+        import sqlite3
+
+        Path(settings.mcp_db_path).unlink()
+        conn = sqlite3.connect(settings.mcp_db_path)
+        conn.execute("CREATE TABLE mcp_tool_settings (tool_name TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, "
+                     "risk TEXT NOT NULL DEFAULT 'auto' CHECK (risk IN ('auto', 'view', 'confirm', 'blocked')))")
+        conn.execute("INSERT INTO mcp_tool_settings VALUES ('a__b', 0, 'blocked')")
+        conn.commit()
+        conn.close()
+        store._invalidate_tool_settings()
+        store.save_tool_setting(FREE, ToolSetting(risk="free"))
+        assert store.tool_settings() == {"a__b": ToolSetting(enabled=False, risk="blocked"), FREE: ToolSetting(risk="free")}
+
+
 @pytest.fixture
 def api():
     from app.api.main import api as app
@@ -223,6 +306,8 @@ class TestApi:
         res = api.put("/v1/mcp/tools/proxmox-mcp__stop_container", json={"enabled": False, "risk": "blocked"})
         assert res.json() == {"name": "proxmox-mcp__stop_container", "enabled": False, "risk": "blocked", "access": "execute"}
         assert "proxmox-mcp__stop_container" in [t["name"] for t in api.get("/v1/mcp/tools").json()]
+        free = api.put("/v1/mcp/tools/proxmox-mcp__stop_container", json={"enabled": True, "risk": "free"}).json()
+        assert free["risk"] == "free" and free["access"] == "execute"
         assert api.put("/v1/mcp/tools/assente", json={"enabled": True, "risk": "auto"}).status_code == 404
         assert api.put("/v1/mcp/tools/proxmox-mcp__stop_container", json={"enabled": True, "risk": "x"}).status_code == 422
         # Torna al default: il database dei test è condiviso, e un tool bloccato qui bloccherebbe il rollback dei piani altrove

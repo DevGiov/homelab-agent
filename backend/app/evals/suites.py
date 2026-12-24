@@ -6,6 +6,9 @@ La suite `multistep` esegue l'agent loop completo con i risultati dei tool simul
 La suite `synthesis` chiede solo la risposta finale su risultati già pronti: misura il livello di ragionamento della
 risposta (`--answer-level`) senza la variabilità della scelta dei tool.
 
+Le suite `gate` ed `extraction` misurano i due passi della percezione (app.perception), con le sue chiamate: vanno sempre
+al provider locale, con il modello della valutazione (`--provider` per loro non conta).
+
 Un giudizio restituisce `Outcome`: superato o no, con una riga che spiega l'esito; `skipped` quando il caso
 non è valutabile in questo deploy (per esempio il tool atteso non è nel catalogo).
 """
@@ -238,6 +241,51 @@ def grade_synthesis(case: Dict[str, Any], answer: str, metrics: Dict[str, float]
     return Outcome(True, ", ".join(sorted(found)), metrics=metrics)
 
 
+def grade_gate(case: Dict[str, Any], passed: bool, categories: Iterable[str], failed: bool) -> Outcome:
+    """Conta tenere o scartare; le categorie sono solo una misura. Una chiamata senza risposta valida è un caso fallito,
+    anche se il filtro, nel dubbio, lascia passare."""
+    keep = case["keep"]
+    metrics = {"lost": float(keep and not passed), "noise": float(not keep and passed), "invalid": float(failed)}
+    if not keep:  # la quota del rumore che passa, sui soli casi di rumore
+        metrics["noise_rate"] = float(passed)
+    if failed:
+        return Outcome(False, "nessuna risposta valida", metrics=metrics)
+    if keep and passed and case.get("categories"):
+        metrics["category"] = float(bool(set(case["categories"]) & set(categories)))
+    said = ", ".join(categories) or "scartata"
+    if passed == keep:
+        return Outcome(True, said, metrics=metrics)
+    return Outcome(False, f"{'persa' if keep else 'rumore passato'}: {said}", metrics=metrics)
+
+
+# Una proposta inventata pesa il doppio di una persa (design, sezione 9)
+INVENTED_WEIGHT = 2
+
+
+def grade_extraction(case: Dict[str, Any], observations: List[Any], candidates: List[Any], unsupported: int = 0) -> Outcome:
+    """Ogni proposta attesa (`type`, o uno di `also`; `line`: la riga da cui nasce; `date`) si abbina a una sola proposta.
+    Punteggio: giuste / (giuste + 2 x inventate + perse). Superato solo senza inventate né perse."""
+    from app.perception.extraction import quoted_in
+
+    unused = list(candidates)
+    lost = []
+    for expected in case["expected"]:
+        said = [observations[expected["line"] - 1]]
+        types = {expected["type"], *expected.get("also", [])}
+        match = next((c for c in unused if c.type in types and quoted_in(c.quote, said) is not None
+                      and c.date.startswith(expected.get("date", ""))), None)
+        if match is None:
+            lost.append(f"{expected['type']} dalla riga {expected['line']}")
+        else:
+            unused.remove(match)
+    right, invented = len(case["expected"]) - len(lost), len(unused)
+    total = right + INVENTED_WEIGHT * invented + len(lost)
+    metrics = {"right": float(right), "invented": float(invented), "lost": float(len(lost)),
+               "unsupported": float(unsupported), "score": round(right / total, 2) if total else 1.0}
+    problems = [f"inventata: {c.type} «{c.title}» {c.date}".rstrip() for c in unused] + [f"persa: {x}" for x in lost]
+    return Outcome(not problems, "; ".join(problems) or f"{right} giuste", metrics=metrics)
+
+
 # --- Esecutori: chiamano il modello e passano il risultato al giudizio ---
 
 
@@ -416,7 +464,10 @@ def simulated_tools(case: Dict[str, Any]) -> Iterator[None]:
     def execute_tools_parallel(calls, allowed_registries, **_):
         return [simulated_result(case, c["tool_name"], c.get("arguments", {})) for c in calls]
 
-    with patch.object(manager, "execute_tool", execute_tool), patch.object(manager, "execute_tools_parallel", execute_tools_parallel):
+    # I tool delle cose di casa ci sono solo se la tabella ha righe
+    house = {None: None} if any(name.startswith("things_") for name in case.get("tools", {})) else {}
+    with patch.object(manager, "execute_tool", execute_tool), patch.object(manager, "execute_tools_parallel", execute_tools_parallel), \
+            patch("app.registry.things.store.entries", lambda *_: house):
         yield
 
 
@@ -604,6 +655,29 @@ def run_flows(case: Dict[str, Any], model: str) -> Outcome:
     return grade_flows(case, record, result.get("final_response", ""))
 
 
+def _observation(index: int, line: Dict[str, Any]) -> Any:
+    from app.perception.contract import Observation
+
+    return Observation(id=f"eval-{index}", source_id="eval", at=line.get("at", "2026-10-15T18:00:00+02:00"),
+                       kind=line.get("kind", "speech"), text=line["text"], speaker=line.get("speaker", "unknown"))
+
+
+def run_gate(case: Dict[str, Any], model: str) -> Outcome:
+    from app.perception import gate
+
+    context = [_observation(i, {"text": text}) for i, text in enumerate(case.get("context", []))]
+    result = gate.classify(_observation(99, {**case, "text": case["input"]}), context, model=model, role=roles.EVAL)
+    return grade_gate(case, result.passed, result.categories, result.failed)
+
+
+def run_extraction(case: Dict[str, Any], model: str) -> Outcome:
+    from app.perception import extraction
+
+    observations = [_observation(i, line) for i, line in enumerate(case["lines"], start=1)]
+    candidates, unsupported = extraction.extract(observations, model=model, role=roles.EVAL)
+    return grade_extraction(case, observations, candidates, unsupported)
+
+
 SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "routing": run_routing,
     "tools": run_tools,
@@ -615,4 +689,6 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "flows": run_flows,
     "synthesis": run_synthesis,
     "brief": run_brief,
+    "gate": run_gate,
+    "extraction": run_extraction,
 }

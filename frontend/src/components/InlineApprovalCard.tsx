@@ -12,6 +12,9 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import { resolveApproval, type ApprovalAction, type ResolveApprovalResponse } from '../api/approvals';
+import { useOnceCountdown } from '../hooks/useOnceCountdown';
+import { clock } from '../utils/clock';
+import { isOnce, isThingApproval } from '../utils/onceApproval';
 import { closedFromError, closedMessage, formatApprovalDeadline, type ClosedApproval } from '../utils/approvalCard';
 import { formatApiError } from '../utils/error';
 import { describeDestination, parseFlowCapability } from '../utils/sensitivity';
@@ -124,9 +127,22 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
   const combined = !isFlowRequest && dataExit !== null;
   // Codice (es. python_interpreter fuori sandbox) invece di un comando shell
   const isCodePreview = !argumentsData?.command && !argumentsData?.cmd && typeof argumentsData?.code === 'string';
-  const deadlineMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
-  const deadline = expiresAt && !resolved ? formatApprovalDeadline(expiresAt, now) : null;
-  const closed: ClosedApproval | null = closedByServer ?? (deadline?.expired ? { code: 'expired', expiresAt } : null);
+  // Un'azione su una cosa della casa: si mostra la frase, e per una cosa protetta si può solo dire sì (una volta) o no
+  const isThing = isThingApproval(toolName, commandPrefix);
+  const once = isOnce(commandPrefix);
+  const { secondsLeft, gone } = useOnceCountdown({ requestId, commandPrefix, expiresAt, askServer: true, done: resolved || closedByServer !== null });
+  // Per una richiesta `once:` l'orologio del browser non conta: conta il tempo passato da quando è arrivata
+  const deadlineMs = expiresAt && !once ? new Date(expiresAt).getTime() : NaN;
+  const deadline = expiresAt && !once && !resolved ? formatApprovalDeadline(expiresAt, now) : null;
+  const closed: ClosedApproval | null =
+    closedByServer ?? (deadline?.expired || secondsLeft === 0 ? { code: 'expired', expiresAt } : null);
+  const closedText = () => {
+    if (!once) return closedMessage(closed!, now, expiresAt);
+    if (closedByServer) return closedByServer.message ?? closedMessage(closedByServer, now);
+    return gone
+      ? 'Questa richiesta non è più in attesa: è scaduta o è già stata decisa.'
+      : "Richiesta scaduta: l'azione non è stata eseguita. Chiedi di nuovo all'agente se serve ancora.";
+  };
 
   // La scheda passa a "scaduta" quando arriva la scadenza mentre è a schermo
   useEffect(() => {
@@ -147,7 +163,9 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
           </div>
           <div className="min-w-0">
             <h3 className="text-xs font-semibold text-amber-200 truncate">
-              {flow
+              {isThing
+                ? 'Serve la tua conferma'
+                : flow
                 ? 'Uscita di dati: serve la tua conferma'
                 : combined
                   ? 'Autorizzazione Tool e uscita di dati'
@@ -159,11 +177,16 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
             {deadline && !closedByServer && (
               <div className="text-xs text-amber-200">{deadline.label}</div>
             )}
+            {secondsLeft !== null && secondsLeft > 0 && (
+              <div role="timer" className="text-xs font-semibold text-amber-200">Scade tra {clock(secondsLeft)}</div>
+            )}
           </div>
         </div>
-        <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/20 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-300">
-          {toolName}
-        </span>
+        {!isThing && (
+          <span className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/20 px-2.5 py-0.5 font-mono text-xs font-bold text-amber-300">
+            {toolName}
+          </span>
+        )}
       </div>
 
       {/* Card Content */}
@@ -182,7 +205,8 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
         {reasons.map((reason, i) => (
           <div key={i} className="flex items-start gap-2 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 rounded-lg p-2.5">
             <AlertTriangle size={15} className="shrink-0 mt-0.5 text-amber-400" />
-            <span>{reason}</span>
+            {/* Sempre per intero: dice chi la chiede (un dispositivo, un'automazione) */}
+            <span className="min-w-0 [overflow-wrap:anywhere]">{reason}</span>
           </div>
         ))}
 
@@ -199,8 +223,14 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
           </div>
         )}
 
+        {isThing && previewCmd && (
+          <p data-testid="thing-sentence" className="rounded-lg border border-border/80 bg-bg/60 p-3 text-sm font-semibold text-fg [overflow-wrap:anywhere]">
+            {previewCmd}
+          </p>
+        )}
+
         {/* Command Terminal Preview */}
-        {previewCmd && (
+        {previewCmd && !isThing && (
           <div className="rounded-lg border border-border/80 bg-bg/60 p-3 font-mono text-xs text-emerald-400 overflow-x-auto shadow-inner">
             <div className="flex items-center justify-between gap-2 mb-1.5 text-xs text-fg-muted select-none">
               <span className="flex items-center gap-1.5">
@@ -224,10 +254,11 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
           <div>
             <button
               onClick={() => setIsArgsExpanded(!isArgsExpanded)}
-              className="flex items-center gap-1.5 text-xs text-fg-muted hover:text-fg transition cursor-pointer"
+              aria-expanded={isArgsExpanded}
+              className={`flex items-center gap-1.5 text-xs text-fg-muted hover:text-fg transition cursor-pointer ${isThing ? 'min-h-10' : ''}`}
             >
               {isArgsExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-              <span>{isArgsExpanded ? 'Nascondi parametri completi' : 'Mostra parametri completi'}</span>
+              <span>{isThing ? 'Dettagli' : isArgsExpanded ? 'Nascondi parametri completi' : 'Mostra parametri completi'}</span>
             </button>
             {isArgsExpanded && (
               <pre className="mt-2 rounded-lg border border-border bg-panel/90 p-2.5 font-mono text-xs text-fg-muted overflow-x-auto max-h-48">
@@ -251,14 +282,16 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
             {resolvedAction === 'deny' && (
               <div className="flex items-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs font-medium text-rose-300">
                 <X size={16} className="shrink-0 text-rose-400" />
-                <span>Esecuzione rifiutata dall'utente. Il tool non è stato eseguito.</span>
+                <span>{isThing ? "Rifiutata: l'azione non è stata fatta." : "Esecuzione rifiutata dall'utente. Il tool non è stato eseguito."}</span>
               </div>
             )}
             {resolvedAction === 'approve' && (
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs font-medium text-emerald-300">
                 <Check size={16} className="shrink-0 text-emerald-400" />
                 <span>
-                  {combined
+                  {isThing
+                    ? 'Confermata: vale per questa sola volta.'
+                    : combined
                     ? "Tool e uscita di dati autorizzati per questa sola chiamata."
                     : 'Tool autorizzato ed eseguito per questa sola chiamata.'}
                 </span>
@@ -268,7 +301,9 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
               <div className="flex items-center gap-2 rounded-lg border border-sky-500/40 bg-sky-500/10 p-2.5 text-xs font-medium text-sky-300">
                 <MessageSquare size={16} className="shrink-0 text-sky-400" />
                 <span>
-                  {flow
+                  {isThing
+                    ? 'Confermata: in questa chat non te lo chiedo più per la stessa azione.'
+                    : flow
                     ? `Invio a ${describeDestination(flow.destination)} autorizzato per questa conversazione, per dati fino a questo livello (non dopo aver letto contenuto non attendibile).`
                     : `Tool autorizzato per l'intera conversazione corrente${displayPrefix ? ` (prefisso: "${displayPrefix}")` : ''}${combined ? ", con l'uscita di dati (non dopo aver letto contenuto non attendibile)" : ''}.`}
                 </span>
@@ -278,7 +313,9 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
               <div className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2.5 text-xs font-medium text-emerald-300">
                 <ShieldCheck size={16} className="shrink-0 text-emerald-400" />
                 <span>
-                  {isNetRequest
+                  {isThing
+                    ? 'Confermata: non te lo chiedo più per la stessa azione.'
+                    : isNetRequest
                     ? `Host ${netHost} aggiunto agli host ammessi (modificabili in Impostazioni > Sicurezza).`
                     : `Tool autorizzato permanentemente${displayPrefix ? ` per "${displayPrefix}"` : ''} (salvato nei permessi globali)${combined ? "; l'uscita di dati vale solo per questa conversazione" : ''}.`}
                 </span>
@@ -299,13 +336,14 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
             {closed ? (
               <div role="status" className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs font-medium text-amber-200">
                 <AlertTriangle size={16} className="shrink-0 text-amber-300" />
-                <span>{closedMessage(closed, now, expiresAt)}</span>
+                <span>{closedText()}</span>
               </div>
             ) : (
               <div className="text-xs font-medium text-fg-muted">
-                Scegli come procedere per questo tool:
+                {isThing ? "Vuoi che l'agente lo faccia?" : 'Scegli come procedere per questo tool:'}
               </div>
             )}
+            {!(once && closed) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               {/* Option 1: No (Rifiuta) */}
               <button
@@ -335,7 +373,8 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
                 <span>Sì (Una volta)</span>
               </button>
 
-              {/* Option 3: Sì (In questa chat per &cmd) */}
+              {/* Option 3: Sì (In questa chat per &cmd); assente, come la 4, se la richiesta vale una volta sola */}
+              {!once && (
               <button
                 onClick={() => handleResolve('approve_thread')}
                 disabled={isLoading || closed !== null}
@@ -348,12 +387,13 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
                   <MessageSquare size={14} className="text-sky-400 shrink-0" />
                 )}
                 <span className="truncate">
-                  {isFlowRequest ? 'Sì, in questa chat' : `Sì, in questa chat ${displayPrefix ? `(${displayPrefix})` : ''}`}
+                  {isFlowRequest || isThing ? 'Sì, in questa chat' : `Sì, in questa chat ${displayPrefix ? `(${displayPrefix})` : ''}`}
                 </span>
               </button>
+              )}
 
               {/* Option 4: Sì (Sempre per &cmd / Host ammesso per net:); assente per le uscite di dati */}
-              {!isFlowRequest && (
+              {!isFlowRequest && !once && (
               <button
                 onClick={() => handleResolve('approve_always')}
                 disabled={isLoading || closed !== null}
@@ -372,11 +412,14 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
                 <span className="truncate">
                   {isNetRequest
                     ? `Sì, aggiungi ${netHost} agli ammessi`
+                    : isThing
+                    ? 'Sì, sempre'
                     : `Sì, sempre ${displayPrefix ? `(${displayPrefix})` : `(${toolName})`}`}
                 </span>
               </button>
               )}
             </div>
+            )}
           </div>
         )}
       </div>

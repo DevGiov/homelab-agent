@@ -7,6 +7,7 @@ import type { MCPTool } from '../../api/mcp';
 import { SensitivityBar, SensitivityHeaderChip } from './SensitivityBar';
 import { hiddenCovers, useSensitivityBarVisibility } from './useSensitivityBarVisibility';
 import type { SensitivityTag } from '../../utils/sensitivity';
+import { useConversationChoices } from '../../hooks/useConversationChoices';
 import { useConversationLevel } from './useConversationLevel';
 
 afterEach(() => {
@@ -164,14 +165,25 @@ describe('livello della conversazione', () => {
 
   it('in una chat nuova resta locale e il primo thread lo tiene', async () => {
     const backend = mockBackend({});
-    const { result, rerender } = renderHook(({ id, saved }) => useConversationLevel(id, saved), {
-      initialProps: { id: null as string | null, saved: null as 'private' | null },
-    });
+    const { result, rerender } = renderHook(
+      ({ id }) => {
+        const choices = useConversationChoices(id);
+        return { choices, ...useConversationLevel(id, null, undefined, false, choices) };
+      },
+      { initialProps: { id: null as string | null } },
+    );
     await act(async () => result.current.requestChange('private'));
     expect(backend.requests).toHaveLength(0);
-    rerender({ id: 'nuovo', saved: null });
+    // Il primo messaggio parte: l'id che arriva è il suo
+    act(() => result.current.choices.markSent());
+    rerender({ id: 'nuovo' });
     expect(result.current.level).toBe('private');
-    rerender({ id: 'altro', saved: null });
+    rerender({ id: 'altro' });
+    expect(result.current.level).toBe('public');
+    // Aprire una conversazione esistente da una chat nuova, senza aver inviato: la scelta non la segue
+    rerender({ id: null });
+    await act(async () => result.current.requestChange('private'));
+    rerender({ id: 'esistente' });
     expect(result.current.level).toBe('public');
   });
 });

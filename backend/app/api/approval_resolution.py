@@ -14,6 +14,7 @@ from app.agent.identity import opening
 from app.agent.llm_calls import call_llm
 from app.agent.turn_reasoning import TurnReasoning
 from app.agent.turn_resume import meta_of
+from app.api.deps import refuse_incognito
 from app.api.schemas import ResolveApprovalRequest
 from app.core.text_utils import clean_synthesis_content
 from app.llm import roles
@@ -51,7 +52,8 @@ def _resolve_for_run(request_id: str, action: str, resolved_by: str) -> Optional
 def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> Dict[str, Any]:
     """La risoluzione di una richiesta, la stessa per la Web UI e per i canali (`resolved_by` = "telegram:<id>"): una run
     di automazione riprende la run, un task riprende il task, un turno sospeso riprende in streaming sul suo thread
-    (`resumed`, `thread_id`). Una richiesta chiusa solleva l'HTTPException di `closed_error`."""
+    (`resumed`, `thread_id`). Una richiesta chiusa solleva l'HTTPException di `closed_error`; una che si approva solo da uno
+    schermo, 403 `needs_screen`."""
     from app.agent import turn_checkpoints
     from app.api.agent_runner import start_turn_resume, thread_has_active_turn
     from app.registry.manager import get_registry_manager
@@ -61,11 +63,17 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
     denied = action in ("deny", "false", "refuse")
     req_body = ResolveApprovalRequest(action=action, resolved_by=resolved_by)
 
+    if approvals.needs_screen(request_id, action, req_body.resolved_by):
+        raise HTTPException(status_code=403, detail=approvals.NEEDS_SCREEN)
+
     resumed_run = _resolve_for_run(request_id, action, req_body.resolved_by)
     if resumed_run is not None:
         return resumed_run
 
     checkpoint = turn_checkpoints.load(request_id)
+    pending = approvals.get_approval_request(request_id)
+    if checkpoint is None and pending is not None:
+        refuse_incognito(pending.thread_id)  # senza il turno salvato, esito e risposta finirebbero su disco
     # Un'approvazione chiesta da un task riprende il task, non un turno della conversazione (T1_CONTRACT, punto 6)
     task_id = meta_of(checkpoint).get("task_id") if checkpoint else None
     if task_id:

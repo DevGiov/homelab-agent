@@ -8,6 +8,8 @@ vi.mock('./AppearanceTab', () => ({ AppearanceTab: () => <div>contenuto aspetto<
 vi.mock('./SecurityTab', () => ({ SecurityTab: () => <div>contenuto sicurezza</div> }));
 vi.mock('./mcp/McpTab', () => ({ McpTab: () => <div>contenuto mcp</div> }));
 vi.mock('./channels/ChannelsTab', () => ({ ChannelsTab: () => <div>contenuto canali</div> }));
+vi.mock('./home/HomeTab', () => ({ HomeTab: () => <div>contenuto casa</div> }));
+vi.mock('./devices/DevicesTab', () => ({ DevicesTab: () => <div>contenuto dispositivi</div> }));
 vi.mock('./tasks/TaskTab', () => ({ TaskTab: () => <div>contenuto task</div> }));
 vi.mock('./memory/MemoryTab', () => ({ MemoryTab: () => <div>contenuto memoria</div> }));
 vi.mock('./search/SearchTab', () => ({ SearchTab: () => <div>contenuto ricerca</div> }));
@@ -20,7 +22,7 @@ vi.mock('./assistant/AssistantTab', () => ({ AssistantTab: () => <div>contenuto 
 
 afterEach(cleanup);
 
-const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
+const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Casa e servizi', 'Dispositivi', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {

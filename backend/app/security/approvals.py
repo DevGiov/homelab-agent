@@ -16,12 +16,20 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from app.automations.db import approvals as approvals_db
+from app.devices import origin
 from app.security import permissions
 
 logger = logging.getLogger("approvals")
 
 APPROVAL_TTL_SECONDS = 3600  # un'ora: una scheda di chat o di task resta decidibile oltre i pochi secondi del turno
 RUN_APPROVAL_TTL_SECONDS = 24 * 3600  # una run può partire di notte: la decisione arriva quando l'utente c'è
+
+# Una richiesta che vale per una sola esecuzione, chiesta ogni volta (le cose protette, app.connectors.guard). Il segno è
+# nel suo `command_prefix`, che arriva ovunque si mostri la richiesta: chi la mostra non offre "per questa chat" e "sempre"
+ONCE_PREFIX = "once:"
+ONCE_TTL_SECONDS = 120
+# Dopo il "Sì" l'azione deve partire subito: un lavoro in coda che riprende più tardi chiede di nuovo
+ONCE_USE_SECONDS = 30
 
 
 @dataclass
@@ -51,6 +59,11 @@ class ApprovalRequest:
     # La decisione del revisore della modalità auto (app.security.auto_review): {decision, reason, rule, phase, model,
     # class, model_decision}. None se la richiesta non è passata dal revisore
     auto_review: Optional[Dict[str, Any]] = None
+    # L'impronta di ciò che la richiesta approva, quando gli argomenti da soli non lo dicono (app.connectors.guard). Solo in
+    # memoria: dopo un riavvio una richiesta `once:` non approva più niente
+    bound_to: Optional[str] = None
+    approved_at: Optional[float] = None
+    used: bool = False
 
 
 # Chi ha risolto una richiesta decisa dal revisore della modalità auto (resolved_by)
@@ -73,11 +86,15 @@ def create_approval_request(
     command_preview: Optional[str] = None,
     command_prefix: Optional[str] = None,
     reviewing: bool = False,
+    bound_to: Optional[str] = None,
+    ttl_seconds: int = APPROVAL_TTL_SECONDS,
 ) -> ApprovalRequest:
     """Crea e registra una nuova richiesta di approvazione interattiva.
 
     `reviewing`: la modalità auto la passa prima al revisore (stato `reviewing`, fuori dall'elenco delle pendenti):
-    `conclude_review` la consegna all'utente o la decide."""
+    `conclude_review` la consegna all'utente o la decide. `risk_reason`: per una richiesta fatta a un dispositivo comincia
+    da chi la chiede."""
+    risk_reason = " ".join(filter(None, (origin.asked_by(), risk_reason))) or None
     cmd_preview = command_preview or arguments.get("command") or arguments.get("cmd") or None
 
     req = ApprovalRequest(
@@ -91,6 +108,8 @@ def create_approval_request(
         command_prefix=command_prefix or permissions.extract_command_prefix(arguments),
         task=task,
         status=REVIEWING if reviewing else "pending",
+        bound_to=bound_to,
+        ttl_seconds=ttl_seconds,
     )
 
     with _approval_lock:
@@ -145,16 +164,73 @@ def get_approval_request(request_id: str) -> Optional[ApprovalRequest]:
 
 
 def bind_to_run(request_id: str, run_id: str, step_run_id: str, db_path: Optional[str] = None) -> None:
-    """Lega al passo di una run una richiesta nata dal guardrail, con la scadenza delle run."""
+    """Lega al passo di una run una richiesta nata dal guardrail, con la scadenza delle run; una richiesta `once:` tiene la
+    sua."""
     deadline = time.time() + RUN_APPROVAL_TTL_SECONDS
     with _approval_lock:
         req = _APPROVALS.get(request_id)
-        if req:
+        if req and is_once(req.command_prefix):
+            deadline = _deadline(req)
+        elif req:
             # In memoria la stessa scadenza della riga: 24 ore da adesso, non dalla creazione
             req.ttl_seconds = int(deadline - req.created_at)
     expires_at = datetime.fromtimestamp(deadline, tz=timezone.utc).isoformat()
     if not approvals_db.bind_approval_to_run(request_id, run_id, step_run_id, expires_at, db_path=db_path):
         logger.warning(f"Richiesta '{request_id}' non trovata: non legata alla run '{run_id}'")
+
+
+def is_once(command_prefix: Optional[str]) -> bool:
+    return (command_prefix or "").startswith(ONCE_PREFIX)
+
+
+def from_screen(resolved_by: Optional[str]) -> bool:
+    """Chi risolve vede la richiesta: la Web UI (`user`) o i pulsanti di un canale (`<canale>:<id utente>`). Una chiamata,
+    un dispositivo o il codice no."""
+    if resolved_by == "user":
+        return True
+    channel_id, _, user_id = (resolved_by or "").partition(":")
+    from app.channels.hub import get_hub
+    channel = get_hub().get(channel_id)
+    return bool(user_id and channel is not None and channel.capabilities.buttons)
+
+
+def needs_screen(request_id: str, action: Optional[str], resolved_by: Optional[str]) -> bool:
+    """Si sta approvando una richiesta `once:` senza uno schermo. Rifiutarla si può da ovunque."""
+    if str(action or "approve").lower().strip() in _DENY_ACTIONS or from_screen(resolved_by):
+        return False
+    req = get_approval_request(request_id)
+    if req is not None:
+        return is_once(req.command_prefix)
+    try:
+        row = approvals_db.get_automation_approval(request_id)
+    except Exception as e:
+        logger.warning(f"Lettura approval '{request_id}' non riuscita: {e}")
+        return True
+    return is_once((row or {}).get("command_prefix"))
+
+
+# `detail` della risposta HTTP 403 quando `needs_screen`
+NEEDS_SCREEN = {"code": "needs_screen", "message": "Questa azione si approva solo dalla Web UI o dai pulsanti di un canale."}
+
+
+def approves(request_id: str, bound_to: str) -> bool:
+    """La richiesta approvata vale per questa azione. Una che non è legata a niente (il gate di un'automazione), o che un
+    riavvio ha tolto dalla memoria, vale come per ogni altro tool."""
+    req = get_approval_request(request_id)
+    return req is None or (req.status == "approved" and req.bound_to in (None, bound_to))
+
+
+def use_once(request_id: str, bound_to: str) -> bool:
+    """Consuma l'approvazione di una richiesta `once:`: vera una volta sola, per la stessa azione, se l'ha data uno schermo
+    da meno di `ONCE_USE_SECONDS`. Conta solo ciò che è in memoria."""
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+        if (req is None or req.status != "approved" or req.used or req.bound_to != bound_to
+                or not is_once(req.command_prefix) or time.time() > (req.approved_at or 0) + ONCE_USE_SECONDS):
+            return False
+        req.used = True
+        resolved_by = req.resolved_by
+    return from_screen(resolved_by)
 
 
 def approved_request_for(request_id: str, tool_name: str, arguments: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> ApprovalRequest:
@@ -375,6 +451,7 @@ def _restore_approval(request_id: str) -> Optional[ApprovalRequest]:
 # Una richiesta che non si può più decidere: codice del dettaglio -> stato HTTP della risposta
 CLOSED_HTTP_STATUS = {"not_found": 404, "already_resolved": 409, "expired": 410}
 
+_DENY_ACTIONS = ("deny", "false", "refuse")
 _ACTION_LABELS = {"approved": "approvata", "denied": "rifiutata"}
 
 
@@ -491,7 +568,7 @@ def resolve_approval(
             return None
 
         normalized_action = str(action).lower().strip()
-        if normalized_action in ("deny", "false", "refuse"):
+        if normalized_action in _DENY_ACTIONS:
             req.status = "denied"
             req.resolved_by = resolved_by
             try:
@@ -502,8 +579,14 @@ def resolve_approval(
             return req
 
         # Azioni di approvazione
+        if is_once(req.command_prefix):
+            if not from_screen(resolved_by):
+                logger.warning(f"Approval {request_id}: '{resolved_by}' non è uno schermo, resta in attesa")
+                return None
+            normalized_action = "approve"
         req.status = "approved"
         req.resolved_by = resolved_by
+        req.approved_at = time.time()
         try:
             approvals_db.resolve_automation_approval(request_id, "approve", resolved_by=resolved_by)
         except Exception:

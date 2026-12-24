@@ -14,13 +14,15 @@ interface ToggleProps {
   id?: string;
   /** Id del testo che lo spiega. */
   describedBy?: string;
+  /** Classi in più sull'etichetta, es. per allargare l'area toccabile. */
+  className?: string;
 }
 
 /** Interruttore on/off con i colori del tema. */
-export const Toggle: React.FC<ToggleProps> = ({ checked, onChange, activeClass = 'peer-checked:bg-accent', size = 'md', disabled, title, label, id, describedBy }) => {
+export const Toggle: React.FC<ToggleProps> = ({ checked, onChange, activeClass = 'peer-checked:bg-accent', size = 'md', disabled, title, label, id, describedBy, className = '' }) => {
   const track = size === 'sm' ? 'w-8 h-4 after:h-3 after:w-3' : 'w-9 h-5 after:h-4 after:w-4';
   return (
-    <label className={`relative inline-flex items-center cursor-pointer ${disabled ? 'opacity-50 pointer-events-none' : ''}`} title={title}>
+    <label className={`relative inline-flex items-center cursor-pointer ${disabled ? 'opacity-50 pointer-events-none' : ''} ${className}`} title={title}>
       <input
         id={id}
         type="checkbox"
