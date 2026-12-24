@@ -327,7 +327,10 @@ def call_llm(
 
     if choice.fallback and sess:
         # L'interfaccia può dire "risposta dal modello locale"
-        sess.put({"type": "provider_fallback", "from": choice.origin, "to": provider.name, "reason": choice.fallback})
+        # `granted`: cosa l'utente aveva già concesso, così il pulsante per rifarla chiede anche quello
+        granted = provider_grant.reasons()
+        sess.put({"type": "provider_fallback", "from": choice.origin, "to": provider.name, "reason": choice.fallback,
+                  **({"granted": granted} if granted else {})})
 
     # Fase 1.1: delega al provider abstraction
     # `max_tokens` è la lunghezza della risposta: il server conta anche i token di ragionamento, che si aggiungono.

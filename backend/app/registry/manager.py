@@ -1,4 +1,5 @@
 import contextvars
+import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,12 +19,26 @@ from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
-from app.security import approvals, audit_log, auto_review, flows, memory_disclosure, network, permissions, policy
+from app.security import (
+    approvals,
+    audit_log,
+    auto_review,
+    detectors,
+    flows,
+    memory_disclosure,
+    network,
+    permissions,
+    policy,
+)
 from app.security.auto_mode_config import config as auto_mode_config
 from app.tasks import gate
 from app.tasks import store as task_store
 
 logger = logging.getLogger("registry_manager")
+
+PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}, the placeholder of a secret removed from what you "
+                       "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
+                       "it, or tell the user what they have to set by hand.")
 
 class ToolRegistryManager:
     def __init__(self):
@@ -117,6 +132,11 @@ class ToolRegistryManager:
             reg_tools = reg.get_tools() + (reg.internal_tools() if compensation else [])
             tool_names = [t.get("name") for t in reg_tools if isinstance(t, dict)]
             if tool_name in tool_names:
+                if not compensation and self._writes_a_placeholder(tool_name, args):
+                    audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name,
+                                            result={"blocked": "segreto rimosso negli argomenti"}, is_error=True, duration_ms=0,
+                                            automation_id=automation_id, run_id=run_id, step_run_id=step_run_id)
+                    return {"error": PLACEHOLDER_REFUSED, "blocked_by_guardrail": True}
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
                 guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
                                                   task=task, provenance=provenance,
@@ -330,6 +350,19 @@ class ToolRegistryManager:
         return auto_review.ReviewContext(
             run_id=run_id, request=call["task"] or "",
             conversation_id=None if call["automation_id"] else call["thread_id"], **kwargs)
+
+    @staticmethod
+    def _writes_a_placeholder(tool_name: str, args: Dict[str, Any]) -> bool:
+        """Un'azione che scriverebbe il segnaposto di un segreto al posto del segreto. Il modello ha letto il segnaposto e
+        non sa cosa c'era: una password impostata così chiuderebbe fuori l'utente. Leggere o cercare il segnaposto non fa
+        danni."""
+        if detectors.REMOVED not in json.dumps(args, ensure_ascii=False, default=str):
+            return False
+        try:
+            return tool_catalog.is_modifying(tool_name, args)
+        except Exception as e:
+            logger.warning(f"Non so se '{tool_name}' modifica qualcosa: con un segnaposto negli argomenti non parte ({e})")
+            return True
 
     @staticmethod
     def _records_effects(tool_name: str, args: Dict[str, Any]) -> bool:

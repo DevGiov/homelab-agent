@@ -11,6 +11,7 @@ etichetta `private`, l'output di un comando pure) si tolgono dai messaggi prima 
 Lo dà solo l'utente, con la richiesta HTTP: il modello e i canali non hanno modo di chiederlo."""
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass, replace
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional
@@ -57,14 +58,9 @@ def reasons() -> List[str]:
 
 
 def call_destination(provider: str, destination: Destination, tag: Tag) -> Destination:
-    """La destinazione di una chiamata al modello: con il consenso arriva a `private`. Il primo invio che ne ha bisogno
-    finisce nell'audit, come ogni uscita di dati confermata dall'utente (non in incognito, che non scrive niente)."""
-    given = _current(provider, LABEL)
-    if given is None or tag.label <= destination.clearance or tag.label > Label.PRIVATE:
+    """La destinazione di una chiamata al modello: con il consenso arriva a `private`."""
+    if tag.label <= destination.clearance or tag.label > Label.PRIVATE or not granted(provider, LABEL):
         return destination
-    if not given.recorded:
-        given.recorded = True
-        _record(destination, tag)
     return replace(destination, clearance=Label.PRIVATE)
 
 
@@ -74,18 +70,43 @@ def without_secrets(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [_clean(m) for m in messages]
 
 
-def _clean(value: Any) -> Any:
+def _clean(value: Any, field: str = "") -> Any:
     if isinstance(value, str):
-        return value if value.startswith("data:image/") else detectors.redact_secrets(value)[0]
+        if field == "url" and value.startswith("data:image/"):
+            return value
+        return _clean_arguments(value) if field == "arguments" else detectors.redact_secrets(value)[0]
     if isinstance(value, dict):
-        return {k: _clean(v) for k, v in value.items()}
+        return {k: _clean(v, k) for k, v in value.items()}
     if isinstance(value, list):
         return [_clean(v) for v in value]
     return value
 
 
-def _record(destination: Destination, tag: Tag) -> None:
+def _clean_arguments(text: str) -> str:
+    """Gli argomenti di un tool, che viaggiano come testo JSON: si puliscono i valori, non il testo, o il provider
+    riceverebbe un JSON rotto. Un campo che si chiama come un segreto vale per intero, anche corto."""
+    def clean(value: Any, name: str = "") -> Any:
+        if isinstance(value, str):
+            return detectors.REMOVED if value and detectors.is_secret_name(name) else detectors.redact_secrets(value)[0]
+        if isinstance(value, dict):
+            return {k: clean(v, str(k)) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v, name) for v in value]
+        return value
+    try:
+        return json.dumps(clean(json.loads(text)), ensure_ascii=False)
+    except ValueError:
+        return "{}"
+
+
+def record_exit(provider: str, destination: Destination, tag: Tag) -> None:
+    """Il primo invio del turno oltre il livello del provider finisce nell'audit, come ogni uscita di dati confermata
+    dall'utente (non in incognito, che non scrive niente)."""
     from app.agent.stream_session import current_session_var
+    given = _current(provider, LABEL)
+    if given is None or given.recorded:
+        return
+    given.recorded = True
     sess = current_session_var.get()
     logger.info(f"Dati {tag.label.key} verso {destination.id} per una risposta: consenso dell'utente")
     if sess is None or not sess.keep:

@@ -253,6 +253,7 @@ class LLMProvider(ABC):
             raise FlowDenied(decision)
         if destination is not own:
             messages = provider_grant.without_secrets(messages)
+            provider_grant.record_exit(self.name, destination, tag)
         start = time.monotonic()
         model = self.effective_model(model)
         if reasoning is None:

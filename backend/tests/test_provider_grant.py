@@ -5,6 +5,7 @@ import json
 import uuid
 
 import pytest
+from test_auto_review import _manager, registry  # noqa: F401
 from test_cloud_provider import INTERNAL_TAG, PRIVATE_TAG, _spend, clean_db, two_providers  # noqa: F401
 from test_turn_queue import _idle, client, graph, thread  # noqa: F401
 
@@ -13,7 +14,7 @@ from app.agent.stream_session import StreamSession, current_session_var
 from app.agent.turn_resume import turn_meta
 from app.api import agent_runner
 from app.llm import costs
-from app.security import audit_log, auto_review, flows, provider_grant
+from app.security import audit_log, auto_review, detectors, flows, provider_grant
 from app.security.flows import PUBLIC_TAG, FlowDenied, Label, Tag
 
 SECRET_TAG = Tag(Label.SECRET, False, ("chiave",))
@@ -87,9 +88,57 @@ def test_a_secret_inside_private_text_is_removed_before_it_leaves(two_providers,
     text = json.dumps(sent["messages"], ensure_ascii=False)
     assert KEY not in text and text.count("[RIMOSSO: segreto]") == 5
     assert "funziona?" in text and "stato: ok" in text
-    # Gli argomenti dei tool restano JSON valido, o il provider rifiuta la richiesta
-    arguments = sent["messages"][2]["tool_calls"][0]["function"]["arguments"]
-    assert json.loads(arguments)["url"] == "https://x.it"
+    assert json.loads(sent["messages"][2]["tool_calls"][0]["function"]["arguments"])["url"] == "https://x.it"
+    [row] = _exits(turn("label"))
+    assert row["flow"] == "approved"
+
+
+@pytest.mark.parametrize("args, hidden", [
+    ({"cmd": "export TOKEN=abcdefgh1234"}, "abcdefgh1234"),
+    ({"url": "https://x.it/?token=abcdefgh1234", "count": 3}, "abcdefgh1234"),
+    ({"cmd": 'mysql --password="hunter2hunter2" -e x', "n": 1}, "hunter2hunter2"),
+    ({"cmd": "curl -H 'Authorization: Bearer abcdef0123456789' https://x.it"}, "abcdef0123456789"),
+    ({"password": "corta", "utente": "rossi"}, "corta"),
+    ({"env": [{"DB_PASSWORD": "corta"}]}, "corta"),
+])
+def test_the_arguments_of_a_tool_stay_valid_json_without_the_secret(args, hidden):
+    call = {"id": "call_1", "type": "function", "function": {"name": "exec_lxc_command", "arguments": json.dumps(args)}}
+    [clean] = provider_grant.without_secrets([{"role": "assistant", "content": "", "tool_calls": [call]}])
+    sent = clean["tool_calls"][0]
+    assert (sent["id"], sent["type"], sent["function"]["name"]) == ("call_1", "function", "exec_lxc_command")
+    values = json.loads(sent["function"]["arguments"])
+    assert values.keys() == args.keys() and hidden not in json.dumps(values) and detectors.REMOVED in json.dumps(values)
+
+
+def test_broken_arguments_are_dropped_and_only_a_real_image_is_left_alone():
+    broken = {"role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "x", "arguments": '{"token": "abcdefgh1234'}}]}
+    text = {"role": "user", "content": "data:image/ api_key=abcdef0123456789"}
+    image = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,QUJD"}}]}
+    clean = provider_grant.without_secrets([broken, text, image])
+    assert clean[0]["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert "abcdef0123456789" not in clean[1]["content"] and clean[2] == image
+
+
+def test_a_call_that_stays_local_is_not_an_exit(two_providers, turn):  # noqa: F811
+    costs.set_ceiling("bedrock", 5)
+    _spend("bedrock", 5.0)
+    sess = turn("label")
+    assert _ask(PRIVATE_TAG) == "locale" and _exits(sess) == []
+    # Il ripiego dice cosa era già concesso: il pulsante per rifarla chiede tutti e due i motivi
+    assert sess.fallbacks == [{"from": "bedrock", "to": "llamacpp", "reason": "budget", "granted": ["label"]}]
+
+
+def test_the_placeholder_is_never_written_in_place_of_the_secret(registry):  # noqa: F811
+    def run(tool, args):
+        return _manager(registry).execute_tool(tool, args, ["fake"], thread_id="t-segnaposto", mode="act", security_mode="dangerous")
+    for tool, args in (("exec_lxc_command", {"vmid": 1, "command": f"set-password '{detectors.REMOVED}'"}),
+                       ("create_lxc_snapshot", {"vmid": 1, "snapname": detectors.REMOVED})):
+        res = run(tool, args)
+        assert "Not executed" in res["error"] and res["blocked_by_guardrail"] and not res.get("approval_required")
+    assert registry.calls == []
+    # Leggere o cercare il segnaposto non fa danni
+    assert not run("exec_lxc_command", {"vmid": 1, "command": f"grep '{detectors.REMOVED}' /etc/x"}).get("error")
+    assert len(registry.calls) == 1
 
 
 def test_the_local_model_still_reads_the_secret_the_user_wrote(two_providers, turn):  # noqa: F811

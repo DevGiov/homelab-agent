@@ -3,7 +3,10 @@
 Verifiche su valori inventati conformi agli algoritmi ufficiali (IBAN mod 97, Codice Fiscale, Luhn),
 casi limite negativi, redazione dei segreti ed elevazione delle etichette.
 """
+import pytest
+
 from app.security.detectors import (
+    is_secret_name,
     label_for,
     redact_secrets,
     scan,
@@ -127,6 +130,48 @@ def test_secret_key_value_pairs():
         # Lo span deve essere SOLO il valore
         matched = f"Impostato {raw} nel file"[findings[0].start:findings[0].end]
         assert matched == expected_val, f"Atteso {expected_val!r}, ottenuto {matched!r}"
+
+
+@pytest.mark.parametrize("text, secret", [
+    ('{"password": "hunter2hunter2", "utente": "rossi"}', "hunter2hunter2"),
+    ('{"stdout": "{\\"api_key\\": \\"abcdef0123456789\\", \\"n\\": 1}"}', "abcdef0123456789"),
+    ("DB_PASSWORD=hunter2hunter2", "hunter2hunter2"),
+    ("export AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCY", "wJalrXUtnFEMIK7MDENGbPxRfiCY"),
+    ("x-api-key: abcdef0123456789", "abcdef0123456789"),
+    ('client_secret = "abcdef0123456789"', "abcdef0123456789"),
+    ('"Authorization": "Bearer abcdef0123456789"', "abcdef0123456789"),
+    ("usa Bearer abcdef0123456789XYZ nella richiesta", "abcdef0123456789XYZ"),
+    ("mysql --password hunter2hunter2 -e x", "hunter2hunter2"),
+    ("postgres://admin:hunter2@db/x", "hunter2"),
+    ("https://rossi:p4ss@example.org/repo.git", "p4ss"),
+    ("sk-or-v1-0123456789abcdef0123456789abcdef", "sk-or-v1-0123456789abcdef0123456789abcdef"),
+    ("la password è hunter2hunter2, provala", "hunter2hunter2"),
+    ("-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg\n-----END PRIVATE KEY-----", "MIIEvQIBADANBg"),
+    ("-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nBKcwggSjAgEAAoIBAQ\n... [troncato]", "BKcwggSjAgEAAoIBAQ"),
+    ("-----BEGIN RSA PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\\nBKcwggSjAgEAAoIBAQ", "BKcwggSjAgEAAoIBAQ"),
+])
+def test_secret_in_common_formats(text, secret):
+    assert any(f.kind == "secret" for f in scan(text))
+    clean, count = redact_secrets(text)
+    assert secret not in clean and count == 1
+    assert redact_secrets(clean) == (clean, 0)  # il segnaposto non è un altro segreto
+
+
+@pytest.mark.parametrize("text", [
+    "la password è sbagliata, che faccio?", "il token è scaduto ieri", "la chiave è sotto lo zerbino",
+    "max_tokens: 100000000", "https://example.org:8443/a@b", "http://192.168.1.10:8080/v1", "scrivi a mario.rossi@example.org",
+    "bearer authentication-with-headers", "secretary: Mario Rossi", "- token\n- password\n- utente",
+    "Serve la riga -----BEGIN PRIVATE KEY----- in testa.", "docker run --token-file /run/x", "12:30:45 riunione",
+])
+def test_text_about_secrets_is_not_a_secret(text):
+    assert not [f for f in scan(text) if f.kind == "secret"]
+
+
+@pytest.mark.parametrize("name, expected", [("password", True), ("DB_PASSWORD", True), ("x-api-key", True), ("accessToken", True),
+                                            ("clientSecret", True), ("tokens", False), ("max_tokens", False), ("url", False),
+                                            ("secretary", False), ("key", False)])
+def test_field_names_that_announce_a_secret(name, expected):
+    assert is_secret_name(name) is expected
 
 
 def test_secret_key_value_negative():

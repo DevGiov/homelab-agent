@@ -64,8 +64,9 @@ class ChatResponse(BaseModel):
     thread_title: Optional[str] = None
     # Sensibilità del turno: {"label", "untrusted", "reasons"} (app.security.flows.Tag)
     sensitivity: Optional[Dict[str, Any]] = None
-    # Chiamate del turno andate al modello locale: [{"from", "to", "reason": "label" | "budget"}], senza ripetizioni
-    fallbacks: Optional[List[Dict[str, str]]] = None
+    # Chiamate del turno andate al modello locale: [{"from", "to", "reason": "label" | "budget"}], senza ripetizioni, con
+    # `granted` (i motivi che l'utente aveva già concesso) in una risposta rifatta con il provider scelto
+    fallbacks: Optional[List[Dict[str, Any]]] = None
     # Ricordi di altri contesti esclusi perché il provider del turno non li può ricevere: {"count", "relevant", "labels"}
     memory_withheld: Optional[Dict[str, Any]] = None
     approval_required: Optional[bool] = None

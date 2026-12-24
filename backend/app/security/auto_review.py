@@ -652,7 +652,9 @@ def take_auto_approved() -> Optional[Dict[str, Any]]:
 
 def _user_decision(row: Mapping[str, Any]) -> Optional[str]:
     from app.security.approvals import AUTO_REVIEWER
-    if row.get("resolved_by") == AUTO_REVIEWER:
+    resolver = row.get("resolved_by") or ""
+    # `system:*`: chiusa dal codice (un ritorno indietro, una run annullata), non è un parere dell'utente
+    if resolver == AUTO_REVIEWER or resolver.startswith("system:"):
         return None
     action = row.get("resolution_action")
     return action if action in ("approved", "denied") else None

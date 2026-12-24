@@ -621,18 +621,20 @@ Verifica: test con il modello finto per ogni esito (non rivelate, rivelate, erro
 
 Decisione del 24/12/2026. Quando il provider scelto non può ricevere i dati del turno, o ha raggiunto il tetto di spesa, la chiamata passa al provider di ripiego e il messaggio lo dice (PROVIDERS_DESIGN 5.7). Finora l'utente non poteva scegliere altrimenti, se non alzando il livello del provider per tutto. Ora sotto l'ultima risposta che ha ripiegato c'è "Rifai con <provider>".
 
-**Cosa concede.** Una conferma dice cosa riceverà il provider; poi la stessa domanda riparte con quel provider e il suo modello. Il consenso ([`provider_grant.py`](../../backend/app/security/provider_grant.py)) ha uno o due motivi, gli stessi del ripiego: `label` (dati fino a `private`) e `budget` (oltre il tetto). Se la risposta rifatta ripiega di nuovo per l'altro motivo, il pulsante chiede entrambi.
+**Cosa concede.** Una conferma dice cosa riceverà il provider; poi la stessa domanda riparte con quel provider e il suo modello. Il consenso ([`provider_grant.py`](../../backend/app/security/provider_grant.py)) ha uno o due motivi, gli stessi del ripiego: `label` (dati fino a `private`) e `budget` (oltre il tetto). Se la risposta rifatta ripiega di nuovo per l'altro motivo, il pulsante chiede entrambi (il ripiego salva con sé `granted`, ciò che era già concesso). La richiesta riparte da capo: se la risposta di prima ha usato dei tool, la conferma avvisa che può ripetere le azioni.
 
 **Cosa non concede.**
 
 - Vale per un provider e per una risposta: sta sulla sessione del turno, e un turno finito o fermato non ne ha più. Il livello del provider non cambia. Dopo un'approvazione chiesta a metà della risposta il consenso resta, perché la risposta è la stessa.
 - Un turno così non delega: un task ha una sessione sua, senza consenso.
 - La memoria richiamata resta quella che il provider può ricevere (9.7), e il revisore della modalità auto non lo usa: con un provider che non può vedere i dati, chiede all'utente.
-- **I segreti restano fuori**, senza un "approva comunque" (decisione 15). L'etichetta `secret` è negata a ogni livello. In più, un segreto dentro un testo privato (una chiave scritta in chat, l'output di un comando) si toglie dai messaggi prima dell'invio, con gli stessi rilevatori delle uscite. Un segreto che i rilevatori non riconoscono, o dentro un'immagine, esce: la conferma lo rende una scelta dell'utente, non una garanzia.
+- **I segreti restano fuori**, senza un "approva comunque" (decisione 15). L'etichetta `secret` è negata a ogni livello. In più, un segreto dentro un testo privato (una chiave scritta in chat, l'output di un comando) si toglie dai messaggi prima dell'invio, con gli stessi rilevatori delle uscite; gli argomenti dei tool si puliscono valore per valore, così restano JSON valido. Il modello vede un segnaposto e non può scriverlo al posto del segreto: un'azione che lo ha negli argomenti non parte. Un segreto che i rilevatori non riconoscono, o dentro un'immagine, esce: la conferma lo rende una scelta dell'utente, non una garanzia.
 
 **Chi può darlo.** Solo la richiesta HTTP dell'utente (`ChatRequest.provider_grant`, che vuole `provider`). Il modello e i canali non hanno modo di chiederlo. Il primo invio che ne ha bisogno finisce nell'audit con esito `approved` (tool `provider_answer`), tranne in incognito.
 
-Test: `backend/tests/test_provider_grant.py`, `frontend/src/components/chat/Chat.redo.test.tsx`.
+**Revisione indipendente del 24/12/2026** (prima dell'installazione). Nessuna fuga del consenso verso altri turni, provider o lavori. Corretti: i rilevatori non vedevano formati comuni (`"password": "..."` in un JSON, `DB_PASSWORD=`, chiavi PKCS8 o troncate, credenziali in un indirizzo, `sk-or-`), e ora li vedono ovunque si usino; la pulizia rompeva il JSON degli argomenti; rigenerare o modificare in incognito salvava la conversazione; l'audit segnava un invio anche quando la chiamata restava in locale.
+
+Test: `backend/tests/test_provider_grant.py`, `backend/tests/test_detectors.py`, `frontend/src/components/chat/Chat.redo.test.tsx`.
 
 ## 10. Decisioni
 

@@ -122,6 +122,8 @@ export interface ProviderRedo {
   provider: string;
   model?: string;
   grant: FallbackReason[];
+  /** La risposta da rifare ha usato dei tool: rifarla può ripetere ciò che hanno fatto. */
+  repeatsTools?: boolean;
 }
 
 /**
@@ -131,16 +133,18 @@ export interface ProviderRedo {
 export function providerRedo(msg: FormattedMessage): ProviderRedo | null {
   const provider = msg.fallbacks?.[0]?.from;
   if (!provider) return null;
-  const reasons = msg.fallbacks!.filter((f) => f.from === provider).map((f) => f.reason);
-  return { provider, model: msg.provider === provider ? msg.model : undefined, grant: [...new Set([...(msg.provider_grant ?? []), ...reasons])] };
+  const grant = [...new Set(msg.fallbacks!.filter((f) => f.from === provider).flatMap((f) => [...(f.granted ?? []), f.reason]))];
+  const repeatsTools = Boolean(msg.execution_trace?.some((step) => !step.error && !step.approval_required));
+  return { provider, model: msg.provider === provider ? msg.model : undefined, grant, repeatsTools };
 }
 
 /** Cosa succede rifacendo la risposta con quel provider: la conferma prima di farlo. */
-export function redoWarning({ provider, grant }: ProviderRedo): string {
+export function redoWarning({ provider, grant, repeatsTools }: ProviderRedo): string {
   const effects = [
     grant.includes('label') &&
       `${provider} riceverà anche i dati privati della conversazione e quelli che l'agente legge per rispondere, come calendario e posta. I ricordi che ${provider} non può ricevere e i segreti riconosciuti restano esclusi.`,
-    grant.includes('budget') && `La risposta può superare il tetto di spesa.`,
+    grant.includes('budget') && 'La risposta può superare il tetto di spesa.',
+    repeatsTools && 'La richiesta riparte da capo: se la risposta di prima ha già fatto delle azioni, può ripeterle.',
   ].filter(Boolean);
   return `${effects.join(' ')} Vale solo per questa risposta.`;
 }

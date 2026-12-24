@@ -533,10 +533,15 @@ def test_the_auto_decisions_api_compares_shadow_with_the_user(cfg, reviewer, reg
         stopped = _run(registry, "create_lxc_snapshot", {"vmid": vmid}, thread="t-api")
         approvals.resolve_approval(stopped["request_id"], "approve")
 
+    # Una richiesta fermata e poi chiusa dal codice (un ritorno indietro) non è un parere dell'utente
+    reviewer.decision = "deny"
+    closed = _run(registry, "create_lxc_snapshot", {"vmid": 7}, thread="t-api")
+    approvals.resolve_approval(closed["request_id"], "deny", resolved_by="system:rollback")
+
     body = CLIENT.get("/v1/security/auto-decisions?hours=1").json()
     assert body["hours"] == 1
     ours = [r for r in body["recent"] if r["thread_id"] == "t-api"]
-    assert len(ours) == 6
+    assert len(ours) == 7
     assert set(ours[0]) == {"request_id", "created_at", "tool_name", "thread_id", "preview", "status", "class", "phase",
                             "decision", "reason", "rule", "model", "model_decision", "user_decision"}
     by_id = {r["request_id"]: r for r in ours}

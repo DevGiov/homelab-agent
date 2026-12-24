@@ -60,7 +60,7 @@ describe('rifare una risposta con il provider scelto', () => {
     expect(dialog.textContent).toContain('Vale solo per questa risposta.');
     expect(onRedoWithProvider).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Rifai' }));
-    await waitFor(() => expect(onRedoWithProvider).toHaveBeenCalledWith('a1', { provider: 'openrouter', model: 'nuvola', grant: ['label'] }));
+    await waitFor(() => expect(onRedoWithProvider).toHaveBeenCalledWith('a1', { provider: 'openrouter', model: 'nuvola', grant: ['label'], repeatsTools: false }));
   });
 
   it('senza la conferma non succede nulla', async () => {
@@ -83,12 +83,20 @@ describe('rifare una risposta con il provider scelto', () => {
 describe('cosa si concede', () => {
   it('ogni motivo del ripiego, insieme a quelli già concessi', () => {
     expect(providerRedo(reply('a1', { fallbacks: [note('label'), note('budget')] }))?.grant).toEqual(['label', 'budget']);
-    expect(providerRedo(reply('a1', { fallbacks: [note('budget')], provider_grant: ['label'] }))?.grant).toEqual(['label', 'budget']);
+    expect(providerRedo(reply('a1', { fallbacks: [{ ...note('budget'), granted: ['label'] }] }))?.grant).toEqual(['label', 'budget']);
     expect(providerRedo(reply('a1', { fallbacks: null }))).toBeNull();
   });
 
   it('il modello è quello della risposta solo se è di quel provider', () => {
     expect(providerRedo(reply('a1', { provider: 'llamacpp', model: 'locale' }))?.model).toBeUndefined();
+  });
+
+  it('avvisa che può ripetere le azioni solo se la risposta ha usato dei tool', () => {
+    const step = { step_id: 1, tool_name: 'calendar_create_event', result: { ok: true } };
+    const redo = (trace: FormattedMessage['execution_trace']) => redoWarning(providerRedo(reply('a1', { execution_trace: trace }))!);
+    expect(redo([step])).toContain('può ripeterle');
+    expect(redo([{ ...step, error: 'no' }, { ...step, approval_required: true }])).not.toContain('ripeterle');
+    expect(redo(undefined)).not.toContain('ripeterle');
   });
 
   it('la conferma parla solo di ciò che si concede', () => {

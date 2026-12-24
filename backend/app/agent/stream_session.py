@@ -253,7 +253,7 @@ class StreamSession:
                 event = self._with_duration(event)
                 self._record_step(event)
             elif ev_type == "provider_fallback":
-                note = {k: event.get(k) for k in ("from", "to", "reason")}
+                note = {k: event[k] for k in ("from", "to", "reason", "granted") if event.get(k)}
                 if note not in self.fallbacks:
                     self.fallbacks.append(note)
             self.broadcast(event)
