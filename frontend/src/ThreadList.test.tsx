@@ -111,6 +111,7 @@ describe('ThreadList', () => {
       '/vista-automations',
       '/vista-projects',
       '/vista-calendar',
+      '/vista-proposals',
       '/vista-memory',
       '/vista-metrics',
     ]);
@@ -126,6 +127,7 @@ describe('ThreadList', () => {
       '/automazioni',
       '/progetti',
       '/calendario',
+      '/proposte',
       '/memoria',
       '/metriche',
     ]);

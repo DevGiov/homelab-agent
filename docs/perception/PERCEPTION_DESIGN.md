@@ -1,6 +1,6 @@
 # Percezione: molti ingressi, un filtro leggero, un modello grande
 
-Deciso dal maintainer il 24/12/2026: l'architettura è ispirata a EXAMEN, un progetto precedente, ma non ne riusa il codice né i servizi. Deve funzionare con **qualunque** ingresso (uno speaker, un orologio, degli occhiali, una telecamera, un sensore) e **solo con modelli locali**. Stato: la fase P1 è costruita nel backend (sezioni 10-13). Non ci sono ancora la casella nella Web UI, il riepilogo del giorno, le notifiche, l'adattatore di Home Assistant e l'uso dei fotogrammi.
+Deciso dal maintainer il 24/12/2026: l'architettura è ispirata a EXAMEN, un progetto precedente, ma non ne riusa il codice né i servizi. Deve funzionare con **qualunque** ingresso (uno speaker, un orologio, degli occhiali, una telecamera, un sensore) e **solo con modelli locali**. Stato: la fase P1 è costruita nel backend (sezioni 10-13). Nella Web UI ci sono la pagina «Proposte» (`/proposte`, con il numero di quelle in attesa sulla navigazione) e la scheda «Ascolto e sensori» delle impostazioni. Non ci sono ancora il riepilogo del giorno, le notifiche, l'adattatore di Home Assistant e l'uso dei fotogrammi.
 
 ## 1. Il percorso
 

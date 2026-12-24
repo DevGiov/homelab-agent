@@ -8,6 +8,7 @@ import { useConversationChoices } from './hooks/useConversationChoices';
 import { navigate, useRoute } from './hooks/useRoute';
 import { documentTitle, formatRoute, HOME, viewRoute, type AppView, type Route } from './utils/route';
 import { useDiagnosticsPanel } from './hooks/useDiagnosticsPanel';
+import { usePendingProposals } from './hooks/usePendingProposals';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { AssistantNameContext, useAssistantName, useLoadAssistantName } from './hooks/useAssistantName';
 import { useModalFocus } from './hooks/useModalFocus';
@@ -25,6 +26,9 @@ const ProjectsView = lazy(() =>
 const CalendarView = lazy(() =>
   import('./components/calendar/CalendarView').then((m) => ({ default: m.CalendarView })),
 );
+const ProposalsView = lazy(() =>
+  import('./components/proposals/ProposalsView').then((m) => ({ default: m.ProposalsView })),
+);
 const MemoryView = lazy(() =>
   import('./components/memory/MemoryView').then((m) => ({ default: m.MemoryView })),
 );
@@ -40,6 +44,7 @@ function MainLayout() {
   const appName = useAssistantName();
   const route = useRoute();
   const currentView = route.view;
+  const pendingProposals = usePendingProposals();
   const {
     threads,
     isLoadingThreads,
@@ -133,6 +138,13 @@ function MainLayout() {
     navigate({ view: 'chat', threadId });
   };
 
+  // La conversazione nata da una proposta non è ancora nell'elenco di questa pagina: lo si rilegge prima di aprirla, o la
+  // URL di una conversazione sconosciuta tornerebbe alla pagina iniziale
+  const openListedThread = async (threadId: string) => {
+    await loadThreads(true);
+    openThread(threadId);
+  };
+
   // Titolo della scheda: il posto, con il titolo della conversazione appena si conosce
   const threadTitle = currentThreadTitle || threads.find((t) => t.thread_id === currentThreadId)?.title;
   useEffect(() => {
@@ -224,6 +236,7 @@ function MainLayout() {
           isBackendHealthy={isBackendHealthy}
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           currentView={currentView === 'task' ? 'chat' : currentView}
+          pendingProposals={pendingProposals}
           viewHref={(v) => formatRoute(routeForView(v))}
           onViewChange={(v) => {
             navigate(routeForView(v));
@@ -292,6 +305,13 @@ function MainLayout() {
             <AutomationsView
               initialArtifactId={route.view === 'automations' ? route.artifactId ?? null : null}
               onClearInitialArtifact={() => navigate(viewRoute('automations'), { replace: true })}
+              onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+            />
+          </LazyBoundary>
+        ) : currentView === 'proposals' ? (
+          <LazyBoundary title="Errore nella vista proposte">
+            <ProposalsView
+              onOpenConversation={(threadId) => void openListedThread(threadId)}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
             />
           </LazyBoundary>
