@@ -242,8 +242,34 @@ export type RoleModelSettings = Record<string, SettingField<string>> & {
   status: { provider: string; roles: Array<{ role: string; description: string }> };
 };
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models' | 'agent' | 'system';
+export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models' | 'agent' | 'system' | 'metamcp';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);
 export const resetSection = <T>(section: SettingsSectionName): Promise<T> => http.post(`/settings/${section}/reset`);
+
+/** La sezione `metamcp`: indirizzo e chiave del server MCP predefinito. */
+export interface DefaultMcpSettings {
+  /** Vuoto = nessun server predefinito. Un altro indirizzo non vuoto vuole conferma, e la chiave va scritta di nuovo. */
+  url: SettingField<string>;
+  secrets: { api_key: SecretStatus };
+  /** `ok` è `null` senza un indirizzo; `key_withheld`: la chiave del .env non parte verso questo indirizzo. */
+  status: { ok: boolean | null; tool_count: number; error: string | null; key_withheld: boolean };
+  can_store_secrets: boolean;
+}
+
+export interface DefaultMcpDraft {
+  fields?: { url?: string | null };
+  secrets?: { api_key?: string | null };
+}
+
+export interface DefaultMcpTest {
+  ok: boolean;
+  tools: number | null;
+  error: string | null;
+}
+
+/** Prova indirizzo e chiave della bozza, senza salvarli. */
+export function testDefaultMcpServer(draft: DefaultMcpDraft): Promise<DefaultMcpTest> {
+  return http.post('/settings/metamcp/test', draft);
+}

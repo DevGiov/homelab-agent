@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Plus, RefreshCw } from 'lucide-react';
 import {
   createMcpServer,
@@ -16,9 +16,13 @@ import { useConfirm } from '../../../hooks/useConfirm';
 import { useFeedback } from '../../../hooks/useFeedback';
 import { formatApiError } from '../../../utils/error';
 import { ConfirmDialog } from '../../ConfirmDialog';
+import { DefaultServerForm } from './DefaultServerForm';
 import { ServerCard } from './ServerCard';
 import { ServerForm } from './ServerForm';
 import { McpFlowsSection } from './McpFlowsSection';
+
+/** La scheda del server predefinito quando non ha un indirizzo (l'API non lo elenca): da qui lo si rimette. */
+const NO_DEFAULT_SERVER: MCPServer = { id: 'metamcp', name: 'MetaMCP', url: '', enabled: false, builtin: true, has_token: false, status: null };
 
 /** Server MCP collegati all'agente e impostazioni dei loro tool; le modifiche valgono subito, senza riavvio. */
 export const McpTab: React.FC = () => {
@@ -28,6 +32,11 @@ export const McpTab: React.FC = () => {
   const [form, setForm] = useState<{ server?: MCPServer } | null>(null);
   const { feedback, notify } = useFeedback();
   const { confirm, dialog } = useConfirm();
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [editingDefault, setEditingDefault] = useState(false);
+  // Sale quando cambia il server predefinito: la classificazione si rilegge, può essere tornata al punto di partenza
+  const [defaultVersion, setDefaultVersion] = useState(0);
+  const editDefaultRef = useRef<HTMLButtonElement>(null);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -37,6 +46,7 @@ export const McpTab: React.FC = () => {
         const [serverList, toolList] = await Promise.all([listMcpServers(), listMcpTools()]);
         setServers(serverList);
         setTools(toolList);
+        setIsLoaded(true);
       } catch (err) {
         notify('error', `Server MCP non caricati: ${formatApiError(err)}`);
       } finally {
@@ -79,6 +89,13 @@ export const McpTab: React.FC = () => {
     }
   };
 
+  const closeDefault = () => {
+    setEditingDefault(false);
+    editDefaultRef.current?.focus();
+  };
+
+  const shown = isLoaded && !servers.some((s) => s.builtin) ? [NO_DEFAULT_SERVER, ...servers] : servers;
+
   return (
     <div className="stack-y-3">
       <ConfirmDialog {...dialog} />
@@ -108,7 +125,7 @@ export const McpTab: React.FC = () => {
         </div>
       )}
 
-      <McpFlowsSection tools={tools} notify={notify} />
+      <McpFlowsSection key={defaultVersion} tools={tools} notify={notify} />
 
       {form ? (
         <ServerForm
@@ -131,12 +148,12 @@ export const McpTab: React.FC = () => {
         </button>
       )}
 
-      {isLoading && servers.length === 0 ? (
+      {isLoading && shown.length === 0 ? (
         <div className="flex items-center justify-center gap-2 py-6 text-xs text-fg-muted">
           <Loader2 size={14} className="animate-spin text-accent-text" /> Interrogazione dei server…
         </div>
       ) : (
-        servers.map((server) => (
+        shown.map((server) => (
           <ServerCard
             key={server.id}
             server={server}
@@ -147,7 +164,24 @@ export const McpTab: React.FC = () => {
                 `Server '${server.name}' ${enabled ? 'attivato' : 'disattivato'}.`
               )
             }
-            onEdit={() => setForm({ server })}
+            onEdit={() => (server.builtin ? setEditingDefault((open) => !open) : setForm({ server }))}
+            editButtonRef={server.builtin ? editDefaultRef : undefined}
+            editor={
+              server.builtin &&
+              editingDefault && (
+                <DefaultServerForm
+                  confirm={confirm}
+                  onClose={closeDefault}
+                  onSaved={async (next, message) => {
+                    closeDefault();
+                    setDefaultVersion((v) => v + 1);
+                    if (next.status.ok === false) notify('error', `${message} Il server non risponde: ${next.status.error ?? 'nessun dettaglio'}`);
+                    else notify('success', message);
+                    await load();
+                  }}
+                />
+              )
+            }
             onDelete={async () => {
               if (await confirm({ message: `Eliminare il server '${server.name}'? I suoi tool spariranno dal catalogo dell'agente.` })) {
                 attempt(() => deleteMcpServer(server.id), `Server '${server.name}' eliminato.`);

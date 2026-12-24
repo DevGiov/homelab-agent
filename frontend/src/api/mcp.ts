@@ -14,7 +14,7 @@ export interface MCPServer {
   name: string;
   url: string;
   enabled: boolean;
-  /** Server predefinito (MetaMCP) configurato dal .env: non modificabile dalla UI. */
+  /** Server predefinito (MetaMCP): indirizzo e chiave sono la sezione `metamcp` delle impostazioni. */
   builtin: boolean;
   has_token: boolean;
   status: MCPServerStatus | null;
