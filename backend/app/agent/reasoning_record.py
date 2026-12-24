@@ -2,7 +2,7 @@
 3.4): difficoltà, scelta dell'utente e, per fase, il livello delle chiamate fatte. Finisce in `metrics["reasoning"]`."""
 from typing import Any, Dict, Mapping, Optional
 
-from app.agent.turn_reasoning import valid_choice, valid_difficulty
+from app.agent.turn_reasoning import TurnReasoning, valid_choice, valid_difficulty
 from app.llm import roles
 
 # Le altre chiamate (router, titolo, memoria, ...) servono il turno e non si mostrano
@@ -29,6 +29,10 @@ class ReasoningRecord:
 
     def set_inputs(self, difficulty: Any, choice: Any) -> None:
         self.difficulty, self.choice, self.known = valid_difficulty(difficulty), valid_choice(choice), True
+
+    def turn(self) -> TurnReasoning:
+        """Gli ingressi del turno, per un tool che chiama un modello (la modalità non sposta il suo livello)."""
+        return TurnReasoning(difficulty=self.difficulty, choice=self.choice)
 
     def note(self, role: str, level: Optional[str], sent: Optional[str], tokens: Optional[int]) -> None:
         """Una chiamata riuscita. Di una fase vale il livello dell'ultima; `first` è quello della prima, se diverso."""

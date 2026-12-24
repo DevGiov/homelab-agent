@@ -5,6 +5,8 @@ import urllib.error
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from app.agent.stream_session import current_session_var
+from app.agent.turn_reasoning import TurnReasoning
 from app.core import image_utils
 from app.core.config import settings
 from app.llm import providers, roles
@@ -126,8 +128,11 @@ class VisionRegistry(BaseToolRegistry):
             {"type": "image_url", "image_url": {"url": data_url}},
         ]}]
         logger.info(f"Ispezione visiva di {source_desc} ({w}x{h}, {len(opt_bytes)} byte) con '{model}'")
+        # Come le altre fasi, con difficoltà e scelta del turno; fuori da un turno `medium`.
         # Un provider senza profili di ragionamento (un cloud) riceve richieste che non ragionano, come in call_llm
-        reasoning = resolve(model, "medium" if getattr(provider, "reasoning_controls", True) else "off", temperature=0.2)
+        sess = current_session_var.get()
+        level = (sess.reasoning_used.turn() if sess is not None else TurnReasoning()).vision()
+        reasoning = resolve(model, level if getattr(provider, "reasoning_controls", True) else "off", temperature=0.2)
         # Come call_llm: il server conta nei max_tokens anche il ragionamento
         result = provider.chat(messages, tag=tag, role=roles.VISION, model=model, max_tokens=4096 + (reasoning.budget if reasoning.enabled else 0),
                                reasoning=reasoning, **({"fallback": choice.fallback} if choice.fallback else {}))

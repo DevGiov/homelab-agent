@@ -1,11 +1,14 @@
-"""Il ragionamento salvato con il messaggio dell'agente (`metrics["reasoning"]`): le chiamate
+"""Il ragionamento salvato con il messaggio dell'agente (`metrics["reasoning"]`) e quello di `inspect_image`: le chiamate
 passano dal vero `LLMProvider.chat`, il modello è finto (solo `_chat`)."""
+import io
 import json
 import time
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from PIL import Image
 
 from app.agent import graph as graph_module
 from app.agent import turn_checkpoints
@@ -20,6 +23,7 @@ from app.core.config import settings
 from app.llm import providers
 from app.llm.providers import CloudOpenAIProvider, OpenAICompatProvider
 from app.memory import thread_store
+from app.registry.vision import VisionRegistry
 from app.security import approvals, flows
 from app.security.flows import PUBLIC_TAG, Label
 from app.tasks import gate
@@ -300,3 +304,41 @@ def test_the_json_copy_of_a_plan_is_not_the_plan_phase(monkeypatch, session):
 def test_the_preset_route_of_a_task_gives_the_session_its_inputs(session):
     mode_router_node({"preset_route": {"mode": "act", "difficulty": "hard"}, "reasoning_effort": "max"})
     assert (session.reasoning_used.difficulty, session.reasoning_used.choice) == ("hard", "max")
+
+
+# --- inspect_image ------------------------------------------------------------------------------------
+
+def _inspect(monkeypatch):
+    """Il livello chiesto da `inspect_image` al modello."""
+    script = local(monkeypatch, vision=[answer("un quadrato rosso")])
+    Path(settings.uploads_dir).mkdir(parents=True, exist_ok=True)
+    image = Path(settings.uploads_dir) / "test-reasoning-vision.png"
+    buf = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(buf, format="PNG")
+    image.write_bytes(buf.getvalue())
+    try:
+        res = flows.run_with_call_tag(PUBLIC_TAG, VisionRegistry().execute_tool, "inspect_image",
+                                      {"image_path_or_url": image.name})
+    finally:
+        image.unlink(missing_ok=True)
+    assert res.get("success"), res
+    return script.levels[-1][1]
+
+
+def test_outside_a_turn_the_image_is_described_at_medium(monkeypatch):
+    token = current_session_var.set(None)  # `start_turn` lascia la sua sessione nel contesto del test
+    try:
+        assert _inspect(monkeypatch) == "medium"
+    finally:
+        current_session_var.reset(token)
+
+
+@pytest.mark.parametrize("difficulty, choice, expected", [
+    (None, "auto", "medium"), ("easy", "auto", "low"), ("hard", "auto", "high"), ("normal", "max", "max"),
+    ("hard", "off", "off"),
+])
+def test_the_image_follows_the_level_of_the_turn(monkeypatch, session, difficulty, choice, expected):
+    session.reasoning_used.set_inputs(difficulty, choice)
+    assert _inspect(monkeypatch) == expected
+    # Il tool non è una fase mostrata
+    assert session.get_metrics()["reasoning"]["phases"] == []
