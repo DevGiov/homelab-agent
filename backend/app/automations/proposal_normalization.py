@@ -359,7 +359,7 @@ def normalize_permission_policy(policy: Any, workflow: Any) -> dict:
     else:
         p_copy["allowed_tools"] = list(_with_canonical_aliases(p_copy["allowed_tools"]))
     if "allowed_registries" not in p_copy or not p_copy["allowed_registries"]:
-        p_copy["allowed_registries"] = ["mcp", "web", "code", "memory", "vision", "email", "automations"]
+        p_copy["allowed_registries"] = ["mcp", "web", "code", "memory", "vision", "email", "automations", "things"]
     return p_copy
 
 

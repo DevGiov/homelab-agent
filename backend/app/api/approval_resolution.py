@@ -51,7 +51,8 @@ def _resolve_for_run(request_id: str, action: str, resolved_by: str) -> Optional
 def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> Dict[str, Any]:
     """La risoluzione di una richiesta, la stessa per la Web UI e per i canali (`resolved_by` = "telegram:<id>"): una run
     di automazione riprende la run, un task riprende il task, un turno sospeso riprende in streaming sul suo thread
-    (`resumed`, `thread_id`). Una richiesta chiusa solleva l'HTTPException di `closed_error`."""
+    (`resumed`, `thread_id`). Una richiesta chiusa solleva l'HTTPException di `closed_error`; una che si approva solo da uno
+    schermo, 403 `needs_screen`."""
     from app.agent import turn_checkpoints
     from app.api.agent_runner import start_turn_resume, thread_has_active_turn
     from app.registry.manager import get_registry_manager
@@ -60,6 +61,9 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
     action = action.lower().strip()
     denied = action in ("deny", "false", "refuse")
     req_body = ResolveApprovalRequest(action=action, resolved_by=resolved_by)
+
+    if approvals.needs_screen(request_id, action, req_body.resolved_by):
+        raise HTTPException(status_code=403, detail=approvals.NEEDS_SCREEN)
 
     resumed_run = _resolve_for_run(request_id, action, req_body.resolved_by)
     if resumed_run is not None:

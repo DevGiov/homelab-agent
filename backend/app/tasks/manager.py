@@ -540,6 +540,11 @@ class TaskManager:
                 self.expire_waiting()
             except Exception as e:
                 logger.error(f"Controllo della scadenza delle approvazioni dei task non riuscito: {e}", exc_info=True)
+            try:
+                from app.automations.runner import AutomationRunner
+                AutomationRunner().expire_waiting()
+            except Exception as e:
+                logger.error(f"Controllo della scadenza delle approvazioni delle run non riuscito: {e}", exc_info=True)
 
     def _pending_request(self, task_id: str) -> Optional[str]:
         """La richiesta di approvazione che il task aspetta (l'ultima chiesta)."""

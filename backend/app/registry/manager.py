@@ -18,6 +18,7 @@ from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
+from app.registry.things import ThingsReadRegistry, ThingsRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import (
@@ -58,6 +59,8 @@ class ToolRegistryManager:
         self.register_registry(ProjectsReadRegistry())
         self.register_registry(TasksRegistry())
         self.register_registry(TasksReadRegistry())
+        self.register_registry(ThingsRegistry())
+        self.register_registry(ThingsReadRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry
@@ -148,7 +151,8 @@ class ToolRegistryManager:
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
                 guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
                                                   task=task, provenance=provenance, compensation=compensation,
-                                                  approved_request_id=approved_request.request_id if approved_request else None)
+                                                  approved_request_id=approved_request.request_id if approved_request else None,
+                                                  tag=tag, automation_id=automation_id)
                 if guard is not None:
                     if guard.get("blocked"):
                         audit_log.log_tool_call(

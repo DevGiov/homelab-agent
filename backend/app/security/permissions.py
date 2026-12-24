@@ -18,6 +18,11 @@ from app.core.config import settings
 
 logger = logging.getLogger("permissions")
 
+# I permessi su una cosa di un connettore: coprono una coppia risorsa e azione (app.connectors.guard)
+THING_PREFIX = "thing:"
+# Permessi che non sbloccano il tool: autorizzare un invio, un host o un'azione su una cosa non autorizza le altre
+_NOT_TOOL_LEVEL = ("flow:", "net:", THING_PREFIX)
+
 # Struttura in-memory per permessi di sessione (thread-scoped)
 # thread_id -> set di stringhe tipo "tool_name" oppure "tool_name:cmd_prefix"
 _SESSION_PERMISSIONS: Dict[str, Set[str]] = {}
@@ -248,9 +253,8 @@ def grant_permission(
                 if clean_name and clean_name != tool_name:
                     _SESSION_PERMISSIONS[thread_id].add(f"{clean_name}:{normalized_prefix}")
 
-            # Salva anche il permesso a livello tool (per sbloccare comandi safe-read). Non per le uscite di dati e di
-            # rete (capability "flow:" e "net:"): autorizzare un invio non autorizza le azioni del tool
-            if not (normalized_prefix and normalized_prefix.startswith(("flow:", "net:"))):
+            # Salva anche il permesso a livello tool (per sbloccare comandi safe-read), tranne che per `_NOT_TOOL_LEVEL`
+            if not (normalized_prefix and normalized_prefix.startswith(_NOT_TOOL_LEVEL)):
                 _SESSION_PERMISSIONS[thread_id].add(tool_name)
                 if clean_name and clean_name != tool_name:
                     _SESSION_PERMISSIONS[thread_id].add(clean_name)
@@ -361,6 +365,28 @@ def revoke_all_except(tool_names: Set[str]) -> int:
     try:
         ids = [(row_id,) for row_id, name in conn.execute("SELECT id, tool_name FROM tool_permissions")
                if name not in tool_names]
+        conn.executemany("DELETE FROM tool_permissions WHERE id = ?", ids)
+        conn.commit()
+    finally:
+        conn.close()
+    return removed + len(ids)
+
+
+def revoke_prefix(tool_name: str, prefix: str) -> int:
+    """Toglie i permessi del tool, per sempre e di ogni chat, il cui prefisso comincia così. Un errore di scrittura passa
+    al chiamante."""
+    prefix = prefix.lower()
+    removed = 0
+    with _session_lock:
+        for keys in _SESSION_PERMISSIONS.values():
+            gone = {k for k in keys if k.startswith(f"{tool_name}:{prefix}")}
+            removed += len(gone)
+            keys -= gone
+    conn = _get_conn()
+    try:
+        ids = [(row_id,) for row_id, saved in conn.execute(
+            "SELECT id, command_prefix FROM tool_permissions WHERE tool_name = ?", (tool_name,))
+            if (saved or "").startswith(prefix)]
         conn.executemany("DELETE FROM tool_permissions WHERE id = ?", ids)
         conn.commit()
     finally:

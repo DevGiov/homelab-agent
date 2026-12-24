@@ -20,6 +20,7 @@ from app.channels import hub as channel_hub
 from app.channels import messages as channel_messages
 from app.channels import telegram as telegram_channel
 from app.channels import threads as channel_threads
+from app.connectors import store as things_store
 from app.core import runtime_settings
 from app.core.config import settings
 from app.llm import costs, provider_config
@@ -89,6 +90,7 @@ def init_storage() -> None:
     memory_consolidation.init_consolidation_db()
     audit_log.init_audit_db()
     permissions.init_permissions_db()
+    things_store.init_db()
     network.init_network_db()
     flows.init_flows_db()
     costs.init_costs_db()

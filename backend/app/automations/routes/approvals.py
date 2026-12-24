@@ -40,6 +40,8 @@ async def resolve_approval(
     sync: bool = Query(default=False),
 ):
     """Risolve un'approvazione pendente e riprende l'esecuzione della run."""
+    if approvals.needs_screen(approval_id, body.action, body.resolved_by):
+        raise HTTPException(status_code=403, detail=approvals.NEEDS_SCREEN)
     runner = get_runner()
     try:
         # Verifica se si tratta di una vera run di automazione o di una richiesta originata da chat/guardrails

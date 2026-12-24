@@ -77,7 +77,7 @@ TOOL_CLASSES: Dict[str, str] = {
     # revisore (revisione indipendente di W15, B2)
     "create_automation_from_template": "automation_change", "create_custom_automation": "automation_change",
     "update_automation": "automation_change",
-    "python_interpreter": "light_write",
+    "python_interpreter": "light_write", "things_act": "thing_action",
     "stop_container": "destructive", "rollback_lxc_snapshot": "destructive", "release_ip": "destructive",
     "delete_pihole_dns_record": "destructive", "delete_npm_proxy_host": "destructive",
     "calendar_delete_event": "destructive", "calendar_delete_calendar": "destructive",
@@ -104,6 +104,7 @@ CATEGORY_CLASSES: Dict[str, str] = {
     "executors.exec": "external_agent", "provisioning": "host", "host.exec.dangerous": "host",
     "automations.write": "automation_change", "automations.exec": "infra_light", "calendar.write": "light_write",
     "projects.write": "light_write", "projects.phase": "light_write", "code.sandboxed": "light_write",
+    "things.write": "thing_action",
     "dns.write": "infra_change", "proxy.write": "infra_change", "ipam.write": "infra_change",
     "proxmox.write": "infra_change",
 }
