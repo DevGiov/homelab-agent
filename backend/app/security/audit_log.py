@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
+from app.memory import chat_modes
 
 logger = logging.getLogger("audit_log")
 
@@ -70,6 +71,9 @@ def log_tool_call(
     memory_not_disclosed (fermata solo da parti riservate che il modello locale dice non rivelate, design 9.8 e 9.9),
     ask, approved (approvata rispondendo alla sua conferma), permitted (coperta da un permesso già dato per la chat),
     deny."""
+    if chat_modes.incognito_turn():
+        # Resta che un tool è stato chiamato, non con cosa né con che risultato
+        arguments, result = {"incognito": True}, None
     try:
         if isinstance(result, (dict, list)):
             result_str = json.dumps(result, ensure_ascii=False, default=str)[:2000]

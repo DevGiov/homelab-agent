@@ -39,7 +39,7 @@ from app.api.schemas import (
 )
 from app.channels.base import VOICE
 from app.llm import providers
-from app.memory import thread_store
+from app.memory import chat_modes, incognito_store, thread_store
 from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
 from app.security import detectors, flows, provider_grant
@@ -126,7 +126,7 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
         if previous != sensitivity:
             thread_store.set_thread_sensitivity(thread_id, sensitivity)
             logger.info(f"Livello del thread '{thread_id}': {previous or 'public'} -> {sensitivity}")
-    level = sensitivity or thread_store.get_thread_sensitivity(thread_id) or "public"
+    level = sensitivity or incognito_store.level(thread_id) or thread_store.get_thread_sensitivity(thread_id) or "public"
     floor = flows.tag_of(level, f"conversazione:{level}") if level != "public" else flows.PUBLIC_TAG
     try:
         from app.memory import facts
@@ -138,6 +138,27 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
         found = flows.Tag(flows.Label.PRIVATE, found.untrusted, found.reasons)
     image_tag = flows.tag_of(flows.Label.PUBLIC, "immagine", untrusted=True) if images else None
     return flows.join(floor, found, image_tag)
+
+
+def _incognito_message(thread_id: str, task: str, tag: Tag, sensitivity: Optional[str], message_id: Optional[str]) -> None:
+    """Il messaggio dell'utente di un turno in incognito, in memoria. Con il `message_id` di un messaggio già mandato
+    (rigenerazione o modifica) quello e i successivi si dimenticano."""
+    incognito_store.drop_from(thread_id, message_id)
+    incognito_store.add(thread_id, "user", task, tag=tag.to_dict(), message_id=message_id)
+    if sensitivity:
+        incognito_store.set_level(thread_id, sensitivity)
+
+
+def _incognito_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> None:
+    """La risposta di un turno in incognito, in memoria; di un turno fermato, il testo già scritto con la nota dello stop.
+    Non fa nulla per un turno normale o per una conversazione eliminata. Si chiama con il lock del thread."""
+    if not sess.incognito or sess.deleted or not incognito_store.has(thread_id):
+        return
+    text = (resp.response or "").strip()
+    if sess.is_stopped() and text != INTERRUPTED_NOTE:
+        text = f"{text}\n\n{INTERRUPTED_NOTE}" if text and not resp.isError else INTERRUPTED_NOTE
+    incognito_store.add(thread_id, "assistant", text, tag=flows.join(resp.sensitivity).to_dict(), mode=resp.mode,
+                        tool_used=resp.tool_used)
 
 
 # --- Coda dei messaggi per thread (T0, ISS-41) -----------------------------------------------------------------
@@ -221,7 +242,7 @@ def _finish_turn(thread_id: str, sess: StreamSession) -> None:
     with _thread_lock(thread_id):
         if _running.get(thread_id) is sess:
             del _running[thread_id]
-            if sess.deleted:  # il grafo può aver scritto il suo stato anche dopo
+            if sess.deleted and not sess.incognito:  # il grafo può aver scritto il suo stato anche dopo
                 get_checkpointer().delete_thread(thread_id)
         if thread_id in _running:
             return
@@ -301,6 +322,20 @@ def clear_queue(thread_id: Optional[str] = None) -> int:
     return removed
 
 
+def discard_incognito(thread_id: str) -> None:
+    """Elimina subito una conversazione in incognito: via i suoi messaggi in coda, il turno in corso si ferma senza
+    scrivere, e con i messaggi vanno richieste e permessi. Se non c'è, non fa nulla."""
+    with _thread_lock(thread_id):
+        for item in [q for q in _queues.get(thread_id, []) if q.options.get("incognito")]:
+            remove_queued(thread_id, item.queue_id)
+        sess = _running.get(thread_id)
+        if sess is not None and sess.incognito:
+            sess.deleted = True
+            if sess.is_active():
+                sess.stop()
+        incognito_store.delete(thread_id)
+
+
 def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submission:
     """Il punto d'ingresso dei messaggi (stessi argomenti di `start_turn`). Se il thread è libero il turno parte subito;
     se ha un turno in corso, o messaggi che aspettano, il messaggio va in coda (al massimo `MAX_QUEUED_PER_THREAD`: oltre,
@@ -339,6 +374,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
         _begin_turn(thread_id, sess, incognito)
 
     def worker():
+        chat_modes.incognito_var.set(incognito)
         stream_queue.set(sess)
         stream_reasoning_phase_count.set(0)
         current_session_var.set(sess)
@@ -367,7 +403,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
     return thread_id
 
 
-def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None) -> ChatResponse:
+def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, *, isolated: Optional[bool] = None, clean: Optional[bool] = None, message_id: Optional[str] = None) -> ChatResponse:
     """Turno sincrono. `provider`: quello della richiesta (turn_selection); vale per tutte le chiamate del turno.
 
     Su un thread occupato (un turno in corso o messaggi in coda) risponde 409 `thread_busy`: una richiesta sincrona non si accoda."""
@@ -376,12 +412,16 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
     with _thread_lock(effective_thread_id):
         if _turn_in_progress(effective_thread_id) or _queues.get(effective_thread_id):
             raise HTTPException(status_code=409, detail={"code": "thread_busy"})
+        if not incognito:
+            chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
         sess = create_session(effective_thread_id, task=task, mode=force_mode)
         _begin_turn(effective_thread_id, sess, incognito)
+    token = chat_modes.incognito_var.set(incognito)
     try:
         return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
-                              web_search, images, security_mode, sensitivity, provider)
+                              web_search, images, security_mode, sensitivity, provider, message_id)
     finally:
+        chat_modes.incognito_var.reset(token)
         # Un turno sincrono non ha un `final` da consegnare: chiude la sessione come il lavoratore dello streaming
         sess.put(None)
         remove_session(effective_thread_id)
@@ -390,7 +430,8 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
 
 def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool,
                    reasoning_effort: Optional[str], model: Optional[str], incognito: bool, web_search: Union[str, bool],
-                   images: Optional[List[str]], security_mode: str, sensitivity: Optional[str], provider: str) -> ChatResponse:
+                   images: Optional[List[str]], security_mode: str, sensitivity: Optional[str], provider: str,
+                   message_id: Optional[str] = None) -> ChatResponse:
     graph_task = task.strip() if task else ""
     if not graph_task and images:
         graph_task = "Analizza e descrivi l'immagine allegata."
@@ -422,7 +463,9 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     # Il titolo generato nasce dal testo dell'utente: un messaggio di sole immagini tiene quello provvisorio
     title_prompt = (task or "").strip()
     needs_title_generation = False
-    if not incognito:
+    if incognito:
+        _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, message_id)
+    else:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
@@ -442,6 +485,8 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
         resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
 
+        with _thread_lock(effective_thread_id):
+            _incognito_answer(effective_thread_id, sess, resp)
         # Salva la risposta dell'assistente nello store SQLite solo se non in modalità incognito. Un turno fermato senza
         # nulla di prodotto ha come risposta la nota che `stop_turn` ha già salvato
         if not (sess.is_stopped() and resp.response == INTERRUPTED_NOTE):
@@ -468,7 +513,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, message_id: Optional[str] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -489,16 +534,25 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     È l'unico percorso che può delegare (T1_CONTRACT, punto 1): fuori dall'incognito, un
     turno che il router manda in act o plan crea un task (agent.nodes.delegate) quando la scelta `delegation` lo vuole
     (auto: decide il modello del router) e chiude con la risposta fissa; il task parte dopo che la risposta è salvata.
-    `channel_chat`: la chat del canale, dove va la notifica del task."""
+    `channel_chat`: la chat del canale, dove va la notifica del task.
+    `isolated`, `clean`: le modalità della conversazione (app.memory.chat_modes), salvate prima del turno; None le lascia.
+    `message_id`: solo in incognito, l'id che il client dà al messaggio, per rifarlo (rigenerazione, modifica)."""
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
     with _thread_lock(effective_thread_id):
         if _turn_in_progress(effective_thread_id):
             raise ThreadBusyError(effective_thread_id)
-        return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
-                                  web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
-                                  style_hint, provider, "never" if grant else delegation, grant)
+        # Vale da subito (log e approvazioni compresi); il lavoratore copia il contesto e lo eredita
+        token = chat_modes.incognito_var.set(incognito)
+        try:
+            if not incognito:
+                chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
+            return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
+                                      web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
+                                      style_hint, provider, "never" if grant else delegation, grant, message_id)
+        finally:
+            chat_modes.incognito_var.reset(token)
 
 
 _START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
@@ -536,7 +590,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
-                       provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
+                       provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None,
+                       message_id: Optional[str] = None) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         # Un canale non sceglie la modalità: vale quella predefinita, `auto` (W15, 12.7)
@@ -574,7 +629,9 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     # Il titolo generato nasce dal testo dell'utente: un messaggio di sole immagini tiene quello provvisorio
     title_prompt = (task or "").strip()
     needs_title_generation = False
-    if not incognito:
+    if incognito:
+        _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, message_id)
+    else:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
@@ -669,6 +726,7 @@ def _save_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> boo
     a metà il testo già scritto, con la sua etichetta, va nel messaggio della nota: chi interrompe spesso chiede proprio di
     quello («qual era il secondo?»)."""
     with _thread_lock(thread_id):  # `stop_turn` e `forget_thread` possono essere ancora a metà
+        _incognito_answer(thread_id, sess, resp)
         if not sess.keep:
             return False
         if not sess.is_stopped():
@@ -687,12 +745,13 @@ def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any]) -> Non
             thread_store.save_assistant_message(thread_id, data)
 
 
-def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None):
+def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, message_id: Optional[str] = None):
     """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
     occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
     submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_effort=reasoning_effort, model=model,
                              incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
-                             sensitivity=sensitivity, provider=provider, delegation=delegation, grant=grant)
+                             sensitivity=sensitivity, provider=provider, delegation=delegation, grant=grant,
+                             isolated=isolated, clean=clean, message_id=message_id)
     if submission.queued is not None:
         queued = submission.queued
         event = {"type": "queued", "thread_id": queued.thread_id, "queue_id": queued.queue_id, "position": queued.position}

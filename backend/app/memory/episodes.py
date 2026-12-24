@@ -92,6 +92,15 @@ def remember_episode(task: str, mode: str, trace: List[Dict[str, Any]], thread_i
     return vector_store.add_memory(text, kind="episode", thread_id=thread_id, metadata=metadata)
 
 
+def thread_episodes(thread_id: str) -> List[int]:
+    conn = vector_store._get_conn()
+    try:
+        rows = conn.execute("SELECT id FROM vec_memory WHERE kind = 'episode' AND thread_id = ?", (thread_id,)).fetchall()
+    finally:
+        conn.close()
+    return [row[0] for row in rows]
+
+
 def _rows(conn, where: str, params: list) -> List[Dict[str, Any]]:
     rows = conn.execute(f"SELECT id, thread_id, content, metadata_json, created_at FROM vec_memory WHERE kind = 'episode'{where}", params).fetchall()
     episodes = []

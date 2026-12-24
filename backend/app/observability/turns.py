@@ -66,6 +66,13 @@ def capture_llm_calls(key: str) -> Iterator[TurnTrace]:
         _current_turn.reset(token)
 
 
+def _stored_error(error: Optional[str]) -> Optional[str]:
+    """Il testo di un errore può ripetere il messaggio: di un turno in incognito si salva solo che c'è stato."""
+    from app.memory import chat_modes
+
+    return "Errore in un turno in incognito" if error and chat_modes.incognito_turn() else error
+
+
 def _save_turn(trace: TurnTrace) -> None:
     try:
         tool_calls, tool_errors = audit_log.count_calls(trace.key, trace.started_at)
@@ -85,7 +92,7 @@ def _save_turn(trace: TurnTrace) -> None:
                 "completion_tokens": trace.completion_tokens,
                 "tool_calls": tool_calls,
                 "tool_errors": tool_errors,
-                "error": trace.error,
+                "error": _stored_error(trace.error),
             }
         )
     except Exception as e:
@@ -140,7 +147,7 @@ def record_llm_call(
                 "prompt_ms": prompt_ms,
                 "completion_ms": completion_ms,
                 "duration_ms": duration_ms,
-                "error": error,
+                "error": _stored_error(error),
                 "label": label,
                 "destination": destination,
                 "role": role,

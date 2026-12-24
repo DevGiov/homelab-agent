@@ -19,6 +19,7 @@ com'era, `project_restore_plan` rimette il piano di prima.
 import logging
 from typing import Any, Dict, List
 
+from app.memory import chat_modes
 from app.projects import names, plan, service
 from app.projects.service import ProjectError
 from app.registry.base import BaseToolRegistry
@@ -176,10 +177,14 @@ class ProjectsRegistry(BaseToolRegistry):
             return {"slug": slug, "path": data.get("path", path), "content": content[:READ_MAX_CHARS],
                     "truncated": len(content) > READ_MAX_CHARS, "size": data.get("size"), "etag": data.get("etag")}
         state = service.detail(slug)
+        # I lavori nati in altre conversazioni che da qui non si leggono (chat isolata o pulita), con il loro esito
+        tasks = [t for t in state["tasks"] if chat_modes.visible(t["thread_id"])]
+        hidden = {t["task_id"] for t in state["tasks"]} - {t["task_id"] for t in tasks}
+        items = [{**i, "reason": None} if i["task_id"] in hidden else i for i in map(plan.view, state["items"])]
         return {**{k: state[k] for k in ("slug", "title", "phase", "code_repo", "code_branch", "created_at", "updated_at")},
-                "files": state["files"], "files_error": state["files_error"], "items": [plan.view(i) for i in state["items"]],
+                "files": state["files"], "files_error": state["files_error"], "items": items,
                 "tasks": [{k: t.get(k) for k in ("task_id", "request", "status", "executor", "repo", "created_at")}
-                          for t in state["tasks"]],
+                          for t in tasks],
                 "events": state["events"][-service.EVENTS_FOR_TOOL:]}
 
     @staticmethod

@@ -42,7 +42,7 @@ from app.agent.background_gate import run_when_idle
 from app.agent.fact_extraction import ENTITY_GUIDE, ExtractedEntity, entity_refs
 from app.llm import roles
 from app.llm.providers import LLMUnavailableError, get_provider, resolve_model, use_provider
-from app.memory import facts, thread_store, vector_store
+from app.memory import chat_modes, facts, thread_store, vector_store
 from app.security import detectors, flows
 
 logger = logging.getLogger("consolidation")
@@ -378,6 +378,8 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
     counts = {"added": 0, "updated": 0, "invalidated": 0}
     written: List[int] = []
     known = {f["id"] for f in related}
+    if chat_modes.of_thread(thread_id).isolated:  # isolata mentre il modello leggeva: non si scrive niente
+        return counts, written
     try:
         person_names = [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
     except Exception as e:
@@ -393,7 +395,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             op.op, op.replaces = "add", None
         if op.op == "invalidate":
             date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
-            counts["invalidated"] += facts.supersede_fact(op.replaces, at=date)
+            counts["invalidated"] += facts.supersede_fact(op.replaces, at=date, thread_id=thread_id)
             continue
         if len(op.fact.strip()) > 5:
             to_write.append(op)
@@ -401,6 +403,8 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
         proposed: List[Optional[flows.Label]] = [None] * len(to_write)
     else:
         proposed = _labels_by_trust(to_write, messages, related, model)
+    if chat_modes.of_thread(thread_id).isolated:  # anche le etichette si chiedono a un modello
+        return counts, written
     for op, content in zip(to_write, proposed, strict=True):
         date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
         label = fact_label(op, messages, related, person_names or [], content)
@@ -418,7 +422,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             continue
         written.append(fact_id)
         if op.op == "update" and fact_id != op.replaces:
-            counts["updated"] += facts.supersede_fact(op.replaces, by=fact_id, at=date)
+            counts["updated"] += facts.supersede_fact(op.replaces, by=fact_id, at=date, thread_id=thread_id)
         else:
             counts["added"] += created
     return counts, written
@@ -437,10 +441,17 @@ def _chunks(messages: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
     return [c for c in chunks if c]
 
 
+def _consolidable_threads() -> List[str]:
+    """Le conversazioni che la memoria può leggere: le isolate no, finché lo sono. Il segno di dove era arrivata resta
+    fermo, quindi tornata normale si legge anche ciò che è stato scritto nel frattempo."""
+    isolated = chat_modes.isolated_threads()
+    return [t for t in thread_store.threads_by_first_message() if t not in isolated]
+
+
 def pending() -> Dict[str, int]:
     """Messaggi e thread non ancora consolidati."""
     messages = threads = 0
-    for thread_id in thread_store.threads_by_first_message():
+    for thread_id in _consolidable_threads():
         count = len(thread_store.get_history(thread_id)) - thread_store.get_consolidated(thread_id)
         if count > 0:
             messages += count
@@ -478,7 +489,7 @@ def consolidate_messages(model: Optional[str] = None) -> Dict[str, int]:
     """Consolida i messaggi nuovi di tutti i thread, a blocchi per thread in ordine cronologico globale: un fatto
     detto dopo, anche in un altro thread, supera quello detto prima."""
     blocks = []
-    for thread_id in thread_store.threads_by_first_message():
+    for thread_id in _consolidable_threads():
         history = thread_store.get_history(thread_id)
         covered = min(thread_store.get_consolidated(thread_id), len(history))
         position = covered

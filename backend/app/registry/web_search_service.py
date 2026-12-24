@@ -470,7 +470,7 @@ def execute_search(
         executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS)
         try:
             future_to_url = {
-                executor.submit(fetch_webpage_content, url): url
+                executor.submit(contextvars.copy_context().run, fetch_webpage_content, url): url
                 for url in urls_to_fetch
             }
             done, pending = wait(future_to_url, timeout=_FETCH_DEADLINE_S)

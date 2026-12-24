@@ -396,8 +396,9 @@ def _user_messages(ctx: ReviewContext) -> List[Tuple[str, Tag]]:
     di lettura si propaga: senza contesto decide l'utente."""
     if not ctx.conversation_id:
         return []
-    from app.memory import thread_store
-    history = thread_store.get_history(ctx.conversation_id)
+    from app.memory import chat_modes, incognito_store, thread_store
+    read = incognito_store.history if chat_modes.incognito_turn() else thread_store.get_history
+    history = read(ctx.conversation_id)
     messages = [m for m in history if m.get("role") == "user" and (m.get("content") or "").strip()]
     if messages and ctx.request and messages[-1]["content"].strip() == ctx.request.strip():
         messages = messages[:-1]

@@ -65,6 +65,7 @@ from app.agent.turn_reasoning import TurnReasoning, above, large_results
 from app.core.text_utils import clean_synthesis_content
 from app.llm import llm_errors, roles
 from app.llm.providers import GPU_MEMORY_REASON, LLMUnavailableError
+from app.memory import chat_modes
 from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
 from app.security import approvals, auto_review, detectors, flows, policy
@@ -290,7 +291,9 @@ class AgentLoop:
         self.audit = audit or {}
         self.meta = meta or {}
         self.checkpoint_kind = checkpoint_kind
-        self.available_tools = [t for t in self.manager.get_tools_for_mode(self.allowed_registries) if self._tool_allowed(t["name"])]
+        # Senza quelli che questa conversazione non ha (chat pulita o isolata): l'esecuzione li rifiuterebbe
+        self.available_tools = chat_modes.offered_tools(
+            [t for t in self.manager.get_tools_for_mode(self.allowed_registries) if self._tool_allowed(t["name"])], self.thread_id)
         self.tag: Tag = flows.join(tag) if tag else flows.PUBLIC_TAG
         self.request_tag: Optional[Tag] = flows.join(request_tag) if request_tag else None
         self.recent_turns = recent_turns
@@ -527,8 +530,9 @@ class AgentLoop:
             conversation = self.meta.get("context_thread_id") or self.thread_id
             if conversation:
                 try:
-                    from app.memory import thread_store
-                    users = [m for m in thread_store.get_history(conversation)
+                    from app.memory import incognito_store, thread_store
+                    read = incognito_store.history if chat_modes.incognito_turn() else thread_store.get_history
+                    users = [m for m in read(conversation)
                              if m.get("role") == "user"][-USER_MESSAGES_TRUSTED:]
                     self._user_texts = [m["content"] for m in users if not m.get("untrusted")]
                     self._forwarded_texts = [m["content"] for m in users if m.get("untrusted")]
@@ -1142,9 +1146,11 @@ class AgentLoop:
         """Le chiamate proposte che si possono eseguire insieme: di sola lettura, consentite e senza uscita di dati che
         chieda conferma."""
         # I tool che possono chiedere un'approvazione durante l'esecuzione restano sequenziali: qui non si sospende
+        isolated = chat_modes.current(self.thread_id).isolated
         return [c for c in proposed
                 if isinstance(c, dict) and c.get("tool_name") and policy.classify_tool(c["tool_name"]) == "safe"
                 and c["tool_name"] not in SEQUENTIAL_ONLY_TOOLS and self._tool_allowed(c["tool_name"])
+                and not (isolated and policy.leaves_trace(c["tool_name"], c.get("arguments") or {}))
                 and self._flow_allowed(c["tool_name"], c.get("arguments") or {})]
 
     def _run_parallel(self, step_id: int, selection: ToolSelection) -> bool:

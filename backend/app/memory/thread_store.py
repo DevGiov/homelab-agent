@@ -4,7 +4,7 @@ import re
 import sqlite3
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
@@ -94,6 +94,8 @@ def init_db():
         ensure_columns(conn, "thread_messages", {"sensitivity": "TEXT", "sensitivity_json": "TEXT"})
         ensure_columns(conn, "thread_summaries", {"sensitivity": "TEXT"})
         ensure_columns(conn, "thread_metadata", {"sensitivity": "TEXT"})
+        # Chat isolata e pulita (app.memory.chat_modes): NULL = no
+        ensure_columns(conn, "thread_metadata", {"isolated": "INTEGER", "clean": "INTEGER"})
         # Provider e modello: quelli scelti per la conversazione (l'ultima richiesta) e quelli di ogni risposta.
         # NULL = una conversazione di prima dei provider per richiesta: vale il provider predefinito
         ensure_columns(conn, "thread_metadata", {"provider": "TEXT", "model": "TEXT"})
@@ -152,6 +154,57 @@ def get_thread_sensitivity(thread_id: str) -> Optional[str]:
     finally:
         conn.close()
     return row[0] if row and row[0] else None
+
+
+def _modes_rows(query: str, args: Tuple = ()) -> list:
+    """Senza lo schema delle conversazioni non ce n'è nessuna, quindi nessuna modalità; ogni altro errore si propaga: chi
+    chiede se una chat è isolata non deve sentirsi dire di no perché la lettura è fallita."""
+    conn = _get_conn()
+    try:
+        return conn.execute(query, args).fetchall()
+    except sqlite3.OperationalError as e:
+        if "no such table" not in str(e):
+            raise
+        return []
+    finally:
+        conn.close()
+
+
+def get_thread_modes(thread_id: str) -> Tuple[bool, bool]:
+    """(isolata, pulita) della conversazione."""
+    rows = _modes_rows("SELECT isolated, clean FROM thread_metadata WHERE thread_id = ?", (thread_id,))
+    return (bool(rows[0][0]), bool(rows[0][1])) if rows else (False, False)
+
+
+def set_thread_modes(thread_id: str, *, isolated: Optional[bool] = None, clean: Optional[bool] = None) -> None:
+    """Salva le modalità indicate; None lascia quella che c'è."""
+    if not thread_id:
+        return
+    conn = _get_conn()
+    try:
+        conn.execute("""
+            INSERT INTO thread_metadata (thread_id, isolated, clean, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(thread_id) DO UPDATE SET isolated = COALESCE(excluded.isolated, isolated),
+                clean = COALESCE(excluded.clean, clean), updated_at = CURRENT_TIMESTAMP
+        """, (thread_id, isolated, clean))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def conversation_exists(thread_id: str) -> bool:
+    """Ha messaggi o un titolo (una conversazione appena nata dal riepilogo non ha ancora messaggi)."""
+    conn = _get_conn()
+    try:
+        return conn.execute("SELECT 1 FROM thread_messages WHERE thread_id = ? UNION ALL "
+                            "SELECT 1 FROM thread_metadata WHERE thread_id = ? AND title IS NOT NULL LIMIT 1",
+                            (thread_id, thread_id)).fetchone() is not None
+    finally:
+        conn.close()
+
+
+def isolated_thread_ids() -> Set[str]:
+    return {row[0] for row in _modes_rows("SELECT thread_id FROM thread_metadata WHERE isolated = 1")}
 
 
 def set_thread_sensitivity(thread_id: str, level: str) -> None:
