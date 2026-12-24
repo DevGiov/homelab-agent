@@ -13,6 +13,7 @@ from app.agent.nodes.retrieve_memory import recent_turns_node
 from app.api import agent_runner
 from app.api.deps import verify_api_key
 from app.llm import providers
+from app.memory import chat_modes
 from app.security import flows
 
 logger = logging.getLogger("api")
@@ -28,6 +29,9 @@ class BriefRequest(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     incognito: bool = False
+    # Pulita, per una conversazione ancora senza messaggi. La riscrittura legge solo i messaggi della conversazione
+    # stessa, con ogni modalità: niente memoria, profilo o altre conversazioni
+    clean: bool = False
     sensitivity: Optional[Literal["public", "internal", "private"]] = None
 
 
@@ -46,9 +50,10 @@ def improve_request(req: BriefRequest) -> BriefResponse:
         raise _error(422, "empty_text", "Non c'è un testo da riscrivere.")
     # Lo stesso tag che avrebbe il messaggio inviato, ma senza salvare il livello scelto (per questo `incognito=True`):
     # il livello diventa della conversazione solo quando il messaggio parte
-    tag = agent_runner._input_tag(req.thread_id or "", req.text, None, req.sensitivity, incognito=True)
-    recent = recent_turns_node({"thread_id": req.thread_id, "incognito": req.incognito, "tag": tag.to_dict()})
+    token = chat_modes.incognito_var.set(req.incognito)  # in incognito né log né metriche tengono il testo
     try:
+        tag = agent_runner._input_tag(req.thread_id or "", req.text, None, req.sensitivity, incognito=True)
+        recent = recent_turns_node({"thread_id": req.thread_id, "incognito": req.incognito, "tag": tag.to_dict()})
         with providers.use_provider(providers.require_provider(req.provider)):
             result = brief.improve(req.text, conversation=recent["routing_context"], tag=flows.join(recent["routing_tag"]),
                                    model=req.model)
@@ -57,6 +62,8 @@ def improve_request(req: BriefRequest) -> BriefResponse:
     except providers.LLMUnavailableError as e:
         logger.warning(f"Riscrittura della richiesta non riuscita: {e}")
         raise _error(502, "model_unavailable", "Il modello non ha risposto: il testo resta com'era.") from e
+    finally:
+        chat_modes.incognito_var.reset(token)
     if result is None:
         raise _error(502, "no_rewrite", "Il modello non ha prodotto una riscrittura valida: il testo resta com'era.")
     return BriefResponse(prompt=result.prompt, question=result.question)

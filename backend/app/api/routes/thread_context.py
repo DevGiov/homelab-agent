@@ -16,7 +16,7 @@ from app.agent.nodes import retrieve_memory
 from app.api import agent_runner
 from app.api.deps import verify_api_key
 from app.llm import providers
-from app.memory import context_config, thread_store
+from app.memory import chat_modes, context_config, thread_store
 from app.security import detectors
 from app.security.flows import Label
 
@@ -172,4 +172,7 @@ def new_from_summary(thread_id: str, req: ContextAction = Body(default_factory=C
     level = thread_store.get_thread_sensitivity(thread_id)
     if level:
         thread_store.set_thread_sensitivity(new_id, level)
+    # Il riepilogo porta con sé le modalità: di un'isolata non deve uscire da qui, una pulita resta pulita
+    modes = chat_modes.of_thread(thread_id)
+    chat_modes.set_modes(new_id, isolated=modes.isolated or None, clean=modes.clean or None)
     return {"thread_id": new_id, "title": title[:60]}

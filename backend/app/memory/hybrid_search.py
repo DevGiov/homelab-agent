@@ -13,7 +13,7 @@ import re
 import sqlite3
 from typing import Dict, List, Optional, Tuple
 
-from app.memory import vector_store
+from app.memory import chat_modes, vector_store
 
 RRF_K = 60  # costante della Reciprocal Rank Fusion
 PREFIX_LEN = 6  # le parole più lunghe si cercano per prefisso (installato, installazione → instal*)
@@ -183,7 +183,8 @@ def hybrid_search(
 
 
 def search_messages(query: str, *, k: int = 8, thread_id: Optional[str] = None) -> List[Dict[str, str]]:
-    """Messaggi che contengono le parole della query, dal più pertinente, con un estratto e il titolo del thread."""
+    """Messaggi che contengono le parole della query, dal più pertinente, con un estratto e il titolo del thread. Quelli
+    di una conversazione isolata si trovano solo da lei (`chat_modes.visible`), anche se chiesta per id."""
     match = fts_query(query)
     if not match:
         return []
@@ -196,6 +197,11 @@ def search_messages(query: str, *, k: int = 8, thread_id: Optional[str] = None) 
     if thread_id:
         sql += " AND f.thread_id = ?"
         params.append(thread_id)
+    # Prima del LIMIT: i messaggi esclusi non devono togliere posto agli altri
+    hidden = [t for t in chat_modes.isolated_threads() if not chat_modes.visible(t)]
+    if hidden:
+        sql += f" AND f.thread_id NOT IN ({','.join('?' * len(hidden))})"
+        params += hidden
     sql += " ORDER BY bm25(message_fts) LIMIT ?"
     params.append(k)
     conn = vector_store._get_conn()

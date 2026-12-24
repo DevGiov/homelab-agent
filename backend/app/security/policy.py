@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
+from app.memory import chat_modes
 from app.security import permissions, shell_reads
 from app.security.approvals import approval_response, create_approval_request
 from app.security.auto_review import BUILTIN_NAMESPACES, NOT_REVIEWED, SHELL_TOOLS
@@ -125,7 +126,18 @@ TOOL_CATEGORIES = {
     "project_set_phase": "projects.phase",
     "project_set_plan": "projects.plan", "project_restore_plan": "projects.plan",
     "background_tasks": "tasks.read", "background_task_note": "tasks.write", "background_task_stop": "tasks.write",
+    # Le altre letture: senza categoria un'azione conta come una traccia fuori dalla conversazione (`leaves_trace`)
+    "http_get": "web.read", "email_fetch_unread": "email.read", "get_storage_status": "proxmox.read",
+    "get_lxc_service_logs": "proxmox.read", "get_task_status": "proxmox.read", "get_task_log": "proxmox.read",
+    "wait_for_container": "proxmox.read", "create_service_dry_run": "proxmox.read",
+    "generate_agy_prompt_tool": "proxmox.read", "generate_host_agy_prompt": "proxmox.read",
+    "list_ip_reservations": "ipam.read", "list_pihole_dns_records": "dns.read", "list_npm_proxy_hosts": "proxy.read",
 }
+
+# La parte di una categoria che dice che il tool non lascia niente fuori: legge, o gira nella sandbox
+_NO_TRACE_ACTIONS = frozenset({"read", "sandboxed"})
+# Il motivo di una conferma chiesta perché la conversazione è isolata o in incognito (docs/memory/CHAT_MODES_DESIGN.md, 2)
+ISOLATED_REASON = "Chat isolata: questa azione lascia una traccia fuori da qui."
 
 
 def normalize_tool_name(tool_name: str) -> str:
@@ -177,6 +189,23 @@ def is_view_tool(tool_name: str) -> bool:
     if risk != "auto":
         return risk == "view"
     return normalize_tool_name(tool_name) in VIEW_TOOLS or declared_read_only(tool_name)
+
+
+def leaves_trace(tool_name: str, args: Optional[Dict[str, Any]] = None) -> bool:
+    """L'azione ha effetti fuori dalla conversazione (calendario, progetti, automazioni, documenti, un server che cambia
+    qualcosa). Lo dicono i metadati: il comando per un tool shell, la categoria per i tool di questo codice, il rischio
+    scelto e le annotazioni per quelli di un server MCP. Se non lo dicono, sì. Non usa `VIEW_TOOLS`: tra quelli che non
+    chiedono conferma ci sono anche scritture (eventi, documenti salvati)."""
+    if is_shell_tool(tool_name):
+        command = (args or {}).get("command") or (args or {}).get("cmd") or ""
+        return analyze_shell_command_nature(str(command))[0] != "safe_read"
+    category = TOOL_CATEGORIES.get(builtin_tool_name(tool_name) or "")
+    if category:
+        return not _NO_TRACE_ACTIONS.intersection(category.split("."))
+    risk = tool_setting(tool_name).risk
+    if risk != "auto":
+        return risk != "view"
+    return not declared_read_only(tool_name)
 
 
 def analyze_command_safety(command: str) -> Tuple[str, Optional[str]]:
@@ -345,6 +374,7 @@ def enforce_guardrails(
     task: Optional[str] = None,
     provenance: Optional[Provenance] = None,
     approved_request_id: Optional[str] = None,
+    compensation: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
     Applica i guardrail multilivello prima dell'esecuzione di un tool in base alla modalità di rischio:
@@ -370,6 +400,11 @@ def enforce_guardrails(
 
     `approved_request_id`: la chiamata è quella che l'utente ha appena approvato. Restano i blocchi (Tier 1, tool
     bloccato), poi parte senza altre conferme, e il log dice con quale approvazione.
+
+    Da una conversazione isolata o in incognito (app.memory.chat_modes), o da un suo task, un'azione che lascia una
+    traccia fuori (`leaves_trace`) chiede conferma in ogni modalità, `dangerous` compresa: vale solo un permesso dato
+    per quella chat, e la richiesta non passa dal revisore. `compensation`: la chiamata annulla un'azione già fatta,
+    la traccia la toglie.
     """
     raw_cmd = args.get("command") or args.get("cmd") or ""
     clean_name = normalize_tool_name(tool_name)
@@ -401,6 +436,19 @@ def enforce_guardrails(
     if approved_request_id:
         logger.info(f"Guardrail: tool '{tool_name}' eseguito con l'approvazione {approved_request_id}")
         return None
+
+    # 2b. Chat isolata o in incognito: prima di `dangerous`, e senza i permessi "per sempre"
+    if not compensation and leaves_trace(tool_name, args) and chat_modes.current(thread_id).isolated:
+        prefix = None
+        if is_shell_tool(tool_name):
+            prefix = analyze_shell_command_nature(str(raw_cmd))[1] or permissions.extract_command_prefix(args) or "sh"
+        permitted = permissions.is_tool_preapproved(tool_name, args, thread_id=thread_id, always=False)
+        carried = carried_text(args, provenance, prefix or "")
+        if not permitted or carried is not None:
+            reason = ISOLATED_REASON + _carried_note(carried, permitted)
+            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+            return approval_response(req, f"Il tool '{tool_name}' richiede conferma. {ISOLATED_REASON}",
+                                     security_mode=sec_mode, command_prefix=prefix)
 
     # 2. MODALITÀ DANGEROUS: Bypass approvazioni per tutti i tool (Tier 1 già verificato)
     if sec_mode in ("dangerous", "bypass-dangerous", "bypass"):

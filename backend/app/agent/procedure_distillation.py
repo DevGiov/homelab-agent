@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from app.agent import llm_calls
 from app.llm import roles
-from app.memory import episodes, procedures
+from app.memory import chat_modes, episodes, procedures
 from app.security import flows
 
 logger = logging.getLogger("procedures")
@@ -76,6 +76,9 @@ Write title and content in Italian."""
         logger.info(f"Nota scartata: tool '{proposal.tool_name}' non usato nell'esecuzione")
         return None
     try:
+        # Il modello ci mette del tempo: nel frattempo la conversazione può essere stata isolata
+        if chat_modes.of_thread(thread_id).isolated:
+            return None
         procedure_id, created = procedures.propose(
             proposal.kind, proposal.title, proposal.content,
             tool_name=proposal.tool_name if proposal.kind == "tool_note" else None, source="execution", thread_id=thread_id,

@@ -32,7 +32,7 @@ from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_groups import TASKS_GROUP
 from app.channels.base import VOICE
 from app.llm import roles
-from app.memory import context_config, episodes, facts, procedures, profile, thread_store
+from app.memory import chat_modes, context_config, episodes, facts, incognito_store, procedures, profile, thread_store
 from app.memory.recall_relevance import RecallJudge
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import detectors, flows
@@ -251,8 +251,10 @@ def context_thread(state: AgentState) -> Optional[str]:
 
 def _history(state: AgentState) -> List[Dict[str, Any]]:
     """Cronologia della conversazione senza il messaggio corrente. Per un task, quella fino al turno che lo ha creato:
-    la richiesta è il messaggio corrente, e la risposta fissa che la segue non è una risposta."""
-    history = thread_store.get_history(context_thread(state))
+    la richiesta è il messaggio corrente, e la risposta fissa che la segue non è una risposta. In incognito i messaggi
+    stanno nella memoria del processo."""
+    read = incognito_store.history if state.get("incognito") else thread_store.get_history
+    history = read(context_thread(state))
     task = state.get("task", "").strip()
     if state.get("context_thread_id"):
         from app.agent.nodes.delegate import FIXED_REPLY
@@ -427,7 +429,7 @@ def recent_turns_node(state: AgentState) -> AgentState:
     """Prima del router: ultimi messaggi e modalità dell'ultima risposta, senza chiamate al modello."""
     # Qui il tag del turno è ancora quello della sola richiesta: la memoria arriva dopo il router
     input_tag = flows.join(state.get("tag"))
-    if not state.get("thread_id") or state.get("incognito"):
+    if not state.get("thread_id"):
         return {"routing_context": None, "routing_tag": input_tag.to_dict(), "request_tag": input_tag.to_dict()}
     history = _history(state)
     last_assistant = next((m for m in reversed(history) if m["role"] == "assistant"), None)
@@ -439,15 +441,18 @@ def recent_turns_node(state: AgentState) -> AgentState:
         "request_tag": input_tag.to_dict(),
         "previous_mode": last_assistant["mode"] if last_assistant else None,
         "last_tool_used": last_assistant["tool_used"] if last_assistant else None,
-        "recent_tools": thread_store.recent_tool_names(context_thread(state)),
+        "recent_tools": [] if state.get("incognito") else thread_store.recent_tool_names(context_thread(state)),
     }
 
 
 def retrieve_memory_node(state: AgentState) -> AgentState:
-    """Dopo il router: memoria del turno secondo la modalità scelta. Saltata in incognito."""
+    """Dopo il router: memoria del turno secondo la modalità scelta. In una chat pulita (app.memory.chat_modes) entra solo
+    la conversazione; in incognito anche senza riassunto, con la finestra tagliata al suo budget."""
     thread_id = context_thread(state)
-    if not thread_id or state.get("incognito"):
+    if not thread_id:
         return {"memory_context": None}
+    incognito = bool(state.get("incognito"))
+    clean = chat_modes.of_state(state).clean
 
     started = time.monotonic()
     mode = state.get("mode") or "chat"
@@ -460,10 +465,14 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     context_window = getattr(getattr(sess, "context", None), "window", None)
     if not isinstance(context_window, int) or isinstance(context_window, bool):
         context_window = None
-    user_profile = profile.get_profile()["content"]
+    user_profile = "" if clean else profile.get_profile()["content"]
     fixed_tokens = (SYSTEM_RESERVE_TOKENS.get(mode, DEFAULT_SYSTEM_RESERVE_TOKENS) + len(user_profile) // 4
                     + len(task) // 4 + (RECALL_RESERVE_TOKENS if policy.facts_k or policy.episodes_k or policy.templates_k else 0))
-    summary, window = conversation_window(thread_id, history, state.get("model"), window=context_window, fixed_tokens=fixed_tokens)
+    if incognito:
+        summary, window = "", history  # niente riassunto: non si salverebbe
+    else:
+        summary, window = conversation_window(thread_id, history, state.get("model"), window=context_window,
+                                              fixed_tokens=fixed_tokens)
     autocompact, threshold = context_config.autocompact_settings()
     recent = _tail_within(window, max(recent_budget(policy.context_tokens, mode, context_window, threshold, fixed_tokens)
                                       - len(summary) // 4, 0))
@@ -496,20 +505,22 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     # I ricordi richiamati passano da un modello locale che tiene solo quelli utili alla richiesta (W14). La richiesta
     # va a un modello solo se il suo livello lo permette, come per il router
     judge = None
-    if (policy.facts_k or policy.episodes_k) and flows.join(state.get("routing_tag")).label < flows.Label.SECRET:
+    recalled = executions = templates = ""
+    if not clean and (policy.facts_k or policy.episodes_k) and flows.join(state.get("routing_tag")).label < flows.Label.SECRET:
         judge = RecallJudge(task, state.get("routing_context"))
-    recalled, facts_tag = _recalled_facts(task, thread_id, policy, destination, withheld, judge)
-    if recalled:
-        parts.append(recalled)
-        tags.append(facts_tag)
-    executions, episodes_tag = _past_executions(task, policy, destination, withheld, judge)
-    if executions:
-        parts.append(executions)
-        tags.append(episodes_tag)
-    templates, templates_tag = _plan_templates(task, policy, destination, withheld)
-    if templates:
-        parts.append(templates)
-        tags.append(templates_tag)
+    if not clean:
+        recalled, facts_tag = _recalled_facts(task, thread_id, policy, destination, withheld, judge)
+        if recalled:
+            parts.append(recalled)
+            tags.append(facts_tag)
+        executions, episodes_tag = _past_executions(task, policy, destination, withheld, judge)
+        if executions:
+            parts.append(executions)
+            tags.append(episodes_tag)
+        templates, templates_tag = _plan_templates(task, policy, destination, withheld)
+        if templates:
+            parts.append(templates)
+            tags.append(templates_tag)
     # In una chiamata lo stato dei lavori è già nel contesto, senza il passo di uno strumento. Solo se la domanda li riguarda
     # (lo dice il router, o non ha scelto): porta con sé l'etichetta dei loro dati, e la conversazione diventerebbe privata
     groups = (state.get("route_decision") or {}).get("tool_groups")

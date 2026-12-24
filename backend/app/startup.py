@@ -23,7 +23,16 @@ from app.channels import threads as channel_threads
 from app.core import runtime_settings
 from app.core.config import settings
 from app.llm import costs, provider_config
-from app.memory import facts, hybrid_search, procedures, profile, thread_store, vector_store
+from app.memory import (
+    chat_modes,
+    facts,
+    hybrid_search,
+    incognito_store,
+    procedures,
+    profile,
+    thread_store,
+    vector_store,
+)
 from app.observability import health, system_config
 from app.observability.store import init_metrics_db
 from app.projects import store as projects_store
@@ -66,6 +75,7 @@ def configure_logging() -> None:
 
 def init_storage() -> None:
     """Crea le directory dei dati e gli schemi mancanti di tutti i database (idempotente)."""
+    incognito_store.redact_logs(chat_modes.incognito_turn)
     for directory in (settings.data_dir, settings.artifacts_dir, settings.uploads_dir,
                       settings.knowledge_base_dir, Path(settings.checkpoint_db_path).parent):
         Path(directory).mkdir(parents=True, exist_ok=True)

@@ -12,8 +12,8 @@ segreti il testo non esce da qui. `TasksReadRegistry` ("tasks_read") ha il solo 
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.memory import thread_store
-from app.registry.base import BaseToolRegistry, current_thread_var
+from app.memory import chat_modes, thread_store
+from app.registry.base import BaseToolRegistry
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import flows
 from app.tasks import gate, store
@@ -70,7 +70,7 @@ def _row(task: Dict[str, Any], detail: bool = False) -> Dict[str, Any]:
     status = "si sta fermando" if active and task["cancel_requested"] else STATUS_TEXT.get(task["status"], task["status"])
     row: Dict[str, Any] = {
         "task_id": task["task_id"],
-        "this_conversation": task["thread_id"] == current_thread_var.get(),
+        "this_conversation": task["thread_id"] == chat_modes.current_conversation(),
         "status": status,
         "steps_done": summary["steps_done"],
         "created_minutes_ago": _minutes_since(task["created_at"]),
@@ -124,7 +124,7 @@ def _recent(within: timedelta) -> List[Dict[str, Any]]:
     since = (datetime.now(timezone.utc) - within).isoformat()
     own = gate.task_id_var.get()  # dentro un task: gli altri, non sé stesso
     tasks = [t for t in store.list_tasks("all") if t["task_id"] != own
-             and (t["status"] in store.ACTIVE or (t["finished_at"] or "") >= since)]
+             and (t["status"] in store.ACTIVE or (t["finished_at"] or "") >= since) and chat_modes.visible(t["thread_id"])]
     return sorted(tasks, key=lambda t: t["status"] not in store.ACTIVE)
 
 
@@ -166,7 +166,8 @@ class TasksRegistry(BaseToolRegistry):
         if tool_name == STATUS and not task_id:
             return self._list()
         task = store.get(task_id) if task_id else None
-        if task is None:
+        # Un lavoro che da qui non si vede (chat isolata o pulita) è come se non ci fosse
+        if task is None or not chat_modes.visible(task["thread_id"]):
             return {"error": f"Nessun task con id '{task_id}': gli id li dà `{STATUS}` senza argomenti."}
         if tool_name == STATUS:
             return {"tasks": [_row(task, detail=True)]}

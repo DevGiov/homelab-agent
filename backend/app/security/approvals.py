@@ -103,25 +103,40 @@ def create_approval_request(
         _APPROVALS[req.request_id] = req
     _mark_expired(expired)
 
-    # Sincronizzazione persistente su automations.db
-    try:
-        approvals_db.create_automation_approval({
-            "request_id": req.request_id,
-            "run_id": thread_id or "chat_session",
-            "tool_name": tool_name,
-            "arguments": arguments,
-            "command_preview": req.command_preview,
-            "command_prefix": req.command_prefix,
-            "risk_reason": risk_reason,
-            "status": req.status,
-            "created_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
-            "expires_at": datetime.fromtimestamp(_deadline(req), tz=timezone.utc).isoformat()
-        })
-    except Exception as e:
-        logger.debug(f"Salvataggio approval su DB automazioni non eseguito: {e}")
+    # Sincronizzazione persistente su automations.db (mai per un turno in incognito: la richiesta resta in memoria)
+    _persist({
+        "request_id": req.request_id,
+        "run_id": thread_id or "chat_session",
+        "tool_name": tool_name,
+        "arguments": arguments,
+        "command_preview": req.command_preview,
+        "command_prefix": req.command_prefix,
+        "risk_reason": risk_reason,
+        "status": req.status,
+        "created_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat(),
+        "expires_at": datetime.fromtimestamp(_deadline(req), tz=timezone.utc).isoformat()
+    })
 
     logger.info(f"Approval request creata: {req.request_id} per tool '{tool_name}' ({risk_reason})")
     return req
+
+
+def _persist(row: Dict[str, Any]) -> None:
+    from app.memory import chat_modes
+
+    if chat_modes.incognito_turn():
+        return
+    try:
+        approvals_db.create_automation_approval(row)
+    except Exception as e:
+        logger.debug(f"Salvataggio approval su DB automazioni non eseguito: {e}")
+
+
+def discard_thread(thread_id: str) -> None:
+    """Toglie le richieste di una conversazione che non esiste più (quelle in incognito, solo in memoria)."""
+    with _approval_lock:
+        for request_id in [k for k, v in _APPROVALS.items() if v.thread_id == thread_id]:
+            del _APPROVALS[request_id]
 
 
 def get_approval_request(request_id: str) -> Optional[ApprovalRequest]:
@@ -190,11 +205,8 @@ def attach_flow(response: Dict[str, Any], capability: str, reason: str) -> Dict[
                "risk_reason": risk_reason, "status": req.status,
                "created_at": datetime.fromtimestamp(req.created_at, tz=timezone.utc).isoformat(),
                "expires_at": datetime.fromtimestamp(deadline, tz=timezone.utc).isoformat()}
-    try:
-        # Stessa richiesta: la riga esistente prende il motivo nuovo (ON CONFLICT aggiorna il motivo)
-        approvals_db.create_automation_approval(row)
-    except Exception as e:
-        logger.debug(f"Motivo dell'uscita di dati non scritto sul database per '{request_id}': {e}")
+    # Stessa richiesta: la riga esistente prende il motivo nuovo (ON CONFLICT aggiorna il motivo)
+    _persist(row)
     logger.info(f"Approval request {request_id}: aggiunta l'uscita di dati '{capability}' (scheda unica)")
     return {**response, "risk_reason": risk_reason,
             "message": f"{response.get('message', '')} La stessa conferma vale per l'uscita di dati: {reason}".strip()}
