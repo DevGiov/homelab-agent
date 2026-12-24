@@ -300,6 +300,14 @@ def test_the_same_address_keeps_the_key_and_asks_nothing(client):
     assert _builtin() == (ENV_URL, UI_KEY)
 
 
+def test_a_final_slash_in_the_env_does_not_make_another_address(client, env):
+    env.set("metamcp_url", ENV_URL + "/")
+    SERVERS[ENV_URL + "/"] = SERVERS[ENV_URL]
+    res = _patch(client, ENV_URL)  # la UI salva senza la barra: stesso server, né chiave né conferma
+    assert res.status_code == 200, res.text
+    assert _builtin() == (ENV_URL, ENV_KEY)
+
+
 def test_an_env_key_added_later_is_not_sent_to_the_ui_address(client, env):
     env.set("metamcp_api_key", "")
     _patch(client, NEW_URL, confirm=True)
