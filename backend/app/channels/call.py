@@ -80,6 +80,14 @@ TRANSCRIBE_SECONDS = 30.0  # una frase dura al massimo un minuto, e il server la
 SAYING_CHARS = 400  # quanto di ciò che si sta leggendo vede il controllo, per riconoscerlo se torna dal microfono
 _ANSWER_TAG = flows.tag_of(Label.PRIVATE, "risposta letta ad alta voce")
 _POLL = 0.1
+# L'audio che arriva: il rilevatore della voce gira sul ciclo di eventi (circa 10 ms per 2 s di audio), e senza un limite un
+# client che manda più in fretta di quanto si parli lo fermerebbe per tutti. La Web UI manda pezzi di 64 ms
+MAX_MESSAGE_SECONDS = 2.0
+MAX_AHEAD_SECONDS = 10.0  # oltre l'orologio dall'inizio: una pagina sospesa, quando riparte, manda insieme ciò che ha trattenuto
+MAX_PHRASES = 16  # frasi finite che aspettano di essere trascritte
+TOO_LONG = "Chiamata chiusa: troppo audio in un solo messaggio."
+TOO_FAST = "Chiamata chiusa: l'audio arriva più in fretta di quanto si parli."
+TOO_MANY = "Chiamata chiusa: troppe frasi in attesa di essere capite."
 
 
 class HungUp(Exception):
@@ -126,7 +134,7 @@ class Call:
         self._keeps_audio = config.keep_call_audio
         self._call_id = uuid.uuid4().hex
         self._storing: Set[asyncio.Task] = set()
-        self._phrases: asyncio.Queue = asyncio.Queue()
+        self._phrases: asyncio.Queue = asyncio.Queue(MAX_PHRASES)
         self._answer: Optional[asyncio.Task] = None
         self._submission: Optional[asyncio.Future] = None  # il messaggio mandato alla conversazione, finché il suo turno lavora
         self._loop = asyncio.get_running_loop()
@@ -242,6 +250,7 @@ class Call:
 
     async def _listen(self) -> None:
         receiving: Optional[asyncio.Future] = None
+        started, received = time.monotonic(), 0.0  # secondi di audio arrivati dall'inizio
         try:
             while True:
                 receiving = receiving or asyncio.ensure_future(self.socket.receive())
@@ -253,6 +262,12 @@ class Call:
                 if message["type"] == "websocket.disconnect":
                     raise HungUp("")
                 if message.get("bytes"):
+                    seconds = len(message["bytes"]) / (2 * RATE)  # PCM a 16 bit, mono
+                    received += seconds
+                    if seconds > MAX_MESSAGE_SECONDS:
+                        raise HungUp(TOO_LONG)
+                    if received > time.monotonic() - started + MAX_AHEAD_SECONDS:
+                        raise HungUp(TOO_FAST)
                     for heard in self._ears.feed(message["bytes"], interrupting=self._talking()):
                         await self._on_voice(heard)
                 elif message.get("text") and _kind(message["text"]) == "end":
@@ -267,7 +282,10 @@ class Call:
             await self._hold()
         else:
             await self._say_state("thinking")
-            self._phrases.put_nowait((heard.samples, time.monotonic()))
+            try:
+                self._phrases.put_nowait((heard.samples, time.monotonic()))
+            except asyncio.QueueFull:
+                raise HungUp(TOO_MANY) from None
 
     async def _converse(self) -> None:
         """Una frase alla volta. Se l'utente riprende a parlare prima che la si sia capita, non aveva finito: le parole si uniscono

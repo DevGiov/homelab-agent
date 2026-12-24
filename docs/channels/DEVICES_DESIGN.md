@@ -60,6 +60,7 @@ La chiave in chiaro c'è solo in queste due risposte. Un campo sconosciuto o non
 Primo messaggio, senza altri campi: `{"type": "start", "device_key": "...", "protocol": 1}`. Poi il protocollo è quello di `/v1/voice/call`: PCM a 16 bit, mono, 16 kHz verso il server; eventi JSON e audio verso il dispositivo. Il codice è la stessa `Call`: ciò che cambia sta in `CallProfile`.
 
 - Niente controllo dell'origine: non è una pagina.
+- L'audio va mandato al ritmo del microfono: al più 2 s per messaggio binario e non oltre 10 s avanti rispetto all'orologio dall'inizio della chiamata. Oltre, o con più di 16 frasi in attesa di essere trascritte, la chiamata si chiude con il motivo.
 - Il dispositivo non sceglie conversazione, modello né sicurezza.
 - Chiave sconosciuta o dispositivo spento: `{"type": "error", "message": "..."}` e chiusura 1008. Un primo messaggio di un'altra forma: solo 1008.
 - Il dispositivo disattivato, eliminato o con una chiave nuova, anche a metà chiamata: `{"type": "ended", "reason": "..."}`. Non esce e non entra altro. Il turno che lavorava per lui si ferma. Un lavoro già mandato in background continua.
