@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
 
+from app.agent.identity import opening
 from app.agent.llm_calls import call_llm
 from app.agent.turn_reasoning import TurnReasoning
 from app.agent.turn_resume import meta_of
@@ -188,8 +189,8 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
 
     summary_system_prompt = (
         f"Current System Date and Time: {datetime.now().strftime('%A %d %B %Y, %H:%M:%S')}\n"
-        f"You are the Homelab Proxmox VE AI Assistant. Synthesize action results.\n"
-        f"Language Directive: Always detect and respond in the language used by the user in their request (e.g., Italian if the user writes in Italian, English if they write in English), unless explicitly instructed otherwise.\n"
+        f"{opening()}"
+        "You are writing the outcome of an action the user approved.\n"
         f"{UNTRUSTED_CONTEXT_POLICY}"
     )
     summary_prompt = (

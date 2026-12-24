@@ -1,4 +1,4 @@
-"""Memoria procedurale: come si fanno le cose in questo homelab.
+"""Memoria procedurale: come si fanno le cose per questo utente.
 
 Due tipi di procedura:
 - `tool_note`: istruzione sull'uso di un tool (es. "su CT 125 i servizi si riavviano con docker compose, non systemctl"),

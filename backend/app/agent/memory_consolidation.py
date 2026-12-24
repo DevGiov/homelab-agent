@@ -203,11 +203,11 @@ Facts already in memory that may be related (id, date, text):
 {existing}
 
 Update the long-term memory with what these messages establish about the user and their world:
-- "add": a new durable fact: user preferences, decisions, the state of the user's infrastructure and projects,
-  people and their roles, commitments and dates.
-- "update": the messages change an existing fact (a service moved, an IP changed, a tool replaced): write the new
+- "add": a new durable fact about any part of the user's life: preferences and habits, decisions, projects, study and work,
+  people and their roles, commitments and dates, the home, the state of their devices and systems.
+- "update": the messages change an existing fact (a new job, a changed address, a service moved, a tool replaced): write the new
   fact, self-contained, and set "replaces" to the id of the old fact.
-- "invalidate": an existing fact is no longer true and nothing replaces it (a service removed): set "replaces".
+- "invalidate": an existing fact is no longer true and nothing replaces it (a service removed, a plan dropped): set "replaces".
   When the change itself is worth remembering (a service decommissioned, a host deleted), also "add" a fact that
   states it, so the memory can still answer what happened.
 Every operation has "message": the number of the message it comes from.
@@ -219,7 +219,7 @@ not for suggestions. Return an empty list when nothing changes. At most {MAX_OPE
 {ENTITY_GUIDE}"""
     result = llm_calls.call_llm_structured(
         prompt,
-        "You maintain the long-term memory of a homelab assistant: you add, update and invalidate durable facts.",
+        "You maintain the long-term memory of a personal assistant: you add, update and invalidate durable facts.",
         Consolidation,
         max_tokens=2048,
         max_retries=1,
@@ -536,7 +536,7 @@ def deduplicate(model: Optional[str] = None) -> int:
 For each fact that repeats the same information as another, or is contradicted by a more recent one, return it
 with "by" = the fact that should stay (prefer the more recent and more complete). Facts that say different things
 (e.g. two different services on the same container) all stay: return an empty list for them.""",
-            "You deduplicate the long-term memory of a homelab assistant.",
+            "You deduplicate the long-term memory of a personal assistant.",
             Deduplication,
             max_tokens=512,
             max_retries=1,

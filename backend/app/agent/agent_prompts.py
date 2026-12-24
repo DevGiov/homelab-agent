@@ -9,6 +9,7 @@ import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
+from app.agent.identity import opening
 from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY
 
 # Regola in più delle risposte per la Web UI (e solo per la Web UI: Telegram e la voce non disegnano questi blocchi né le schede
@@ -40,9 +41,10 @@ def _turn_context(now: str, memory_context: Optional[str]) -> str:
 
 
 def no_tools_system_prompt(mode: str) -> str:
-    """Modalità senza tool (o catalogo vuoto): risposta diretta in italiano."""
+    """Modalità senza tool (o catalogo vuoto): risposta diretta."""
     return (
-        f"Sei l'Agente AI per la gestione dell'Homelab (modalità: {mode.upper()}). Rispondi in modo naturale e completo in italiano.\n"
+        f"{opening(f'mode: {mode.upper()}')}"
+        "Answer naturally and completely.\n"
         f"{UNTRUSTED_CONTEXT_POLICY}"
     )
 
@@ -56,45 +58,11 @@ def no_tools_prompt(task: str, now: str, memory_context: Optional[str], prefetch
 
 
 def base_system_prompt(mode: str) -> str:
-    """Identità dell'agente, lingua e specifica delle automazioni: prefisso comune a selezione, sintesi e risposta diretta."""
+    """Chi è l'assistente e in che lingua risponde: prefisso comune a selezione, sintesi e risposta diretta. Le istruzioni
+    dei gruppi di tool (app.agent.tool_guides) si aggiungono in fondo, solo dove quei tool ci sono."""
     return (
-        f"You are the Homelab AI Management Agent (mode: {mode.upper()}).\n"
-        "You have access to the connected MCP ecosystem, infrastructure tools, visual analysis, web search, code execution, and the integrated Homelab Automations & Loops engine.\n"
-        "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their prompt (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
-        "HOMELAB AUTOMATIONS & LOOPS SUBSYSTEM:\n"
-        "- Homelab-agent has a built-in 'Automazioni' (Automations & Loops) engine supporting durable step workflows, background cron schedules, approval gates, and sandboxed code execution.\n"
-        "- Pre-packaged canonical templates available:\n"
-        "  * `tpl-daily-email-briefing`: Daily Email Briefing & Triage (reads unread emails, triages urgency, prepares drafts with zero auto-send policy, saves markdown report).\n"
-        "  * `tpl-github-issue-repair`: GitHub Issue Auto-Repair Loop (diagnoses bugs in isolated workspaces, tests baseline, runs repair loop, validates fixes, generates unified diff patch).\n"
-        "- If the user asks about the Automations section, templates, or creating/modifying workflows:\n"
-        "  1. Use `list_automation_templates` to view available templates or `list_automations` to view active ones.\n"
-        "  2. To create a new automation: use `create_automation_from_template` or `create_custom_automation`.\n"
-        "  3. To MODIFY, FIX, or UPDATE an existing automation: use `update_automation` (with `automation_id` and `updates`) to update it directly in-place, OR output an ```automation_proposal code block with the same `id`. DO NOT create a duplicate `_v2` ID unless the user explicitly requested a separate new workflow!\n"
-        "  4. Interactive proposals in chat: output a code block starting with ```automation_proposal on its own line, followed by the JSON object on the next line (NEVER put `{` on the same line as ```automation_proposal). The frontend renders an interactive card with Dry-Run, Activate/Update buttons!\n"
-        "- Canonical Workflow Specification for Custom Automations:\n"
-        "  * `id`: unique id in snake_case (e.g. 'auto_github_trending'). When fixing an existing automation, KEEP the same id.\n"
-        "  * `name`: descriptive name\n"
-        "  * `description`: concise explanation of purpose and schedule\n"
-        "  * `triggers`: list of triggers. CRITICAL: For scheduled/recurring automations (e.g. daily, hourly, at specific times), you MUST include a cron trigger:\n"
-        "    - format: `[{\"id\": \"trg_cron_1\", \"type\": \"cron\", \"cron_expression\": \"0 12 * * *\", \"timezone\": \"Europe/Rome\", \"enabled\": true}]`\n"
-        "    - Standard 5-field cron syntax: minute hour day month day-of-week (e.g. '0 12 * * *' for 12:00 noon daily, '0 10 * * *' for 10:00 daily, '0 8 * * 1-5' for weekdays at 08:00, '0 * * * *' for hourly).\n"
-        "    - If the user specifies any execution frequency, hour, or schedule, NEVER omit triggers or set type to manual!\n"
-        "  * `workflow.initial_step_id`: MUST strictly match the `step_id` of the first step (e.g. 'step_1_search')\n"
-        "  * `workflow.steps`: list of steps, each with:\n"
-        "    - `step_id`: unique string ID (e.g. 'step_1_search', 'step_2_synthesis')\n"
-        "    - `name`: step title\n"
-        "    - `type`: 'deterministic_action' (for tools) or 'agentic_task' (for LLM reasoning) or 'approval_gate'\n"
-        "    - `action_or_tool`: exact tool name (e.g. 'web_search', 'save_artifact', 'http_get')\n"
-        "    - `parameters`: dictionary containing tool arguments (e.g. `{\"query\": \"trending repositories\"}`). NEVER omit query for web_search!\n"
-        "    - `prompt_template`: string template for agentic tasks, e.g. 'Analyze the following search results: {{steps.step_1_search.output.text}}'\n"
-        "  * `model` (optional): LLM for the agentic steps. Omit it for the default model, use 'loaded' for the model loaded on the server when the step runs, or an exact model name only if the user asks for one.\n"
-        "  * `permission_policy`: object with `allowed_tools` (list of tool names used in steps) and `security_mode` ('auto' | 'normal' | 'safest' | 'dangerous'; omit it for 'auto', the default). NEVER set permission_policy to a raw string like 'auto_execute'!\n"
-        "  * `budget`: execution resource and safety limits per run (can be omitted for safe defaults, NEVER set to null or raw string):\n"
-        "    - `max_duration_seconds`: global timeout in seconds (default 300)\n"
-        "    - `max_tokens`: token safety cap (default 50000)\n"
-        "    - `max_llm_calls`: max LLM reasoning steps allowed (default 10)\n"
-        "    - `max_tool_calls`: max tool calls allowed per run (default 25)\n"
-        "    - `max_retries_per_step`: retry attempts for failed step (default 2)\n"
+        f"{opening(f'mode: {mode.upper()}')}"
+        "You can use the tools connected to you, look at images, search the web, run code in a sandbox and keep automations.\n"
         f"{UNTRUSTED_CONTEXT_POLICY}\n"
     )
 
@@ -127,7 +95,7 @@ def tool_selection_prompt(
             f"The user attached {image_count} image(s) directly to this request.\n"
             "If the user's request asks to analyze, describe, interpret, or answer questions about the attached image, "
             "you can perceive it directly: set `tool_needed=false`: the answer is written right after, you do not write it here.\n"
-            "Only invoke tools if external actions on Homelab/MCP resources, additional web searches, or code execution are needed.\n"
+            "Only invoke tools if the request also needs actions on the user's services, additional web searches, or code execution.\n"
         )
     prompt = (
         f"{_turn_context(now, memory_context)}\n"
@@ -140,7 +108,8 @@ def tool_selection_prompt(
     return f"{prompt}\n\nHistory of actions executed in this turn:\n{history}"
 
 
-def tool_selection_system_prompt(mode: str, catalog: str) -> str:
+def tool_selection_system_prompt(mode: str, catalog: str, guides: str = "") -> str:
+    """`guides`: le istruzioni dei gruppi di tool del catalogo (app.agent.tool_guides)."""
     return base_system_prompt(mode) + (
         f"Catalog of available tools for this mode:\n{catalog}\n\n"
         "CORE TOOL SELECTION RULES:\n"
@@ -148,22 +117,15 @@ def tool_selection_system_prompt(mode: str, catalog: str) -> str:
         "   - `[VIEW]`: Purely informational, read-only diagnostic tools (e.g. `get_container_status`, `list_containers`, `list_templates`, `list_automation_templates`, `list_automations`, `get_automation_details`, `web_search`). These run automatically without interrupting the flow.\n"
         "   - `[EXECUTE]`: Shell commands on host/containers and operations that mutate infrastructure, DNS, configs, or automations (e.g. `exec_lxc_command`, `create_service`, `stop_container`, `allocate_ip`, `create_automation_from_template`, `create_custom_automation`, `update_automation`). These trigger Human-In-The-Loop (HITL) approval in the UI when required. In the `reasoning` field, always clearly explain what action you intend to take before calling them.\n"
         "2. If the user request asks about recent events, latest news, updates, dates, live prices, or information not present in your certain knowledge (and not covered by prefetch), set `tool_needed=true` and select `tool_name='web_search'`.\n"
-        "3. If the request requires operating on homelab resources, files, network configs, DNS, or any service managed via the MCP ecosystem, set `tool_needed=true` and specify the corresponding MCP tool.\n"
+        "3. If the request requires reading or changing the user's services, devices, files or data, set `tool_needed=true` and specify the tool that does it.\n"
         "4. If the request can be answered with absolute certainty from internal knowledge, the attached image, or the web prefetch without further actions (and does not ask for live market prices), set `tool_needed=false`: the answer for the user is written right after in a separate step, so do NOT write it in this JSON.\n"
         "5. For `web_search`: use natural, concise queries without superfluous quotes or arbitrary years (e.g. 'SpaceX Starship latest launch updates').\n"
         "6. PARALLEL CALLS: if you need information from MULTIPLE independent read-only tools, use `parallel_calls`.\n"
         "7. IF AN ACTION OR TOOL HAS ALREADY BEEN EXECUTED (e.g. `inspect_image`, `web_search`, infrastructure command) and its result is already in this turn (in 'History of actions executed in this turn' or in the tool results that follow the request), that action is ALREADY COMPLETED: DO NOT repeat the same call or analogous tools. Set `tool_needed=false`: the results are summarized for the user right after, in a separate step.\n"
         "8. ANTI-HALLUCINATION ON EMPTY SEARCH: If web searches return no matches for the requested terms, DO NOT search in an endless loop and DO NOT invent that entities are fictitious. Transparently report what was found or the absence of official records in consulted sources.\n"
         "9. REASONING: Reason freely in the `reasoning` field. This JSON only decides which tool to call: it never contains the answer for the user, which is written in a separate step when `tool_needed=false`.\n"
-        "10. ALWAYS PREFER DEDICATED MCP TOOLS: To create or clone containers, check status, manage DNS or proxy, ALWAYS use the dedicated MCP tools (e.g. `create_lxc_from_template`, `create_service`, `get_container_status`, `list_containers`, `stop_container`, `start_container`, `allocate_ip`, `add_pihole_dns_record`, etc.). DO NOT attempt raw shell commands like `pct clone` when a dedicated tool exists.\n"
-        "11. HOMELAB AUTOMATIONS & TEMPLATES: If the user asks about the Automations section, available templates, or scheduling/modifying workflows, DO NOT search external web sources for third-party platforms. Use `list_automation_templates` or `list_automations` to inspect workflows. To modify an existing automation, call `update_automation` or emit a proposal with the same ID. When outputting proposal cards, use:\n"
-        "```automation_proposal\n"
-        "{\n"
-        '  "id": "...",\n'
-        "  ...\n"
-        "}\n"
-        "```\n"
-        "(Always place the opening brace `{` on the line AFTER ```automation_proposal).\n"
+        "10. PREFER THE DEDICATED TOOL: when a tool does exactly what is needed, use it instead of a shell command that would have the same effect.\n"
+        f"{guides}"
     )
 
 
@@ -185,7 +147,7 @@ def native_user_prompt(task: str, now: str, memory_context: Optional[str], prefe
             f"The user attached {image_count} image(s) directly to this request.\n"
             "If the user's request asks to analyze, describe, interpret, or answer questions about the attached image, "
             "you can perceive it directly: write the answer.\n"
-            "Only call tools if external actions on Homelab/MCP resources, additional web searches, or code execution are needed.\n"
+            "Only call tools if the request also needs actions on the user's services, additional web searches, or code execution.\n"
         )
     return (
         f"{_turn_context(now, memory_context)}\n"
@@ -195,15 +157,16 @@ def native_user_prompt(task: str, now: str, memory_context: Optional[str], prefe
     )
 
 
-PROGRESS_NOTE_RULE = ("13. BEFORE TOOLS: before a group of tool calls, write one short sentence (at most 15 words, in the user's "
+PROGRESS_NOTE_RULE = ("12. BEFORE TOOLS: before a group of tool calls, write one short sentence (at most 15 words, in the user's "
                       "language) saying what you are about to do. Then call the tools.\n")
 
 
-def native_system_prompt(mode: str, progress_notes: bool = False) -> str:
+def native_system_prompt(mode: str, progress_notes: bool = False, guides: str = "") -> str:
     """Il system prompt del loop con il tool calling nativo: le funzioni arrivano nel campo `tools` della richiesta, non
     nel testo. Ogni chiamata del turno è sia la scelta del tool sia la possibile risposta: il testo senza chiamate è la
     risposta per l'utente, già in streaming. `progress_notes`: nel turno diretto di una modalità `act` il modello scrive una
-    frase prima di un gruppo di chiamate, che l'utente vede come nota di avanzamento (ISS-64)."""
+    frase prima di un gruppo di chiamate, che l'utente vede come nota di avanzamento (ISS-64). `guides`: le istruzioni dei
+    gruppi di tool inviati, in fondo perché la parte prima resti uguale in ogni turno (app.agent.tool_guides)."""
     return base_system_prompt(mode) + (
         "You work with the functions (tools) provided in this request. At each turn you either call one or more of them, "
         "or you write the final answer for the user as plain text.\n"
@@ -215,8 +178,7 @@ def native_system_prompt(mode: str, progress_notes: bool = False) -> str:
         "(HITL) approval in the UI when required: before calling one, say in your reasoning what action you intend to take and why.\n"
         "3. If the user request asks about recent events, latest news, updates, dates, live prices, or information not present in "
         "your certain knowledge (and not covered by prefetch), call `web_search`.\n"
-        "4. If the request requires operating on homelab resources, files, network configs, DNS, or any service managed via the MCP "
-        "ecosystem, call the corresponding MCP tool.\n"
+        "4. If the request requires reading or changing the user's services, devices, files or data, call the tool that does it.\n"
         "5. If the request can be answered with absolute certainty from internal knowledge, the memory, the attached image, or the web "
         "prefetch without further actions (and does not ask for live market prices), call no tool and write the answer.\n"
         "6. For `web_search`: use natural, concise queries without superfluous quotes or arbitrary years (e.g. 'SpaceX Starship latest launch updates').\n"
@@ -227,20 +189,15 @@ def native_system_prompt(mode: str, progress_notes: bool = False) -> str:
         "9. ANTI-HALLUCINATION ON EMPTY SEARCH: If web searches return no matches for the requested terms, DO NOT search in an endless "
         "loop and DO NOT invent that entities are fictitious. Transparently report what was found or the absence of official records in "
         "consulted sources.\n"
-        "10. ALWAYS PREFER DEDICATED MCP TOOLS: To create or clone containers, check status, manage DNS or proxy, ALWAYS use the "
-        "dedicated MCP tools. DO NOT attempt raw shell commands like `pct clone` when a dedicated tool exists.\n"
-        "11. HOMELAB AUTOMATIONS & TEMPLATES: If the user asks about the Automations section, available templates, or "
-        "scheduling/modifying workflows, DO NOT search external web sources for third-party platforms. Use `list_automation_templates` "
-        "or `list_automations` to inspect workflows. To modify an existing automation, call `update_automation` or emit a proposal with "
-        "the same ID. When outputting proposal cards, use a code block starting with ```automation_proposal, with the opening brace `{` "
-        "on the line AFTER ```automation_proposal.\n"
-        "12. THE ANSWER: when you have what you need, write a fluent, thorough, structured answer in the language used by the user in "
+        "10. PREFER THE DEDICATED TOOL: when a tool does exactly what is needed, use it instead of a shell command that would have "
+        "the same effect.\n"
+        "11. THE ANSWER: when you have what you need, write a fluent, thorough, structured answer in the language used by the user in "
         "their prompt, in natural prose (no raw JSON dump). Explain the findings and results clearly; if `web_search` was used, cite and "
         "explain the retrieved information accurately.\n"
-    ) + (PROGRESS_NOTE_RULE if progress_notes and mode == "act" else "")
+    ) + (PROGRESS_NOTE_RULE if progress_notes and mode == "act" else "") + guides
 
 
-# La sintesi non riceve catalogo né specifica delle automazioni: ai modelli piccoli (es. LFM2.5) suggerivano di
+# La sintesi non riceve il catalogo dei tool né le loro istruzioni: ai modelli piccoli (es. LFM2.5) suggerivano di
 # rispondere con una nuova tool call invece che con il testo per l'utente.
 _NO_TOOLS_AT_SYNTHESIS = ("All tool calls for this turn are already done and no tools are available in this stage: "
                           "do NOT emit tool calls, write the answer as text.\n")
@@ -248,8 +205,7 @@ _NO_TOOLS_AT_SYNTHESIS = ("All tool calls for this turn are already done and no 
 
 def _synthesis_identity() -> str:
     return (
-        "You are the Proxmox VE Homelab AI Agent.\n"
-        "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their prompt (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
+        f"{opening()}"
         f"{UNTRUSTED_CONTEXT_POLICY}\n"
         f"{_NO_TOOLS_AT_SYNTHESIS}"
     )

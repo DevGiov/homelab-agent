@@ -1,7 +1,7 @@
-"""Registry per strumenti di gestione email e reportistica homelab.
+"""Registry per strumenti di gestione email e reportistica.
 
 Fornisce tool per:
-- Lettura email recenti/non lette (IMAP o simulazione realistica homelab)
+- Lettura email recenti/non lette (IMAP)
 - Creazione e salvataggio bozze (Draft) — Auto-send categoricamente DISABILITATO
 - Salvataggio di artefatti Markdown per briefing e report
 """
@@ -36,7 +36,7 @@ class EmailRegistry(BaseToolRegistry):
         return [
             {
                 "name": "email_fetch_unread",
-                "description": "Recupera le email recenti o non lette dalla casella di posta (supporta IMAP o fallback simulato homelab).",
+                "description": "Recupera le email recenti o non lette dalla casella di posta dell'utente (IMAP).",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -106,7 +106,7 @@ class EmailRegistry(BaseToolRegistry):
             return {"error": f"Tool '{tool_name}' non gestito da {self.name}"}
 
     def _fetch_unread(self, max_emails: int = 20, unread_only: bool = True) -> Dict[str, Any]:
-        """Tenta la connessione IMAP reale con credenziali da Integrazioni o env, altrimenti usa mock realistico."""
+        """Legge la casella con le credenziali delle Integrazioni o dell'ambiente; senza, lo dice."""
         try:
             from app.integrations.manager import get_integration_manager
             creds = get_integration_manager().get_active_credentials("email") or {}
@@ -164,37 +164,12 @@ class EmailRegistry(BaseToolRegistry):
                     "source": "imap_failed",
                 }
 
-        # Fallback dataset realistico homelab (quando non è configurato alcun account)
-        mock_emails = [
-            {
-                "id": "msg_hl_01",
-                "from": "pve-alerts@homelab.local",
-                "subject": "[URGENTE] Proxmox Storage 'local-zfs' 89% full on node pve",
-                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "body_snippet": "Allerta spazio disco: lo storage ZFS ha superato la soglia di guardia (89%). Necessario pulire vecchi snapshot o template.",
-                "unread": True,
-            },
-            {
-                "id": "msg_hl_02",
-                "from": "notifications@github.com",
-                "subject": "[homelab-agent] Security Advisory: Bump fastembed and pillow-heif",
-                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "body_snippet": "Dependabot ha identificato 2 aggiornamenti di sicurezza minori per il backend. PR #44 aperta per il branch dev.",
-                "unread": True,
-            },
-            {
-                "id": "msg_hl_03",
-                "from": "pihole-admin@homelab.local",
-                "subject": "Pi-hole Weekly Telemetry Report & Blocklist Sync",
-                "date": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
-                "body_snippet": "Riepilogo DNS: 142,500 query totali, 18.4% bloccate. Gravity list aggiornata con successo su CT 137.",
-                "unread": True,
-            },
-        ]
+        # Mai email di esempio: il modello le racconterebbe come vere
         return {
-            "emails": mock_emails[:max_emails],
-            "count": len(mock_emails[:max_emails]),
-            "source": "homelab_mock",
+            "error": "Nessuna casella di posta configurata. L'utente la aggiunge da Automazioni > Integrazioni.",
+            "emails": [],
+            "count": 0,
+            "source": "not_configured",
         }
 
     def _create_draft(self, to: str, subject: str, body: str, reply_to_id: Optional[str] = None) -> Dict[str, Any]:

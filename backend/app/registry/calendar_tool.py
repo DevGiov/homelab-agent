@@ -121,7 +121,7 @@ class CalendarRegistry(BaseToolRegistry):
                         },
                         "category": {
                             "type": "string",
-                            "description": "Categoria evento (es. 'meeting', 'personal', 'homelab', 'flight', 'reminder').",
+                            "description": "Categoria evento (es. 'meeting', 'personal', 'home', 'flight', 'reminder').",
                         },
                         "query": {
                             "type": "string",
@@ -162,7 +162,7 @@ class CalendarRegistry(BaseToolRegistry):
                     "properties": {
                         "summary": {
                             "type": "string",
-                            "description": "Titolo o riepilogo dell'evento (es. 'Riunione con Mario', 'Manutenzione Homelab Proxmox').",
+                            "description": "Titolo o riepilogo dell'evento (es. 'Riunione con Mario', 'Cambio gomme').",
                         },
                         "start_time": {
                             "type": "string",
@@ -186,7 +186,7 @@ class CalendarRegistry(BaseToolRegistry):
                         },
                         "category": {
                             "type": "string",
-                            "description": "Categoria dell'evento (default 'meeting'). Opzioni: 'meeting', 'personal', 'homelab', 'flight', 'reminder'.",
+                            "description": "Categoria dell'evento (default 'meeting'). Opzioni: 'meeting', 'personal', 'home' (casa e impianti), 'flight', 'reminder'.",
                             "default": "meeting",
                         },
                         "label": {
@@ -284,7 +284,7 @@ class CalendarRegistry(BaseToolRegistry):
             },
             {
                 "name": "calendar_create_calendar",
-                "description": "Crea un nuovo calendario (es. 'Lavoro', 'Palestra', 'Progetto Homelab') specificando nome, colore esadecimale e descrizione.",
+                "description": "Crea un nuovo calendario (es. 'Lavoro', 'Palestra', 'Famiglia') specificando nome, colore esadecimale e descrizione.",
                 "parameters": {
                     "type": "object",
                     "properties": {

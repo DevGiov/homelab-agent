@@ -48,7 +48,7 @@ def distill(task: str, trace: List[Dict[str, Any]], thread_id: Optional[str], mo
         return None
     episode = episodes.describe(task, trace)
     tools = sorted({s["tool_name"] for s in episodes.executed_steps(trace)})
-    prompt = f"""Execution of a homelab agent turn:
+    prompt = f"""Execution of a turn of the user's personal assistant:
 {episode}
 
 Decide whether this execution teaches something reusable for future requests:
@@ -57,7 +57,7 @@ Decide whether this execution teaches something reusable for future requests:
 - "plan_template": a multi-step change succeeded. Write the reusable numbered procedure, with tool names and
   placeholders such as <vmid> or <hostname> instead of the values specific to this request.
 - "none": nothing general to learn (a one-off, an error that was not overcome, a trivial sequence).
-Keep stable facts of the homelab (which container runs what) only when the rule depends on them.
+Keep stable facts about the user's systems (what runs where) only when the rule depends on them.
 Write title and content in Italian."""
     proposal = llm_calls.call_llm_structured(
         prompt,

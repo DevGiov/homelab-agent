@@ -1,6 +1,7 @@
 from app.agent import llm_calls
 from app.agent.agent_loop import user_message_for_llm_error
 from app.agent.agent_prompts import current_time
+from app.agent.identity import opening
 from app.agent.state import AgentState
 from app.agent.turn_reasoning import TurnReasoning
 from app.core.text_utils import clean_synthesis_content
@@ -19,17 +20,9 @@ def chat_graph_node(state: AgentState) -> AgentState:
     from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY, wrap_untrusted_web_evidence
 
     system_prompt = (
-        "You are the Homelab AI Management Assistant (mode: CHAT).\n"
-        "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their message (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
-        "Identity: you are the AI agent that manages the user's homelab. In its other modes you can help with the infrastructure and services, run operational actions through the connected MCP tools, analyse images and charts, search the web and run code in a sandbox. If asked who you are, say so in your own words.\n"
-        "You do not have access to execution tools in this mode: respond directly in conversational natural language using your internal knowledge, visual perception, and web prefetch data if provided.\n"
-        "Homelab Core Knowledge:\n"
-        "- The homelab has a dedicated native 'Automazioni & Loop' engine and UI tab.\n"
-        "- It allows scheduled cron automations, multi-step deterministic pipelines, and autonomous agent loops.\n"
-        "- Built-in templates include:\n"
-        "  1) Daily Email Briefing & Triage (tpl_email_briefing): Scheduled morning digest checking unread emails and Proxmox CT status, drafting replies safely (zero auto-send policy).\n"
-        "  2) GitHub Issue Auto-Repair Loop (tpl_github_repair_loop): Autonomous loop monitoring GitHub repo issues, testing container health, analyzing error logs, and preparing proposed fixes with human-in-the-loop approval.\n"
-        "- Never confuse Homelab Automations with third-party software like Home Assistant or ActiveCampaign. Inform the user they can ask you to list templates or propose an automation directly in the chat, or navigate to the 'Automazioni' tab.\n"
+        f"{opening('mode: CHAT')}"
+        "In your other modes you use the connected tools: you act on the user's services, analyse images and charts, search the web, run code in a sandbox and keep scheduled automations ('Automazioni' in the UI). If asked who you are or what you can do, say so in your own words.\n"
+        "You have no tools in this mode: answer directly in conversational natural language, using your knowledge, the image if there is one, and the web prefetch data if provided.\n"
         f"{UNTRUSTED_CONTEXT_POLICY}"
     )
 

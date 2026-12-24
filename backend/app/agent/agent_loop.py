@@ -46,7 +46,7 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 
 from app.agent import agent_prompts as prompts
 from app.agent import tool_groups as groups
-from app.agent import turn_checkpoints
+from app.agent import tool_guides, turn_checkpoints
 from app.agent.limits_config import agent_limits
 from app.agent.llm_calls import LLMCallFailed
 from app.agent.mode_policy import get_mode_policy
@@ -632,7 +632,7 @@ class AgentLoop:
         return {**self._result(user_message_for_llm_error(reason, kind)), "llm_unavailable": True, "error": reason}
 
     def _selection_system_prompt(self) -> str:
-        return prompts.tool_selection_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools))
+        return prompts.tool_selection_system_prompt(self.mode, format_catalog_for_prompt(self.available_tools), self._guides(None))
 
     def first_selection(self) -> Optional[ToolSelection]:
         """Prima scelta del modello sul catalogo della modalità, senza eseguire nulla (valutazione dei modelli)."""
@@ -640,23 +640,25 @@ class AgentLoop:
 
     def warm(self) -> None:
         """Il primo passo nativo con un solo token in uscita: il server dei modelli tiene in cache system prompt e tool."""
-        self.call_llm_native_fn(prompts.native_user_prompt(self.task, self.now, None, "", 0), prompts.native_system_prompt(self.mode),
-                                self._native_tool_defs(), thinking=self._select_level(), stream_mode="none", max_tokens=1,
+        tools = self._native_tool_defs()
+        self.call_llm_native_fn(prompts.native_user_prompt(self.task, self.now, None, "", 0),
+                                prompts.native_system_prompt(self.mode, guides=self._guides(self.sent_tool_names)), tools, thinking=self._select_level(), stream_mode="none", max_tokens=1,
                                 tag=self.tag, role=roles.ANSWER)
 
     def _react(self, first_step: int = 1) -> Dict[str, Any]:
         system_prompt = None
-        native_prompt = None
         for step_id in range(first_step, self.max_tool_calls + 1):
             if self._session_stopped():
                 break
             self._read_notes()
 
             if self.native:
-                if native_prompt is None:
-                    # La nota prima dei tool si chiede solo nel turno diretto: chi guarda è lì. Un task lavora in silenzio
-                    native_prompt = prompts.native_system_prompt(self.mode, progress_notes=not self.meta.get("task_id"))
-                kind, result = self._native_step(step_id, native_prompt, self._native_tool_defs())
+                tools = self._native_tool_defs()
+                # La nota prima dei tool si chiede solo nel turno diretto: chi guarda è lì. Un task lavora in silenzio.
+                # Il prompt resta identico finché non cambia l'elenco dei tool (`_widen_tools`)
+                native_prompt = prompts.native_system_prompt(self.mode, progress_notes=not self.meta.get("task_id"),
+                                                             guides=self._guides(self.sent_tool_names))
+                kind, result = self._native_step(step_id, native_prompt, tools)
                 if kind in ("answer", "approval"):
                     return result
                 if kind == "stop":
@@ -801,6 +803,14 @@ class AgentLoop:
                     entry["note"] = note
 
     # --- i tool inviati al modello (W14) -----------------------------------------
+
+    def _guides(self, names: Optional[Collection[str]]) -> str:
+        """Le istruzioni dei gruppi di tool inviati (None = tutti). Senza, il modello ha comunque le loro descrizioni."""
+        try:
+            return tool_guides.for_tools(self.manager, self.allowed_registries, names)
+        except Exception as e:
+            logger.warning(f"Istruzioni dei gruppi di tool non lette ({type(e).__name__}: {e})")
+            return ""
 
     def _native_tool_defs(self) -> List[Dict[str, Any]]:
         """Le definizioni dei tool del passo nativo. La scelta si fa una volta: dentro il turno l'elenco (e quindi il

@@ -41,9 +41,8 @@ class TestAutomationsSchedulerAndEmail(unittest.TestCase):
 
         # 1. Fetch unread
         fetch_res = reg.execute_tool("email_fetch_unread", {"max_emails": 5})
-        self.assertIn("emails", fetch_res)
-        self.assertGreater(len(fetch_res["emails"]), 0)
-        self.assertEqual(fetch_res["emails"][0]["unread"], True)
+        self.assertEqual((fetch_res["emails"], fetch_res["source"]), ([], "not_configured"))
+        self.assertIn("Nessuna casella", fetch_res["error"])
 
         # 2. Create draft (strict no auto-send)
         draft_res = reg.execute_tool(

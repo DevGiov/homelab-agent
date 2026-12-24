@@ -1,4 +1,4 @@
-"""Registry per strumenti di gestione e ispezione delle Automazioni Homelab.
+"""Registry per strumenti di gestione e ispezione delle automazioni.
 
 Fornisce all'agente tool per:
 - Elencare e ispezionare i template canonici disponibili (es. Daily Email Briefing, GitHub Issue Repair)

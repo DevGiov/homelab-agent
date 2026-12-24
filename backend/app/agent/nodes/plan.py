@@ -7,6 +7,7 @@ from app.agent import llm_calls
 from app.agent import mode_router as router
 from app.agent.agent_loop import user_message_for_llm_error
 from app.agent.agent_prompts import current_time
+from app.agent.identity import opening
 from app.agent.mode_policy import get_mode_policy
 from app.agent.nodes.act import execute_plan_node
 from app.agent.state import AgentState
@@ -32,8 +33,7 @@ def plan_system_prompt() -> str:
     from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY
 
     return (
-        "You are the Homelab AI Management Agent (mode: PLAN).\n"
-        "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their message (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
+        f"{opening('mode: PLAN')}"
         "Generate a numbered step-by-step action plan (maximum 5 steps) specifically tailored to fulfill the user's request.\n"
         "Each step is one call to a tool of this catalog: name the tool with its exact name and say which arguments it needs.\n"
         f"Catalog of available tools:\n{format_catalog_for_prompt(_plan_tools())}\n\n"
@@ -162,8 +162,7 @@ def plan_graph_node(state: AgentState) -> AgentState:
 
     if is_automation_request:
         system_prompt = (
-            "You are the Homelab AI Management Agent (mode: PLAN - AUTOMATION PROPOSAL).\n"
-            "Language Directive: English is your internal instruction language. ALWAYS detect and respond in the language used by the user in their message (e.g. if the user writes in Italian, respond in natural and fluent Italian; if in English, respond in English), unless explicitly instructed otherwise.\n"
+            f"{opening('mode: PLAN, automation proposal')}"
             "The user wants to create, schedule, or propose an automation/loop.\n"
             "Explain your proposal clearly to the user, and include an exact ```automation_proposal fenced code block containing a valid JSON object matching this schema:\n"
             "{\n"

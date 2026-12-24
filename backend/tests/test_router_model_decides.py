@@ -155,7 +155,7 @@ def test_prefetch_with_forced_web_skips_only_when_the_model_said_image_only(monk
 def test_router_prompt_covers_what_the_shortcuts_encoded():
     _, provider = _route("qualcosa", {"mode": "chat"})
     system_prompt = provider.chat.call_args.args[0][0]["content"]
-    for expected in ("container/VM operations", "inspecting local files", "conceptual/theoretical explanations",
+    for expected in ("servers and containers", "calendar events", "conceptual/theoretical explanations",
                      "greetings", "who are you", "explicitly asks for a plan", "whatever language", "image_only"):
         assert expected in system_prompt, expected
 

@@ -20,7 +20,7 @@ class MemoryRegistry(BaseToolRegistry):
             {
                 "name": "recall_memory",
                 "description": (
-                    "Cerca nei fatti della memoria a lungo termine (preferenze, decisioni, infrastruttura, persone, "
+                    "Cerca nei fatti della memoria a lungo termine (preferenze, abitudini, decisioni, persone, casa e impianti, "
                     "progetti emersi in conversazioni passate), con le entità citate da ogni fatto. "
                     "Usalo quando l'utente fa riferimento a interazioni, decisioni o preferenze precedenti."
                 ),
@@ -84,7 +84,7 @@ class MemoryRegistry(BaseToolRegistry):
                 "name": "knowledge_search",
                 "description": (
                     "Cerca nei documenti della knowledge base (file .md, .txt, .pdf caricati dall'utente: "
-                    "documentazione homelab, guide, note tecniche). Usa quando la risposta potrebbe trovarsi nei documenti."
+                    "guide, manuali, appunti, note tecniche). Usa quando la risposta potrebbe trovarsi nei documenti."
                 ),
                 "parameters": {
                     "type": "object",

@@ -67,7 +67,7 @@ def get_dynamic_capabilities_summary(force_refresh: bool = False) -> str:
     internal_capabilities = (
         "1. Internal Native Capabilities (always available):\n"
         "   - Calendar & Events: create, update, delete, search, inspect calendar events, check availability\n"
-        "   - Automations & Loops: schedule, inspect, and trigger autonomous homelab workflows\n"
+        "   - Automations: schedule, inspect and run recurring workflows\n"
         "   - Email & Briefing: fetch unread emails, generate morning briefings, create email drafts\n"
         "   - Background jobs of the assistant itself: progress, result, add a note, stop\n"
         "   - Python Sandbox: run arbitrary python code, calculations, and data transformations\n"
@@ -90,9 +90,7 @@ def get_dynamic_capabilities_summary(force_refresh: bool = False) -> str:
 
     if not mcp_lines:
         mcp_lines = [
-            "2. External MCP Tools (Proxmox VE & Homelab Infrastructure):\n"
-            "   - LXC & VM management: list, inspect status, start, stop, snapshot, rollback, execute shell commands\n"
-            "   - Network & Infrastructure: IPAM allocate/release IP, Pi-hole DNS records, Nginx Proxy Manager hosts\n"
+            "2. External MCP Tools: none answered just now, others may be connected.\n"
         ]
 
     summary = internal_capabilities + "\n" + "\n".join(mcp_lines)
@@ -169,14 +167,14 @@ def route_turn(
 
     user_directives = ("\nUser Directives:\n" + "\n".join(extra_instructions) + "\n") if extra_instructions else ""
 
-    system_prompt = f"""You are the intelligent Router for the Homelab AI Management Assistant.
+    system_prompt = f"""You are the Router of the user's personal assistant, which helps with any subject.
 Your task is to classify the user request into an operational mode and determine if an external web search prefetch is needed.
 
 System Capabilities Available:
 {capabilities_str}
 
 Operational Modes (decide from the meaning of the request, whatever language it is written in):
-- 'act': The user wants to perform actions, execute commands, or manage resources using local tools: container/VM operations (list, status, start, stop, restart, reboot, backup, snapshot, commands inside a container), inspecting local files or folders, DNS, proxy, calendar events, automations, email drafts.
+- 'act': The user wants something read, done or changed with the assistant's tools: calendar events, email, files, automations, downloads, home devices, servers and containers (list, status, start, stop, restart, backup, snapshot, commands inside one), DNS, proxy.
   CRITICAL CONTINUITY POLICY: In an ongoing chat thread where the previous turn was 'act' (or tools were used), follow-up user requests that modify, continue, refine, delete, or refer to that action (e.g. "la descrizione deve contenere...", "ora eliminalo", "cambia la data a domani", "esegui anche su ct 100", "e per la cartella /root?") MUST remain in 'act'.
 - 'ask': External research, conceptual/theoretical explanations of how something works (a technology, a protocol, a concept), history and general knowledge, technology news, modern AI models, software comparisons, documentation lookup, or questions about the agent itself that need information, such as the state or the result of the jobs it is running in the background ("a che punto sei?", "hai finito?"). Stopping one of those jobs or adding a note to it is 'act'.
 - 'chat': Casual conversation, chit-chat, greetings, thanks, "who are you" / "what can you do" style questions, or direct image descriptions without tools.
@@ -185,7 +183,7 @@ Operational Modes (decide from the meaning of the request, whatever language it 
 Web Search Policy:
 - web_search_needed = true PROACTIVELY for questions about technologies, software libraries, AI models, hardware, tools, tutorials, news, benchmarks, comparisons, releases, or external world facts. When in doubt for informational questions, prefer true to ensure the assistant has fresh and accurate web context.
 - web_search_needed = false ONLY when:
-  1. The request strictly targets local homelab infrastructure and tools (Proxmox LXC/VMs, local containers, local files, local calendar, local automations, local bash) where external web information is irrelevant.
+  1. The request is about the user's own data, devices and services (calendar, files, automations, servers and containers, home), where web information is irrelevant.
   2. Casual greetings, chit-chat, pleasantries, or questions about the assistant itself.
 - web_search_query: If web_search_needed is true, formulate a concise, targeted search query (3-6 words, no filler words). If false, set to null.
 

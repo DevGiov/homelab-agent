@@ -126,10 +126,12 @@ def init_calendar_db(db_path: Optional[str] = None):
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_cal ON calendar_events(calendar_id);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_cat ON calendar_events(category);")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_cal_events_label ON calendar_events(label_id);")
+        # La categoria si chiamava `homelab`
+        cursor.execute("UPDATE calendar_events SET category = 'home' WHERE category = 'homelab';")
 
         conn.commit()
 
-        # Seed di calendari iniziali se la tabella è vuota
+        # Un calendario iniziale se la tabella è vuota
         cursor.execute("SELECT COUNT(*) FROM calendars;")
         count = cursor.fetchone()[0]
         if count == 0:
@@ -138,12 +140,8 @@ def init_calendar_db(db_path: Optional[str] = None):
                 INSERT INTO calendars (id, name, color, source, is_visible, is_read_only, created_at, updated_at)
                 VALUES (?, ?, ?, 'local', 1, 0, ?, ?);
             """, ("cal_default_personal", "Personale", "#3b82f6", now_iso, now_iso))
-            cursor.execute("""
-                INSERT INTO calendars (id, name, color, source, is_visible, is_read_only, created_at, updated_at)
-                VALUES (?, ?, ?, 'local', 1, 0, ?, ?);
-            """, ("cal_default_homelab", "Homelab", "#8b5cf6", now_iso, now_iso))
             conn.commit()
-            logger.info("Inizializzati calendari di default: 'Personale' e 'Homelab'")
+            logger.info("Creato il calendario iniziale 'Personale'")
 
         conn.close()
     except Exception as e:

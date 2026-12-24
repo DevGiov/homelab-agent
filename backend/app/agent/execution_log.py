@@ -212,7 +212,7 @@ the action, the tool (a known compensating tool when listed, otherwise "manual a
 Rollback plan:"""
 
     # Senza ragionamento: con il thinking attivo il modello esauriva i token prima di scrivere il piano
-    plan_res = llm_calls.call_llm(prompt, system_prompt="You are an expert assistant for rollback operations on Proxmox infrastructure.", max_tokens=1024, temperature=0.3, model=model, stream_mode="none", tag=tag, role=roles.ROLLBACK)
+    plan_res = llm_calls.call_llm(prompt, system_prompt="You are an expert at undoing changes made to services and infrastructure.", max_tokens=1024, temperature=0.3, model=model, stream_mode="none", tag=tag, role=roles.ROLLBACK)
     plan = plan_res.get("content", "") if isinstance(plan_res, dict) else ""
     return plan.strip() if plan else None
 
@@ -556,7 +556,7 @@ class _PlanRun:
             kept = "Il passo già eseguito resta com'è." if done == 1 else f"I {done} passi già eseguiti restano come sono." if done else ""
             self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** {kept}".rstrip())
         elif not self.has_error:
-            self.exec_lines.append("\n🎉 **Tutti i passaggi del piano sono stati eseguiti con successo su Proxmox!**")
+            self.exec_lines.append("\n🎉 **Tutti i passaggi del piano sono stati eseguiti con successo!**")
         self._record_notes()
         if self.unapplied_notes:
             self.exec_lines.append(f"\n**{UNAPPLIED_NOTES}**\n" + "\n".join(f"- {n}" for n in self.unapplied_notes))

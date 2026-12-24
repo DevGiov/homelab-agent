@@ -1,4 +1,4 @@
-"""Profilo dell'utente: note stabili scritte dall'utente (chi è, preferenze, convenzioni dell'homelab).
+"""Profilo dell'utente: note stabili scritte dall'utente (chi è, preferenze, convenzioni).
 
 È un unico testo, messo all'inizio della memoria di ogni turno in tutte le modalità: cambia di rado, quindi resta
 nella parte del prompt che llama.cpp riusa da un turno all'altro.
