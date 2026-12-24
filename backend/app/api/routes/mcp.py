@@ -1,6 +1,6 @@
 """Server MCP registrati e impostazioni per tool: modifiche applicate subito, senza riavvio."""
 from dataclasses import asdict
-from typing import Literal, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from app.api.deps import verify_api_key
 from app.mcp import store
 from app.mcp.hub import ServerStatus, get_mcp_hub
-from app.mcp.store import MCPServer, ToolSetting
+from app.mcp.store import MCPServer, ToolRisk, ToolSetting
 from app.security.policy import is_view_tool
 
 router = APIRouter(prefix="/v1/mcp", tags=["mcp"], dependencies=[Depends(verify_api_key)])
@@ -37,7 +37,7 @@ class ServerTest(BaseModel):
 
 class ToolSettingUpdate(BaseModel):
     enabled: bool
-    risk: Literal["auto", "view", "confirm", "blocked"]
+    risk: ToolRisk
 
 
 def _server_view(server: MCPServer, status: Optional[ServerStatus]) -> dict:

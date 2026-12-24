@@ -191,6 +191,12 @@ def is_view_tool(tool_name: str) -> bool:
     return normalize_tool_name(tool_name) in VIEW_TOOLS or declared_read_only(tool_name)
 
 
+def is_free_tool(tool_name: str) -> bool:
+    """Un'azione che l'utente ha messo a «Libero» nelle impostazioni MCP: nessuna conferma in `auto`, `normal` e
+    `dangerous`. Non è di sola lettura: chi chiede se il tool modifica qualcosa riceve sì."""
+    return tool_setting(tool_name).risk == "free"
+
+
 def leaves_trace(tool_name: str, args: Optional[Dict[str, Any]] = None) -> bool:
     """L'azione ha effetti fuori dalla conversazione (calendario, progetti, automazioni, documenti, un server che cambia
     qualcosa). Lo dicono i metadati: il comando per un tool shell, la categoria per i tool di questo codice, il rischio
@@ -308,7 +314,7 @@ def get_tool_metadata(tool_name: str) -> Dict[str, Any]:
         "action_type": "view" if is_view else "execute",
         "category": category,
         "read_only": is_view,
-        "requires_approval": not is_view,
+        "requires_approval": not (is_view or is_free_tool(tool_name)),
         "reversible": get_rollback_info(tool_name).get("reversible", False),
     }
 
@@ -386,7 +392,7 @@ def enforce_guardrails(
        dell'utente (eccetto web_search e memoria interna).
     4. MODALITÀ NORMAL e AUTO (AUTO è la predefinita): in AUTO le stesse regole, ma la richiesta nasce `reviewing`
        e la decide prima il revisore (app.security.auto_review):
-       - Tool VIEW (sola lettura): esecuzione immediata automatica.
+       - Tool VIEW (sola lettura) e azioni messe a «Libero» dall'utente: esecuzione immediata automatica.
        - Comandi shell (exec_lxc_command, exec_host_command):
          - Safe-Read (ls, pwd, cat, df, ps, ecc.): autorizzati se il tool è stato sbloccato per la chat.
          - Mutating-Write (rm, systemctl restart, apt, ecc.): richiedono SEMPRE approvazione specifica
@@ -477,6 +483,11 @@ def enforce_guardrails(
     # 4. MODALITÀ NORMAL (Bilanciata / Predefinita)
     # A. Tool di sola lettura (VIEW) -> Esecuzione trasparente senza interruzione
     if is_view_tool(tool_name):
+        return None
+
+    # A.0 Azione che l'utente ha messo a «Libero»: parte senza conferma, e il revisore non la vede
+    if is_free_tool(tool_name):
+        logger.info(f"Guardrail [{sec_mode.upper()}]: azione '{tool_name}' libera per scelta dell'utente")
         return None
 
     # A.1 Tool di un altro server MCP col nome di un tool shell: conferma ogni volta, senza i permessi del tool shell
