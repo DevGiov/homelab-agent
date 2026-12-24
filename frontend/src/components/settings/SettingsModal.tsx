@@ -1,6 +1,7 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Boxes, Brain, Cpu, ListChecks, Palette, Search, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
+import { AudioLines, Bot, Boxes, Brain, Cpu, ListChecks, Palette, Search, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
+import { AgentTab } from './agent/AgentTab';
 import { AppearanceTab } from './AppearanceTab';
 import { ChannelsTab } from './channels/ChannelsTab';
 import { GeneralTab } from './GeneralTab';
@@ -14,7 +15,7 @@ import { VoiceTab } from './voice/VoiceTab';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { notifyModelCatalogChanged } from '../../hooks/useModelCatalog';
 
-type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks' | 'memory' | 'search' | 'voice';
+type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
 export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCloseModal }) => {
@@ -40,6 +41,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
     { id: 'tasks', label: 'Task', icon: ListChecks, iconColor: 'text-purple-400' },
     { id: 'memory', label: 'Memoria', icon: Brain, iconColor: 'text-cyan-400' },
     { id: 'search', label: 'Ricerca web', icon: Search, iconColor: 'text-rose-400' },
+    { id: 'agent', label: 'Agente', icon: Bot, iconColor: 'text-sky-400' },
     { id: 'voice', label: 'Voce e modelli', icon: AudioLines, iconColor: 'text-emerald-400' },
   ];
 
@@ -76,7 +78,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
           </button>
         </div>
 
-        {/* Sotto sm una griglia a 3 colonne (icona sopra, etichetta sotto): stanno anche a 320 px senza scorrere; da sm due righe da 5 */}
+        {/* Sotto sm una griglia a 3 colonne (icona sopra, etichetta sotto): stanno anche a 320 px senza scorrere; da sm righe da 5 */}
         <div role="tablist" aria-label="Sezioni delle impostazioni" onKeyDown={onTabKeyDown} className="grid grid-cols-3 gap-1 sm:grid-cols-5 bg-panel/80 rounded-xl p-1 border border-border shrink-0">
           {tabs.map(({ id, label, icon: Icon, iconColor }, i) => {
             const isActive = activeTab === id;
@@ -114,6 +116,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
           {activeTab === 'tasks' && <TaskTab />}
           {activeTab === 'memory' && <MemoryTab />}
           {activeTab === 'search' && <SearchTab />}
+          {activeTab === 'agent' && <AgentTab />}
           {activeTab === 'voice' && <VoiceTab />}
         </div>
       </div>

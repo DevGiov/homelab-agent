@@ -3,6 +3,7 @@ import { Loader2, RefreshCw, Save, Undo2 } from 'lucide-react';
 import { getSection, patchSection, resetSection, SEARCH_NUMBER_KEYS, type SearchNumberKey, type SearchSettings } from '../../../api/settings';
 import { useConfirm } from '../../../hooks/useConfirm';
 import { useFeedback } from '../../../hooks/useFeedback';
+import { confirmedPatch } from '../../../utils/confirmedPatch';
 import { formatApiError } from '../../../utils/error';
 import { SOURCE_LABELS } from '../../../utils/providerKinds';
 import { settingsErrorMessage } from '../../../utils/settingsErrors';
@@ -11,6 +12,7 @@ import { Toggle } from '../../Toggle';
 import { FieldHead } from '../channels/channelParts';
 import { saveButtonClass, secondaryButtonClass, tokenStatus } from '../channels/channelStyles';
 import { inputClass, labelClass } from '../providers/providerStyles';
+import { SearxngCard } from './SearxngCard';
 
 /** Nome, intervallo, unità e spiegazione dei tre numeri della sezione `search` (stessi limiti del backend). */
 const NUMBERS: Record<SearchNumberKey, { label: string; min: number; max: number; hint: string }> = {
@@ -28,7 +30,8 @@ const numberError = (key: SearchNumberKey, text: string): string | null => {
 
 const money = (n: number) => `$${n.toFixed(2)}`;
 
-/** Scheda "Ricerca web": Brave Search API (interruttore, chiave in sola scrittura, budget, prezzo, velocità) e il consumo del mese. */
+/** Scheda "Ricerca web": Brave Search API (interruttore, chiave in sola scrittura, budget, prezzo, velocità) con il consumo
+ * del mese, e SearXNG. */
 export const SearchTab: React.FC = () => {
   const id = useId();
   const [settings, setSettings] = useState<SearchSettings | null>(null);
@@ -36,6 +39,7 @@ export const SearchTab: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [key, setKey] = useState('');
   const [numbers, setNumbers] = useState<Partial<Record<SearchNumberKey, string>>>({});
+  const [resets, setResets] = useState(0); // un ripristino butta anche le bozze di SearXNG
   const { feedback, notify } = useFeedback();
   const { confirm, dialog } = useConfirm();
 
@@ -52,11 +56,14 @@ export const SearchTab: React.FC = () => {
     load();
   }, [load]);
 
-  /** Salva una modifica; `false` se la chiamata è fallita (l'errore è già mostrato). */
+  /** Salva una modifica, chiedendo conferma se il backend la vuole; `false` se l'utente annulla o la chiamata è fallita
+   * (l'errore è già mostrato). */
   const apply = async (patch: object, success?: string): Promise<boolean> => {
     setBusy(true);
     try {
-      setSettings(await patchSection<SearchSettings>('search', patch));
+      const next = await confirmedPatch((confirmed) => patchSection<SearchSettings>('search', confirmed ? { ...patch, confirm: true } : patch), confirm);
+      if (next === null) return false;
+      setSettings(next);
       if (success) notify('success', success);
       return true;
     } catch (err) {
@@ -89,13 +96,17 @@ export const SearchTab: React.FC = () => {
   };
 
   const resetAll = async () => {
-    const confirmed = await confirm({ message: 'Ripristinare la ricerca web al .env? Le modifiche fatte dalla UI (chiave compresa) vengono tolte.', confirmLabel: 'Ripristina' });
+    const confirmed = await confirm({
+      message: 'Ripristinare la ricerca web al .env? Le modifiche fatte dalla UI (SearXNG e chiave di Brave compresi) vengono tolte.',
+      confirmLabel: 'Ripristina',
+    });
     if (!confirmed) return;
     setBusy(true);
     try {
       setSettings(await resetSection<SearchSettings>('search'));
       setKey('');
       setNumbers({});
+      setResets((n) => n + 1);
       notify('success', 'Impostazioni ripristinate al .env.');
     } catch (err) {
       notify('error', settingsErrorMessage(err));
@@ -261,11 +272,19 @@ export const SearchTab: React.FC = () => {
               <Save size={12} aria-hidden="true" /> Salva
             </button>
             {dirty && <span className="text-xs text-fg-muted">Ci sono modifiche non salvate.</span>}
-            <button type="button" onClick={resetAll} disabled={busy} aria-label="Ripristina il .env della ricerca web" className={`${secondaryButtonClass} ml-auto`}>
+          </div>
+        </section>
+      )}
+
+      {settings && (
+        <>
+          <SearxngCard key={resets} settings={settings} apply={apply} busy={busy} />
+          <div className="flex justify-end">
+            <button type="button" onClick={resetAll} disabled={busy} aria-label="Ripristina il .env della ricerca web" className={secondaryButtonClass}>
               <Undo2 size={12} aria-hidden="true" /> Ripristina il .env
             </button>
           </div>
-        </section>
+        </>
       )}
     </div>
   );

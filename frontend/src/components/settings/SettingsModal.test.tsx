@@ -12,12 +12,13 @@ vi.mock('./tasks/TaskTab', () => ({ TaskTab: () => <div>contenuto task</div> }))
 vi.mock('./memory/MemoryTab', () => ({ MemoryTab: () => <div>contenuto memoria</div> }));
 vi.mock('./search/SearchTab', () => ({ SearchTab: () => <div>contenuto ricerca</div> }));
 vi.mock('./voice/VoiceTab', () => ({ VoiceTab: () => <div>contenuto voce</div> }));
+vi.mock('./agent/AgentTab', () => ({ AgentTab: () => <div>contenuto agente</div> }));
 
 import { SettingsModal } from './SettingsModal';
 
 afterEach(cleanup);
 
-const NAMES = ['Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Memoria', 'Ricerca web', 'Voce e modelli'];
+const NAMES = ['Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {
@@ -26,8 +27,8 @@ describe('schede delle impostazioni', () => {
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => t.textContent)).toEqual(NAMES);
     expect(list.contains(tabs[0])).toBe(true);
-    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false', 'false', 'false', 'false', 'false', 'false', 'false']);
-    expect(tabs.map((t) => t.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1, -1, -1, -1]);
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(NAMES.map((_, i) => String(i === 0)));
+    expect(tabs.map((t) => t.tabIndex)).toEqual(NAMES.map((_, i) => (i === 0 ? 0 : -1)));
 
     const panel = screen.getByRole('tabpanel');
     expect(panel.getAttribute('aria-labelledby')).toBe(tabs[0].id);
@@ -80,7 +81,7 @@ describe('schede delle impostazioni', () => {
     expect(tab('Generale').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('sotto sm è una griglia a 3 colonne, da sm due righe da 5: nessuna scheda fuori dalla cornice', () => {
+  it('sotto sm è una griglia a 3 colonne, da sm righe da 5: nessuna scheda fuori dalla cornice', () => {
     render(<SettingsModal onClose={() => {}} />);
     const cls = screen.getByRole('tablist').className.split(/\s+/);
     expect(cls).toEqual(expect.arrayContaining(['grid', 'grid-cols-3', 'sm:grid-cols-5']));

@@ -148,20 +148,48 @@ export interface SearchUsage {
 export const SEARCH_NUMBER_KEYS = ['monthly_budget_usd', 'price_per_1000_usd', 'max_requests_per_second'] as const;
 export type SearchNumberKey = (typeof SEARCH_NUMBER_KEYS)[number];
 
-/** La sezione `search`: Brave Search API, con la chiave in sola scrittura. */
+/** La sezione `search`: Brave Search API, con la chiave in sola scrittura, e SearXNG. */
 export interface SearchSettings {
   enabled: SettingField<boolean>;
   monthly_budget_usd: SettingField<number>;
   price_per_1000_usd: SettingField<number>;
   max_requests_per_second: SettingField<number>;
   secrets: { brave_api_key: SecretStatus };
-  status: { usage: SearchUsage; problem: string | null };
+  /** Vuoto = SearXNG spento. Un altro indirizzo non vuoto vuole conferma: riceve il testo delle ricerche. */
+  searxng_url: SettingField<string>;
+  searxng_engines: SettingField<string[]>;
+  primary_lang: SettingField<string>;
+  fallback_lang: SettingField<string>;
+  /** `searxng_reachable` è `null` con SearXNG spento. */
+  status: { usage: SearchUsage; problem: string | null; searxng_reachable: boolean | null };
   can_store_secrets: boolean;
 }
 
 export interface SearchSettingsPatch {
-  fields?: Partial<Record<'enabled' | SearchNumberKey, boolean | number | null>>;
+  fields?: Partial<Record<'enabled' | SearchNumberKey | 'searxng_url' | 'searxng_engines' | 'primary_lang' | 'fallback_lang', boolean | number | string | string[] | null>>;
   secrets?: { brave_api_key?: string | null };
+}
+
+export type InterleavedThinking = 'auto' | 'on' | 'off';
+
+/** La sezione `agent`: i limiti dell'agent loop, il pensiero tra i passi e il watchdog dei modelli. */
+export interface AgentSettings {
+  observation_limit: SettingField<number>;
+  truncation_limit: SettingField<number>;
+  interleaved_thinking: SettingField<InterleavedThinking>;
+  watchdog_url: SettingField<string>;
+  /** `watchdog_reachable` è `null` senza un indirizzo. */
+  status: { watchdog_reachable: boolean | null };
+}
+
+/** La sezione `system`: metriche e automazioni programmate. */
+export interface SystemSettings {
+  /** 0 = spento. */
+  metrics_sample_interval_s: SettingField<number>;
+  /** Abbassarlo vuole conferma: le metriche più vecchie si cancellano. */
+  metrics_retention_days: SettingField<number>;
+  automation_scheduler: SettingField<boolean>;
+  status: { sampler_running: boolean; scheduler_running: boolean };
 }
 
 /** La sezione `memory` (W23): il riassunto della conversazione si aggiorna da solo, e a che quota della finestra del modello. */
@@ -214,7 +242,7 @@ export type RoleModelSettings = Record<string, SettingField<string>> & {
   status: { provider: string; roles: Array<{ role: string; description: string }> };
 };
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models';
+export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models' | 'agent' | 'system';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);

@@ -10,7 +10,11 @@ const base: SearchSettings = {
   price_per_1000_usd: { value: 5, source: 'default' },
   max_requests_per_second: { value: 1, source: 'default' },
   secrets: { brave_api_key: { set: true, source: 'env' } },
-  status: { usage: { month: '2026-12', requests: 42, spend_usd: 0.21, budget_usd: 5, exhausted: false }, problem: null },
+  searxng_url: { value: 'http://searxng.example.test', source: 'env' },
+  searxng_engines: { value: ['yandex', 'bing'], source: 'default' },
+  primary_lang: { value: 'en', source: 'default' },
+  fallback_lang: { value: 'it', source: 'default' },
+  status: { usage: { month: '2026-12', requests: 42, spend_usd: 0.21, budget_usd: 5, exhausted: false }, problem: null, searxng_reachable: true },
   can_store_secrets: true,
 };
 
@@ -113,8 +117,93 @@ describe('scheda Ricerca web', () => {
     fireEvent.change(card().getByLabelText('Chiave API di Brave'), { target: { value: 'corta' } });
     fireEvent.click(card().getByRole('button', { name: 'Salva la ricerca web' }));
     expect((await screen.findAllByRole('alert')).some((a) => a.textContent?.includes('da 8 a 200 caratteri'))).toBe(true);
-    fireEvent.click(card().getByRole('button', { name: 'Ripristina il .env della ricerca web' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ripristina il .env della ricerca web' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Ripristina' }));
     await waitFor(() => expect(sent(requests, 'POST', '/v1/settings/search/reset')).toHaveLength(1));
+  });
+});
+
+describe('scheda Ricerca web: SearXNG', () => {
+  const searx = () => within(screen.getByTestId('searxng-card'));
+  const address = () => searx().getByLabelText('Indirizzo di SearXNG') as HTMLInputElement;
+  const save = () => searx().getByRole('button', { name: 'Salva SearXNG' });
+  const patches = (requests: RecordedRequest[]) => sent(requests, 'PATCH', '/v1/settings/search').map((r) => r.body);
+  const refusal = () =>
+    jsonResponse({ detail: { code: 'confirm_required', message: "L'indirizzo di SearXNG cambia: il nuovo server riceverà il testo delle ricerche." } }, 409);
+
+  it('mostra i valori, da dove vengono e se risponde', async () => {
+    setup();
+    await ready();
+    expect(address().value).toBe('http://searxng.example.test');
+    expect((searx().getByLabelText('Motori di ricerca') as HTMLInputElement).value).toBe('yandex, bing');
+    expect((searx().getByLabelText('Lingua principale') as HTMLInputElement).value).toBe('en');
+    expect((searx().getByLabelText('Lingua di ripiego') as HTMLInputElement).value).toBe('it');
+    expect(searx().getByTestId('origin-searxng_url').textContent).toBe('(da .env)');
+    expect(searx().getByTestId('searxng-status').textContent).toBe('SearXNG risponde.');
+    expect(save().hasAttribute('disabled')).toBe(true);
+  });
+
+  it.each([
+    [false, 'non risponde'],
+    [null, 'Spento'],
+  ])('dice lo stato con searxng_reachable=%s', async (searxng_reachable, text) => {
+    setup({ settings: { ...base, status: { ...base.status, searxng_reachable } } });
+    await ready();
+    expect(searx().getByTestId('searxng-status').textContent).toContain(text);
+  });
+
+  it('salva solo ciò che è cambiato, con i motori come lista', async () => {
+    const { requests } = setup();
+    await ready();
+    fireEvent.change(searx().getByLabelText('Motori di ricerca'), { target: { value: ' Brave, bing ,, brave ' } });
+    fireEvent.change(searx().getByLabelText('Lingua di ripiego'), { target: { value: '' } });
+    fireEvent.click(save());
+    await waitFor(() => expect(patches(requests)).toEqual([{ fields: { searxng_engines: ['brave', 'bing'], fallback_lang: '' } }]));
+  });
+
+  it('un indirizzo nuovo chiede conferma e la ripete con confirm true', async () => {
+    const { requests } = setup({ patch: (r) => (r.body?.confirm ? jsonResponse(base) : refusal()) });
+    await ready();
+    fireEvent.change(address(), { target: { value: 'http://altro.example.test' } });
+    fireEvent.keyDown(address(), { key: 'Enter' });
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('riceverà il testo delle ricerche. Confermi?');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Conferma' }));
+    await waitFor(() => expect(patches(requests)).toHaveLength(2));
+    expect(patches(requests)[1]).toEqual({ fields: { searxng_url: 'http://altro.example.test' }, confirm: true });
+    await waitFor(() => expect(address().value).toBe(base.searxng_url.value));
+  });
+
+  it('annullando la conferma non salva e la bozza resta', async () => {
+    const { requests } = setup({ patch: refusal });
+    await ready();
+    fireEvent.change(address(), { target: { value: 'http://altro.example.test' } });
+    fireEvent.click(save());
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(save().hasAttribute('disabled')).toBe(false));
+    expect(patches(requests)).toHaveLength(1);
+    expect(address().value).toBe('http://altro.example.test');
+  });
+
+  it.each([
+    ['Indirizzo di SearXNG', 'searxng.example.test', 'http://'],
+    ['Motori di ricerca', 'a&b', 'Al massimo 20'],
+    ['Lingua principale', '', 'codice di una lingua'],
+  ])('un valore non valido in «%s» non si salva', async (label, value, message) => {
+    const { requests } = setup();
+    await ready();
+    fireEvent.change(searx().getByLabelText(label), { target: { value } });
+    expect(searx().getByRole('alert').textContent).toContain(message);
+    expect(save().hasAttribute('disabled')).toBe(true);
+    expect(patches(requests)).toHaveLength(0);
+  });
+
+  it('il ripristino butta anche la bozza di SearXNG', async () => {
+    setup();
+    await ready();
+    fireEvent.change(address(), { target: { value: 'http://bozza.example.test' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Ripristina il .env della ricerca web' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Ripristina' }));
+    await waitFor(() => expect(address().value).toBe(base.searxng_url.value));
   });
 });
