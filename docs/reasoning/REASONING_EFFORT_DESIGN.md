@@ -143,7 +143,7 @@ The sum moves every phase from its base (3.2), clamped to the floor and ceiling 
 - A "Medio" choice would be the same as Auto (shift 0), so the selector shows Auto in its place.
 - Floors: `low` for the answer and the selection (without reasoning Qwen4 got a simple calculation wrong, REASONING_RESEARCH section 8). Ceiling: `max`.
 - **Spento**: every phase off; for models whose reasoning is mandatory, their lowest level, and the chip says so.
-- The chip under the message shows the effort actually used per phase (from the metrics, 3.5).
+- The chip under the message shows the effort actually used (from the calls, 3.5): "Ragionamento basso", or "basso → medio" when the answer used a higher level than the tool selection; nothing when the model did not reason; "minimo: questo modello ragiona sempre" when "Spento" could not be honoured. On a phone it is shortened; a tap opens the phases, their reasoning tokens, the difficulty and the choice.
 
 ### 3.5 Observability (built on 17/12/2026)
 
@@ -262,5 +262,6 @@ Checked on 17/12/2026 on the template embedded in the model file of Qwen4-35B-A3
 - **Service calls**: off; `REASONING_SERVICE_LEVELS` gives a level per role (`route`, `prefetch`, `summarize`, `consolidate`, `title`, `rewrite_exit`, `auto_review`, `rollback`, `plan`), for example `auto_review=low`. A reasoning router gets the larger output cap.
 - **UI**: selector Auto · Spento · Basso · Alto · Massimo; the request carries `reasoning_effort` only when it is not `auto`.
 - **Image description** (`inspect_image`): `medium`, moved by the difficulty and the choice, `off` with "Spento"; it reads them from the turn's session, so also in a task and after an approval. Outside a turn (an automation step) it stays `medium`.
-- **Not yet**: the chip with the level used per phase (3.4); the measurements of section 6.
+- **Chip** (3.4, 3.5): built.
+- **Not yet**: the measurements of section 6.
 

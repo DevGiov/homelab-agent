@@ -3,6 +3,7 @@ import { Activity, Check, ChevronLeft, ChevronRight, Copy, Cpu, Globe, Loader2, 
 import type { FormattedMessage } from '../../api/chat';
 import type { Speaking } from '../../hooks/useSpeech';
 import { SensitivityChip } from '../sensitivity/SensitivityChip';
+import { ReasoningChip } from './ReasoningChip';
 
 interface MessageMetaProps {
   message: FormattedMessage;
@@ -148,6 +149,7 @@ export const MessageMeta: React.FC<MessageMetaProps> = ({
           <span className="font-mono">{msg.model}</span>
         </span>
       )}
+      {!isUser && <ReasoningChip used={metrics?.reasoning} />}
       {msg.tool_used && (
         <span className={`${badge} bg-emerald-500/10 border border-emerald-500/20 text-emerald-300`}>
           <Wrench size={10} />

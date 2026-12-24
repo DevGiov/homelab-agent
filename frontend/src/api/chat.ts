@@ -3,6 +3,7 @@ import { apiUrl, errorFromResponse, fetchWithKey, http } from './http';
 import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
 import type { TaskRef } from './tasks';
+import type { ReasoningUsed } from '../utils/reasoning';
 
 export type AgentMode = 'chat' | 'ask' | 'act' | 'plan';
 
@@ -134,6 +135,7 @@ export interface StreamMetrics {
   llm_duration_s?: number;
   tok_per_s?: number;
   context_usage?: ContextUsage;
+  reasoning?: ReasoningUsed;
 }
 
 /** Una chiamata del turno è andata al modello locale invece che al provider scelto (`budget`: tetto di spesa, `label`: dati non ammessi). */
