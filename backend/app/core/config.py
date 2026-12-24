@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     # Unica directory dei dati persistenti (database, memoria, artefatti, upload, knowledge base).
     # Default: <repo>/data, che dentro il container (backend in /app) coincide con il volume /data.
     data_dir: str = Field(default=str(BACKEND_DIR.parent / "data"), alias="DATA_DIR")
+    # L'audio delle chiamate, se si sceglie di conservarlo per un giorno (app.channels.call_audio). Vuoto = in data_dir.
+    # Meglio fuori dai backup: una copia lo terrebbe ben oltre un giorno
+    call_audio_dir: str = Field(default="", alias="CALL_AUDIO_DIR")
     enable_automation_scheduler: bool = Field(default=True, alias="ENABLE_AUTOMATION_SCHEDULER")
     # Osservabilità: campionamento della salute dei servizi (0 = disattivato) e conservazione delle metriche
     metrics_sample_interval_s: int = Field(default=60, alias="METRICS_SAMPLE_INTERVAL_S")
@@ -182,6 +185,10 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return [o.strip() for o in v.split(",") if o.strip()]
         return v
+
+    @property
+    def call_audio_path(self) -> Path:
+        return Path(self.call_audio_dir.strip() or Path(self.data_dir) / "call_audio")
 
     # --- Percorsi derivati da data_dir: non configurabili singolarmente ---
     @property

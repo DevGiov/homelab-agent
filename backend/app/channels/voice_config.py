@@ -38,6 +38,7 @@ class VoiceConfig:
     call_pause_ms: int
     vocabulary: str
     check_heard: bool
+    keep_call_audio: bool
 
     @property
     def can_listen(self) -> bool:
@@ -103,6 +104,12 @@ def _strip(raw: Any) -> str:
     return str(raw or "").strip()
 
 
+def _apply() -> None:
+    from app.channels import call_audio  # qui e non in cima: call_audio legge queste impostazioni
+
+    call_audio.enforce()  # spenta: l'audio conservato si cancella subito
+
+
 def server_voices() -> Optional[List[str]]:
     """Le voci del server di sintesi; None se non risponde."""
     try:
@@ -146,7 +153,10 @@ VOICE = rs.Section(
             rs.Field("call_pause_ms", _pause, default=PAUSE_MS),
             # I nomi che un riconoscitore sbaglia: il controllo di ciò che si è sentito li conosce (app.channels.hearing)
             rs.Field("vocabulary", _vocabulary, default=""),
-            rs.Field("check_heard", _switch, default=ON)),
+            rs.Field("check_heard", _switch, default=ON),
+            # Le frasi delle chiamate, per un giorno (app.channels.call_audio)
+            rs.Field("keep_call_audio", _switch, default=OFF)),
+    apply=_apply,
     status=_status,
 )
 
@@ -157,4 +167,5 @@ def current() -> VoiceConfig:
     r = rs.snapshot(SECTION_ID)
     listen = r.value("listen_model")
     return VoiceConfig(r.value("listen_engine"), listen, r.value("speech_engine"), r.value("speech_model") or listen, r.value("voice_name"),
-                       r.value("server_voice"), r.value("language"), r.value("call_pause_ms"), r.value("vocabulary"), r.value("check_heard") == ON)
+                       r.value("server_voice"), r.value("language"), r.value("call_pause_ms"), r.value("vocabulary"), r.value("check_heard") == ON,
+                       r.value("keep_call_audio") == ON)

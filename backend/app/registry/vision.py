@@ -30,6 +30,9 @@ def _local_image_path(raw: str) -> Optional[Path]:
             candidate = Path(settings.uploads_dir) / candidate
     root = Path(settings.data_dir).resolve()
     resolved = candidate.resolve()
+    # L'audio delle chiamate può stare nella directory dei dati, ma non è per l'agente
+    if resolved.is_relative_to(settings.call_audio_path.resolve()):
+        return None
     return resolved if resolved.is_relative_to(root) else None
 
 

@@ -16,9 +16,12 @@ services:
     environment:
       # Database, memoria, artefatti, upload e knowledge base nel volume agent_data
       DATA_DIR: /data
+      CALL_AUDIO_DIR: /call-audio
     volumes:
       - agent_data:/data
       - ./backend:/app:ro
+      # L'audio delle chiamate dura un giorno: sta in /var/tmp, che i backup dei container di solito saltano
+      - /var/tmp/homelab-agent/call-audio:/call-audio
     networks: [default, speech]
     restart: always
     healthcheck:

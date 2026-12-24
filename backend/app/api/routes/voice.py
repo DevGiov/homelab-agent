@@ -1,7 +1,8 @@
 """La voce della Web UI: l'audio registrato o allegato diventa testo, una risposta si ascolta (app.channels.voice), e in una
 chiamata si parla a turni (app.channels.call).
 
-L'audio non si salva e va solo al provider locale. La lettura arriva in streaming come PCM a 16 bit mono: il primo pezzo
+L'audio va solo al provider locale e non si salva, con un'eccezione scelta dall'utente: le frasi delle chiamate, per un giorno
+(app.channels.call_audio). Di quelle da qui si sa quante sono e si cancellano: nessuna route restituisce audio o parole. La lettura arriva in streaming come PCM a 16 bit mono: il primo pezzo
 parte appena è pronto, e chiudere la connessione ferma la sintesi."""
 import asyncio
 import itertools
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.api.agent_runner import turn_selection
 from app.api.deps import valid_api_key, verify_api_key
-from app.channels import hearing, voice
+from app.channels import call_audio, hearing, voice
 from app.channels.call import Call, CallOptions
 from app.core.config import settings
 from app.llm.providers import ProviderUnavailableError, require_provider
@@ -105,6 +106,17 @@ def speak_text(req: SpeechRequest):
         raise _failed(e) from None
     chunks = itertools.chain([first], (pcm for pcm, _ in pieces))
     return StreamingResponse(chunks, media_type="audio/pcm", headers={"X-Sample-Rate": str(rate), "Cache-Control": "no-store"})
+
+
+@router.get("/v1/voice/recordings")
+def call_recordings():
+    """Quante frasi delle chiamate sono conservate, quanto durano e quando scade la prima."""
+    return call_audio.summary()
+
+
+@router.delete("/v1/voice/recordings")
+def delete_call_recordings():
+    return {"deleted": call_audio.wipe()}
 
 
 CALL_START_SECONDS = 10

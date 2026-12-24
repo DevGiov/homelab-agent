@@ -138,6 +138,7 @@ Una scheda sola, «Voce e modelli», con due riquadri. Stesse route delle altre 
   `speech_engine` (`model` o `server`; `server` è un 422 senza `SPEECH_URL`), `speech_model` (vuoto = lo stesso che ascolta), `voice_name` (`VOICE_NAME`), `server_voice`, `language`
   (`VOICE_LANGUAGE`), `call_pause_ms`, `check_heard` (controllo delle parole, predefinito acceso) e `vocabulary` (parole dell'utente, al massimo 2000 caratteri). Lo stato dice se i due server
   rispondono e quali voci ci sono. `LISTEN_URL` e `SPEECH_URL` non si cambiano dalla UI: decidono dove vanno l'audio e il testo delle risposte.
+  `keep_call_audio` (`on`/`off`, predefinito spento) conserva per un giorno le frasi delle chiamate; spento, anche con il ripristino, la sua `apply` cancella tutto ([VOICE_DESIGN 5.6](../channels/VOICE_DESIGN.md#56-laudio-delle-chiamate-per-un-giorno)).
 - **`models`** ([`agent/role_config.py`](../../backend/app/agent/role_config.py)): un campo per ruolo di servizio, base `ROLE_MODELS`; vuoto = il modello della conversazione, anche se il `.env` ne indica
   uno. Il revisore della modalità auto non c'è, perché usa sempre il modello del turno.
 

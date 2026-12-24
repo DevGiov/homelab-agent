@@ -8,6 +8,9 @@ Tre attività insieme: `_listen` legge il microfono, `_converse` trascrive una f
 `_tell_news` dice le novità dei task alla prima pausa. Tutto lo stato si tocca solo dal ciclo di eventi; ciò che blocca
 (modello, sintesi, database) gira in un thread.
 
+Se l'utente l'ha scelto, l'audio di ogni frase si conserva per un giorno (app.channels.call_audio), senza far aspettare la
+risposta.
+
 Quando l'utente parla sopra, la voce si sospende subito (`hold`). Poi si guarda che cosa ha detto (app.channels.hearing): una
 richiesta annulla la risposta (`clear`), «stop» la annulla senza altra risposta, un rumore o un «ok» la fanno riprendere da dove
 era (`resume`)."""
@@ -16,8 +19,9 @@ import json
 import logging
 import queue
 import time
+import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Set
 
 import numpy as np
 from starlette.websockets import WebSocketDisconnect
@@ -26,7 +30,7 @@ from app.agent import mode_router
 from app.agent.nodes.delegate import FIXED_REPLY
 from app.agent.stream_session import StreamSession
 from app.api import agent_runner
-from app.channels import call_news, hearing, voice, voice_config
+from app.channels import call_audio, call_news, hearing, voice, voice_config
 from app.channels.base import VOICE
 from app.channels.speech import SpokenStream
 from app.channels.turn_taking import RATE, Endpointer
@@ -84,7 +88,12 @@ class Call:
         self._socket = socket
         self._options = options
         self.thread_id = options.thread_id
-        self._ears = Endpointer(voice_config.current().call_pause_ms)
+        config = voice_config.current()
+        self._ears = Endpointer(config.call_pause_ms)
+        # Deciso all'inizio e detto nella barra: accenderla a chiamata in corso non vale per questa
+        self._keeps_audio = config.keep_call_audio
+        self._call_id = uuid.uuid4().hex
+        self._storing: Set[asyncio.Task] = set()
         self._phrases: asyncio.Queue = asyncio.Queue()
         self._answer: Optional[asyncio.Task] = None
         self._submission: Optional[asyncio.Future] = None  # il messaggio mandato alla conversazione, finché il suo turno lavora
@@ -131,6 +140,16 @@ class Call:
             for job in running:
                 job.cancel()
             await asyncio.gather(*running, return_exceptions=True)
+            if self._submission is not None:  # il turno che stava nascendo dà ancora un nome alla conversazione
+                await asyncio.gather(self._submission, return_exceptions=True)
+            await asyncio.gather(*self._storing, return_exceptions=True)
+            call_audio.forget(self._call_id)
+
+    def _store(self, work: Callable, *args: Any, **kwargs: Any) -> None:
+        """Un lavoro sui file dell'audio, in un thread: la risposta non lo aspetta."""
+        task = asyncio.create_task(asyncio.to_thread(work, *args, **kwargs))
+        self._storing.add(task)
+        task.add_done_callback(self._storing.discard)
 
     async def _start(self) -> None:
         """Scalda ciò che la prima frase troverebbe freddo: il modello che ascolta (fino a una decina di secondi), l'elenco dei
@@ -141,7 +160,7 @@ class Call:
         hello, _, _ = await asyncio.gather(asyncio.to_thread(self._synthesize, READY, flows.PUBLIC_TAG),
                                            asyncio.to_thread(self._warm_ears),
                                            asyncio.to_thread(mode_router.get_dynamic_capabilities_summary))
-        await self._send({"type": "ready"})
+        await self._send({"type": "ready", "keeps_audio": self._keeps_audio})
         await self._play(hello, self._turn)
         for text in (text for _, texts in WAITING for text in texts):
             self._fillers[text] = await asyncio.to_thread(self._synthesize, text, flows.PUBLIC_TAG)
@@ -218,17 +237,26 @@ class Call:
 
     async def _understand(self, samples: np.ndarray) -> Optional[hearing.Heard]:
         """Che cosa ha detto l'utente finora, e che cosa farne. None: solo un rumore, o ha ripreso a parlare."""
+        since, words = call_audio.mark(), ""
         try:
-            self._said.append(await asyncio.to_thread(voice.transcribe_samples, samples.astype(np.float32) / 32768, RATE,
-                                                      flows.tag_of(Label.PRIVATE, "microfono della chiamata")))
+            words = await asyncio.to_thread(voice.transcribe_samples, samples.astype(np.float32) / 32768, RATE,
+                                            flows.tag_of(Label.PRIVATE, "microfono della chiamata"))
+            self._said.append(words)
         except voice.VoiceUnavailable as e:
             await self._send({"type": "notice", "message": str(e)})
         except voice.VoiceError:
             pass  # un rumore
-        if not self._said or self._ears.speaking or not self._phrases.empty():
-            return None
-        return await asyncio.to_thread(hearing.check, " ".join(self._said), self._situation(), thread_id=self.thread_id,
-                                       provider=self._options.provider, model=self._options.model)
+        doing, heard = self._doing(), None
+        if self._said and not self._ears.speaking and self._phrases.empty():
+            heard = await asyncio.to_thread(hearing.check, " ".join(self._said), self._situation(), thread_id=self.thread_id,
+                                            provider=self._options.provider, model=self._options.model)
+        if self._keeps_audio:
+            self._store(call_audio.save, samples, since=since, call_id=self._call_id, thread_id=self.thread_id, heard=words,
+                        kind=heard.kind if heard else "", text=heard.text if heard else "", situation=doing)
+        return heard
+
+    def _doing(self) -> str:
+        return "saying" if self._talking() else "preparing" if self._answering() else "idle"
 
     def _situation(self) -> str:
         if self._talking():
@@ -272,6 +300,7 @@ class Call:
         self._submission = sent = asyncio.ensure_future(asyncio.to_thread(
             agent_runner.submit_turn, words, self.thread_id, channel=VOICE, style_hint=STYLE, provider=o.provider, model=o.model,
             sensitivity=o.sensitivity, reasoning_effort=o.reasoning_effort))
+        sent.add_done_callback(self._name_conversation)
         submission = await asyncio.shield(sent)  # chi interrompe adesso deve poter fermare il turno che sta nascendo
         session = submission.session
         if submission.queued is not None:  # c'è il turno di un messaggio scritto, o quello interrotto che si sta chiudendo
@@ -287,6 +316,16 @@ class Call:
         await self._send({"type": "turn", "thread_id": session.thread_id})
         await self._read_session(session, pieces, waiting)
         self._submission = None
+
+    def _name_conversation(self, sent: asyncio.Future) -> None:
+        """La conversazione di un messaggio mandato, anche se interrotto mentre partiva: la chiamata resta lì, e le frasi già
+        conservate diventano sue (eliminandola se ne vanno)."""
+        if sent.cancelled() or sent.exception() is not None:
+            return
+        submission = sent.result()
+        self.thread_id = (submission.queued or submission.session).thread_id
+        if self._keeps_audio:
+            self._store(call_audio.bind, self._call_id, self.thread_id)
 
     async def _read_session(self, session: StreamSession, pieces: asyncio.Queue, waiting: asyncio.Task) -> None:
         events, snapshot = session.attach(always=True)

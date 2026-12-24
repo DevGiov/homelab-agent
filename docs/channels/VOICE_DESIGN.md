@@ -25,7 +25,7 @@ continua: «a che punto è?», «fermalo», «nel frattempo dimmi...».
 
 - **Il dettato va nel campo, non parte da solo**: un errore di ascolto si corregge prima di inviare.
 - **Il browser converte l'audio** in WAV mono a 16 kHz: il server non deve leggere WebM e MP4, e non serve ffmpeg.
-- **Dati:** l'audio va solo al provider locale, è `private` e non si salva. La lettura usa l'etichetta del messaggio: un segreto non si legge.
+- **Dati:** l'audio va solo al provider locale, è `private` e non si salva (salvo le frasi delle chiamate, se si sceglie: [5.6](#56-laudio-delle-chiamate-per-un-giorno)). La lettura usa l'etichetta del messaggio: un segreto non si legge.
 - **Numeri in lettere:** LFM3-Omni-2B legge «384 MB di swap su 512» come «tre trattamenti embed di swap su 38»; scritto in lettere lo legge giusto
   (8 frasi lette e ritrascritte: 0 su 4 corrette con le cifre, 4 su 4 in lettere).
 - **Il microfono vuole HTTPS.** Su HTTP il pulsante apre la scelta di un file, che su un telefono può proporre il registratore.
@@ -213,18 +213,26 @@ Un rumore in più ora costa solo una pausa di 1-2 secondi: poi la voce riprende.
 
 ### 5.5 Limiti
 
-L'audio non si salva, quindi il confronto usa registrazioni pubbliche e voci sintetiche: sulla voce dell'utente, con il suo microfono, l'ascolto non è misurato.
+L'audio non si salvava, quindi il confronto usa registrazioni pubbliche e voci sintetiche: sulla voce dell'utente, con il suo microfono, l'ascolto non è misurato. Per farlo c'è l'opzione qui sotto.
 
 ### 5.6 L'audio delle chiamate, per un giorno
 
-Deciso dall'utente il 24/12/2026: un'opzione, **spenta di base**, che conserva le frasi delle chiamate per 24 ore, per misurare l'ascolto sulla sua voce.
+Deciso dall'utente il 24/12/2026 e fatto: un'opzione, **spenta di base**, che conserva le frasi delle chiamate per 24 ore, per misurare l'ascolto sulla sua voce. Il codice è in
+[`call_audio.py`](../../backend/app/channels/call_audio.py).
 
-- **Che cosa:** ogni frase chiusa dal rilevatore di voce, in WAV (16 kHz, mono, 16 bit), con un JSON accanto: quando, conversazione, parole del riconoscitore per quella frase (`heard`), esito e testo
-  del controllo (`kind`, `text`; vuoti se l'utente ha ripreso a parlare prima), che cosa faceva l'assistente (`idle`, `preparing`, `saying`), chi ascoltava. Solo le chiamate: non la dettatura, non Telegram.
-- **Dove:** `CALL_AUDIO_DIR`, che non si cambia dalla UI. La compose di produzione usa un volume in `/var/tmp`, che i backup dei container di solito saltano: una copia di backup terrebbe l'audio ben oltre un giorno.
+- **Che cosa:** ogni frase chiusa dal rilevatore di voce, in WAV (16 kHz, mono, 16 bit), con un JSON accanto: quando, chiamata, conversazione, parole del riconoscitore per quella frase (`heard`, vuoto se
+  non ne ha sentite), esito e testo del controllo (`kind`, `text`; vuoti se non c'è stato, per esempio perché l'utente ha ripreso a parlare), che cosa faceva l'assistente (`idle`, `preparing`,
+  `saying`), chi ascoltava. Il testo del controllo è quello dell'intera frase fin lì, quando ha unito più pezzi; con il controllo spento o fallito sono `request` e le parole com'erano. Solo le chiamate: non la dettatura, non Telegram.
+- **Quando:** il salvataggio gira in un thread e la risposta non lo aspetta. Una frase ancora in trascrizione quando la chiamata si chiude non si salva. Vale il valore dell'opzione all'inizio della chiamata
+  **e** quello al momento di salvare, riletto dopo la scrittura.
+- **Dove:** `CALL_AUDIO_DIR` (vuoto = `<DATA_DIR>/call_audio`), che non si cambia dalla UI; directory 0700, file 0600, nomi fatti dal server. La compose di produzione usa un volume in `/var/tmp`, che i
+  backup dei container di solito saltano: una copia di backup terrebbe l'audio ben oltre un giorno.
 - **Quanto:** 24 ore dalla frase, poi si cancella: all'avvio, ogni ora e a ogni nuovo salvataggio. Tetto di 500 MB: oltre, se ne vanno le più vecchie.
-- **Si cancella subito** spegnendo l'opzione, con «Cancella ora», eliminando la conversazione (le sue frasi) o tutte le conversazioni.
-- **Chi lo legge:** è `private`. Nessun tool dell'agente, nessun provider e nessuna route restituisce l'audio: le API dicono solo quante frasi ci sono e quando scade la prossima.
+- **Si cancella subito** spegnendo l'opzione (anche con «Ripristina il .env»), con «Cancella ora», eliminando la conversazione (le sue frasi) o tutte le conversazioni. Vale anche per le frasi che si stanno
+  ancora elaborando.
+- **Chi lo legge:** nessun tool dell'agente, nessun provider e nessuna route restituisce l'audio: `GET` e `DELETE /v1/voice/recordings` dicono solo quante frasi ci sono, quanto durano, quando scade la
+  prima, e le cancellano. `inspect_image`, che legge la directory dei dati, esclude questa. Il codice che gira nel processo del backend (Python senza sandbox dopo
+  l'approvazione, passi `custom_code` delle automazioni) vede tutto il suo disco, quindi anche l'audio.
 - **Si vede:** durante la chiamata la barra dice che l'audio viene conservato.
 - Un salvataggio che non riesce non disturba la chiamata. Le parole non vanno nei log.
 

@@ -15,6 +15,7 @@ from app.agent.graph import get_checkpointer
 from app.automations.db.schema import init_automations_db
 from app.automations.scheduler import get_scheduler
 from app.calendar.db import init_calendar_db
+from app.channels import call_audio
 from app.channels import hub as channel_hub
 from app.channels import messages as channel_messages
 from app.channels import telegram as telegram_channel
@@ -86,6 +87,7 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     if settings.enable_automation_scheduler:
         get_scheduler().start()
     health.start_sampler()
+    call_audio.start_cleaner()
     memory_consolidation.start_scheduler()
     hub = channel_hub.get_hub()
     # I canali configurati (UI, altrimenti .env; senza credenziali non si registrano e non partono)
@@ -135,6 +137,7 @@ def stop() -> None:
     task_manager.get_manager().stop_watching()
     channel_hub.get_hub().stop()
     health.stop_sampler()
+    call_audio.stop_cleaner()
     memory_consolidation.stop_scheduler()
     if settings.enable_automation_scheduler:
         get_scheduler().stop()
