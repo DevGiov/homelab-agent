@@ -88,6 +88,11 @@ def observation_of(row: sqlite3.Row) -> Observation:
     return Observation.model_validate_json(row["payload_json"])
 
 
+def received(conn: sqlite3.Connection, observation: Observation) -> bool:
+    """Se quest'id è già arrivato."""
+    return conn.execute("SELECT 1 FROM seen WHERE id = ?", (observation.id,)).fetchone() is not None
+
+
 def add_observation(conn: sqlite3.Connection, observation: Observation, received_at: str) -> None:
     conn.execute("INSERT INTO observations (id, source_id, at, received_at, payload_json, state)"
                  " VALUES (?, ?, ?, ?, ?, 'pending')",

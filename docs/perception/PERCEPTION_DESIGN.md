@@ -101,7 +101,7 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 | Modulo | Cosa fa |
 | :--- | :--- |
 | `contract` | L'osservazione, con limiti stretti: testo fino a 2000 caratteri, `data` fino a 20 valori semplici, campi sconosciuti rifiutati |
-| `limits` | Che cosa si accetta di ciò che arriva: la finestra sull'ora |
+| `limits` | Che cosa si accetta di ciò che arriva: la finestra sull'ora e le quantità |
 | `store` | L'archivio `perception.db` |
 | `rules` | Le regole senza modello |
 | `model` | La chiamata al modello: privata, non attendibile, locale, di fondo |
@@ -117,6 +117,19 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 Nell'ordine: fonte spenta, osservazione vuota, doppione (stesso contenuto dalla stessa fonte entro 10 secondi), orari di silenzio della fonte, modalità di ascolto, più di 30 osservazioni al minuto per fonte, soglie delle misure.
 
 Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. Senza soglie passa quando il valore cambia. Con `min` e `max` passa quando esce dall'intervallo o ci rientra. Con `change` passa anche quando si allontana di tanto dall'ultimo valore passato.
+
+### Quanto si accetta
+
+Contano le osservazioni con un id mai ricevuto e l'ora nella finestra. Oltre un limite il gruppo si rifiuta intero e non se ne salva nulla.
+
+| Limite | Valore | Oltre |
+| :--- | :--- | :--- |
+| Al minuto, sull'ora di arrivo, per dispositivo | 60 | 429 `too_many_observations`, con `Retry-After` |
+| Al minuto per la chiave dell'API, un mittente solo | 600 | come sopra |
+| Fonti di un dispositivo (`<id>` e `<id>:<nome>`) | 16 | 409 `too_many_sources` |
+| Righe in attesa del filtro, in tutto | 2000 | 503 `queue_full` |
+
+Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispositivo con più di 60 osservazioni nuove non passa mai: va diviso.
 
 ### Modelli
 
@@ -176,7 +189,7 @@ Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PE
 
 | Route | Cosa |
 | :--- | :--- |
-| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`, `out_of_time` (con un'ora fuori dalla finestra). Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
+| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`, `out_of_time` (con un'ora fuori dalla finestra). Oltre i limiti di quantità 429, 409 o 503 (sezione 10). Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
 | `GET /v1/proposals?status=&limit=&offset=` | `{"proposals": [...], "total": n}`, dalla più recente |
 | `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
 | `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |

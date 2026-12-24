@@ -1,5 +1,6 @@
 """Percezione: ciò che non si accetta, e ciò che non deve bloccare il resto (docs/perception/PERCEPTION_DESIGN.md, 3 e 10).
 Il provider del modello è finto."""
+import threading
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -124,3 +125,116 @@ def test_a_model_that_is_down_loses_nothing(env):
     for hour in range(1, 6):
         drain(T0 + timedelta(hours=hour))
     assert [r["state"] for r in rows("SELECT * FROM episodes")] == ["closed"] and states() == {"a": "passed"}
+
+
+# --- Quanto ----------------------------------------------------------------------------------------------------
+
+client = TestClient(api)
+
+
+class Clock:
+    now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(env, monkeypatch):
+    fake = Clock()
+    monkeypatch.setattr(limits, "_clock", fake)
+    return fake
+
+
+def device():
+    made = client.post("/v1/devices", json={"name": "s", "kind": "speaker"}).json()
+    return made["device"]["id"], {"Authorization": f"Bearer {made['key']}"}
+
+
+def send(headers, *items):
+    return client.post("/v1/observations", headers=headers, json={"observations": list(items)})
+
+
+def batch(prefix: str, size: int, source: str):
+    # Lontane fra loro nel tempo: il limite per fonte, contato su `at`, non le scarta
+    return [obs(f"{prefix}-{i}", f"frase {prefix} {i}", source=source, minutes=i * 2) for i in range(size)]
+
+
+def stored():
+    return [len(rows(f"SELECT * FROM {table}")) for table in ("seen", "observations", "sources")]
+
+
+def refused(response, status: int, code: str):
+    assert response.status_code == status, response.text
+    assert response.json()["detail"]["code"] == code
+
+
+def test_a_device_sends_at_most_sixty_a_minute_counted_when_they_arrive(clock):
+    own, auth = device()
+    assert send(auth, *batch("a", 40, own)).status_code == 202
+    clock.now += 10
+    assert send(auth, *batch("b", 20, own)).status_code == 202
+    before = stored()
+    response = send(auth, *batch("c", 1, own))
+    refused(response, 429, "too_many_observations")
+    assert response.headers["Retry-After"] == "50" and stored() == before
+    assert send(auth, *batch("a", 40, own)).json()["duplicates"] == 40  # un reinvio non conta
+    other, other_auth = device()
+    assert send(other_auth, *batch("d", 1, other)).status_code == 202  # ognuno per sé
+    clock.now += 49
+    refused(send(auth, *batch("c", 1, own)), 429, "too_many_observations")
+    clock.now += 1
+    assert send(auth, *batch("c", 40, own)).status_code == 202
+    response = send(auth, *batch("e", 1, own))
+    refused(response, 429, "too_many_observations")
+    assert response.headers["Retry-After"] == "10"
+
+
+def test_the_api_key_is_one_sender_with_a_higher_limit(clock):
+    for part in range(6):
+        assert send({}, *batch(f"p{part}", 100, f"fonte-{part}")).status_code == 202
+    refused(send({}, *batch("oltre", 1, "un-altra-fonte")), 429, "too_many_observations")
+
+
+def test_a_device_has_at_most_sixteen_sources(clock):
+    own, auth = device()
+    named = [obs(f"s{i}", f"frase {i}", source=f"{own}:{i}") for i in range(15)]
+    assert send(auth, obs("s-own", "mia", source=own), *named).status_code == 202
+    before = stored()
+    refused(send(auth, obs("x", "nuova", source=f"{own}:in-piu"), obs("y", "vecchia", source=f"{own}:1")),
+            409, "too_many_sources")
+    assert stored() == before
+    assert send(auth, obs("y", "vecchia", source=f"{own}:1", minutes=5)).status_code == 202
+    other, other_auth = device()
+    assert send(other_auth, obs("z", "altro", source=f"{other}:0")).status_code == 202
+    assert send({}, obs("api", "altro ancora", source="una-fonte-dell-api")).status_code == 202
+
+
+def test_the_queue_of_the_filter_has_a_ceiling(clock, monkeypatch):
+    monkeypatch.setattr(limits, "MAX_WAITING", 5)
+    assert send({}, *batch("a", 4, "studio")).status_code == 202
+    before = stored()
+    refused(send({}, *batch("b", 2, "studio")), 503, "queue_full")
+    assert stored() == before
+    assert send({}, *batch("c", 1, "cucina-1")).status_code == 202
+    drain(T0)
+    assert send({}, *batch("b", 2, "studio")).status_code == 202
+
+
+def test_many_requests_at_once_do_not_pass_the_limit(clock, monkeypatch):
+    monkeypatch.setattr(limits, "API_PER_MINUTE", 20)
+    outcomes = []
+
+    def one(i):
+        try:
+            ingest(obs(f"c{i}", f"frase {i}", source=f"fonte-{i}"))
+            outcomes.append(True)
+        except limits.Refused:
+            outcomes.append(False)
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(60)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert outcomes.count(True) == 20 and outcomes.count(False) == 40 and len(rows("SELECT * FROM seen")) == 20

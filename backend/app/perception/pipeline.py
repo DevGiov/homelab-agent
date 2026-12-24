@@ -50,7 +50,7 @@ def _receive(observation: Observation, now: datetime) -> str:
     """Le regole su un'osservazione: `queued`, `discarded` o `duplicates` (id già ricevuto)."""
     received, at = store.stamp(now), store.stamp(observation.at)
     with store.LOCK, store.connect() as conn:
-        if conn.execute("SELECT 1 FROM seen WHERE id = ?", (observation.id,)).fetchone():
+        if store.received(conn, observation):
             store.count(conn, "repeated")
             return "duplicates"
         policy = sources.touch(conn, observation.source_id, received)
@@ -85,19 +85,24 @@ def _receive(observation: Observation, now: datetime) -> str:
     return "queued"
 
 
-def ingest(observations: Sequence[Observation], now: Optional[datetime] = None) -> Dict[str, int]:
+def ingest(observations: Sequence[Observation], now: Optional[datetime] = None, *,
+           device_id: Optional[str] = None) -> Dict[str, int]:
     """Riceve un gruppo di osservazioni, in ordine di tempo. Idempotente sull'id. Quelle con un'ora fuori dalla finestra
-    (app.perception.limits) si contano e non entrano; le altre sì."""
+    si contano e non entrano; le altre sì, tutte insieme o nessuna (limits.Refused). `device_id`: il dispositivo che le
+    manda, None per la chiave dell'API."""
     if not config.enabled():
         raise Disabled()
     now = now or _now()
     timely = [limits.in_utc(o) for o in observations if limits.timely(o, now)]
     result = {"received": len(observations), "queued": 0, "discarded": 0, "duplicates": 0,
               "out_of_time": len(observations) - len(timely)}
-    for observation in sorted(timely, key=lambda o: o.at):
-        result[_receive(observation, now)] += 1
-    with store.connect() as conn:
-        store.count(conn, "out_of_time", result["out_of_time"])
+    with store.LOCK:  # i limiti e le scritture insieme
+        with store.connect() as conn:
+            limits.admit(conn, device_id, [o for o in timely if not store.received(conn, o)])
+        for observation in sorted(timely, key=lambda o: o.at):
+            result[_receive(observation, now)] += 1
+        with store.connect() as conn:
+            store.count(conn, "out_of_time", result["out_of_time"])
     _wake.set()
     return result
 

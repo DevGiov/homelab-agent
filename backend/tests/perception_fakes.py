@@ -116,6 +116,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(task_gate, "GATE", task_gate.PriorityGate(grace_seconds=0))
     monkeypatch.setattr(background_gate, "active_turns", lambda: 0)
     llm_calls._role_listing.clear()
+    limits.reset()
     pipeline._recent.clear()
     pipeline._blocked_since = None
     pipeline._stop.clear()
