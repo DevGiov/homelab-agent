@@ -14,7 +14,6 @@ Progetti con cartella di file, fasi, piano con dipendenze ed esecuzione dopo l'a
 
 | Limite | Conseguenza |
 | :--- | :--- |
-| Il progetto è il primo gradino: non c'è un posto per un'idea | Per un appunto serve creare un progetto, quindi non si appunta |
 | Gli agenti esterni modificano file e basta: nessun comando | Non provano ciò che scrivono; i test li lancia il runner alla fine, una volta |
 | Il risultato resta sulla macchina del runner finché non si preme «Pubblica» | Dal PC non si vede e non si riprende |
 | Nessuno stato condiviso con le sessioni a mano | Le schede di `/handoff` e i progetti dell'agente non si conoscono |
@@ -67,6 +66,6 @@ La sessione della CLI resta un di più: se è ancora sul server, si può riaprir
 | T7.0 | Fatto: il lavoro parte dal codice aggiornato, e dice da quale commit ([T5A 1.1](T5A_CONTRACT.md)) | – |
 | T7.1 | Schede: progetto collegato, lasciare e riprendere dal PC, rami `agent/*` pubblicati | 1, 3 |
 | T7.2 | CLI come configurazione, OpenCode | 5 |
-| T7.3 | Appunti e proposte di progetto ([contratto](T7_3_CONTRACT.md)), in corso | Percezione P1 |
+| T7.3 | Fatto: appunti e proposte di progetto ([contratto](T7_3_CONTRACT.md)) | Percezione P1 |
 | T7.4 | Area protetta con i comandi | 2 |
 | T7.5 | Pagina del progetto e Telegram: avviare un agente in due tocchi, stato, eliminare | T7.1 |
