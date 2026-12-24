@@ -71,7 +71,8 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
         <PlanViewer
           planSteps={msg.plan_steps}
           planStructure={msg.plan_structure}
-          onExecutePlan={onExecutePlan}
+          // I `nodes` con il loro stato ci sono solo per un piano in esecuzione: non si fa ripartire
+          onExecutePlan={msg.plan_structure?.nodes ? undefined : onExecutePlan}
           isLoading={isLoading}
         />
       )}

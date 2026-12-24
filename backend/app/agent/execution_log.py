@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from app.agent import llm_calls, tool_catalog, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
-from app.agent.step_events import emit_step, step_summary
+from app.agent.step_events import emit_plan, emit_step, step_summary
 from app.agent.stream_session import current_session_var
 from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
@@ -280,6 +280,26 @@ class _PlanRun:
         run.review_turn = state.get("review_turn") or run.review_turn
         return run
 
+    def _step_status(self, position: int) -> str:
+        """Lo stato del passo come lo mostra la Web UI (`PlanNode.status`)."""
+        if position >= len(self.execution_log):
+            return "pending"
+        log = self.execution_log[position]
+        if log.rollback_executed:
+            return "rolled_back"
+        if log.error:
+            return "failed"
+        return "success" if log.timestamp_end else "running"
+
+    def _publish_plan(self) -> None:
+        """Senza argomenti: il piano mostrato non ne ha bisogno e possono contenere dati riservati."""
+        nodes = [{"id": str(step.get("id", i + 1)), "tool_name": step.get("tool", ""),
+                  "description": step.get("description", ""),
+                  "depends_on": [] if step.get("depends_on") is None else [str(step["depends_on"])],
+                  "status": self._step_status(i)}
+                 for i, step in enumerate(self.steps)]
+        emit_plan([node["description"] or node["tool_name"] for node in nodes], nodes)
+
     def _plan_text(self) -> str:
         """Il piano come l'utente l'ha approvato eseguendolo: passi con descrizione, tool e argomenti (con i segnaposto)."""
         lines = []
@@ -401,6 +421,8 @@ class _PlanRun:
     def advance(self) -> Dict[str, Any]:
         """Esegue i passi dall'indice corrente fino alla fine, al primo errore o a una richiesta di approvazione."""
         while self.index < len(self.steps):
+            # Prima dell'eventuale attesa di una pausa: il passo appena finito si vede finito
+            self._publish_plan()
             step = self.steps[self.index]
             step_id, desc, tool_name = step.get("id", 1), step.get("description", ""), step.get("tool", "")
             if _session_stopped():
@@ -415,6 +437,7 @@ class _PlanRun:
             # Log entry creata PRIMA dell'esecuzione (Write-Ahead Logging / WAL)
             log_entry = ExecutionLog(step, tool_name, resolved_args)
             self.execution_log.append(log_entry)
+            self._publish_plan()
             summary = self._summary(step, log_entry)
             emit_step("start", step_id, tool_name, summary, arguments=resolved_args, tag=self.tag)
 
@@ -461,6 +484,7 @@ class _PlanRun:
         step, log_entry = self.steps[self.index], self.execution_log[-1]
         step_id, desc = step.get("id", 1), step.get("description", "")
         self.exec_lines = [line for line in self.exec_lines if "⏸️" not in line]
+        self._publish_plan()
 
         summary = self._summary(step, log_entry)
         if not approved:
@@ -492,6 +516,7 @@ class _PlanRun:
 
     def _finish(self) -> Dict[str, Any]:
         """Rollback dichiarativo in ordine inverso se un passo è fallito (LIFO Undo Stack), poi l'esito del piano."""
+        self._publish_plan()
         if self.has_error and self.execution_log:
             self.exec_lines.append("\n### 🔄 Rollback parziale degli step eseguiti:\n")
             tools_catalog = get_tool_catalog()
@@ -510,6 +535,7 @@ class _PlanRun:
                     else:
                         self.exec_lines.append(f"  ❌ Rollback FALLITO/SKIPPATO step {step_id}: `{log_entry.tool_name}` — {log_entry.rollback_error}")
                     self._record_undone(log_entry)
+                    self._publish_plan()
 
             # Se alcuni rollback dichiarativi falliscono o non sono reversibili, attiva LLM Rollback Planning
             failed_rollbacks = [e for e in self.execution_log if not e.rollback_executed and not e.error]

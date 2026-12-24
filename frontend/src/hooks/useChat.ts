@@ -249,6 +249,10 @@ export function useChat(
       // La nota di avanzamento del passo: la riga sotto l'indicatore di attesa finché il modello non ne scrive un'altra
       onProgress: (progress) => update((m) => ({ ...m, liveNote: progress.text })),
       onStep: (step) => update((m) => ({ ...m, liveStep: step.phase === 'start' ? { tool: step.tool, summary: step.summary } : undefined })),
+      onPlan: (plan) => {
+        update((m) => ({ ...m, ...plan }));
+        setDiagnostics((d) => ({ ...d, activePlan: plan.plan_steps, activePlanStructure: plan.plan_structure }));
+      },
       // Pausa e ripresa decise da un altro dispositivo
       onStatus: (status) => {
         if (status === 'paused') setIsPaused(true);

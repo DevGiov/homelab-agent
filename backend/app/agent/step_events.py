@@ -19,7 +19,7 @@ intero, poi `can_flow` verso la Web UI) e, se non possono andarci, non ci sono. 
 vengono salvati. I canali non le usano: leggono solo `summary`.
 """
 import json
-from typing import Any, Dict, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from app.agent.stream_session import current_session_var
 from app.core.text_utils import clean_synthesis_content
@@ -105,6 +105,13 @@ def emit_step(phase: str, index: int, tool: str, summary: str, ok: Optional[bool
         if seen:
             event["result_preview"] = seen
     sess.put(event)
+
+
+def emit_plan(steps: List[str], nodes: List[Dict[str, Any]]) -> None:
+    """Il piano in esecuzione con lo stato dei suoi passi, a ogni cambio. La sessione lo tiene per lo `sync`."""
+    sess = current_session_var.get()
+    if sess is not None:
+        sess.put({"type": "plan", "plan_steps": steps, "plan_structure": {"nodes": nodes}})
 
 
 def emit_content_reset() -> None:

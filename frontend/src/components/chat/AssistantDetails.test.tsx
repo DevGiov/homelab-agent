@@ -108,3 +108,28 @@ describe('AssistantDetails: parere del revisore', () => {
     expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore avrebbe: rifiutato — Comando che modifica il container.');
   });
 });
+
+describe('AssistantDetails — piano (ISS-34)', () => {
+  it('di un piano in esecuzione mostra lo stato dei passi, senza il pulsante per eseguirlo', () => {
+    renderDetails(
+      message({
+        mode: 'act',
+        plan_steps: ['Riserva un IP', 'Crea il container'],
+        plan_structure: {
+          nodes: [
+            { id: '1', tool_name: 'allocate_ip', status: 'success' },
+            { id: '2', tool_name: 'create_lxc', status: 'running' },
+          ],
+        },
+      })
+    );
+    expect(screen.getByText('Riuscito')).toBeTruthy();
+    expect(screen.getByText('In corso')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Avvia Esecuzione Piano/ })).toBeNull();
+  });
+
+  it('un piano solo proposto si può ancora eseguire', () => {
+    renderDetails(message({ mode: 'plan', plan_steps: ['Riserva un IP'] }));
+    expect(screen.getByRole('button', { name: /Avvia Esecuzione Piano/ })).toBeTruthy();
+  });
+});

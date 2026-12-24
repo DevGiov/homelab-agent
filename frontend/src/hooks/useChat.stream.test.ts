@@ -327,6 +327,30 @@ describe('useChat — stream fermo e pagina in background', () => {
   });
 });
 
+describe('useChat — piano in esecuzione (ISS-34)', () => {
+  const plan = (status: string) => ({
+    plan_steps: ['Riserva un IP'],
+    plan_structure: { nodes: [{ id: '1', tool_name: 'allocate_ip', description: 'Riserva un IP', status }] },
+  });
+  const nodeStatus = (m?: FormattedMessage) => m?.plan_structure?.nodes?.[0]?.status;
+
+  it('dopo una ricarica a metà piano lo `sync` porta il piano e gli eventi `plan` ne aggiornano lo stato', async () => {
+    let stream!: ReturnType<typeof openSseResponse>;
+    mockBackend({
+      [`GET /v1/threads/${THREAD}`]: () => jsonResponse({ thread_id: THREAD, messages: [user()], is_active: true }),
+      [`GET /v1/threads/${THREAD}/stream`]: (_req, init) =>
+        (stream = openSseResponse([{ type: 'sync', content: '', ...plan('running') }], init?.signal)),
+    });
+    const { result } = renderHook(() => useChat(THREAD));
+
+    await waitFor(() => expect(nodeStatus(result.current.currentMessages.at(-1))).toBe('running'));
+    act(() => stream.push([{ type: 'plan', ...plan('success') }]));
+    await waitFor(() => expect(nodeStatus(result.current.currentMessages.at(-1))).toBe('success'));
+    expect(result.current.currentMessages.at(-1)?.plan_steps).toEqual(['Riserva un IP']);
+    expect(result.current.diagnostics.activePlanStructure?.nodes?.[0]?.status).toBe('success');
+  });
+});
+
 describe('useChat — eventi dello stream', () => {
   async function turnWith(events: Array<object | string>) {
     mockBackend({

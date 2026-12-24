@@ -275,6 +275,12 @@ export interface StepEvent {
   ok?: boolean;
 }
 
+/** Il piano in esecuzione (evento `plan`), con lo stato dei passi in `plan_structure.nodes`. */
+export interface PlanEvent {
+  plan_steps?: string[];
+  plan_structure?: PlanStructure;
+}
+
 /** Nota di avanzamento (evento `progress`): ciò che il modello ha scritto prima delle chiamate del passo `index`. */
 export interface ProgressEvent {
   text: string;
@@ -291,6 +297,7 @@ export interface StreamHandlers {
   onContentReset?: () => void;
   onStep?: (step: StepEvent) => void;
   onProgress?: (progress: ProgressEvent) => void;
+  onPlan?: (plan: PlanEvent) => void;
   /** Pausa o ripresa decise altrove (`paused`, `running`, `stopped`). */
   onStatus?: (status: string) => void;
   onReasoning?: (delta: string) => void;
@@ -329,6 +336,9 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         break;
       case 'progress':
         handlers.onProgress?.({ text: event.text, index: event.index });
+        break;
+      case 'plan':
+        handlers.onPlan?.({ plan_steps: event.plan_steps, plan_structure: event.plan_structure });
         break;
       case 'status':
         handlers.onStatus?.(event.status);

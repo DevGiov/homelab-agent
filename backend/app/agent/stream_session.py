@@ -213,6 +213,9 @@ class StreamSession:
                 self.partial_content += event.get("delta", "")
             elif ev_type == "content_reset":
                 self.partial_content = ""
+            elif ev_type == "plan":
+                self.plan_steps = event.get("plan_steps")
+                self.plan_structure = event.get("plan_structure")
             elif ev_type == "metrics":
                 raw_m = event.get("metrics")
                 self.record_metrics(raw_m)
