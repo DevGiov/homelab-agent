@@ -382,7 +382,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         <span className="font-semibold text-fg-muted uppercase tracking-wider">{provider.display_name}</span>
         <span
           className="px-1.5 py-0.5 rounded-sm font-sans font-medium bg-panel-header/70 text-fg-muted border border-border flex items-center gap-1"
-          title={provider.cloud ? 'Provider cloud: i dati escono dal homelab' : 'Provider locale'}
+          title={provider.cloud ? 'Provider cloud: i dati escono dalla tua rete' : 'Provider locale'}
         >
           {provider.cloud ? <Cloud size={9} aria-hidden="true" /> : <Server size={9} aria-hidden="true" />}
           <span>{provider.cloud ? 'cloud' : 'locale'}</span>

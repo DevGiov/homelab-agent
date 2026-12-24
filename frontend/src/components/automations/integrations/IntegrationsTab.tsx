@@ -62,7 +62,7 @@ export const IntegrationsTab: React.FC<{ onFeedback: Notify }> = ({ onFeedback }
               </div>
               <div>
                 <h4 className="text-sm font-semibold text-fg">Policy di Sicurezza e Zero Auto-Send</h4>
-                <span className="text-xs text-fg-muted">Garanzie operative del runtime Homelab</span>
+                <span className="text-xs text-fg-muted">Garanzie operative del runtime</span>
               </div>
             </div>
             <ul className="stack-y-2 text-xs text-fg-muted">

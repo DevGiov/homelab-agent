@@ -8,7 +8,7 @@ const CATEGORIES = [
   { id: 'all', label: 'Tutte' },
   { id: 'meeting', label: 'Riunioni' },
   { id: 'personal', label: 'Personale' },
-  { id: 'homelab', label: 'Homelab' },
+  { id: 'home', label: 'Casa' },
   { id: 'flight', label: 'Viaggi' },
   { id: 'reminder', label: 'Promemoria' },
 ];

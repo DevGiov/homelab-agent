@@ -23,7 +23,7 @@ export const TemplatesTab: React.FC<TemplatesTabProps> = ({ templates, notify, o
 
   return (
     <div className="stack-y-4">
-      <h3 className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Template pronti all'uso (buone pratiche per l'homelab)</h3>
+      <h3 className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Template pronti all'uso</h3>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {templates.map((tpl) => (

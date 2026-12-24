@@ -122,3 +122,15 @@ describe('EventModal', () => {
     });
   });
 });
+
+describe('EventModal: categorie', () => {
+  afterEach(cleanup);
+
+  it('offre «Casa» (`home`), e un evento di casa la tiene', () => {
+    render(<EventModal isOpen onClose={vi.fn()} onSave={vi.fn()} calendars={calendars} eventToEdit={{ ...event, category: 'home' }} />);
+    const select = screen.getByLabelText(/Categoria/) as HTMLSelectElement;
+    expect(select.value).toBe('home');
+    expect(select.selectedOptions[0].textContent).toBe('Casa');
+    expect([...select.options].map((o) => o.value)).not.toContain('homelab');
+  });
+});

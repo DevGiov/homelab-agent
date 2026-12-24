@@ -47,7 +47,7 @@ const SECURITY_MODES: Choice<SecurityMode>[] = [
 ];
 
 const WEB_MODES: Choice<WebSearchMode>[] = [
-  { value: 'auto', label: 'Auto', hint: 'Ricerca preventiva solo per le domande informative, non per comandi e tool del homelab.' },
+  { value: 'auto', label: 'Auto', hint: 'Ricerca preventiva solo per le domande informative, non per comandi e azioni.' },
   { value: 'on', label: 'Sempre', hint: 'Ricerca preventiva prima di ogni risposta.' },
   { value: 'off', label: 'Mai', hint: 'Nessuna ricerca preventiva.' },
 ];
