@@ -18,15 +18,29 @@ import pytest
 # Deve avvenire prima di ogni import di moduli backend
 _TEST_DATA_DIR = tempfile.mkdtemp(prefix="agent_test_")
 
-os.environ["ALLOW_INSECURE"] = "1"
-os.environ["API_SECRET_KEY"] = ""
-os.environ["DATA_DIR"] = _TEST_DATA_DIR
-os.environ["ENABLE_AUTOMATION_SCHEDULER"] = "0"
-os.environ["METRICS_SAMPLE_INTERVAL_S"] = "0"
-os.environ["WATCHDOG_URL"] = ""
-os.environ["TELEGRAM_BOT_TOKEN"] = ""
+_TEST_ENV = {
+    "ALLOW_INSECURE": "1",
+    "API_SECRET_KEY": "",
+    "DATA_DIR": _TEST_DATA_DIR,
+    "ENABLE_AUTOMATION_SCHEDULER": "0",
+    "METRICS_SAMPLE_INTERVAL_S": "0",
+    "WATCHDOG_URL": "",
+    "TELEGRAM_BOT_TOKEN": "",
+}
+os.environ.update(_TEST_ENV)
 # Il modello di embedding non si carica all'avvio nei test (app.startup legge EMBEDDING_WARMUP)
 os.environ["EMBEDDING_WARMUP"] = "0"
+
+from app.core.config import Settings, settings  # noqa: E402
+
+# Ogni altra impostazione vale il suo default: né il `.env` del checkout né l'ambiente di chi lancia i test.
+# Restano quelle della microVM, per i test `live`
+_SETTING_NAMES = {f.alias for f in Settings.model_fields.values()}
+for _name in list(os.environ):
+    if _name.upper() in _SETTING_NAMES - set(_TEST_ENV) and not _name.upper().startswith("FIRECRACKER_"):
+        del os.environ[_name]
+Settings.model_config["env_file"] = None
+settings.__init__()
 
 
 class NetworkBlockedError(ConnectionRefusedError):
