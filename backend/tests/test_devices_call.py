@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 import time
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
@@ -22,6 +23,18 @@ from app.devices import phone as to_phone
 from app.memory import thread_store
 from app.security import flows
 from app.tasks import store
+
+WAIT_SECONDS = 10
+
+
+def bounded(ws):
+    """Il socket di prova aspetta per sempre: se un evento non arriva, qui il test fallisce invece di restare appeso."""
+    async def receive():
+        with anyio.fail_after(WAIT_SECONDS):
+            return await ws._send_rx.receive()
+
+    ws.receive = lambda: ws.portal.call(receive)
+    return ws
 
 
 def make(kind="speaker", name="Speaker", room="Cucina", **fields):
@@ -51,7 +64,7 @@ def house(phone):  # noqa: F811
 
         def dial(key, path="/v1/devices/call", start=None, **kwargs):
             manager = client.websocket_connect(path, **kwargs)
-            line = Line(manager.__enter__())
+            line = Line(bounded(manager.__enter__()))
             open_lines.append((manager, line))
             line.ws.send_json(start or {"type": "start", "device_key": key, "protocol": 1})
             line.until("ready")
@@ -61,9 +74,11 @@ def house(phone):  # noqa: F811
         client.dial = dial
         yield client
         for manager, line in open_lines:
-            if "ended" not in line.kinds():
-                line.end()
-            manager.__exit__(None, None, None)
+            try:
+                if "ended" not in line.kinds():
+                    line.end()
+            finally:
+                manager.__exit__(None, None, None)
 
 
 def ask(phone, line, word="domanda"):  # noqa: F811
@@ -131,6 +146,7 @@ def test_after_ten_minutes_a_phrase_starts_a_new_conversation(phone, house):  # 
 
 def _refused(client, start, **kwargs):
     with client.websocket_connect("/v1/devices/call", **kwargs) as ws:
+        bounded(ws)
         ws.send_json(start)
         return ws.receive_json()
 
@@ -147,6 +163,7 @@ def test_only_an_enabled_devices_key_opens_the_call(monkeypatch):
     assert _refused(client, {"type": "start", "protocol": 1, "device_key": key}) == unknown
     # La chiave del dispositivo non è quella dell'API: la chiamata della Web UI non si apre
     with client.websocket_connect("/v1/voice/call") as ws:
+        bounded(ws)
         ws.send_json({"type": "start", "api_key": key})
         assert ws.receive_json() == {"type": "error", "message": "Chiave API mancante o non valida."}
 
@@ -354,6 +371,7 @@ def test_a_revoked_device_is_cut_off_in_the_middle_of_a_call(phone, house, how):
     assert line.until("ended")["reason"] == reason  # subito, senza che il dispositivo dica altro
     assert phone.stopped == [session.thread_id] and "audio" not in line.kinds()[line.kinds().index("turn"):]
     with house.websocket_connect("/v1/devices/call") as ws:
+        bounded(ws)
         ws.send_json({"type": "start", "device_key": key, "protocol": 1})
         assert ws.receive_json()["type"] == "error"
     ask(phone, bystander)
@@ -382,6 +400,7 @@ def test_a_device_revoked_while_its_call_was_starting_gets_nothing(phone, house,
     device, key = make()
     monkeypatch.setattr(device_routes, "unable", lambda *a: registry.update(device.id, enabled=False) and None)
     with house.websocket_connect("/v1/devices/call") as ws:
+        bounded(ws)
         ws.send_json({"type": "start", "device_key": key, "protocol": 1})
         line = Line(ws)
         assert line.until("ended")["reason"] == "Dispositivo disattivato."

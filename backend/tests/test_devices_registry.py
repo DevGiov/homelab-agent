@@ -87,6 +87,18 @@ def test_the_key_finds_only_its_enabled_device():
     assert auth.device_from_key(first["key"]).name == "uno"
 
 
+def test_why_a_device_cannot_go_on():
+    device, _ = registry.create("s", "speaker")
+    assert auth.revoked(device) is None
+    registry.update(device.id, enabled=False)
+    assert auth.revoked(device) == "Dispositivo disattivato."
+    registry.update(device.id, enabled=True)
+    registry.new_key(device.id)
+    assert auth.revoked(device) == "La chiave del dispositivo è cambiata."
+    registry.delete(device.id)
+    assert auth.revoked(device) == "Dispositivo eliminato."
+
+
 def test_the_key_is_compared_in_constant_time(monkeypatch):
     seen = []
     monkeypatch.setattr(auth.secrets, "compare_digest", lambda a, b: seen.append((a, b)) or a == b)
