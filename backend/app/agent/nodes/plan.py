@@ -10,6 +10,7 @@ from app.agent.agent_prompts import current_time
 from app.agent.mode_policy import get_mode_policy
 from app.agent.nodes.act import execute_plan_node
 from app.agent.state import AgentState
+from app.agent.stream_session import turn_stopped
 from app.agent.turn_reasoning import TurnReasoning
 from app.llm import roles
 from app.security import flows
@@ -134,6 +135,12 @@ def generate_plan_structure(task: str, user_prompt: str, plan_text: Optional[str
     return {"steps": steps}
 
 
+def _interrupted(draft: str, reasoning: Optional[str] = None) -> AgentState:
+    """Il turno fermato mentre il piano si scriveva: resta il testo scritto, senza piano da eseguire."""
+    return {"plan": {"mode": "plan", "tool_needed": False, "direct_answer": draft}, "final_response": draft,
+            "reasoning_content": reasoning}
+
+
 def plan_graph_node(state: AgentState) -> AgentState:
     """Subgraph for detailed multi-step planning (simulation/dry-run & JSON plan generation)."""
     task = state.get("task", "")
@@ -149,6 +156,8 @@ def plan_graph_node(state: AgentState) -> AgentState:
     intent = (state.get("route_decision") or {}).get("intent")
     if intent not in router.PLAN_INTENTS:
         intent = router.classify_plan_intent(task, model, flows.join(state.get("routing_tag") or state.get("tag")))
+    if turn_stopped():
+        return _interrupted("")
     is_automation_request = intent == "automation"
 
     if is_automation_request:
@@ -215,6 +224,9 @@ def plan_graph_node(state: AgentState) -> AgentState:
         return {"plan": {"mode": "plan", "tool_needed": False, "direct_answer": message}, "final_response": message,
                 "reasoning_content": llm_plan_res.get("reasoning_content") or None, "error": error}
     llm_plan = llm_plan_res.get("content", "") if isinstance(llm_plan_res, dict) else ""
+    reasoning = llm_plan_res.get("reasoning_content") if isinstance(llm_plan_res, dict) else None
+    if turn_stopped():
+        return _interrupted(llm_plan, reasoning)
     plan_steps = []
     if llm_plan:
         for line in llm_plan.split("\n"):
@@ -225,6 +237,8 @@ def plan_graph_node(state: AgentState) -> AgentState:
                     plan_steps.append(cleaned)
 
     plan_structure = generate_plan_structure(task, user_prompt, plan_text=llm_plan, model=model, tag=turn_tag)
+    if turn_stopped():
+        return _interrupted(llm_plan, reasoning)
 
     if not plan_steps and plan_structure:
         plan_steps = [s.get("description", "") for s in plan_structure["steps"] if s.get("description")]
@@ -247,8 +261,6 @@ def plan_graph_node(state: AgentState) -> AgentState:
         "plan_structure": plan_structure,
         "is_automation": is_automation_request,
     }
-
-    reasoning = llm_plan_res.get("reasoning_content") if isinstance(llm_plan_res, dict) else None
 
     if state.get("execute"):
         return execute_plan_node(state)

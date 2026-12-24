@@ -6,13 +6,15 @@ from typing import Any
 from app.agent import background_gate
 from app.agent.procedure_distillation import distill
 from app.agent.state import AgentState
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_session_var, turn_stopped
 from app.llm import providers
 from app.memory.episodes import remember_episode
 from app.security import flows
 
 logger = logging.getLogger("graph")
 
+# La risposta di un turno fermato prima di aver scritto qualcosa, e la nota che lo stop lascia nella conversazione
+INTERRUPTED_NOTE = "[Esecuzione interrotta dall'utente]"
 # Quanto il thread della memoria aspetta che la risposta sia stata consegnata prima di partire comunque
 DELIVERY_WAIT_SECONDS = 120.0
 
@@ -82,14 +84,14 @@ def _format_tool_result(tool_name: str, result: Any) -> str:
     return f"**Esito elaborazione tool**: `{tool_name}`\n\n{raw_data}"
 
 
-def remember_turn(state: AgentState, task: str, thread_id: str) -> None:
-    """Salva l'episodio di esecuzione del turno e l'eventuale procedura che insegna, come proposta. Non bloccante: un
-    errore si registra e basta."""
+def remember_turn(state: AgentState, task: str, thread_id: str, learn: bool = True) -> None:
+    """Salva l'episodio di esecuzione del turno e, con `learn`, l'eventuale procedura che insegna, come proposta. Non
+    bloccante: un errore si registra e basta."""
     try:
         turn_tag = flows.join(state.get("tag"))
         if remember_episode(task, state["mode"], state["execution_trace"], thread_id, sensitivity=turn_tag.label.key):
             logger.info(f"Memoria: episodio di esecuzione salvato dal thread '{thread_id}'")
-            if distill(task, state["execution_trace"], thread_id, model=state.get("model"), tag=turn_tag):
+            if learn and distill(task, state["execution_trace"], thread_id, model=state.get("model"), tag=turn_tag):
                 logger.info(f"Memoria: procedura proposta dall'esecuzione nel thread '{thread_id}'")
     except Exception as e:
         logger.warning(f"Salvataggio dell'episodio non riuscito (non bloccante): {e}")
@@ -103,6 +105,8 @@ def _remember_after_delivery(state: AgentState, task: str, thread_id: str) -> No
     sess = current_session_var.get()
     provider = providers.turn_provider_var.get()
     snapshot = dict(state)
+    # Un turno fermato resta un episodio, ma non chiama il modello per ricavarne una procedura da un lavoro a metà
+    learn = not turn_stopped()
 
     def work():
         if sess is not None:
@@ -116,7 +120,7 @@ def _remember_after_delivery(state: AgentState, task: str, thread_id: str) -> No
         def remember():
             try:
                 providers.turn_provider_var.set(provider)
-                remember_turn(snapshot, task, thread_id)
+                remember_turn(snapshot, task, thread_id, learn)
             finally:
                 done.set()
 
@@ -135,7 +139,9 @@ def respond_node(state: AgentState) -> AgentState:
     task = state.get("task", "")
 
     formatted = state.get("final_response")
-    if not formatted:
+    if not formatted and turn_stopped():
+        formatted = INTERRUPTED_NOTE
+    elif not formatted:
         plan = state.get("plan", {})
         mode = state.get("mode", "chat")
 

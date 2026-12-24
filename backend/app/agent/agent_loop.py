@@ -58,7 +58,7 @@ from app.agent.step_events import (
     progress_note,
     step_summary,
 )
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.agent.turn_reasoning import TurnReasoning, above, large_results
@@ -260,6 +260,8 @@ class AgentLoop:
         self.call_llm_native_fn = call_llm_native_fn
         # Falso dal momento in cui il provider rifiuta `tools`: il resto del turno usa la selezione strutturata
         self.native = call_llm_native_fn is not None
+        # La risposta che il modello stava scrivendo quando l'utente ha fermato il turno
+        self.partial_answer = ""
         # Il tool_call_id della chiamata in corso: i suoi risultati e le sue note entrano come messaggi `tool` con questo id
         self._call_id: Optional[str] = None
         self.now = prompts.current_time()
@@ -666,6 +668,8 @@ class AgentLoop:
             if system_prompt is None:
                 system_prompt = self._selection_system_prompt()
             selection = self._select_tool(step_id, system_prompt)
+            if turn_stopped():
+                break
             if not selection or (not selection.tool_needed and not selection.parallel_calls) or not selection.tool_name:
                 # La selezione ha deciso che non serve altro: la risposta la scrive una chiamata in streaming. Se il
                 # testo era una chiamata a tool, il passo si ripete
@@ -703,6 +707,8 @@ class AgentLoop:
             if clean is not None:
                 original = arguments
                 arguments, call_tag = clean
+            if turn_stopped():
+                return "stop", None
             if self._is_repetition(step_id, tool_name, arguments, reasoning):
                 return "stop", None
 
@@ -749,12 +755,13 @@ class AgentLoop:
             return "fallback", None
         if err := _llm_error(res):
             raise LLMCallFailed(err, _llm_error_kind(res))
-        sess = current_session_var.get()
-        if sess and sess.is_stopped():
-            return "stop", None
         content, reasoning = _content(res)
         if reasoning:
             self.reasonings.append((phase, reasoning))
+        if turn_stopped():
+            # Il testo scritto fin qui resta la risposta del turno; le chiamate, forse a metà, non partono
+            self.partial_answer = clean_synthesis_content(content)
+            return "stop", None
         calls = (res.get("tool_calls") if isinstance(res, dict) else None) or []
         if not calls:
             return self._native_answer(step_id, content, reasoning, reask, cut=bool(isinstance(res, dict) and res.get("cut")))
@@ -1358,7 +1365,10 @@ class AgentLoop:
         return clean_args, clean_tag
 
     def _synthesize_after_loop(self) -> Dict[str, Any]:
-        """Passi esauriti, anti-loop o stop: sintesi di quanto osservato."""
+        """Passi esauriti, anti-loop o stop: sintesi di quanto osservato. Dopo uno stop non si sintetizza: resta il testo
+        già scritto (vuoto: la risposta la dice `respond`)."""
+        if turn_stopped():
+            return self._result(self.partial_answer)
         if not (self.observations and self.call_llm_fn):
             return self._result("Richiesta completata.")
         answer = self._ask_llm(

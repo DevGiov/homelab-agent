@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, List, Optional
 from app.agent import llm_calls, tool_catalog, turn_checkpoints
 from app.agent.mode_policy import get_mode_policy
 from app.agent.step_events import emit_approval, emit_plan, emit_step, step_summary
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
 from app.registry.manager import get_registry_manager
@@ -519,7 +519,9 @@ class _PlanRun:
     def _finish(self) -> Dict[str, Any]:
         """Rollback dichiarativo in ordine inverso se un passo è fallito (LIFO Undo Stack), poi l'esito del piano."""
         self._publish_plan()
-        if self.has_error and self.execution_log:
+        # Fermare non è annullare, anche quando il passo interrotto è fallito: nessuna compensazione né piano di rollback
+        stopped = turn_stopped()
+        if self.has_error and self.execution_log and not stopped:
             self.exec_lines.append("\n### 🔄 Rollback parziale degli step eseguiti:\n")
             tools_catalog = get_tool_catalog()
 
@@ -551,7 +553,7 @@ class _PlanRun:
 
             self.exec_lines.append("\n⚠️ **Rollback parziale completato. Verifica dello stato raccomandata.**")
 
-        if self.stopped and not self.has_error:
+        if self.stopped or (stopped and self.has_error):
             done = sum(1 for e in self.execution_log if not e.error)
             self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** I {done} passi già eseguiti restano come sono.")
         elif not self.has_error:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
@@ -394,6 +394,8 @@ def call_llm_structured(
     effective_max_tokens = max_tokens
     MAX_TOKENS_CAP = 16384
     for attempt in range(1, max_retries + 1):
+        if turn_stopped():
+            return None
         current_prompt = prompt
         if last_error:
             current_prompt = (

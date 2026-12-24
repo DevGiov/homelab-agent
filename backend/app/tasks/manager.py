@@ -230,9 +230,7 @@ class TaskManager:
     def _start(self, task: Dict[str, Any], local: bool, resume: Optional[_Resume] = None) -> StreamSession:
         task_id = task["task_id"]
         key = task_key(task_id)
-        # La sessione nasce in un contesto vuoto: `create_session` imposta la sessione corrente, e chi chiama (il turno
-        # che ha creato il task, una route) deve tenere la sua
-        sess = contextvars.Context().run(create_session, key, task=task["request"], mode=task["mode"])
+        sess = create_session(key, task=task["request"], mode=task["mode"])
         sess.pause_waits_forever = True
         sess.on_step = lambda event: store.add_event(task_id, "step", _step_data(event))
         self._runs[task_id] = _Run(task_id, sess, local, task["executor"])

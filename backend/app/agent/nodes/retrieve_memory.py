@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from app.agent import llm_calls
 from app.agent.mode_policy import MemoryPolicy, get_mode_policy
 from app.agent.state import AgentState
-from app.agent.stream_session import current_session_var
+from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_groups import TASKS_GROUP
 from app.channels.base import VOICE
 from app.llm import roles
@@ -166,7 +166,11 @@ def _fold(thread_id: str, summary: str, covered: int, folded: List[Dict[str, Any
         # Il riassunto contiene i messaggi che copre: ne prende l'etichetta più alta
         summary_tag = flows.join(flows.message_tag(thread_store.get_summary_sensitivity(thread_id), "riassunto"),
                                  _messages_tag(chunk))
+        if turn_stopped():
+            break
         updated = _update_summary(summary, chunk, model, summary_tag)
+        if turn_stopped():
+            break  # un riassunto interrotto è monco: non sostituisce quello salvato
         if not updated:
             logger.warning(f"Riassunto del thread '{thread_id}' non aggiornato: {len(folded) - done} messaggi fuori dalla finestra")
             break

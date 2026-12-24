@@ -389,6 +389,12 @@ current_session_var: contextvars.ContextVar[Optional[StreamSession]] = contextva
 current_llm_role_var: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_llm_role_var", default=None)
 
 
+def turn_stopped() -> bool:
+    """Il turno (o il task) in corso è stato fermato dall'utente: nessun'altra chiamata al modello, ricerca o tool."""
+    sess = current_session_var.get()
+    return bool(sess is not None and sess.is_stopped())
+
+
 def _forget_finished() -> None:
     """Toglie le sessioni finite da più di `FINISHED_KEEP_SECONDS`. Chiamare con `_sessions_lock`."""
     limit = time.time() - FINISHED_KEEP_SECONDS
@@ -399,13 +405,15 @@ def _forget_finished() -> None:
 
 
 def create_session(thread_id: str, task: str = "", mode: Optional[str] = None) -> StreamSession:
-    """Registra lo stream di un turno e lo segna attivo per il lavoro in background."""
+    """Registra lo stream di un turno e lo segna attivo per il lavoro in background.
+
+    Non lo lega al contesto di chi chiama (un thread che vive oltre il turno, come quello di un canale): una sessione
+    fermata resterebbe lì e fermerebbe il lavoro successivo. `current_session_var` la imposta chi esegue il turno."""
     with _sessions_lock:
         _forget_finished()
         previous = _active_sessions.get(thread_id)
         sess = StreamSession(thread_id, task=task, mode=mode)
         _active_sessions[thread_id] = sess
-        current_session_var.set(sess)
     # Prima il nuovo, poi la chiusura del vecchio: il contatore non passa da zero mentre si sostituisce la sessione
     sess._account_turn()
     if previous is not None:

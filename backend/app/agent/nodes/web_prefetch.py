@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from app.agent import llm_calls
 from app.agent import mode_router as router
 from app.agent.state import AgentState
+from app.agent.stream_session import turn_stopped
 from app.llm import roles
 from app.security import flows
 from app.security.flows import Tag
@@ -128,6 +129,8 @@ def web_prefetch_node(state: AgentState) -> AgentState:
     # If images are present and no search query was formulated, ground query with vision
     if images and len(images) > 0 and (not route_decision.get("web_search_query")):
         effective_query = formulate_visual_search_query(task, images, model=state.get("model"), tag=query_tag)
+        if turn_stopped():
+            return {}
 
     q = llm_calls.stream_queue.get()
 
@@ -144,6 +147,8 @@ def web_prefetch_node(state: AgentState) -> AgentState:
         logger.info("Web prefetch: la query non rivela i ricordi della conversazione, ricerca con il livello senza ricordi")
         query_tag = flows.without_memory_tag(query_tag)
         decision = flows.can_flow(query_tag, flows.SEARCH_DESTINATION)
+    if turn_stopped():
+        return {}
     if not decision.allowed:
         logger.info(f"Web prefetch saltato: {decision.reason}")
         reason = "La conversazione contiene dati riservati: ricerca preventiva non eseguita."

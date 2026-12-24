@@ -115,6 +115,7 @@ def test_provider_calls_feed_the_session_metrics():
     sess.context.set_window(57344)
     sess.context.set_request("ciao")
     provider = FakeProvider([1200, 4800, 30000, 3100])
+    token = current_session_var.set(sess)
     try:
         provider.chat(_msgs(), tag=TAG, role=roles.ROUTE, model="m")
         provider.chat(_msgs(), tag=TAG, role=roles.ANSWER, model="m")
@@ -127,6 +128,7 @@ def test_provider_calls_feed_the_session_metrics():
         assert usage["used"] == 4800 and usage["window"] == 57344
         assert {"system_tools", "tool_results", "request"} <= set(usage["parts"])
     finally:
+        current_session_var.reset(token)
         remove_session(thread)
 
 

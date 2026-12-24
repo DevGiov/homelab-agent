@@ -1,9 +1,12 @@
 """Grafo LangGraph dell'agente: intake → ultimi messaggi → routing → memoria della modalità → prefetch web → sottografo → risposta.
 
-Dopo il routing un turno act o plan che può delegare (agent.nodes.delegate) crea un task e va dritto alla risposta."""
+Dopo il routing un turno act o plan che può delegare (agent.nodes.delegate) crea un task e va dritto alla risposta.
+Dopo uno stop dell'utente ogni passaggio porta direttamente alla risposta, che tiene ciò che è già stato prodotto."""
 import sqlite3
 from functools import lru_cache
+from typing import Callable, List
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
 
@@ -18,6 +21,7 @@ from app.agent.nodes.retrieve_memory import recent_turns_node, retrieve_memory_n
 from app.agent.nodes.routing import mode_router_node
 from app.agent.nodes.web_prefetch import web_prefetch_node
 from app.agent.state import AgentState
+from app.agent.stream_session import turn_stopped
 from app.core.config import settings
 
 
@@ -33,6 +37,16 @@ def route_to_subgraph(state: AgentState) -> str:
     if mode in ["chat", "ask", "act", "plan"]:
         return f"{mode}_graph"
     return "plan_graph"
+
+
+def _unless_stopped(workflow: StateGraph, source: str, choose: Callable[[AgentState, RunnableConfig], str],
+                    targets: List[str]) -> None:
+    """L'arco da `source`: quello che dice `choose`, ma a turno fermato si va alla risposta."""
+    def route(state: AgentState, config: RunnableConfig) -> str:
+        return "respond" if turn_stopped() else choose(state, config)
+
+    workflow.add_conditional_edges(source, route, list(dict.fromkeys([*targets, "respond"])))
+
 
 def build_graph():
     workflow = StateGraph(AgentState)
@@ -53,22 +67,14 @@ def build_graph():
     workflow.add_node("respond", respond_node)
 
     workflow.set_entry_point("intake")
-    workflow.add_edge("intake", "recent_turns")
-    workflow.add_edge("recent_turns", "mode_router_node")
-    workflow.add_conditional_edges("mode_router_node", delegate_choice, {DELEGATE: DELEGATE, CONTINUE: "retrieve_memory"})
+    _unless_stopped(workflow, "intake", lambda state, config: "recent_turns", ["recent_turns"])
+    _unless_stopped(workflow, "recent_turns", lambda state, config: "mode_router_node", ["mode_router_node"])
+    # `CONTINUE` è il nome del nodo che segue il router quando il turno non diventa un task
+    _unless_stopped(workflow, "mode_router_node", delegate_choice, [DELEGATE, CONTINUE])
     workflow.add_edge(DELEGATE, "respond")
-    workflow.add_edge("retrieve_memory", "web_prefetch")
-
-    workflow.add_conditional_edges(
-        "web_prefetch",
-        route_to_subgraph,
-        {
-            "chat_graph": "chat_graph",
-            "ask_graph": "ask_graph",
-            "act_graph": "act_graph",
-            "plan_graph": "plan_graph"
-        }
-    )
+    _unless_stopped(workflow, "retrieve_memory", lambda state, config: "web_prefetch", ["web_prefetch"])
+    _unless_stopped(workflow, "web_prefetch", lambda state, config: route_to_subgraph(state),
+                    ["chat_graph", "ask_graph", "act_graph", "plan_graph"])
 
     workflow.add_edge("chat_graph", "respond")
     workflow.add_edge("ask_graph", "respond")

@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from pydantic import BaseModel, Field
 
+from app.agent.stream_session import turn_stopped
 from app.security.flows import Label, Tag
 
 logger = logging.getLogger("recall_relevance")
@@ -105,7 +106,7 @@ class RecallJudge:
     def keep(self, items: List[Dict[str, Any]], texts: Sequence[str], judgeable: Optional[Sequence[bool]] = None) -> List[Dict[str, Any]]:
         """Gli elementi che il modello giudica utili alla richiesta, nell'ordine dato. `texts`: il testo di ogni elemento.
         `judgeable`: False per quelli che non possono andare al modello (restano). Senza risposta valida: tutti."""
-        if not items or self._model_down or not self.request.strip():
+        if not items or self._model_down or turn_stopped() or not self.request.strip():
             return list(items)
         allowed = list(judgeable) if judgeable is not None else [True] * len(items)
         candidates = [i for i, ok in enumerate(allowed) if ok][:MAX_ITEMS_JUDGED]

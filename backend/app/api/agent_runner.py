@@ -23,7 +23,7 @@ from app.agent.llm_calls import (
     stream_reasoning_phase_count,
     turn_instruction_var,
 )
-from app.agent.nodes.respond import respond_node
+from app.agent.nodes.respond import INTERRUPTED_NOTE, respond_node
 from app.agent.stream_session import (
     SSE_HEADERS,
     StreamSession,
@@ -411,7 +411,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
             needs_title_generation = bool(title_prompt)
 
     cfg = {"configurable": {"thread_id": effective_thread_id}}
-    current_session_var.set(sess)
+    session_token = current_session_var.set(sess)
     provider_token = providers.turn_provider_var.set(provider)
     context_usage.begin_turn(sess, model, graph_task)
     instruction_token = turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
@@ -422,8 +422,9 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
         resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
 
-        # Salva la risposta dell'assistente nello store SQLite solo se non in modalità incognito
-        if not incognito:
+        # Salva la risposta dell'assistente nello store SQLite solo se non in modalità incognito. Un turno fermato senza
+        # nulla di prodotto ha come risposta la nota che `stop_turn` ha già salvato
+        if not incognito and not (sess.is_stopped() and resp.response == INTERRUPTED_NOTE):
             thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
             if needs_title_generation:
                 threading.Thread(
@@ -443,6 +444,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     finally:
         providers.turn_provider_var.reset(provider_token)
         turn_instruction_var.reset(instruction_token)
+        current_session_var.reset(session_token)
 
 
 
@@ -641,7 +643,7 @@ def stop_turn(thread_id: str) -> bool:
         return False
     sess.stop()
     # Un testo fisso è pubblico: senza etichetta varrebbe `private`, e da lì la conversazione non potrebbe più cercare sul web
-    thread_store.save_assistant_message(thread_id, {"response": "[Esecuzione interrotta dall'utente]", "error": False,
+    thread_store.save_assistant_message(thread_id, {"response": INTERRUPTED_NOTE, "error": False,
                                                     "sensitivity": flows.PUBLIC_TAG.to_dict()})
     return True
 

@@ -3,7 +3,7 @@ import unittest
 import pytest
 
 from app.agent.agent_loop import run_agent_loop
-from app.agent.mode_policy import get_mode_policy
+from app.agent.mode_policy import ModePolicy, get_mode_policy
 from app.registry.code_exec import CodeExecRegistry
 from app.registry.firecracker_sandbox import FirecrackerSandbox
 from app.registry.manager import get_registry_manager
@@ -88,6 +88,10 @@ class TestModesAndRegistries(unittest.TestCase):
         res = mgr.execute_approved_tool(req.request_id)
         self.assertIsInstance(res, list)
         self.assertTrue(any(t.get("id") == "tpl-daily-email-briefing" or t.get("template_id") == "tpl-daily-email-briefing" for t in res))
+
+    def test_a_mode_policy_promises_no_time_limit(self):
+        # Nessuno applica un limite di tempo alla modalità: un campo così farebbe credere il contrario (ISS-42)
+        self.assertNotIn("timeout_seconds", ModePolicy.model_fields)
 
 
 if __name__ == "__main__":

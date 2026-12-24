@@ -28,7 +28,6 @@ class ModePolicy(BaseModel):
     max_tool_calls: int
     allowed_registries: List[str]
     allow_react_loop: bool
-    timeout_seconds: int
     thinking: ThinkingPolicy
     memory: MemoryPolicy
 
@@ -38,7 +37,6 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         max_tool_calls=0,
         allowed_registries=[],
         allow_react_loop=False,
-        timeout_seconds=15,
         # `low` anche in chat: senza ragionamento Qwen4 Compact sbaglia anche conti semplici (REASONING_RESEARCH.md, 8)
         thinking=ThinkingPolicy(answer="low"),
         memory=MemoryPolicy(context_tokens=1500, facts_k=0)
@@ -48,7 +46,6 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         max_tool_calls=5,
         allowed_registries=["web", "code", "memory", "vision", "automations", "calendar", "projects_read", "tasks_read"],
         allow_react_loop=True,
-        timeout_seconds=30,
         thinking=ThinkingPolicy(answer="low", select="low"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5)
     ),
@@ -57,7 +54,6 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         max_tool_calls=10,
         allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
         allow_react_loop=True,
-        timeout_seconds=120,
         # La sintesi di molti risultati parte più in alto della scelta dei tool, che gira a ogni passo
         thinking=ThinkingPolicy(answer="medium", select="low"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5, verify_facts=True, episodes_k=3, templates_k=2)
@@ -67,7 +63,6 @@ DEFAULT_MODE_POLICIES: Dict[str, ModePolicy] = {
         max_tool_calls=15,
         allowed_registries=["mcp", "web", "code", "memory", "vision", "email", "automations", "calendar", "executors", "projects", "tasks"],
         allow_react_loop=True,
-        timeout_seconds=300,
         thinking=ThinkingPolicy(answer="medium", select="medium", plan="high"),
         memory=MemoryPolicy(context_tokens=6000, facts_k=5, verify_facts=True, episodes_k=5, templates_k=3)
     ),
