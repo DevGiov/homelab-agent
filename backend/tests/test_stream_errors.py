@@ -139,7 +139,7 @@ def shown(events):
 ], ids=["object", "string", "with-choices", "string-code", "finish-reason-only"])
 def test_an_error_event_fails_the_call(monkeypatch, chunks):
     # Anche con `[DONE]` in fondo, e su un motore che non è llama.cpp
-    server = Server(monkeypatch, sse(delta(content="mezza rispo"), *chunks), llama_cpp=False)
+    server = Server(monkeypatch, sse(delta(content="mezza rispo"), *chunks, delta(content=" scartato")), llama_cpp=False)
     res = server.chat(stream_callback=lambda ev: None)
     assert res["error"].startswith("errore del server durante la risposta")
     assert res["error_kind"] == llm_errors.SERVER_ERROR
@@ -237,7 +237,8 @@ def test_a_held_back_tag_start_is_not_shown_and_does_not_stop_the_retry(monkeypa
 
 
 def test_blank_text_does_not_count_as_shown(monkeypatch):
-    server = Server(monkeypatch, broken(delta(content="\n\n")), good())
+    # Dopo un ragionamento anche le righe vuote passano alla callback
+    server = Server(monkeypatch, broken(delta(reasoning_content="penso"), delta(content="\n\n")), good())
     assert server.chat(stream_callback=lambda ev: None)["content"] == "bene" and len(server.bodies) == 2
 
 
@@ -318,6 +319,13 @@ def test_an_error_event_after_a_stop_is_not_an_error(monkeypatch, session):
     assert res["content"] == "uno" and "error" not in res
 
 
+def test_a_stop_while_the_error_is_being_read_is_not_an_error(monkeypatch, session):
+    last = {"error": {"message": "x"}, "choices": [{"delta": {"content": "due"}, "finish_reason": "error"}]}
+    server = Server(monkeypatch, sse(delta(content="uno "), last, done=False))
+    res = server.chat(stream_callback=lambda ev: ev.get("delta") == "due" and session.stop())
+    assert res["content"] == "uno due" and "error" not in res
+
+
 def test_a_stop_while_the_callback_reads_the_last_text_is_not_a_truncation(monkeypatch, session):
     server = Server(monkeypatch, sse(delta(content="uno"), done=False))
     res = server.chat(stream_callback=lambda ev: ev["type"] == "content" and session.stop())
@@ -350,6 +358,12 @@ def test_text_hidden_from_the_user_is_not_kept_after_two_failures(monkeypatch, s
     with use(server):
         res = llm_calls.call_llm("x", stream_mode="reasoning_only", tag=PUBLIC_TAG, role="answer")
     assert res["error"] and "partial_content" not in res
+
+
+def test_text_shown_by_the_second_attempt_is_kept(monkeypatch, session, manager):
+    server = Server(monkeypatch, broken(), broken(delta(content="Al secondo")))
+    res = turn(server)
+    assert res["final_response"].startswith("Al secondo\n\nIl modello") and len(server.bodies) == 2
 
 
 def test_the_draft_limit_counts_the_new_attempt_alone(monkeypatch, session):

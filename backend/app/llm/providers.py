@@ -329,7 +329,7 @@ class LLMProvider(ABC):
                     stream_failed = "partial_content" in result
                     text = result.pop("partial_content", "")
                     partial = text if visible else ""
-                    retry = result.get("error_kind") == llm_errors.SERVER_ERROR and not partial.strip()
+                    retry = result.get("error_kind") == llm_errors.SERVER_ERROR and not partial
                     if stream_failed:
                         again = "nuovo tentativo" + (" senza response_format" if json_mode or json_schema else "")
                         logger.warning(f"[{self.name}] stream fallito (modello '{model}', fase '{role}'): "
@@ -362,7 +362,7 @@ class LLMProvider(ABC):
             # La struttura dell'errore dice che il rifiuto è dei tool: da qui in poi niente tool per questo modello
             mark_tools_unsupported(self.name, model)
             result["tools_unsupported"] = True
-        if partial.strip():
+        if partial:
             result["partial_content"] = partial
         account(result, start)
         return result
