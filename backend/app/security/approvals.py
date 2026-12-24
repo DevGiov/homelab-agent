@@ -210,22 +210,22 @@ def mark_flow_verified(request_id: str, key: str) -> None:
 
 def conclude_review(request_id: str, auto_review: Dict[str, Any], outcome: str) -> Optional[ApprovalRequest]:
     """La richiesta esce dalla revisione della modalità auto con la decisione del revisore accanto: `ask` la consegna
-    all'utente (pendente, con la scadenza di sempre), `approve` e `deny` la risolvono a nome del revisore
-    (`AUTO_REVIEWER`). Un'approvazione del revisore vale per questa sola esecuzione: nessun permesso per la chat né per
+    all'utente (pendente, con la scadenza di sempre), `approve` la risolve a nome del revisore (`AUTO_REVIEWER`).
+    Un'approvazione del revisore vale per questa sola esecuzione: nessun permesso per la chat né per
     sempre. `stop`: il turno è stato fermato durante la revisione, la richiesta scade senza essere decisa. None se la
     richiesta non è in revisione (sconosciuta o già uscita)."""
-    status = {"approve": "approved", "deny": "denied", "ask": "pending", "stop": "expired"}[outcome]
+    status = {"approve": "approved", "ask": "pending", "stop": "expired"}[outcome]
     with _approval_lock:
         req = _APPROVALS.get(request_id)
         if req is None or req.status != REVIEWING:
             return None
         req.auto_review = dict(auto_review)
         req.status = status
-        if status in ("approved", "denied"):
+        if status == "approved":
             req.resolved_by = AUTO_REVIEWER
     try:
         approvals_db.conclude_auto_review(request_id, status, auto_review,
-                                          resolved_by=AUTO_REVIEWER if status in ("approved", "denied") else None)
+                                          resolved_by=AUTO_REVIEWER if status == "approved" else None)
     except Exception as e:
         logger.debug(f"Decisione del revisore non scritta sul database per '{request_id}': {e}")
     logger.info(f"Approval {request_id}: revisore auto -> {outcome} ({auto_review.get('class')}, fase {auto_review.get('phase')})")

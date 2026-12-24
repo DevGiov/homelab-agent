@@ -1,4 +1,4 @@
-import type { AutoApproved, AutoDenied, AutoReview } from './security';
+import type { AutoApproved, AutoReview } from './security';
 import { apiUrl, errorFromResponse, fetchWithKey, http } from './http';
 import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
@@ -82,8 +82,6 @@ export interface ExecutionTraceItem {
   auto_review?: AutoReview | null;
   /** Il passo è stato eseguito perché il revisore ha approvato. */
   auto_approved?: AutoApproved | null;
-  /** Il revisore ha rifiutato la chiamata: il passo non è stato eseguito. */
-  auto_denied?: AutoDenied | null;
   /** Argomenti riscritti senza i dati riservati del turno (backend: AgentLoop._clean_call). */
   clean_rewrite?: { original_args: Record<string, any>; label: string; turn_label: string };
 }

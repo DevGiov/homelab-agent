@@ -69,7 +69,6 @@ class ExecutionLog:
         self.undone_effects: List[int] = []
         # Il revisore della modalità auto ha approvato ({reason, class}) o rifiutato ({reason, class}) il passo
         self.auto_approved: Optional[Dict[str, Any]] = None
-        self.auto_denied: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> dict:
         out = {
@@ -86,8 +85,6 @@ class ExecutionLog:
         }
         if self.auto_approved:
             out["auto_approved"] = self.auto_approved
-        if self.auto_denied:
-            out["auto_denied"] = self.auto_denied
         return out
 
     @classmethod
@@ -99,7 +96,7 @@ class ExecutionLog:
         entry.timestamp_end = datetime.fromisoformat(data["timestamp_end"]) if data.get("timestamp_end") else None
         entry.rollback_executed, entry.rollback_error = data.get("rollback_executed", False), data.get("rollback_error")
         entry.effects = data.get("effects")
-        entry.auto_approved, entry.auto_denied = data.get("auto_approved"), data.get("auto_denied")
+        entry.auto_approved = data.get("auto_approved")
         return entry
 
 
@@ -459,8 +456,6 @@ class _PlanRun:
                 log_entry.auto_approved = auto_review.take_auto_approved()
                 if isinstance(result, dict) and result.get("approval_required"):
                     return self._suspend(step, result)
-                if isinstance(result, dict) and result.get("auto_denied"):
-                    log_entry.auto_denied = result["auto_denied"]
                 if isinstance(result, dict) and result.get("blocked_by_guardrail"):
                     self.has_error = True
                     log_entry.error = result.get("error")

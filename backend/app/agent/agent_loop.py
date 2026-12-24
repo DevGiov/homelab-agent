@@ -1277,8 +1277,7 @@ class AgentLoop:
                 call_tag: Tag, original: Optional[Dict[str, Any]] = None,
                 auto_approved: Optional[Dict[str, Any]] = None):
         """`original`: gli argomenti scelti dal modello, se `_clean_call` li ha riscritti (nella traccia, per la UI).
-        `auto_approved`: {reason, class} se la chiamata l'ha approvata il revisore della modalità auto; un rifiuto del
-        revisore porta `auto_denied` nel risultato e finisce anche nel passo (W15, 12.6)."""
+        `auto_approved`: {reason, class} se la chiamata l'ha approvata il revisore della modalità auto (W15, 12.6)."""
         header = f"Step {step_id}: {tool_name}({arguments})"
         if original is not None:
             # Il modello che ha scelto la chiamata deve sapere perché gli argomenti non sono i suoi
@@ -1291,8 +1290,6 @@ class AgentLoop:
             entry["clean_rewrite"] = {"original_args": original, "label": call_tag.label.key, "turn_label": self.tag.label.key}
         if auto_approved:
             entry["auto_approved"] = auto_approved
-        if isinstance(res, dict) and res.get("auto_denied"):
-            entry["auto_denied"] = res["auto_denied"]
         self.execution_trace.append(entry)
         if not _step_ok(res):
             self._raise_select(step_id, f"'{tool_name}' non riuscito")

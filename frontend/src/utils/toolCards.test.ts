@@ -98,7 +98,6 @@ describe('schede: quali passi contano', () => {
       { error: 'Tool non consentito' },
       { approval_required: true },
       { duplicate_blocked: true },
-      { auto_denied: { reason: 'x' } },
       { result: { error: 'Errore interno calendar: boom' } },
       { result: { status: 'error', error: 'x', events: [compact(1)] } },
       { result: { denied: true } },

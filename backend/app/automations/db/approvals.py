@@ -68,14 +68,14 @@ def get_automation_approval(request_id: str, db_path: Optional[str] = None) -> O
 
 def conclude_auto_review(request_id: str, status: str, auto_review: Dict[str, Any], resolved_by: Optional[str] = None,
                          db_path: Optional[str] = None) -> bool:
-    """La richiesta esce dalla revisione della modalità auto (W15): `pending` (decide l'utente), `approved` / `denied`
+    """La richiesta esce dalla revisione della modalità auto (W15): `pending` (decide l'utente), `approved`
     (ha deciso il revisore, `resolved_by`) o `expired` (turno fermato). Solo da `reviewing`: una richiesta già decisa
     non cambia."""
     now = datetime.now(timezone.utc).isoformat()
     review_json = json.dumps(auto_review, ensure_ascii=False, default=str)
     conn = get_db_connection(db_path)
     try:
-        if status in ("approved", "denied"):
+        if status == "approved":
             cur = conn.execute("""
                 UPDATE automation_approvals
                 SET status = ?, auto_review_json = ?, resolution_action = ?, resolved_by = ?, resolved_at = ?

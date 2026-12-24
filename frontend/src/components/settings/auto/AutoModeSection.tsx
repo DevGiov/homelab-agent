@@ -32,7 +32,7 @@ const PHASES: Array<{ value: AutoPhase; label: string; description: string }> = 
   {
     value: 'on',
     label: 'Attiva',
-    description: 'La decisione del revisore vale: approva, rifiuta o, nei casi dubbi, chiede a te.',
+    description: 'Il revisore approva da solo ciò che hai chiesto. Se rifiuta o ha un dubbio, la richiesta arriva a te con il motivo.',
   },
 ];
 
@@ -40,7 +40,7 @@ const PHASES: Array<{ value: AutoPhase; label: string; description: string }> = 
 const NUMBERS: Record<AutoNumberKey, { label: string; min: number; max: number; hint: string }> = {
   max_auto_per_turn: { label: 'Approvazioni automatiche per turno', min: 0, max: 100, hint: 'Oltre questo numero, in un turno la richiesta passa a te.' },
   max_auto_per_run: { label: 'Approvazioni automatiche per task o run', min: 0, max: 500, hint: 'Lo stesso limite per un task o una run di automazione.' },
-  denials_before_asking: { label: 'Rifiuti prima di chiedere a te', min: 1, max: 20, hint: 'Dopo questi rifiuti nello stesso turno o run, la richiesta successiva passa a te.' },
+  denials_before_asking: { label: 'Rifiuti prima di saltare il revisore', min: 1, max: 20, hint: 'Dopo questi rifiuti nello stesso turno o run, le richieste successive arrivano a te senza passare dal revisore.' },
   timeout_s: { label: 'Tempo massimo del revisore (secondi)', min: 1, max: 300, hint: 'Se il revisore non risponde in tempo, la richiesta passa a te.' },
 };
 
@@ -178,7 +178,7 @@ export const AutoModeSection: React.FC = () => {
           </button>
         </div>
         <p className="text-xs text-fg-muted leading-relaxed">
-          Con la modalità di sicurezza <strong>Auto</strong> un revisore (lo stesso modello della chat) risponde al posto tuo alle richieste di conferma: approva, rifiuta o chiede a te. I blocchi
+          Con la modalità di sicurezza <strong>Auto</strong> un revisore (lo stesso modello della chat) guarda le richieste di conferma prima di te: approva ciò che hai chiesto, e ti passa il resto con il motivo. I blocchi
           deterministici di livello 1 restano sempre attivi, e il revisore non vede i risultati dei tool né il contenuto del web. Le modifiche valgono subito.
         </p>
 
@@ -232,7 +232,7 @@ export const AutoModeSection: React.FC = () => {
             <div className="stack-y-1.5">
               <FieldHead label="Classi di azione" testKey="classes" source={settings.classes?.source ?? 'default'} onReset={() => resetField('classes')} disabled={busy} />
               <p className="text-xs text-fg-muted">
-                <strong>Auto</strong>: il revisore può approvare, rifiutare o chiedere a te. <strong>Chiede</strong>: non approva mai, al massimo rifiuta o chiede a te. Le classi bloccate chiedono
+                <strong>Auto</strong>: il revisore può approvare da solo. <strong>Chiede</strong>: decidi sempre tu, con il parere del revisore. Le classi bloccate chiedono
                 sempre e non si cambiano.
               </p>
               {catalogue.length === 0 ? (

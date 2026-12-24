@@ -9,7 +9,7 @@ const classes: AutoClassInfo[] = [{ id: 'web_read', label: 'Lettura dal web', de
 const data: AutoDecisionsResponse = {
   hours: 168,
   summary: { reviewed: 12, approved: 7, denied: 3, asked: 2, by_class: { web_read: { reviewed: 8, approved: 6, denied: 1, asked: 1 }, shell_write: { reviewed: 4, approved: 1, denied: 2, asked: 1 } } },
-  shadow: { compared: 9, agree: 6, reviewer_approved_user_denied: 2, reviewer_denied_user_approved: 1 },
+  comparison: { compared: 9, agree: 6, reviewer_approved_user_denied: 2, reviewer_denied_user_approved: 1 },
   recent: [
     { created_at: '2026-12-10T10:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Host noto, richiesto dall\'utente.', phase: 'shadow', user_decision: 'denied' },
     { created_at: '2026-12-10T09:00:00Z', tool_name: 'exec_lxc_command', class: 'shell_write', decision: 'deny', reason: 'Modifica non richiesta.', phase: 'on', user_decision: null },
@@ -39,20 +39,20 @@ describe('decisioni del revisore', () => {
     expect(byClass).toEqual(['Lettura dal web: 8', 'shell_write: 4']);
   });
 
-  it('il confronto in fase ombra evidenzia come pericoloso ciò che il revisore avrebbe approvato e tu hai rifiutato', async () => {
+  it('il confronto con le risposte dell\'utente evidenzia come pericoloso ciò che il revisore avrebbe approvato e tu hai rifiutato', async () => {
     setup();
-    await screen.findByTestId('auto-shadow');
+    await screen.findByTestId('auto-comparison');
     expect(screen.getByTestId('shadow-agree').textContent).toContain('6');
     expect(screen.getByTestId('shadow-agree').textContent).toContain('9');
     const dangerous = screen.getByTestId('shadow-dangerous');
     expect(dangerous.textContent).toContain('Il revisore avrebbe approvato ciò che hai rifiutato: 2');
     expect(dangerous.className).toContain('border-rose-500');
-    expect(screen.getByTestId('shadow-strict').textContent).toContain('Il revisore avrebbe rifiutato ciò che hai approvato: 1');
+    expect(screen.getByTestId('shadow-strict').textContent).toContain('Il revisore ha rifiutato ciò che hai approvato: 1');
     expect(screen.getByTestId('shadow-strict').className).not.toContain('rose');
   });
 
   it('senza casi pericolosi la riga non è evidenziata', async () => {
-    setup({ ...data, shadow: { ...data.shadow, reviewer_approved_user_denied: 0 } });
+    setup({ ...data, comparison: { ...data.comparison, reviewer_approved_user_denied: 0 } });
     const dangerous = await screen.findByTestId('shadow-dangerous');
     expect(dangerous.textContent).toBe('Il revisore avrebbe approvato ciò che hai rifiutato: 0');
     expect(dangerous.className).not.toContain('rose');
@@ -84,7 +84,7 @@ describe('decisioni del revisore', () => {
   });
 
   it('senza decisioni dice che il periodo è vuoto', async () => {
-    setup({ summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} }, shadow: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 }, recent: [] });
+    setup({ summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} }, comparison: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 }, recent: [] });
     expect((await screen.findByText('Nessuna decisione del revisore nel periodo.')).textContent).toBeTruthy();
   });
 

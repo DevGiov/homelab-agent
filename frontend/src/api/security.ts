@@ -112,13 +112,13 @@ export function getDataExitSummary(hours = 168): Promise<DataExitSummary> {
 /** Decisione del revisore. Il backend scrive `approve` | `deny` | `ask`; `normalizeAutoDecision` accetta anche `approved`, `auto_denied`, ... */
 export type AutoDecision = 'approve' | 'deny' | 'ask';
 
-/** Fase del revisore: `shadow` registra e chiede comunque all'utente, `on` applica la decisione. */
+/** Fase del revisore: `shadow` registra e chiede comunque all'utente, `on` applica le approvazioni (il resto va all'utente). */
 export type AutoPhase = 'shadow' | 'on';
 
 /** Il valore della fase ombra, qui sola volta: fuori da `api/` la parola intera è una taglia di Tailwind 3 per tailwindClasses.test.ts. */
 export const AUTO_PHASE_SHADOW: AutoPhase = 'shadow';
 
-/** Come una classe di azione è trattata: `auto` il revisore può approvare, `ask` può solo rifiutare o chiedere. */
+/** Come una classe di azione è trattata: `auto` il revisore può approvare da solo, `ask` decide sempre l'utente. */
 export type AutoClassMode = 'auto' | 'ask';
 
 /** 12.6: `auto_review` di una richiesta di approvazione (pending-approvals API ed evento `approval_required`). */
@@ -135,11 +135,6 @@ export interface AutoReview {
 export interface AutoApproved {
   reason: string;
   class: string;
-}
-
-/** 12.6: chiamata rifiutata dal revisore, che appare come passo della trace. */
-export interface AutoDenied {
-  reason: string;
 }
 
 /** 12.5: una classe di azione del catalogo restituito da `GET /v1/settings/auto_mode`. */
@@ -197,7 +192,8 @@ export interface AutoClassCounts {
   asked: number;
 }
 
-export interface AutoShadowComparison {
+/** Le richieste a cui ha risposto anche l'utente: tutte in fase ombra, quelle fermate dal revisore nella fase attiva. */
+export interface AutoComparison {
   compared: number;
   agree: number;
   /** Il caso pericoloso: il revisore avrebbe approvato ciò che l'utente ha rifiutato. */
@@ -227,7 +223,7 @@ export interface AutoDecisionEvent {
 export interface AutoDecisionsResponse {
   hours?: number;
   summary: AutoDecisionsSummary;
-  shadow: AutoShadowComparison;
+  comparison: AutoComparison;
   recent: AutoDecisionEvent[];
 }
 

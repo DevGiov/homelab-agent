@@ -228,8 +228,8 @@ class ToolRegistryManager:
     def _auto_decide(self, response: Dict[str, Any], tool_name: str, args: Dict[str, Any], kinds: List[str],
                      call: Dict[str, Any], *, capability: Optional[str] = None, label: Optional[str] = None) -> Any:
         """La richiesta appena nata in revisione (`response`) passa dal revisore. Fase `on`: `approve` esegue la chiamata
-        con la richiesta approvata (come dopo il "Sì" dell'utente), `deny` restituisce il rifiuto come risultato del tool,
-        `ask` restituisce la richiesta con `auto_review`. Fase `shadow`: sempre la richiesta, con `auto_review`.
+        con la richiesta approvata (come dopo il "Sì" dell'utente); `deny` e `ask` restituiscono la richiesta con
+        `auto_review`, e decide l'utente. Fase `shadow`: sempre la richiesta, con `auto_review`.
 
         Fail safe (revisione di W15, S4): qualunque errore, anche fuori dalla chiamata al revisore, consegna la richiesta
         all'utente (o, se era già decisa, non esegue nulla) e resta nell'audit. Ogni decisione finisce nell'audit
@@ -273,7 +273,8 @@ class ToolRegistryManager:
             self._audit_review(tool_name, args, call, request_id, "auto_stopped", decision)
             return {"error": "Not executed: the turn was stopped while the auto reviewer was deciding.",
                     "blocked_by_guardrail": True}
-        outcome = decision["decision"] if decision["phase"] == "on" else "ask"
+        # Solo un'approvazione si applica da sola: ciò che il revisore ferma, l'utente può approvarlo comunque
+        outcome = "approve" if (decision["phase"], decision["decision"]) == ("on", "approve") else "ask"
         concluded = approvals.conclude_review(request_id, decision, outcome)
         if concluded is None:
             # Non più in revisione (scaduta nel frattempo): nessuna esecuzione a nome del revisore
@@ -281,10 +282,8 @@ class ToolRegistryManager:
             self._audit_review(tool_name, args, call, request_id, "auto_error", decision)
             return {"error": "Not executed: the approval request is no longer open.", "blocked_by_guardrail": True}
         key = "auto_shadow" if decision["phase"] == "shadow" else {
-            "approve": "auto_approved", "deny": "auto_denied", "ask": "auto_asked"}[outcome]
+            "approve": "auto_approved", "deny": "auto_denied", "ask": "auto_asked"}[decision["decision"]]
         self._audit_review(tool_name, args, call, request_id, key, decision)
-        if outcome == "deny":
-            return auto_review.refusal(decision)
         if outcome == "approve":
             auto_review.note_auto_approved(decision)
             registries = call["allowed_registries"]
@@ -299,10 +298,8 @@ class ToolRegistryManager:
                 return {"error": (f"Outcome unknown: the call approved by the auto reviewer raised during execution "
                                   f"({type(e).__name__}) and may have run in part. Check its effects before retrying."),
                         "blocked_by_guardrail": True}
-        verb = {"approve": "approverebbe", "deny": "rifiuterebbe", "ask": "chiede a te"}[decision["decision"]]
-        note = (f" Il revisore automatico {verb}: {decision['reason']}" if decision["phase"] == "shadow"
-                else f" Il revisore automatico chiede a te: {decision['reason']}")
-        return {**response, "auto_review": decision, "message": f"{response.get('message', '')}{note}".strip()}
+        return {**response, "auto_review": decision,
+                "message": f"{response.get('message', '')} {auto_review.note(decision)}".strip()}
 
     @staticmethod
     def _audit_review(tool_name: str, args: Dict[str, Any], call: Dict[str, Any], request_id: str, key: str,
