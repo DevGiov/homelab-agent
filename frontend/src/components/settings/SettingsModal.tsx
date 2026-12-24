@@ -1,8 +1,9 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bot, Boxes, Brain, Cpu, ListChecks, Palette, Search, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
+import { AudioLines, Bot, Boxes, Brain, Cpu, ListChecks, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, X, type LucideIcon } from 'lucide-react';
 import { AgentTab } from './agent/AgentTab';
 import { AppearanceTab } from './AppearanceTab';
+import { AssistantTab } from './assistant/AssistantTab';
 import { ChannelsTab } from './channels/ChannelsTab';
 import { GeneralTab } from './GeneralTab';
 import { McpTab } from './mcp/McpTab';
@@ -15,7 +16,7 @@ import { VoiceTab } from './voice/VoiceTab';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { notifyModelCatalogChanged } from '../../hooks/useModelCatalog';
 
-type SettingsTab = 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
+type SettingsTab = 'assistant' | 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
 export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCloseModal }) => {
@@ -32,6 +33,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
   useModalFocus(dialogRef, { onClose });
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: LucideIcon; iconColor?: string }> = [
+    { id: 'assistant', label: 'Assistente', icon: Smile, iconColor: 'text-amber-400' },
     { id: 'general', label: 'Generale', icon: Cpu },
     { id: 'providers', label: 'Provider', icon: Boxes, iconColor: 'text-emerald-400' },
     { id: 'appearance', label: 'Aspetto', icon: Palette },
@@ -107,6 +109,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
         </div>
 
         <div role="tabpanel" id={panelId} aria-labelledby={tabId(activeTab)} className="flex-1 overflow-y-auto stack-y-4 pr-1 custom-scrollbar">
+          {activeTab === 'assistant' && <AssistantTab onClose={onClose} />}
           {activeTab === 'general' && <GeneralTab onSaved={onClose} />}
           {activeTab === 'providers' && <ProvidersTab />}
           {activeTab === 'appearance' && <AppearanceTab />}

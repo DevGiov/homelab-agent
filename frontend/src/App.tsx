@@ -8,6 +8,7 @@ import { navigate, useRoute } from './hooks/useRoute';
 import { documentTitle, formatRoute, HOME, viewRoute, type AppView, type Route } from './utils/route';
 import { useDiagnosticsPanel } from './hooks/useDiagnosticsPanel';
 import { useMediaQuery } from './hooks/useMediaQuery';
+import { AssistantNameContext, useAssistantName, useLoadAssistantName } from './hooks/useAssistantName';
 import { useModalFocus } from './hooks/useModalFocus';
 import { ThemeProvider } from './theme/ThemeContext';
 import { AmbientBackground } from './components/AmbientBackground';
@@ -32,6 +33,7 @@ const MetricsView = lazy(() =>
 );
 
 function MainLayout() {
+  const appName = useAssistantName();
   const route = useRoute();
   const currentView = route.view;
   const {
@@ -43,6 +45,7 @@ function MainLayout() {
     loadThreads,
     refreshAfterTurn,
     registerThread,
+    forgetThread,
     isMissingThread,
     deleteThread,
     deleteAllThreads,
@@ -65,8 +68,8 @@ function MainLayout() {
   // Il primo messaggio dà l'id alla conversazione nuova: / diventa /c/<id> al posto della voce corrente, così
   // indietro non riporta a una chat vuota
   const handleThreadCreated = useCallback(
-    (threadId: string, firstMessage: string) => {
-      registerThread(threadId, firstMessage);
+    (threadId: string, firstMessage: string, incognito?: boolean) => {
+      registerThread(threadId, firstMessage, true, incognito);
       navigate({ view: 'chat', threadId }, { replace: true });
     },
     [registerThread],
@@ -75,6 +78,7 @@ function MainLayout() {
   const {
     currentMessages,
     currentTasks,
+    isIncognitoThread,
     queuedMessages,
     handleRemoveQueued,
     isBusyElsewhere,
@@ -96,7 +100,9 @@ function MainLayout() {
     loadThreadHistory,
     handleApprovalResolved,
     diagnostics,
-  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn);
+  } = useChat(currentThreadId, handleThreadCreated, refreshAfterTurn, forgetThread);
+  // Le conversazioni in incognito non si elencano: servono solo a tenere aperta la loro URL
+  const listedThreads = threads.filter((t) => !t.incognito);
 
   // Dove porta ogni vista: la chat riapre l'ultima conversazione
   const routeForView = (view: AppView): Route => (view === 'chat' ? { view, threadId: currentThreadId } : viewRoute(view));
@@ -108,8 +114,8 @@ function MainLayout() {
   // Titolo della scheda: il posto, con il titolo della conversazione appena si conosce
   const threadTitle = currentThreadTitle || threads.find((t) => t.thread_id === currentThreadId)?.title;
   useEffect(() => {
-    document.title = documentTitle(route.view === 'chat' ? { view: 'chat', threadId: currentThreadId } : route, threadTitle);
-  }, [route, currentThreadId, threadTitle]);
+    document.title = documentTitle(route.view === 'chat' ? { view: 'chat', threadId: currentThreadId } : route, threadTitle, appName);
+  }, [route, currentThreadId, threadTitle, appName]);
 
   // Mobile Drawers Navigation state
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
@@ -175,7 +181,7 @@ function MainLayout() {
         } transition-transform duration-300 ease-in-out flex shrink-0`}
       >
         <ThreadList
-          threads={threads}
+          threads={listedThreads}
           currentThreadId={currentThreadId}
           onSelectThread={(id) => {
             openThread(id);
@@ -207,7 +213,7 @@ function MainLayout() {
       {/* Area centrale: la chat o una delle viste, l'unico <main> della pagina */}
       <main className="flex-1 min-w-0 flex">
         {/* Il titolo dell'app sta qui e non nella barra laterale: su mobile, chiusa, è inert e il titolo sparirebbe con lei */}
-        <h1 className="sr-only">Main-Agent UI</h1>
+        <h1 className="sr-only">{appName}</h1>
         {currentView === 'chat' ? (
           <Chat
             currentThreadId={currentThreadId}
@@ -215,6 +221,8 @@ function MainLayout() {
             threadLevel={threadLevel}
             threadModel={threadModel}
             onThreadLevelSaved={setThreadLevel}
+            incognitoThread={isIncognitoThread}
+            onThreadModesSaved={() => void loadThreads(true)}
             messages={currentMessages}
             taskSummaries={currentTasks}
             queuedMessages={queuedMessages}
@@ -266,7 +274,7 @@ function MainLayout() {
         ) : currentView === 'memory' ? (
           <LazyBoundary title="Errore nella vista memoria">
             <MemoryView
-              threads={threads}
+              threads={listedThreads}
               onOpenThread={openThread}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
             />
@@ -327,11 +335,20 @@ function MainLayout() {
 }
 
 
+/** Il nome dell'assistente, letto una volta per tutta l'interfaccia. */
+function NamedLayout() {
+  return (
+    <AssistantNameContext.Provider value={useLoadAssistantName()}>
+      <MainLayout />
+    </AssistantNameContext.Provider>
+  );
+}
+
 export function App() {
   return (
     <ErrorBoundary title="Errore nell'applicazione">
       <ThemeProvider>
-        <MainLayout />
+        <NamedLayout />
       </ThemeProvider>
     </ErrorBoundary>
   );

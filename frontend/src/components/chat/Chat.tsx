@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { EyeOff, Image as ImageIcon } from 'lucide-react';
+import { Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
 import type { TaskSummary } from '../../api/tasks';
@@ -7,6 +7,8 @@ import type { ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
+import { useConversationModes } from '../../hooks/useConversationModes';
+import { MemoryBanner } from './MemoryBanner';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
 import { improveRequest } from '../../api/brief';
@@ -44,6 +46,10 @@ interface ChatProps {
   /** Livello minimo della conversazione salvato dal backend (null = pubblico) e chi lo aggiorna. */
   threadLevel?: SensitivityLevel | null;
   onThreadLevelSaved?: (level: SensitivityLevel) => void;
+  /** La conversazione aperta è in incognito. */
+  incognitoThread?: boolean;
+  /** Isolata o Pulita cambiate sul backend. */
+  onThreadModesSaved?: () => void;
   /** Il modello (con il suo provider) salvato nella conversazione; null se non ne ha uno. */
   threadModel?: ModelRef | null;
   messages: FormattedMessage[];
@@ -84,6 +90,8 @@ export const Chat: React.FC<ChatProps> = ({
   currentThreadTitle,
   threadLevel = null,
   onThreadLevelSaved,
+  incognitoThread = false,
+  onThreadModesSaved,
   threadModel = null,
   messages,
   taskSummaries,
@@ -115,17 +123,19 @@ export const Chat: React.FC<ChatProps> = ({
   const options = useChatOptions(currentThreadId, models.startModel, threadModel);
   const { confirm, dialog: swapDialog } = useConfirm();
   const attachments = useImageAttachments();
-  const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved);
+  const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved, incognitoThread);
   // Il contesto (W23): il misuratore, il riepilogo, le note di ripiegamento e il comando /compact
   const { feedback, notify } = useFeedback();
   const voice = useVoiceStatus();
+  const memory = useConversationModes(currentThreadId, { incognitoThread, isLoading, notify, onSaved: onThreadModesSaved });
+  const { incognito, isolated, clean } = memory.controls;
   const voiceError = useCallback((message: string) => notify('error', message), [notify]);
   const { speaking, speak, stop: stopSpeaking } = useSpeech(voiceError);
   // Cambiando conversazione la lettura di quella prima si ferma
   useEffect(() => stopSpeaking, [currentThreadId, stopSpeaking]);
   const { call, start: startCall, hangUp, toggleMute, leaveThread } = useCall({ onTurn: onCallTurn ?? (() => {}), onError: voiceError });
   useEffect(() => leaveThread(currentThreadId), [currentThreadId, leaveThread]);
-  const threadContext = useThreadContext(currentThreadId, { isLoading, incognito: options.incognito, notify });
+  const threadContext = useThreadContext(currentThreadId, { isLoading, incognito, notify });
   const contextUsage = useMemo(() => usageOf(messages), [messages]);
   // Una compattazione a mano rende vecchi i numeri dell'ultimo turno: si ricorda quanti messaggi c'erano quando è comparsa
   const compactions = threadContext.context?.compactions;
@@ -171,14 +181,15 @@ export const Chat: React.FC<ChatProps> = ({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const bannerError = error || conversation.error;
 
-  const title = currentThreadTitle || (currentThreadId ? `Conversazione ${currentThreadId}` : 'Nuova conversazione');
+  const title = incognitoThread ? 'Conversazione in incognito' : currentThreadTitle || (currentThreadId ? `Conversazione ${currentThreadId}` : 'Nuova conversazione');
   const textOnlyModel = options.selection && !models.isVisionModel(options.selection) ? options.selection.model : null;
 
   /** `false` se l'invio non è partito («Annulla» sul cambio di modello): il campo tiene il testo. */
   const send = (text: string): boolean | Promise<boolean> => {
     const images = attachments.images.map((img) => img.dataUrl);
     const go = () => {
-      onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), sensitivity: conversation.level });
+      memory.markSent();
+      onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), ...memory.sendModes(), sensitivity: conversation.level });
       attachments.clear();
       return true;
     };
@@ -205,7 +216,8 @@ export const Chat: React.FC<ChatProps> = ({
         threadId: currentThreadId,
         provider: options.selection?.provider,
         model: options.selection?.model,
-        incognito: options.incognito,
+        incognito,
+        clean: memory.sendModes().clean,
         sensitivity: conversation.level,
       });
     } catch (err) {
@@ -254,24 +266,7 @@ export const Chat: React.FC<ChatProps> = ({
         </div>
       )}
 
-      {options.incognito && (
-        <div className="bg-purple-950/70 border-b border-purple-800/50 backdrop-blur-md px-3 sm:px-6 py-1.5 flex items-center justify-between text-xs text-purple-200 z-20 shrink-0">
-          <div className="flex items-center gap-2 truncate">
-            <EyeOff size={13} className="text-purple-400 shrink-0 animate-pulse" />
-            <span className="truncate">
-              <strong>Modalità Incognito attiva:</strong> memoria a lungo termine disabilitata. Nessun fatto verrà richiamato né
-              salvato.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => options.setIncognito(false)}
-            className="text-purple-300 hover:text-fg underline text-xs ml-2 shrink-0 cursor-pointer"
-          >
-            Disattiva
-          </button>
-        </div>
-      )}
+      <MemoryBanner modes={memory.controls} />
 
       <ChatHeader
         title={title}
@@ -285,13 +280,14 @@ export const Chat: React.FC<ChatProps> = ({
         status={sensitivityBar.hidden ? <SensitivityHeaderChip tag={conversationTag} onShow={sensitivityBar.show} /> : null}
       />
 
-      <ProjectThreadLabel threadId={currentThreadId} />
+      {!incognito && <ProjectThreadLabel threadId={currentThreadId} />}
 
       {!sensitivityBar.hidden && (
         <SensitivityBar tag={conversationTag} chosen={conversation.level} onHide={sensitivityBar.hide} />
       )}
       <ConfirmDialog request={conversation.confirmRequest} onAnswer={conversation.answer} />
       <ConfirmDialog {...swapDialog} />
+      <ConfirmDialog {...memory.dialog} />
 
       {bannerError && <ChatErrorBanner message={bannerError} onClose={onClearError} />}
 
@@ -314,6 +310,7 @@ export const Chat: React.FC<ChatProps> = ({
         <ChatOptionsBar
           options={options}
           models={models}
+          memory={memory.controls}
           level={conversation.level}
           onLevelChange={conversation.requestChange}
           contextGauge={
@@ -322,7 +319,7 @@ export const Chat: React.FC<ChatProps> = ({
               modelWindow={models.contextWindowOf(options.selection ?? models.startModel)}
               threadId={currentThreadId}
               thread={threadContext}
-              incognito={options.incognito}
+              incognito={incognito}
               turnRunning={isLoading}
               onNewChat={openNewChat}
               confirm={confirm}
@@ -344,9 +341,10 @@ export const Chat: React.FC<ChatProps> = ({
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
           onImprove={improve}
-          dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, threadId: options.incognito ? null : currentThreadId, provider: options.selection?.provider, model: options.selection?.model, onError: voiceError, onStart: stopSpeaking } : undefined}
-          // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare
-          onCall={voice?.listen && voice.speak && !call && !options.incognito && onCallTurn ? () => void beginCall() : undefined}
+          dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, threadId: incognito ? null : currentThreadId, provider: options.selection?.provider, model: options.selection?.model, onError: voiceError, onStart: stopSpeaking } : undefined}
+          // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare. In
+          // una conversazione nuova isolata o pulita la chiamata partirebbe normale: le modalità viaggiano solo con un messaggio
+          onCall={voice?.listen && voice.speak && !call && !incognito && (currentThreadId || (!isolated && !clean)) && onCallTurn ? () => void beginCall() : undefined}
         />
       </div>
 

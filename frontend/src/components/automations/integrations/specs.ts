@@ -45,7 +45,7 @@ export const INTEGRATION_SPECS: IntegrationSpec[] = [
     saveLabel: 'Salva Credenziali',
     deleteTitle: 'Rimuovi account email',
     fields: [
-      { key: 'imap_host', source: 'config', kind: 'text', label: 'Server IMAP', placeholder: 'imap.gmail.com o mail.homelab.local', required: true, cols: 2 },
+      { key: 'imap_host', source: 'config', kind: 'text', label: 'Server IMAP', placeholder: 'imap.gmail.com o mail.example.com', required: true, cols: 2 },
       { key: 'imap_port', source: 'config', kind: 'number', label: 'Porta', required: true, defaultValue: 993, cols: 1 },
       { key: 'imap_user', source: 'config', kind: 'text', label: 'Indirizzo Email / Username', placeholder: 'utente@dominio.it', required: true },
       { key: 'imap_password', source: 'secrets', kind: 'password', label: 'Password o App Password', placeholder: 'Inserisci password o mantieni attuale' },
@@ -55,7 +55,7 @@ export const INTEGRATION_SPECS: IntegrationSpec[] = [
   {
     id: 'github_default',
     serviceType: 'github',
-    name: () => 'GitHub Homelab Token',
+    name: () => 'Token GitHub',
     fixedConfig: { api_base: 'https://api.github.com' },
     title: 'GitHub Personal Access Token',
     subtitle: 'Per auto-repair loop, ispezione issue e notifiche',
@@ -74,7 +74,7 @@ export const INTEGRATION_SPECS: IntegrationSpec[] = [
     serviceType: 'home_assistant',
     name: () => 'Home Assistant',
     title: 'Home Assistant',
-    subtitle: 'Controllo entità domotiche, trigger e sensori homelab',
+    subtitle: 'Controllo dei dispositivi di casa, automatismi e sensori',
     icon: Zap,
     iconClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
     statusLabels: { connected: 'Connesso', other: 'Non verificato' },

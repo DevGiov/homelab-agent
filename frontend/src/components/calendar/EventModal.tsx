@@ -271,7 +271,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               type="text"
               value={summary}
               onChange={e => setSummary(e.target.value)}
-              placeholder="es. Riunione Team Progetto, Manutenzione Homelab..."
+              placeholder="es. Cena con gli amici, Visita dal dentista..."
               required
               className="w-full px-3.5 py-2.5 bg-input-bg text-fg border border-input-border rounded-xl text-sm focus:border-accent transition shadow-inner"
             />
@@ -309,7 +309,7 @@ export const EventModal: React.FC<EventModalProps> = ({
               >
                 <option value="meeting" className="bg-panel text-fg">Riunione / Meeting</option>
                 <option value="personal" className="bg-panel text-fg">Personale</option>
-                <option value="homelab" className="bg-panel text-fg">Homelab / Server</option>
+                <option value="home" className="bg-panel text-fg">Casa</option>
                 <option value="flight" className="bg-panel text-fg">Viaggio / Volo</option>
                 <option value="reminder" className="bg-panel text-fg">Promemoria</option>
                 <option value="general" className="bg-panel text-fg">Generale</option>

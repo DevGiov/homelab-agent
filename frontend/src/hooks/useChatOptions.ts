@@ -29,7 +29,6 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
   const [execute, setExecute] = useState(true);
   const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>('auto');
   const [chosen, setChosen] = useState<ModelRef | null>(null);
-  const [incognito, setIncognito] = useState(false);
   const [webSearch, setWebSearchState] = useState<WebSearchMode>(storedWebSearch);
   const [securityMode, setSecurityMode] = useSecurityMode();
   const [delegation, delegationToSend, setDelegation] = useDelegationMode();
@@ -59,7 +58,6 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     reasoningEffort: reasoningEffort === 'auto' ? undefined : reasoningEffort,
     provider: selection?.provider,
     model: selection?.model,
-    incognito,
     webSearch,
     images,
     securityMode,
@@ -75,8 +73,6 @@ export function useChatOptions(threadId: string | null = null, startModel: Model
     setReasoningEffort,
     selection,
     setSelection,
-    incognito,
-    setIncognito,
     webSearch,
     setWebSearch,
     securityMode,

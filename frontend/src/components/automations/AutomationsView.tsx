@@ -173,7 +173,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({ initialArtifac
                   <Workflow className="mx-auto text-fg-muted mb-3" size={36} />
                   <h4 className="text-sm font-semibold text-fg">Nessuna automazione attiva</h4>
                   <p className="text-xs text-fg-muted mt-1 max-w-sm mx-auto">
-                    Configura la tua prima automazione homelab partendo dalla galleria template (es. Daily Email Briefing).
+                    Configura la tua prima automazione partendo dalla galleria template (es. il riepilogo delle email del mattino).
                   </p>
                   <button
                     onClick={() => setActiveTab('templates')}

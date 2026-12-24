@@ -125,7 +125,7 @@ describe('App: una URL per ogni vista', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'Memoria' })).toBeTruthy();
     expect(viewLink('Memoria').getAttribute('aria-current')).toBe('page');
     expect(viewLink('Chat').hasAttribute('aria-current')).toBe(false);
-    expect(document.title).toBe('Memoria · Main-Agent UI');
+    expect(document.title).toBe('Memoria · Assistente');
     // Niente chat né diagnostica fuori dalla chat
     expect(screen.queryByRole('textbox', { name: 'Messaggio' })).toBeNull();
   });
@@ -134,11 +134,11 @@ describe('App: una URL per ogni vista', () => {
     setupBackend();
     await renderAt('/metriche');
     expect(await screen.findByRole('heading', { level: 2, name: 'Metriche' })).toBeTruthy();
-    expect(document.title).toBe('Metriche · Main-Agent UI');
+    expect(document.title).toBe('Metriche · Assistente');
     cleanup();
     await renderAt('/calendario');
     expect(await screen.findByRole('heading', { level: 2, name: 'Calendario' }, { timeout: 5000 })).toBeTruthy();
-    expect(document.title).toBe('Calendario · Main-Agent UI');
+    expect(document.title).toBe('Calendario · Assistente');
   });
 
   it('un percorso sconosciuto torna a / sostituendo la voce', async () => {
@@ -149,7 +149,7 @@ describe('App: una URL per ogni vista', () => {
     await waitFor(() => expect(here()).toBe('/'));
     expect(history.push).not.toHaveBeenCalled();
     expect(screen.getByRole('textbox', { name: 'Messaggio' })).toBeTruthy();
-    expect(document.title).toBe('Nuova conversazione · Main-Agent UI');
+    expect(document.title).toBe('Nuova conversazione · Assistente');
   });
 
   it('scegliere una vista aggiunge una voce; indietro torna alla vista di prima', async () => {
@@ -165,7 +165,7 @@ describe('App: una URL per ogni vista', () => {
     await traverse(-1);
     expect(here()).toBe('/automazioni');
     expect(viewLink('Automazioni').getAttribute('aria-current')).toBe('page');
-    expect(document.title).toBe('Automazioni · Main-Agent UI');
+    expect(document.title).toBe('Automazioni · Assistente');
   });
 });
 
@@ -185,7 +185,7 @@ describe('App: la pagina di un task', () => {
     await renderAt('/attivita/tsk_x');
     expect(await screen.findByRole('heading', { level: 2, name: 'Attività' })).toBeTruthy();
     expect(await screen.findByText('Riordina le note')).toBeTruthy();
-    expect(document.title).toBe('Attività · Main-Agent UI');
+    expect(document.title).toBe('Attività · Assistente');
     expect(screen.getByRole('link', { name: /Torna alla conversazione/ }).getAttribute('href')).toBe('/c/thr-1');
     // Fuori dalla chat: niente compositore né diagnostica, e l'URL resta quella del task
     expect(screen.queryByRole('textbox', { name: 'Messaggio' })).toBeNull();
@@ -220,7 +220,7 @@ describe('App: i progetti', () => {
     expect(await screen.findByRole('heading', { level: 2, name: 'Progetti' })).toBeTruthy();
     expect(viewLink('Progetti').getAttribute('aria-current')).toBe('page');
     expect(viewLink('Progetti').getAttribute('href')).toBe('/progetti');
-    expect(document.title).toBe('Progetti · Main-Agent UI');
+    expect(document.title).toBe('Progetti · Assistente');
     expect(await screen.findByRole('link', { name: 'Casa nuova' })).toBeTruthy();
   });
 
@@ -239,7 +239,7 @@ describe('App: i progetti', () => {
     expect(here()).toBe('/progetti/casa');
     expect(await screen.findByRole('heading', { level: 3, name: 'Casa nuova' })).toBeTruthy();
     expect(viewLink('Progetti').getAttribute('aria-current')).toBe('page');
-    await waitFor(() => expect(document.title).toBe('casa · Progetti · Main-Agent UI'));
+    await waitFor(() => expect(document.title).toBe('casa · Progetti · Assistente'));
     await traverse(-1);
     expect(here()).toBe('/progetti');
     expect(await screen.findByRole('link', { name: 'Casa nuova' })).toBeTruthy();
@@ -252,7 +252,7 @@ describe('App: una URL per ogni conversazione', () => {
     await renderAt('/c/thr-1');
     expect(await screen.findByText('Messaggio di thr-1')).toBeTruthy();
     expect(threadLink(/^Volo Giappone 2027/).getAttribute('aria-current')).toBe('true');
-    await waitFor(() => expect(document.title).toBe('Volo Giappone 2027 · Main-Agent UI'));
+    await waitFor(() => expect(document.title).toBe('Volo Giappone 2027 · Assistente'));
     expect(historyLoads(requests, 'thr-1')).toBe(1);
   });
 
@@ -266,7 +266,7 @@ describe('App: una URL per ogni conversazione', () => {
     expect(history.replace).not.toHaveBeenCalled();
     expect(await screen.findByText('Messaggio di thr-2')).toBeTruthy();
     expect(historyLoads(requests, 'thr-2')).toBe(1);
-    expect(document.title).toBe('Backup del NAS · Main-Agent UI');
+    expect(document.title).toBe('Backup del NAS · Assistente');
   });
 
   it('indietro e avanti tra vista, conversazione e vista ritrovano posto e storico senza ricaricarlo', async () => {
@@ -310,7 +310,7 @@ describe('App: una URL per ogni conversazione', () => {
     expect(here()).toBe('/');
     expect(history.push).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Messaggio di thr-1')).toBeNull();
-    expect(document.title).toBe('Nuova conversazione · Main-Agent UI');
+    expect(document.title).toBe('Nuova conversazione · Assistente');
   });
 
   it('al primo messaggio la conversazione nuova prende il suo id al posto di /', async () => {
@@ -361,7 +361,7 @@ describe('App: una URL per ogni conversazione', () => {
     expect(history.push).not.toHaveBeenCalled();
     expect(historyLoads(requests, 'inesistente')).toBeLessThanOrEqual(1);
     expect(screen.getByRole('textbox', { name: 'Messaggio' })).toBeTruthy();
-    expect(document.title).toBe('Nuova conversazione · Main-Agent UI');
+    expect(document.title).toBe('Nuova conversazione · Assistente');
   });
 
   it('eliminando la conversazione aperta la URL torna a /', async () => {

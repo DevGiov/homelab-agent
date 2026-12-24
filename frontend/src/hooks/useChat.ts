@@ -19,7 +19,14 @@ import {
   type WebSearchMode,
 } from '../api/chat';
 import { ApiError } from '../api/http';
-import { getThreadDetails, saveMessageVersions, switchMessageVersion, type ThreadDetails } from '../api/threads';
+import {
+  deleteIncognito,
+  getThreadDetails,
+  removeQueuedMessage,
+  saveMessageVersions,
+  switchMessageVersion,
+  type ThreadDetails,
+} from '../api/threads';
 import type { ResolveApprovalResponse } from '../api/approvals';
 import type { TaskSummary } from '../api/tasks';
 import { formatApiError } from '../utils/error';
@@ -146,6 +153,8 @@ export interface SendOptions {
   provider?: string;
   model?: string;
   incognito?: boolean;
+  isolated?: boolean;
+  clean?: boolean;
   webSearch?: WebSearchMode;
   images?: string[];
   securityMode?: SecurityMode;
@@ -173,9 +182,11 @@ export type ApprovalResolution = ResolveApprovalResponse & {
 
 export function useChat(
   currentThreadId: string | null,
-  onThreadCreated?: (id: string, firstMessage: string) => void,
+  onThreadCreated?: (id: string, firstMessage: string, incognito?: boolean) => void,
   /** Un turno è finito (`final`): chi ha l'elenco delle conversazioni lo rilegge. */
-  onTurnFinished?: (threadId: string) => void
+  onTurnFinished?: (threadId: string) => void,
+  /** Una conversazione in incognito è stata lasciata e cancellata. */
+  onIncognitoDiscarded?: (threadId: string) => void
 ) {
   const [threadMessagesMap, setThreadMessagesMap] = useState<Record<string, FormattedMessage[]>>({});
   // I task di ogni conversazione, come li ha dati l'ultima lettura della cronologia: la chat ne raggruppa i messaggi (W18)
@@ -203,6 +214,18 @@ export function useChat(
   const onTurnFinishedRef = useRef(onTurnFinished);
   onTurnFinishedRef.current = onTurnFinished;
 
+  // Le conversazioni in incognito di questa pagina: il backend non le salva, quindi il loro storico è solo qui
+  const [incognitoThreads, setIncognitoThreads] = useState<ReadonlySet<string>>(new Set());
+  const incognitoRef = useRef(incognitoThreads);
+  const setIncognitoThread = useCallback((threadId: string, incognito: boolean) => {
+    if (incognitoRef.current.has(threadId) === incognito) return;
+    const next = new Set(incognitoRef.current);
+    if (incognito) next.add(threadId);
+    else next.delete(threadId);
+    incognitoRef.current = next;
+    setIncognitoThreads(next);
+  }, []);
+
   // Un turno seguito per thread, ciascuno col suo AbortController: "Interrompi" ferma quello che l'utente vede
   const streamsRef = useRef<Map<string, Follow>>(new Map());
   // Thread a cui appartiene lo stream più recente (stato, per la UI)
@@ -213,6 +236,7 @@ export function useChat(
     addQueued,
     submit: submitQueued,
     remove: handleRemoveQueued,
+    queuedOf,
   } = useTurnQueue(currentThreadId, setChatError);
   // Thread dopo il cui turno ne parte uno dalla coda (da `final.queued_next`, da uno stop con la coda non vuota, o da un invio accodato)
   const followQueueRef = useRef<string | null>(null);
@@ -362,12 +386,15 @@ export function useChat(
     async (threadId: string, follow: Follow, signal: AbortSignal) => {
       const details = await getThreadDetails(threadId);
       if (signal.aborted || wasStoppedHere(follow)) return;
-      const messages = applyHistory(threadId, details);
+      // In incognito non c'è uno storico da rileggere: si riprende il messaggio che si stava riempiendo
+      const local = incognitoRef.current.has(threadId) ? follow.update : null;
+      const messages = local ? [] : applyHistory(threadId, details);
       if (!details.is_active) {
+        local?.((m) => ({ ...m, reconnecting: false }));
         follow.finished = true;
         return;
       }
-      const update = liveMessageFor(threadId, details, messages);
+      const update = local ?? liveMessageFor(threadId, details, messages);
       follow.update = update;
       await attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '')), signal);
     },
@@ -482,9 +509,62 @@ export function useChat(
     };
   }, []);
 
+  /**
+   * Il turno dopo di una conversazione in incognito (dalla coda, o partito subito): lo storico del backend non c'è, quindi la
+   * domanda è quella che la pagina ha in mano (`started`, o il messaggio uscito dalla coda).
+   */
+  const startedRef = useRef<{ threadId: string; input: string; images?: string[] } | null>(null);
+  const followIncognito = useCallback(
+    async (threadId: string) => {
+      const started = startedRef.current?.threadId === threadId ? startedRef.current : null;
+      startedRef.current = null;
+      let details;
+      try {
+        details = await getThreadDetails(threadId);
+        for (let i = 1; !details.is_active && i < QUEUE_ATTACH_ATTEMPTS; i++) {
+          await sleep(QUEUE_ATTACH_DELAY_MS);
+          details = await getThreadDetails(threadId);
+        }
+      } catch (err) {
+        console.warn(`Turno in incognito ${threadId} non ripreso:`, err);
+        settleLoading();
+        return;
+      }
+      if (!details.is_active || !incognitoRef.current.has(threadId)) {
+        settleLoading();
+        return;
+      }
+      const waiting = new Set((details.queued ?? []).map((q) => q.queue_id));
+      const before = queuedOf(threadId);
+      const left = before.find((q) => !waiting.has(q.queue_id));
+      const next = started ?? (left && { input: left.task, images: left.previews });
+      setQueue(threadId, before.filter((q) => waiting.has(q.queue_id)));
+      const stamp = Date.now();
+      const assistantMsgId = `ast_${stamp}`;
+      const timestamp = nowTime();
+      updateThread(threadId, (msgs) => [
+        ...msgs,
+        ...(next ? [{ id: `user_${stamp}`, sender: 'user' as const, content: next.input, images: next.images, timestamp, incognito: true }] : []),
+        { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp },
+      ]);
+      const update = messageUpdater(threadId, assistantMsgId);
+      void followTurn(threadId, (signal, follow) => {
+        follow.update = update;
+        return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, next?.input ?? '')), signal);
+      })
+        .catch((err) => console.error('Errore nello stream riagganciato:', err))
+        .finally(() => void followQueue());
+    },
+    [settleLoading, queuedOf, setQueue, updateThread, messageUpdater, followTurn, turnHandlers, followQueue]
+  );
+
   const loadThreadHistory = useCallback(
     async (threadId: string, waitActive = false) => {
       if (streamsRef.current.has(threadId)) return;
+      if (incognitoRef.current.has(threadId)) {
+        if (waitActive) await followIncognito(threadId);
+        return;
+      }
       setIsLoadingChat(true);
       let details;
       try {
@@ -515,7 +595,7 @@ export function useChat(
         .catch((err) => console.error('Errore nello stream riagganciato:', err))
         .finally(() => void followQueue());
     },
-    [applyHistory, liveMessageFor, turnHandlers, followTurn, settleLoading, followQueue]
+    [applyHistory, liveMessageFor, turnHandlers, followTurn, settleLoading, followQueue, followIncognito]
   );
   loadHistoryRef.current = loadThreadHistory;
 
@@ -525,12 +605,45 @@ export function useChat(
     if (currentThreadId) loadThreadHistory(currentThreadId);
   }, [currentThreadId, loadThreadHistory]);
 
+  /** Lascia una conversazione in incognito: il turno si ferma, e sulla pagina e sul backend non ne resta nulla. */
+  const discardIncognito = useCallback(
+    async (threadId: string) => {
+      const follow = streamsRef.current.get(threadId);
+      const waiting = queuedOf(threadId);
+      if (follow) {
+        abortFollow(follow, 'user');
+        endFollow(threadId, follow);
+      }
+      setIncognitoThread(threadId, false);
+      setThreadMessagesMap((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => id !== threadId)));
+      setQueue(threadId, []);
+      onIncognitoDiscarded?.(threadId);
+      // Senza aspettare: prima la coda, o lo stop la farebbe partire; poi il turno, e infine la memoria
+      await Promise.allSettled(waiting.map((q) => removeQueuedMessage(threadId, q.queue_id)));
+      if (follow) await stopChatStream(threadId).catch((err) => console.warn('Stop non riuscito:', err));
+      await deleteIncognito(threadId).catch((err) => console.warn('Conversazione in incognito non cancellata:', err));
+    },
+    [queuedOf, endFollow, setIncognitoThread, setQueue, onIncognitoDiscarded]
+  );
+
+  const openedThread = useRef(currentThreadId);
+  useEffect(() => {
+    const left = openedThread.current;
+    openedThread.current = currentThreadId;
+    if (left && left !== currentThreadId && incognitoRef.current.has(left)) void discardIncognito(left);
+  }, [currentThreadId, discardIncognito]);
+
   const handleSendMessage = useCallback(
-    async (input: string, options: SendOptions) => {
+    async (input: string, chosen: SendOptions) => {
       setChatError(null);
       setIsPaused(false);
 
       const threadId = currentThreadId || `thread_${Date.now()}`;
+      // Una conversazione in incognito lo resta, qualunque cosa dica chi invia; le altre due modalità lì non servono
+      const options: SendOptions = chosen.incognito || incognitoRef.current.has(threadId)
+        ? { ...chosen, incognito: true, isolated: undefined, clean: undefined }
+        : chosen;
+      if (options.incognito) setIncognitoThread(threadId, true);
 
       // Turno in corso: il messaggio va in coda e compare a parte; parte quando finisce il turno attuale
       if (streamsRef.current.size > 0) {
@@ -538,13 +651,15 @@ export function useChat(
         if (!streamsRef.current.has(threadId)) return;
         if (!(await submitQueued(threadId, input, options))) {
           // Il turno è partito subito: lo si segue appena finisce quello in corso (se è già finito, subito)
+          // In incognito non c'è uno storico da cui rileggere la domanda: la si tiene da parte per l'aggancio
+          if (options.incognito) startedRef.current = { threadId, input, images: options.images };
           if (streamsRef.current.has(threadId)) followQueueRef.current = threadId;
           else await loadThreadHistory(threadId, true);
         }
         return;
       }
 
-      if (!currentThreadId) onThreadCreated?.(threadId, input);
+      if (!currentThreadId) onThreadCreated?.(threadId, input, options.incognito);
 
       const images = options.images?.length ? options.images : undefined;
       const timestamp = nowTime();
@@ -587,7 +702,7 @@ export function useChat(
       }
       await followQueue();
     },
-    [currentThreadId, onThreadCreated, updateThread, messageUpdater, turnHandlers, followTurn, addQueued, submitQueued, loadThreadHistory, followQueue]
+    [currentThreadId, onThreadCreated, updateThread, messageUpdater, turnHandlers, followTurn, addQueued, submitQueued, loadThreadHistory, followQueue, setIncognitoThread]
   );
 
   /** Il thread a cui vanno stop, pausa e ripresa: quello che l'utente vede se lavora, altrimenti l'ultimo che lavora. */
@@ -645,7 +760,7 @@ export function useChat(
       updateThread(currentThreadId, () => updated);
       const last = lastAssistant(updated);
       if (last?.id === messageId) setDiagnostics(diagnosticsOf(last));
-      switchMessageVersion(currentThreadId, messageId, targetIndex);
+      if (!incognitoRef.current.has(currentThreadId)) switchMessageVersion(currentThreadId, messageId, targetIndex);
     },
     [currentThreadId, threadMessagesMap, updateThread]
   );
@@ -669,6 +784,14 @@ export function useChat(
       ];
       const versionIndex = versions.length - 1;
       const update = messageUpdater(threadId, assistantMsgId);
+      // In incognito il backend ricorda solo ciò che gli si dice di tenere: i messaggi prima della domanda che si rifà (gli
+      // avvisi di errore non li ha mai avuti). Quelli dopo li dimentica, e spariscono anche di qui
+      let keep: number | undefined;
+      if (userMsg.incognito) {
+        const userIndex = msgs.slice(0, astIndex).map((m) => m.sender).lastIndexOf('user');
+        keep = msgs.slice(0, userIndex).filter((m) => !m.isError).length;
+        updateThread(threadId, (all) => all.slice(0, astIndex + 1));
+      }
       update((m) => ({
         ...m,
         content: '',
@@ -705,6 +828,7 @@ export function useChat(
               provider_grant: override?.grant,
               // Un turno in incognito si rifà in incognito: senza, la domanda e la risposta finirebbero nella cronologia
               incognito: userMsg.incognito,
+              incognito_keep: keep,
               web_search: userMsg.webSearch,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
@@ -739,7 +863,7 @@ export function useChat(
       }
       await followQueue();
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
   );
 
   const handleEditPrompt = useCallback(
@@ -853,6 +977,7 @@ export function useChat(
   const currentTasks = currentThreadId ? threadTasksMap[currentThreadId] : undefined;
 
   return {
+    isIncognitoThread: currentThreadId !== null && incognitoThreads.has(currentThreadId),
     currentMessages,
     currentTasks,
     queuedMessages,

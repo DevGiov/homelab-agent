@@ -56,7 +56,7 @@ export const ProfileCard: React.FC<{ notify: Notify }> = ({ notify }) => {
             onChange={(e) => setDraft(e.target.value)}
             rows={5}
             maxLength={PROFILE_MAX_CHARS}
-            placeholder={"Chi sei e come lavori: nome, lingua, preferenze, convenzioni dell'homelab (es. 'Uso Debian 12 per i nuovi container')"}
+            placeholder={"Chi sei e come lavori: nome, lingua, preferenze, abitudini (es. 'Sono vegetariano e corro il martedì')"}
             className="w-full resize-y leading-relaxed bg-input-bg border border-input-border rounded-lg px-2 py-1.5 text-xs text-fg focus:border-accent"
             aria-label="Testo del profilo"
             autoFocus

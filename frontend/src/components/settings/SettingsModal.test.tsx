@@ -16,9 +16,11 @@ vi.mock('./agent/AgentTab', () => ({ AgentTab: () => <div>contenuto agente</div>
 
 import { SettingsModal } from './SettingsModal';
 
+vi.mock('./assistant/AssistantTab', () => ({ AssistantTab: () => <div>contenuto assistente</div> }));
+
 afterEach(cleanup);
 
-const NAMES = ['Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
+const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {
@@ -27,11 +29,11 @@ describe('schede delle impostazioni', () => {
     const tabs = screen.getAllByRole('tab');
     expect(tabs.map((t) => t.textContent)).toEqual(NAMES);
     expect(list.contains(tabs[0])).toBe(true);
-    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(NAMES.map((_, i) => String(i === 0)));
-    expect(tabs.map((t) => t.tabIndex)).toEqual(NAMES.map((_, i) => (i === 0 ? 0 : -1)));
+    expect(tabs.map((t) => t.getAttribute('aria-selected'))).toEqual(NAMES.map((_, i) => String(i === 1)));
+    expect(tabs.map((t) => t.tabIndex)).toEqual(NAMES.map((_, i) => (i === 1 ? 0 : -1)));
 
     const panel = screen.getByRole('tabpanel');
-    expect(panel.getAttribute('aria-labelledby')).toBe(tabs[0].id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(tabs[1].id);
     for (const t of tabs) expect(t.getAttribute('aria-controls')).toBe(panel.id);
     expect(new Set(tabs.map((t) => t.id)).size).toBe(tabs.length);
     expect(screen.getByText('contenuto generale')).toBeTruthy();
@@ -71,14 +73,15 @@ describe('schede delle impostazioni', () => {
     expect(screen.getByText('contenuto voce')).toBeTruthy();
 
     press('ArrowRight');
-    expect(document.activeElement).toBe(tab('Generale'));
+    expect(document.activeElement).toBe(tab('Assistente'));
+    expect(screen.getByText('contenuto assistente')).toBeTruthy();
 
     press('ArrowLeft');
     expect(document.activeElement).toBe(tab('Voce e modelli'));
 
     press('Home');
-    expect(document.activeElement).toBe(tab('Generale'));
-    expect(tab('Generale').getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab('Assistente'));
+    expect(tab('Assistente').getAttribute('aria-selected')).toBe('true');
   });
 
   it('sotto sm è una griglia a 3 colonne, da sm righe da 4: nessuna scheda fuori dalla cornice', () => {

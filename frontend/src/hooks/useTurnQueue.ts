@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { sendStreamMessage, type ChatRequest, type QueuedEvent } from '../api/chat';
 import { removeQueuedMessage, type QueuedItem } from '../api/threads';
 import { formatApiError } from '../utils/error';
@@ -19,6 +19,8 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
     provider: options.provider,
     model: options.model,
     incognito: options.incognito,
+    isolated: options.isolated,
+    clean: options.clean,
     web_search: options.webSearch,
     images,
     security_mode: options.securityMode,
@@ -87,6 +89,11 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
     [currentThreadId, onError]
   );
 
+  const queueRef = useRef(queueMap);
+  queueRef.current = queueMap;
+  /** La coda di una conversazione, anche non aperta. */
+  const queuedOf = useCallback((threadId: string) => queueRef.current[threadId] ?? [], []);
+
   const queued = currentThreadId ? queueMap[currentThreadId] ?? [] : [];
-  return { queued, setQueue, addQueued, submit, remove };
+  return { queued, setQueue, addQueued, submit, remove, queuedOf };
 }

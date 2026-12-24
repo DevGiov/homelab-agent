@@ -11,6 +11,27 @@ export interface ThreadItem {
   is_active?: boolean;
   /** Messaggi in coda del thread. */
   queued?: number;
+  /** Modalità della conversazione (app/memory/chat_modes.py). */
+  isolated?: boolean;
+  clean?: boolean;
+  /** Solo nel client: conversazione in incognito, che il backend non salva e l'elenco non mostra. */
+  incognito?: boolean;
+}
+
+export interface ThreadModes {
+  isolated: boolean;
+  clean: boolean;
+  /** Fatti, episodi e procedure proposte che vengono solo da questa conversazione. */
+  remembered: number;
+  /** Solo nella risposta al cambio: quanti ne sono stati dimenticati. */
+  forgotten?: number;
+}
+
+export interface ThreadModesChange {
+  isolated?: boolean;
+  clean?: boolean;
+  /** Conta solo insieme a `isolated: true`. */
+  forget?: boolean;
 }
 
 /** Un messaggio in attesa che il turno in corso finisca (non ancora salvato nella conversazione). */
@@ -37,6 +58,8 @@ export interface ThreadDetails {
   /** Il modello scelto per la conversazione, con il suo provider. */
   provider?: string | null;
   model?: string | null;
+  isolated?: boolean;
+  clean?: boolean;
   /** Task della conversazione non finiti, più quelli finiti nell'ultima ora. */
   tasks?: TaskSummary[];
 }
@@ -56,6 +79,19 @@ export function setThreadSensitivity(
   level: SensitivityLevel
 ): Promise<{ thread_id: string; sensitivity_level: SensitivityLevel; previous: SensitivityLevel }> {
   return http.put(`${threadPath(threadId)}/sensitivity`, { level });
+}
+
+export function getThreadModes(threadId: string): Promise<ThreadModes> {
+  return http.get(`${threadPath(threadId)}/modes`);
+}
+
+export function setThreadModes(threadId: string, change: ThreadModesChange): Promise<ThreadModes> {
+  return http.patch(`${threadPath(threadId)}/modes`, change);
+}
+
+/** Cancella subito dalla memoria del backend una conversazione in incognito (204 anche se non c'era). */
+export function deleteIncognito(threadId: string): Promise<void> {
+  return http.delete(`/incognito/${encodeURIComponent(threadId)}`);
 }
 
 /** Toglie un messaggio dalla coda. 404 (`not_queued`): è già partito o tolto, quindi per la UI è tolto. */

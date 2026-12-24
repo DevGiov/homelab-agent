@@ -15,7 +15,8 @@ export type Route =
   | { view: 'automations'; artifactId?: string }
   | { view: 'memory' | 'metrics' };
 
-export const APP_TITLE = 'Main-Agent UI';
+/** Come si chiama l'assistente quando l'utente non gli ha dato un nome. */
+export const APP_TITLE = 'Assistente';
 
 export const VIEW_LABELS: Record<AppView, string> = {
   chat: 'Chat',
@@ -125,7 +126,7 @@ export function formatRoute(route: Route): string {
 }
 
 /** Titolo della scheda del browser: il posto, poi il nome dell'app. */
-export function documentTitle(route: Route, threadTitle?: string | null): string {
+export function documentTitle(route: Route, threadTitle?: string | null, appName: string = APP_TITLE): string {
   const place =
     route.view === 'chat'
       ? route.threadId
@@ -136,7 +137,7 @@ export function documentTitle(route: Route, threadTitle?: string | null): string
         : route.view === 'task'
           ? 'Attività'
           : VIEW_LABELS[route.view];
-  return `${place} · ${APP_TITLE}`;
+  return `${place} · ${appName}`;
 }
 
 interface ClickLike {

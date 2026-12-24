@@ -197,7 +197,7 @@ export const MemoryView: React.FC<MemoryViewProps> = ({ threads, onOpenThread, o
               <input
                 value={memory.query}
                 onChange={(e) => memory.setQuery(e.target.value)}
-                placeholder="Cerca per significato (es. 'che IP ha il NAS?')"
+                placeholder="Cerca per significato (es. 'cosa non posso cucinare per Marta?')"
                 className="w-full bg-input-bg border border-input-border rounded-xl pl-8 pr-3 py-2 text-xs text-fg focus:border-accent"
                 aria-label="Cerca nei fatti"
               />

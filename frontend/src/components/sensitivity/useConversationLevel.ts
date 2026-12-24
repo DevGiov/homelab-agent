@@ -9,7 +9,9 @@ import { compareLabels, LABEL_NAMES, type SensitivityLevel } from '../../utils/s
  * prima non li ricevevano.
  */
 export function useConversationLevel(threadId: string | null, savedLevel: SensitivityLevel | null,
-                                     onSaved?: (level: SensitivityLevel) => void) {
+                                     onSaved?: (level: SensitivityLevel) => void,
+                                     /** In incognito il livello resta in questa pagina: non c'è una conversazione salvata. */
+                                     incognito = false) {
   const [level, setLevel] = useState<SensitivityLevel>(savedLevel ?? 'public');
   const [pending, setPending] = useState<SensitivityLevel | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +29,7 @@ export function useConversationLevel(threadId: string | null, savedLevel: Sensit
   const apply = useCallback(
     async (next: SensitivityLevel) => {
       setError(null);
-      if (threadId) {
+      if (threadId && !incognito) {
         try {
           await setThreadSensitivity(threadId, next);
         } catch (err) {
@@ -39,7 +41,7 @@ export function useConversationLevel(threadId: string | null, savedLevel: Sensit
       }
       setLevel(next);
     },
-    [threadId, onSaved]
+    [threadId, onSaved, incognito]
   );
 
   const requestChange = (next: SensitivityLevel) => {

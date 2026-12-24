@@ -29,7 +29,7 @@ export const NewCalendarForm: React.FC<ManageFormProps> = ({ submit, isBusy, inv
           type="text"
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="es. Lavoro, Palestra, Manutenzione Homelab..."
+          placeholder="es. Lavoro, Palestra, Famiglia..."
           required
           className={`${inputClass} py-2.5`}
         />

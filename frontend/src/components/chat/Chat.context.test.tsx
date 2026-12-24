@@ -41,7 +41,7 @@ const reply = (id: string, used: number, window: number | null = 57_344): Format
 });
 const ask = (id: string): FormattedMessage => ({ id, sender: 'user', content: 'ciao', timestamp: '10:00' });
 
-function setup(messages: FormattedMessage[], extra: { context?: ThreadContext; catalog?: unknown } = {}) {
+function setup(messages: FormattedMessage[], extra: { context?: ThreadContext; catalog?: unknown; incognito?: boolean } = {}) {
   const backend = mockBackend({
     'GET /v1/models': () => jsonResponse(extra.catalog ?? CATALOG),
     'GET /v1/threads/t1/context': () => jsonResponse(extra.context ?? CONTEXT),
@@ -55,6 +55,7 @@ function setup(messages: FormattedMessage[], extra: { context?: ThreadContext; c
     <ThemeProvider>
       <Chat
         currentThreadId="t1"
+        incognitoThread={extra.incognito}
         messages={props.messages}
         onSendMessage={onSendMessage}
         onOpenNewThread={onOpenNewThread}
@@ -177,10 +178,7 @@ describe('Chat: comando /compact', () => {
   });
 
   it('/compact in incognito non parte e lo dice', async () => {
-    const { onSendMessage, requests } = setup([ask('u1'), reply('a1', 9_000)]);
-    fireEvent.click(screen.getByRole('button', { name: /Opzioni/ }));
-    fireEvent.click(within(screen.getByRole('dialog', { name: "Opzioni dell'invio" })).getByRole('checkbox', { name: /Incognito/ }));
-    fireEvent.keyDown(document, { key: 'Escape' });
+    const { onSendMessage, requests } = setup([ask('u1'), reply('a1', 9_000)], { incognito: true });
     type('/compact');
     await screen.findByText('In incognito la conversazione non ha un riepilogo.');
     expect(onSendMessage).not.toHaveBeenCalled();

@@ -1,4 +1,5 @@
 import React, { lazy, useState } from 'react';
+import { useAssistantName } from './hooks/useAssistantName';
 import type { ThreadItem } from './api/threads';
 import {
   MessageSquare,
@@ -18,6 +19,7 @@ import {
 } from 'lucide-react';
 import { LazyBoundary } from './components/LazyBoundary';
 import { STATUS_BUTTON } from './theme/statusFill';
+import { activeModes, MODE_ICONS, MODE_NAMES } from './components/chat/memoryModes';
 import { formatRoute, isPlainClick, VIEW_LABELS, viewRoute, type AppView } from './utils/route';
 
 const VIEWS: Array<{ id: AppView; title: string; icon: typeof MessageSquare }> = [
@@ -72,6 +74,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
   onViewChange,
   viewHref = (view) => formatRoute(viewRoute(view)),
 }) => {
+  const appName = useAssistantName();
   const [searchTerm, setSearchTerm] = useState('');
   const [showConfirmClearAll, setShowConfirmClearAll] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -106,7 +109,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
             <Cpu size={18} />
           </div>
           <div>
-            <p className="font-semibold text-sm text-fg leading-tight">Main-Agent UI</p>
+            <p className="font-semibold text-sm text-fg leading-tight truncate">{appName}</p>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className={`w-2 h-2 rounded-full ${isBackendHealthy === true ? 'bg-emerald-400 animate-pulse' : isBackendHealthy === false ? 'bg-rose-500' : 'bg-amber-400'}`}></span>
               <span role="status" className="text-xs text-fg-muted">
@@ -262,6 +265,15 @@ export const ThreadList: React.FC<ThreadListProps> = ({
                         </span>
                       </span>
                       <span className="flex items-center gap-1 shrink-0">
+                        {activeModes({ isolated: Boolean(thread.isolated), clean: Boolean(thread.clean), incognito: false }).map((mode) => {
+                          const Icon = MODE_ICONS[mode];
+                          const name = `Conversazione ${MODE_NAMES[mode].toLowerCase()}`;
+                          return (
+                            <span key={mode} role="img" aria-label={name} title={name} className="text-purple-400">
+                              <Icon size={13} aria-hidden="true" />
+                            </span>
+                          );
+                        })}
                         {thread.is_active && (
                           <span className="text-xs px-1.5 py-0.5 rounded-sm bg-accent/20 border border-accent/40 text-accent-text font-medium animate-tint-pulse">
                             In corso
@@ -304,8 +316,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
 
       {/* Footer info */}
       <div className="p-3 border-t border-border text-xs text-fg-muted flex items-center justify-between">
-        <span>Main-Agent UI</span>
-        <span className="font-mono text-xs">homelab-dev</span>
+        <span className="truncate">{appName}</span>
       </div>
 
       {/* Settings Modal */}

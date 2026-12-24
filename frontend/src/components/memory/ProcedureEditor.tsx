@@ -50,7 +50,7 @@ export const ProcedureEditor: React.FC<ProcedureEditorProps> = ({ initial, kindL
               value={toolName}
               onChange={(e) => setToolName(e.target.value)}
               list="procedure-tools"
-              placeholder="Tool (es. proxmox-mcp__exec_lxc_command)"
+              placeholder="Tool (es. web_search)"
               className={`${inputClass} flex-1 min-w-[12rem]`}
               aria-label="Tool della nota"
             />
@@ -67,7 +67,7 @@ export const ProcedureEditor: React.FC<ProcedureEditorProps> = ({ initial, kindL
         value={content}
         onChange={(e) => setContent(e.target.value)}
         rows={kind === 'plan_template' ? 5 : 2}
-        placeholder={kind === 'plan_template' ? '1. primo passo con il tool…\n2. …' : "Come usare il tool (es. 'Su CT 125 riavvia con docker compose, non systemctl')"}
+        placeholder={kind === 'plan_template' ? '1. primo passo con il tool…\n2. …' : "Come usare il tool (es. 'Prima di proporre un orario controlla il calendario')"}
         className={`${inputClass} w-full resize-y leading-relaxed`}
         aria-label="Contenuto della procedura"
       />

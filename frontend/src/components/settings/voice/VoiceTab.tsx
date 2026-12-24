@@ -123,7 +123,7 @@ const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, m
 
       {valueOf('check_heard') === 'on' && (
         <Row section={section} field="vocabulary" label="Parole che uso spesso" htmlFor={`${id}-vocabulary`} hint="Nomi e termini che vengono sentiti male, separati da virgole: il controllo li riconosce dal suono.">
-          <textarea id={`${id}-vocabulary`} rows={3} value={valueOf('vocabulary')} onChange={(e) => change('vocabulary', e.target.value)} placeholder="homelab, Proxmox, Qwen4, V100" disabled={busy} spellCheck={false} maxLength={2000} className={`${inputClass} resize-y`} />
+          <textarea id={`${id}-vocabulary`} rows={3} value={valueOf('vocabulary')} onChange={(e) => change('vocabulary', e.target.value)} placeholder="Giulia, Trastevere, Wi-Fi" disabled={busy} spellCheck={false} maxLength={2000} className={`${inputClass} resize-y`} />
         </Row>
       )}
 

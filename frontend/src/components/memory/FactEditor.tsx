@@ -53,7 +53,7 @@ export const FactEditor: React.FC<FactEditorProps> = ({ initial, known, submitLa
         value={content}
         onChange={(e) => setContent(e.target.value)}
         rows={2}
-        placeholder="Un fatto da ricordare, comprensibile da solo (es. 'Il NAS Synology ha IP 192.168.1.20')"
+        placeholder="Un fatto da ricordare, comprensibile da solo (es. 'Marta è allergica alle arachidi')"
         className={`${inputClass} w-full resize-y leading-relaxed`}
         aria-label="Testo del fatto"
         autoFocus
@@ -75,7 +75,7 @@ export const FactEditor: React.FC<FactEditorProps> = ({ initial, known, submitLa
             }
           }}
           list="memory-known-entities"
-          placeholder="Entità (es. Debian, CT 125)"
+          placeholder="Entità (es. Marta, Roma)"
           className={`${inputClass} flex-1 min-w-[10rem]`}
           aria-label="Nome dell'entità"
         />

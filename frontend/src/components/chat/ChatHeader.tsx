@@ -2,8 +2,12 @@ import React from 'react';
 import { Activity, Bot, Menu, Play } from 'lucide-react';
 import type { AgentMode } from '../../api/chat';
 import { ThemeQuickSelector } from '../ThemeQuickSelector';
+import { useAssistantName } from '../../hooks/useAssistantName';
 
 const MODES = ['auto', 'chat', 'ask', 'act', 'plan'] as const;
+
+/** Il nome scelto per l'assistente, o quello neutro. */
+const AssistantName = () => <>{useAssistantName()}</>;
 
 interface ChatHeaderProps {
   title: string;
@@ -55,7 +59,7 @@ export const ChatHeader: React.FC<ChatHeaderProps> = ({
         <h2 className="text-xs sm:text-sm font-semibold text-fg truncate" title={title}>
           {title}
         </h2>
-        <p className="text-xs text-fg-muted truncate">Main Agent Engine</p>
+        <p className="text-xs text-fg-muted truncate"><AssistantName /></p>
       </div>
     </div>
 

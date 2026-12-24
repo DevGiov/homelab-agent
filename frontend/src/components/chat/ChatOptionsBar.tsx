@@ -1,9 +1,11 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { Bot, Brain, ChevronDown, Layers, EyeOff, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
+import { Bot, Brain, ChevronDown, Layers, Globe, Lock, Shield, ShieldCheck, SlidersHorizontal, Zap, type LucideIcon } from 'lucide-react';
 import type { DelegationMode, ReasoningEffort, SecurityMode, WebSearchMode } from '../../api/chat';
 import type { ChatOptions } from '../../hooks/useChatOptions';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { ModelSelector } from '../ModelSelector';
+import { MemorySwitches, type MemoryControls } from './MemorySwitches';
+import { activeModes, MODE_ICONS, MODE_NAMES, MODE_TONE } from './memoryModes';
 import { LABEL_CHIPS, LABEL_HINTS, LABEL_NAMES, LEVELS, type SensitivityLevel } from '../../utils/sensitivity';
 
 interface Choice<T extends string> {
@@ -45,7 +47,7 @@ const SECURITY_MODES: Choice<SecurityMode>[] = [
 ];
 
 const WEB_MODES: Choice<WebSearchMode>[] = [
-  { value: 'auto', label: 'Auto', hint: 'Ricerca preventiva solo per le domande informative, non per comandi e tool del homelab.' },
+  { value: 'auto', label: 'Auto', hint: 'Ricerca preventiva solo per le domande informative, non per comandi e azioni.' },
   { value: 'on', label: 'Sempre', hint: 'Ricerca preventiva prima di ogni risposta.' },
   { value: 'off', label: 'Mai', hint: 'Nessuna ricerca preventiva.' },
 ];
@@ -117,6 +119,8 @@ interface ChatOptionsBarProps {
   onLevelChange?: (level: SensitivityLevel) => void;
   /** Accanto al modello: il misuratore del contesto. */
   contextGauge?: React.ReactNode;
+  /** «Memoria della chat» (useConversationModes). */
+  memory?: MemoryControls;
 }
 
 interface Change {
@@ -127,7 +131,7 @@ interface Change {
 }
 
 /** Le scelte diverse dal default, da tenere sotto gli occhi anche con il pannello chiuso. */
-function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
+function changesOf(options: ChatOptions, level?: SensitivityLevel, memory?: MemoryControls): Change[] {
   const changes: Change[] = [];
   const security = SECURITY_MODES.find((m) => m.value === options.securityMode);
   if (security && options.securityMode !== 'auto') {
@@ -136,8 +140,8 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
   if (level && level !== 'public') {
     changes.push({ key: 'level', text: `Dati ${LABEL_NAMES[level].toLowerCase()}`, icon: Lock, tone: LABEL_CHIPS[level] });
   }
-  if (options.incognito) {
-    changes.push({ key: 'incognito', text: 'Incognito', icon: EyeOff, tone: 'bg-purple-500/15 border-purple-500/40 text-purple-300' });
+  for (const mode of memory ? activeModes(memory) : []) {
+    changes.push({ key: mode, text: MODE_NAMES[mode], icon: MODE_ICONS[mode], tone: MODE_TONE });
   }
   if (options.webSearch !== 'auto') {
     const web = WEB_MODES.find((m) => m.value === options.webSearch);
@@ -155,26 +159,29 @@ function changesOf(options: ChatOptions, level?: SensitivityLevel): Change[] {
 }
 
 /**
- * Opzioni del prossimo invio: sicurezza, livello dei dati, ricerca web, task in background, incognito e ragionamento in un pannello; fuori
+ * Opzioni del prossimo invio: sicurezza, livello dei dati, ricerca web, task in background, memoria della chat e ragionamento in un pannello; fuori
  * restano il modello e, come chip, solo le scelte diverse dal default.
  */
-export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange, contextGauge }) => {
+export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models, level, onLevelChange, contextGauge, memory }) => {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const effortId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const changes = changesOf(options, level);
+  const changes = changesOf(options, level, memory);
 
   useEffect(() => {
     if (!open) return;
     panelRef.current?.querySelector<HTMLElement>('button, select')?.focus();
     const onPointer = (e: MouseEvent) => {
       const target = e.target as Node;
+      // Un clic in una conferma aperta dal pannello non lo chiude: il focus torna al suo interruttore
+      if (document.querySelector('[role="alertdialog"]')) return;
       if (!panelRef.current?.contains(target) && !buttonRef.current?.contains(target)) setOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      // Con una conferma aperta, Esc è suo
+      if (e.key === 'Escape' && !document.querySelector('[role="alertdialog"]')) {
         setOpen(false);
         buttonRef.current?.focus();
       }
@@ -212,7 +219,7 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
             id={panelId}
             role="dialog"
             aria-label="Opzioni dell'invio"
-            className="absolute bottom-full left-0 mb-2 z-50 w-[min(22rem,calc(100vw-2rem))] stack-y-3 rounded-xl border border-border p-3 text-fg shadow-2xl"
+            className="absolute bottom-full left-0 mb-2 z-50 w-[min(22rem,calc(100vw-2rem))] max-h-[70dvh] overflow-y-auto stack-y-3 rounded-xl border border-border p-3 text-fg shadow-2xl"
             style={{ backgroundColor: 'var(--panel)' }}
           >
             <Segmented label="Sicurezza" choices={SECURITY_MODES} value={options.securityMode} onChange={options.setSecurityMode} />
@@ -222,18 +229,7 @@ export const ChatOptionsBar: React.FC<ChatOptionsBarProps> = ({ options, models,
             <Segmented label="Ricerca web" choices={WEB_MODES} value={options.webSearch} onChange={options.setWebSearch} />
             <Segmented label="In background" choices={DELEGATION_MODES} value={options.delegation} onChange={options.setDelegation} />
 
-            <label className="flex items-start gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={options.incognito}
-                onChange={(e) => options.setIncognito(e.target.checked)}
-                className="mt-0.5 rounded-sm border-border bg-input-bg text-accent-text"
-              />
-              <span>
-                <span className="block text-xs font-semibold text-fg-muted">Incognito</span>
-                <span className="block text-xs text-fg-muted">Memoria a lungo termine spenta: nessun fatto richiamato né salvato.</span>
-              </span>
-            </label>
+            {memory && <MemorySwitches memory={memory} />}
 
             <div className="stack-y-1">
               <label htmlFor={effortId} className="block text-xs font-semibold text-fg-muted">
