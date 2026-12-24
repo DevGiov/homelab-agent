@@ -1,6 +1,6 @@
 # Dispositivi come punti d'ingresso
 
-Deciso dal maintainer il 24/12/2026: l'assistente vocale è questo agente. Uno speaker, un orologio o degli occhiali sono solo un ingresso; Home Assistant espone strumenti e non fa da assistente. Stato: la parte server della fase D1 è fatta (registro, chiavi, chiamata, messaggio, regole, simulatore); manca la scheda «Dispositivi» nella Web UI.
+Deciso dal maintainer il 24/12/2026: l'assistente vocale è questo agente. Uno speaker, un orologio o degli occhiali sono solo un ingresso; Home Assistant espone strumenti e non fa da assistente. Stato: la fase D1 è fatta (registro, chiavi, chiamata, messaggio, regole, simulatore, scheda «Dispositivi»).
 
 ## 1. L'idea
 
@@ -110,6 +110,6 @@ Il WAV può avere qualunque frequenza: parte al ritmo vero, in mono a 16 kHz. St
 
 | Fase | Cosa |
 | :--- | :--- |
-| D1 (server fatto, manca la scheda) | Registro, chiavi, `/v1/devices/call` e `/message`, regole della sezione 4 tranne la scelta fra più dispositivi, scheda «Dispositivi» nelle impostazioni, un simulatore da riga di comando (`scripts/device_sim.py`: manda un WAV, salva la risposta) |
+| D1 (fatta) | Registro, chiavi, `/v1/devices/call` e `/message`, regole della sezione 4 tranne la scelta fra più dispositivi, scheda «Dispositivi» nelle impostazioni, un simulatore da riga di comando (`scripts/device_sim.py`: manda un WAV, salva la risposta) |
 | D2 | Adattatore ESPHome e primo satellite vero; scelta fra più dispositivi; annunci (fine di un lavoro) su un dispositivo |
 | D3 | Occhiali e orologio: testo breve per lo schermo, foto a richiesta |
