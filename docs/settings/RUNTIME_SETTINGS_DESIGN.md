@@ -1,7 +1,7 @@
 # Impostazioni modificabili dalla Web UI: design
 
 **Data:** 27 novembre 2026
-**Stato:** principio deciso dal maintainer il 27/11/2026; R1 (canali e Telegram): backend costruito il 27/11/2026 sul ramo `feat/r1-settings-backend` ([sezione 8](#8-r1-come-è-stato-costruito)), interfaccia in costruzione; non ancora provato dal vivo. R2 (ricerca web, agente, metriche, scheduler): costruito il 24/12/2026 sul ramo `feat/r2-settings` ([sezione 11](#11-r2-come-è-stato-costruito-24122026)), non ancora provato dal vivo.
+**Stato:** principio deciso dal maintainer il 27/11/2026; R1 (canali e Telegram): backend costruito il 27/11/2026 sul ramo `feat/r1-settings-backend` ([sezione 8](#8-r1-come-è-stato-costruito)), interfaccia in costruzione; non ancora provato dal vivo. R2 (ricerca web, agente, metriche, scheduler): costruito il 24/12/2026 sul ramo `feat/r2-settings` ([sezione 11](#11-r2-come-è-stato-costruito-24122026)), non ancora provato dal vivo. R3 (server MCP predefinito): costruito il 24/12/2026 sul ramo `feat/r3-metamcp` ([sezione 12](#12-r3-il-server-mcp-predefinito-24122026)), non ancora provato dal vivo.
 **Contesto:** oggi il backend legge 39 impostazioni dal `.env` all'avvio. Solo i provider di modelli si gestiscono dalla Web UI ([PROVIDERS_DESIGN.md, 5.8](../providers/PROVIDERS_DESIGN.md#58-provider-gestiti-dalla-web-ui-pu)). Cambiare il resto vuol dire entrare nel container, scrivere il file e ricreare il backend.
 
 ---
@@ -33,7 +33,7 @@ Decisione del maintainer del 27/11/2026:
 | Sandbox: `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | Solo `.env`: la sandbox può ricevere dati `private`, e l'indirizzo decide dove vanno (come `LISTEN_URL` e `SPEECH_URL`) | — |
 | Audio delle chiamate: `CALL_AUDIO_DIR` | Solo `.env` (un percorso di dati); l'interruttore `keep_call_audio` è nella sezione `voice` | [VOICE_DESIGN 5.6](../channels/VOICE_DESIGN.md#56-laudio-delle-chiamate-per-un-giorno) |
 | Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` (sezione `system`, scheda "Agente") | UI, subito: il campionatore e lo scheduler si riavviano da soli | ✅ R2 |
-| MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` | UI, con riconnessione del client MCP | R3 |
+| MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` (credenziale) (sezione `metamcp`, scheda "Server MCP", scheda del server predefinito) | UI, subito: il catalogo dei tool si ricarica | ✅ R3 ([12](#12-r3-il-server-mcp-predefinito-24122026)) |
 | Contesto della conversazione: `MEMORY_AUTOCOMPACT` (acceso), `MEMORY_AUTOCOMPACT_THRESHOLD` (0,8; da 0,5 a 0,95) (sezione `memory`, scheda "Memoria") | UI, subito (vale dal turno successivo) | W23 ([11-USAGE](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)) |
 | Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
 
@@ -169,4 +169,21 @@ Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route 
 
 Differenze dal contratto: il ripiego della lingua può essere vuoto (= non si riprova, come prima con `SEARCH_FALLBACK_LANG=`); nel `.env` i nomi dei motori si accettano anche in maiuscolo (si salvano in minuscolo); il vincolo dal `.env` qui sopra.
 
-**R3 (MetaMCP), verificato il 24/12/2026:** non si cambia ancora dalla UI. Il server predefinito compare nella scheda "MCP" ma viene dal `.env` (`store.builtin_server`), è di sola lettura (le API rispondono 400 e la scheda non mostra la modifica) e `/v1/status` legge `METAMCP_URL` direttamente.
+## 12. R3: il server MCP predefinito (24/12/2026)
+
+La sezione `metamcp` ([`mcp/config.py`](../../backend/app/mcp/config.py)), con le route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/metamcp`) e `POST /v1/settings/metamcp/test`. Con essa la fase R è finita.
+
+- **Campi:** `url` (`METAMCP_URL`; http/https o vuoto = nessun server predefinito) e la credenziale `api_key` (`METAMCP_API_KEY`, solo caratteri visibili). Se le impostazioni non si leggono valgono quelle del `.env`: è un collegamento, non un limite.
+- **La chiave è legata al suo indirizzo**, come quelle dei provider ([5.8.9](../providers/PROVIDERS_DESIGN.md#589-credenziali-legate-allindirizzo)): un indirizzo diverso senza la chiave scritta nella stessa richiesta è 409 `secret_required`; quella del `.env` vale solo per l'indirizzo del `.env`, anche togliendo quella della UI. In più la regola vale alla lettura: se il `.env` cambia e la chiave del `.env` si trova accanto a un indirizzo salvato dalla UI diverso dal suo, non parte (`status.key_withheld`).
+- **Conferma** (409 `confirm_required`) per un indirizzo non vuoto diverso, sul valore effettivo prima e dopo. Il ripristino non la chiede al backend (come le altre sezioni): la chiede la UI.
+- **Ciò che era stato scelto per il server di prima si azzera** prima di salvare, anche con il ripristino; se non si riesce, non si salva nulla. Le tre cose non portano il nome del server predefinito: la sensibilità (`mcp_flow_settings`) è per prefisso o nome del tool, le impostazioni dei tool (`mcp_tool_settings`) per nome del catalogo, i permessi (`tool_permissions` e quelli della chat) per nome senza prefisso. Quindi si tolgono: sensibilità e impostazioni di tutto ciò che non è di un server aggiunto dalla UI (`<id>`, `<id>__...`), e i permessi di ogni tool che non è di questo codice, **anche quelli dei server aggiunti dalla UI**, che non si distinguono. Restare senza indirizzo non azzera: lo fa l'indirizzo che arriva dopo.
+- **Dopo il salvataggio** il client vecchio si chiude (senza aspettare una chiamata in corso) e il catalogo si ricarica; una ricarica partita prima del cambio si ripete. Un server che non risponde non annulla il salvataggio: lo dicono lo stato e la scheda, e i tool di prima non restano.
+- **Prova:** con la bozza, senza salvare, solo `{ok, tools, error}`. Con un indirizzo nuovo la chiave di quello di prima non parte e non si fa nessuna richiesta. Il client MCP toglie la chiave da ogni errore e dai log.
+- **Lettori:** `store.builtin_server` (hub, campioni di salute) e `/v1/status` usano i valori effettivi.
+
+**Cosa resta fuori:**
+
+- Un turno già in corso al momento del cambio tiene la classificazione letta quando è partito, e una conferma già in attesa, se approvata dopo, esegue sul server nuovo.
+- Un cambio di `METAMCP_URL` nel `.env` (con un riavvio) non azzera le scelte: l'azzeramento segue i cambi fatti dalla UI.
+- Il server nuovo che esponga tool con il prefisso di un server aggiunto dalla UI prende il nome di quei tool, e con esso la loro classificazione (succedeva già cambiando il `.env`).
+- Con `METAMCP_API_KEY` impostata, per un server nuovo senza autenticazione va scritta comunque una chiave: quella del `.env` non si può "togliere", come per i provider.

@@ -155,7 +155,7 @@ Le impostazioni si cambiano dalla Web UI mentre il servizio gira, con il `.env` 
 | :--- | :--- | :--- |
 | R1 | ~~**Canali**: modulo generico, Telegram dalla UI (token, utenti ammessi, livello, prova del bot), riavvio a caldo del canale, scheda "Canali"~~ ✅ 2026-11-27 (installato su CT 125; scheda provata nel browser a 1280 e 320 px, axe 0 violazioni; utente ammesso e indirizzo della Web UI impostati dalla UI con la conferma) | La prova con il bot vero aspetta il token, che il maintainer inserisce dalla scheda |
 | R2 | ~~**Ricerca web, limiti dell'agente, watchdog, metriche, scheduler**: sezioni `search`, `agent`, `system`, scheda "Agente"~~ ✅ 2026-12-24 ([sezione 11](../settings/RUNTIME_SETTINGS_DESIGN.md#11-r2-come-è-stato-costruito-24122026); provata in locale nel browser a 320 e 1280 px, non ancora installata). Firecracker resta nel `.env` | |
-| R3 | **MetaMCP** con riconnessione | Il server predefinito è di sola lettura nella scheda "MCP": mancano la modifica di indirizzo e chiave e la lettura effettiva in `/v1/status` |
+| R3 | ~~**MetaMCP**: indirizzo e chiave del server predefinito dalla scheda "Server MCP", con prova, riconnessione e azzeramento di ciò che era stato scelto per il server di prima~~ ✅ 2026-12-24 ([sezione 12](../settings/RUNTIME_SETTINGS_DESIGN.md#12-r3-il-server-mcp-predefinito-24122026); provata con server finti, non ancora installata) | La fase R è finita |
 
 
 ## Fase C — Canali di interazione
