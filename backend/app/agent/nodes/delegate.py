@@ -26,7 +26,7 @@ CONTINUE = "retrieve_memory"
 DELEGATED_MODES = ("act", "plan")
 # Gruppi di tool che rispondono in pochi secondi, senza servizi esterni: in una chiamata un lavoro breve che usa solo questi
 # si fa subito ("quanto fa 17 per 23", "che impegni ho domani"), invece di annunciarne l'esito dopo
-SHORT_GROUPS = frozenset({"code", "memory", "calendar", "automations"})
+SHORT_GROUPS = frozenset({"code", "memory", "calendar", "automations", "notes"})
 FIXED_REPLY = "Ci penso io: ti scrivo qui quando ho finito."
 
 

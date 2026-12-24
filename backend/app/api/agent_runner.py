@@ -697,6 +697,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         current_session_var.set(sess)
         channel_style_var.set(style_hint or None)
         origin.device_var.set(device)
+        origin.channel_var.set(channel)
         rich_answer_var.set(channel is None)  # i blocchi `chart` e `mermaid` si disegnano solo nella Web UI
         turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)

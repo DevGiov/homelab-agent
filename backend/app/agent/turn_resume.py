@@ -47,6 +47,7 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
         "request_forwarded": flows.is_forwarded(state.get("request_tag")),
         "device": state.get("device"),  # chiesta a un dispositivo: vale anche dopo una ripresa
+        "channel": state.get("channel"),
     }
 
 
@@ -63,6 +64,7 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
 
     state = checkpoint["state"]
     origin.device_var.set(meta_of(checkpoint).get("device"))
+    origin.channel_var.set(meta_of(checkpoint).get("channel"))
     sess = current_session_var.get()
     if sess is not None:
         sess.reasoning_used.restore(meta_of(checkpoint).get("reasoning"), state.get("reasoning_used"))

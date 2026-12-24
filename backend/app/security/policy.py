@@ -73,6 +73,7 @@ VIEW_TOOLS = {
 
     # Conoscenza, Memoria & Web
     "web_search", "http_get", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image",
+    "note_add", "note_list",
 
     # Email & Briefing (Milestone M2 & M4)
     "email_fetch_unread", "email_create_draft", "save_briefing_artifact", "save_artifact", "save_report",
@@ -112,6 +113,7 @@ TOOL_CATEGORIES = {
     "run_agy_bootstrap": "provisioning", "create_service": "provisioning",
     "python_interpreter": "code.sandboxed", "web_search": "web.read",
     "recall_memory": "memory.read", "search_conversations": "memory.read", "propose_procedure": "memory.propose", "knowledge_search": "kb.read", "inspect_image": "vision.read",
+    "note_add": "notes.write", "note_list": "notes.read",
     "list_automation_templates": "automations.read", "list_automations": "automations.read",
     "get_automation_details": "automations.read", "create_automation_from_template": "automations.write",
     "create_custom_automation": "automations.write", "trigger_automation_run": "automations.exec",
@@ -486,7 +488,8 @@ def enforce_guardrails(
 
     # 3. MODALITÀ SAFEST: Ogni tool esterno richiede conferma (eccetto web_search e memoria)
     if sec_mode in SAFEST_MODES:
-        if clean_name in ("web_search", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image"):
+        if clean_name in ("web_search", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image",
+                          "note_add", "note_list"):
             return None
 
         # Se già esplicitamente pre-approvato

@@ -16,7 +16,8 @@ MAX_TASK_CHARS = 200
 MAX_ARGS_CHARS = 80
 MAX_ERROR_CHARS = 120
 # Tool del registry 'memory': consultarli o proporre una procedura non è un'esecuzione da ricordare
-MEMORY_TOOLS = frozenset({"recall_memory", "search_conversations", "knowledge_search", "propose_procedure"})
+MEMORY_TOOLS = frozenset({"recall_memory", "search_conversations", "knowledge_search", "propose_procedure",
+                          "note_add", "note_list"})
 RELEVANT_SCORE = 0.5  # somiglianza minima con la richiesta
 KEYWORD_RELEVANT_SCORE = 0.35  # per gli episodi trovati per parole in comune
 

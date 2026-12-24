@@ -257,6 +257,9 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "recall_memory": ToolFlow(Label.PRIVATE),
     "search_conversations": ToolFlow(Label.PRIVATE),
     "propose_procedure": ToolFlow(Label.INTERNAL),
+    # Appunti: l'etichetta vera è quella degli appunti letti
+    "note_add": ToolFlow(Label.PUBLIC),
+    "note_list": ToolFlow(Label.PRIVATE),
     "knowledge_search": ToolFlow(Label.INTERNAL, note="l'etichetta vera è quella dei documenti trovati"),
     # Posta e calendario: privati; ciò che arriva da altri non è attendibile
     "email_fetch_unread": ToolFlow(Label.PRIVATE, True),
@@ -477,6 +480,9 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
             label = _kb_result_label(result, default=flow.result)
         elif clean == "recall_memory" and isinstance(result, dict) and isinstance(result.get("results"), list):
             label = _facts_result_label(result["results"])
+        elif clean == "note_list" and isinstance(result, dict) and isinstance(result.get("notes"), list):
+            rows = result["notes"]
+            return tag_of(_facts_result_label(rows), reason, any(not isinstance(r, dict) or r.get("untrusted") for r in rows))
         elif clean.startswith("things_") and isinstance(result, dict):
             label = Label.parse(result.get("data_label"), flow.result)
         elif clean.startswith("background_task") and isinstance(result, dict) and (isinstance(result.get("tasks"), list)

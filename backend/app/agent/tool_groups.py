@@ -2,7 +2,7 @@
 
 Il primo passo di un turno costava ~9K token di prompt, di cui la metà erano le definizioni dei 29 tool. Ogni tool
 appartiene a un **gruppo**: un registry (`web`, `code`, `memory`, `vision`, `email`, `automations`, `calendar`,
-`executors`, `projects`, `tasks`, `things`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
+`executors`, `projects`, `tasks`, `things`, `notes`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
 descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal catalogo.
 
 **Chi sceglie.** Il router, nella chiamata che fa già a ogni turno, restituisce i nomi dei gruppi utili alla richiesta
@@ -59,6 +59,7 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, systems): list them, read their state, act on them",
+    "notes": "note something down to come back to (only when asked), list the user's notes",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)

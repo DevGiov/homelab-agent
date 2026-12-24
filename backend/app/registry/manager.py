@@ -16,6 +16,7 @@ from app.registry.email_tool import EmailRegistry
 from app.registry.executors_tool import ExecutorsRegistry
 from app.registry.mcp import MCPRegistry
 from app.registry.memory import MemoryRegistry
+from app.registry.notes_tool import NotesRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
 from app.registry.things import ThingsReadRegistry, ThingsRegistry
@@ -61,6 +62,7 @@ class ToolRegistryManager:
         self.register_registry(TasksReadRegistry())
         self.register_registry(ThingsRegistry())
         self.register_registry(ThingsReadRegistry())
+        self.register_registry(NotesRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry

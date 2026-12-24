@@ -304,6 +304,7 @@ class TaskManager:
         current_session_var.set(sess)
         channel_style_var.set(task["options"].get("style_hint") or None)
         origin.device_var.set(task["options"].get("device"))
+        origin.channel_var.set(task["origin_channel"])
         rich_answer_var.set(task["origin_channel"] in (None, VOICE))  # solo la Web UI disegna i blocchi `chart` e `mermaid`
         turn_instruction_var.set(project_execution.thread_instruction(task["thread_id"]))
         providers.turn_provider_var.set(task["provider"])
