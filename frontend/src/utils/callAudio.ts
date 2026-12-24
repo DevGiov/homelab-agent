@@ -7,15 +7,31 @@ export interface Microphone {
   stop: () => void;
 }
 
-/** Apre il microfono (lancia l'errore del browser se non si può) e ne manda i pezzi: PCM a 16 bit, mono, 16 kHz. */
-export async function openMicrophone(onChunk: (pcm: ArrayBuffer) => void): Promise<Microphone> {
+/** Una telefonata in arrivo o lo schermo spento sospendono l'audio della pagina: quando si può, riparte. Restituisce come smettere. */
+function keepRunning(audio: AudioContext, wanted = () => true): () => void {
+  const wake = () => {
+    if (wanted() && audio.state !== 'running' && audio.state !== 'closed' && document.visibilityState === 'visible') audio.resume().catch(() => {});
+  };
+  audio.addEventListener('statechange', wake);
+  document.addEventListener('visibilitychange', wake);
+  return () => {
+    audio.removeEventListener('statechange', wake);
+    document.removeEventListener('visibilitychange', wake);
+  };
+}
+
+/** Apre il microfono (lancia l'errore del browser se non si può) e ne manda i pezzi: PCM a 16 bit, mono, 16 kHz. `onLost`: è
+ * stato staccato, o il permesso tolto. */
+export async function openMicrophone(onChunk: (pcm: ArrayBuffer) => void, onLost: () => void): Promise<Microphone> {
   // Il browser toglie dal microfono la voce che esce dall'altoparlante: senza, l'agente interromperebbe sé stesso
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   });
   const audio = new AudioContext();
+  const letGo = keepRunning(audio);
   const stop = () => {
-    stream.getTracks().forEach((track) => track.stop());
+    letGo();
+    stream.getTracks().forEach((track) => track.stop()); // non fa partire `ended`: quello è solo del browser
     void audio.close();
   };
   try {
@@ -30,6 +46,7 @@ export async function openMicrophone(onChunk: (pcm: ArrayBuffer) => void): Promi
     stop();
     throw err;
   }
+  stream.getTracks().forEach((track) => track.addEventListener('ended', onLost));
   return { setMuted: (muted) => stream.getAudioTracks().forEach((track) => (track.enabled = !muted)), stop };
 }
 
@@ -38,6 +55,8 @@ export class CallSpeaker {
   private readonly audio = new AudioContext();
   private readonly playing = new Set<AudioBufferSourceNode>();
   private at = 0;
+  private held = false;
+  private readonly letGo = keepRunning(this.audio, () => !this.held);
 
   play(pcm: ArrayBuffer, sampleRate: number) {
     const samples = pcmReader()(new Uint8Array(pcm));
@@ -56,10 +75,12 @@ export class CallSpeaker {
 
   /** L'utente parla sopra: silenzio, ma da qui si può riprendere. */
   hold() {
+    this.held = true;
     void this.audio.suspend();
   }
 
   resume() {
+    this.held = false;
     void this.audio.resume();
   }
 
@@ -68,10 +89,11 @@ export class CallSpeaker {
     this.playing.forEach((source) => source.stop());
     this.playing.clear();
     this.at = 0;
-    void this.audio.resume();
+    this.resume();
   }
 
   close() {
+    this.letGo();
     void this.audio.close();
   }
 }

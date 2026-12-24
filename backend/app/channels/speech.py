@@ -19,7 +19,10 @@ CHART_NOTE = "Il grafico è nella chat."
 REST_NOTE = "Il resto è nella chat."
 
 _URL = re.compile(r"https?://\S+")
-_BULLET = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
+_BULLET = re.compile(r"^\s*[-*+•]\s+")
+# Il numero di una voce di elenco si legge: «uno, accendi il forno». Dopo un punto fermo è spesso la risposta («Quanto fa? 42. Poi…»)
+_NUMBER = re.compile(r"^\s*(\d{1,2})[.)]\s+")
+_ITEM = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
 # Un modello compresso infila a volte una parola cinese o russa in una frase italiana: la voce la leggerebbe «cinese lettera, cinese lettera»
 _OTHER_SCRIPTS = re.compile("[\u0400-\u052F\u0590-\u06FF\u0900-\u0E7F\u3000-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]+")
@@ -56,7 +59,7 @@ def spoken_text(text: str) -> str:
     text = _LINK.sub(lambda m: "" if m.group(1) == m.group(2) else m.group(1), _IMAGE.sub("", text))
     out = []
     for line in strip_markdown(text).splitlines():
-        line = _URL.sub("", _EMOJI.sub("", _BULLET.sub("", line)))
+        line = _URL.sub("", _EMOJI.sub("", _NUMBER.sub(r"\1, ", _BULLET.sub("", line))))
         line = re.sub(r"\s+", " ", line).strip()
         if re.search(r"\w", line):
             out.append(line if _ENDS.search(line) else line + ".")
@@ -134,7 +137,7 @@ class SpokenStream:
                     return None
             elif at > 0:
                 return at  # la riga dopo è di altro genere: quelle prima sono intere
-            elif sentence := _SENTENCE.search(line, bullet.end() if (bullet := _BULLET.match(line)) else 0):
+            elif sentence := _SENTENCE.search(line, bullet.end() if (bullet := _ITEM.match(line)) else 0):
                 return sentence.end()
             elif ended:
                 return len(line)

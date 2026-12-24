@@ -468,10 +468,10 @@ def agent_loop_llm_fns(model: Optional[str], state_images: Optional[List[str]]) 
                         reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
 
     def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None,
-                           stream_mode="all", draft_limit=None, *, tag: Tag, role: str):
+                           stream_mode="all", draft_limit=None, max_tokens=4096, *, tag: Tag, role: str):
         # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono.
         # `stream_mode` "reasoning_only": il testo non arriva all'utente (la risposta si riscrive a un livello più alto)
-        return call_llm(prompt, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, model=model,
+        return call_llm(prompt, system_prompt=system_prompt, max_tokens=max_tokens, thinking=thinking, model=model,
                         stream_mode=stream_mode, reasoning_phase=reasoning_phase, images=state_images, history=history,
                         tools=tools, images_with_history=True, draft_limit=draft_limit, tag=tag, role=role)
 

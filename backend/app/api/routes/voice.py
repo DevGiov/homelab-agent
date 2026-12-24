@@ -83,8 +83,10 @@ def warm_voice(background: BackgroundTasks):
 
 
 @router.post("/v1/voice/transcribe", dependencies=[Depends(_require_listening)])
-def transcribe_audio(file: UploadFile = File(...), thread_id: Optional[str] = Form(None)):
-    """`thread_id`: la conversazione in cui il testo finirà, per correggere le parole sentite male da ciò di cui si parla."""
+def transcribe_audio(file: UploadFile = File(...), thread_id: Optional[str] = Form(None), provider: Optional[str] = Form(None),
+                     model: Optional[str] = Form(None)):
+    """`thread_id`, `provider` e `model`: la conversazione in cui il testo finirà e il modello scelto, per correggere le parole
+    sentite male da ciò di cui si parla. L'utente non l'ha ancora inviato: fin lì il testo è privato, qualunque sia il modello."""
     data = file.file.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
         raise _error(413, "audio_too_large", f"L'audio è troppo lungo: al massimo {voice.MAX_SECONDS // 60} minuti.")
@@ -92,7 +94,7 @@ def transcribe_audio(file: UploadFile = File(...), thread_id: Optional[str] = Fo
         text = voice.transcribe(data, tag_of(Label.PRIVATE, "audio della Web UI"))
     except (voice.VoiceError, FlowDenied) as e:
         raise _failed(e) from None
-    return {"text": hearing.corrected(text, thread_id=thread_id)}
+    return {"text": hearing.corrected(text, thread_id=thread_id, provider=provider, model=model, sensitivity=Label.PRIVATE.key)}
 
 
 @router.post("/v1/voice/speak", dependencies=[Depends(_require_speech)])

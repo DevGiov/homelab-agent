@@ -45,7 +45,7 @@ def formulate_visual_search_query(task: str, images: List[str], model: Optional[
         clean_q = re.sub(r'^(?:query|ricerca|cerca|search)[:\s]+', '', clean_q, flags=re.IGNORECASE).strip()
         clean_q = re.sub(r'\s+', ' ', clean_q)
         if clean_q and len(clean_q) >= 3:
-            logger.info(f"Visual query grounding formulated successfully: '{clean_q}' (from task: '{task}')")
+            logger.info(f"Visual query grounding formulated successfully: '{clean_q}'")
             return clean_q
     except Exception as e:
         logger.warning(f"Visual query grounding failed (fallback to original task): {e}")
@@ -90,13 +90,13 @@ def web_prefetch_node(state: AgentState) -> AgentState:
 
     # Mode evaluation: 'off' | False -> skip
     if web_search_val is False or web_search_val == "off":
-        logger.info(f"Web prefetch [OFF]: skipped for '{task}'")
+        logger.info("Web prefetch [OFF]: skipped")
         return state
 
     # Mode evaluation: 'on' | True -> always prefetch (unless the model decided the image alone answers the request)
     elif web_search_val is True or web_search_val == "on":
         if images and len(images) > 0 and route_decision.get("image_only") is True:
-            logger.info(f"Purely visual request: skipping web prefetch [ON] for '{task}'")
+            logger.info("Purely visual request: skipping web prefetch [ON]")
             return state
         effective_query = route_decision.get("web_search_query") or task
         logger.info(f"Web prefetch [ON]: activated for query '{effective_query}'")
@@ -115,11 +115,11 @@ def web_prefetch_node(state: AgentState) -> AgentState:
             )
 
         if not should_run:
-            logger.info(f"Web prefetch [AUTO]: skipped for query '{task}' (decision: {route_decision.get('reasoning')})")
+            logger.info("Web prefetch [AUTO]: skipped")
             return state
 
         effective_query = route_decision.get("web_search_query") or task
-        logger.info(f"Web prefetch [AUTO]: activated for query '{effective_query}' (task: '{task}')")
+        logger.info(f"Web prefetch [AUTO]: activated for query '{effective_query}'")
 
     # Tag della query: scritta dal router (che vede la richiesta e gli ultimi messaggi) o la richiesta stessa
     query_tag = flows.join(state.get("routing_tag") or state.get("tag")) if route_decision.get("web_search_query") \
@@ -153,7 +153,7 @@ def web_prefetch_node(state: AgentState) -> AgentState:
         return {"web_prefetch_data": None, "web_prefetch_metadata": meta}
 
     emit_event("web_prefetch.started", {"query": effective_query})
-    logger.info(f"Avvio web prefetch per query: '{effective_query}' (task originale: '{task}')")
+    logger.info(f"Avvio web prefetch per query: '{effective_query}'")
 
     try:
         # Attraverso il ToolRegistryManager, come il tool web_search: guardrail, impostazioni del tool e audit

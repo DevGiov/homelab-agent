@@ -74,6 +74,26 @@ describe('Chat: la chiamata', () => {
   });
   afterEach(cleanup);
 
+  it('il microfono silenziato mentre si apre nasce silenziato', async () => {
+    let opened: (m: typeof microphone) => void = () => {};
+    openMicrophone.mockReturnValue(new Promise((resolve) => (opened = resolve)));
+    setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Chiama' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Silenzia il microfono' }));
+    await act(async () => opened(microphone));
+    expect(microphone.setMuted.mock.calls).toEqual([[true]]);
+    fireEvent.click(screen.getByRole('button', { name: 'Riattiva il microfono' }));
+    expect(microphone.setMuted).toHaveBeenLastCalledWith(false);
+  });
+
+  it('un microfono scollegato chiude la chiamata e lo dice', async () => {
+    setup();
+    await call();
+    act(() => openMicrophone.mock.calls[0][1]());
+    expect(bar()).toBeNull();
+    expect(await screen.findByText(/Il microfono si è scollegato/)).toBeTruthy();
+  });
+
   it('senza una voce il pulsante non c\'è', async () => {
     setup(false);
     await screen.findByRole('button', { name: 'Detta il messaggio' });

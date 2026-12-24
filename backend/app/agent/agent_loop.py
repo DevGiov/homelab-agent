@@ -627,6 +627,12 @@ class AgentLoop:
         """Prima scelta del modello sul catalogo della modalità, senza eseguire nulla (valutazione dei modelli)."""
         return self._select_tool(1, self._selection_system_prompt())
 
+    def warm(self) -> None:
+        """Il primo passo nativo con un solo token in uscita: il server dei modelli tiene in cache system prompt e tool."""
+        self.call_llm_native_fn(prompts.native_user_prompt(self.task, self.now, None, "", 0), prompts.native_system_prompt(self.mode),
+                                self._native_tool_defs(), thinking=self._select_level(), stream_mode="none", max_tokens=1,
+                                tag=self.tag, role=roles.ANSWER)
+
     def _react(self, first_step: int = 1) -> Dict[str, Any]:
         system_prompt = None
         native_prompt = None

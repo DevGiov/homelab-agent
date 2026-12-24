@@ -1,5 +1,6 @@
 """La chiamata (`/v1/voice/call`): quando una frase finisce, cosa si legge, chi interrompe chi. Il microfono finto è un'onda
 quadra: il rilevatore di prova la riconosce dal volume. Turni, trascrizione e sintesi sono sostituiti; nessuna rete."""
+import asyncio
 import json
 import threading
 import time
@@ -17,7 +18,7 @@ from app.api.main import api
 from app.api.routes import voice as voice_routes
 from app.channels import call, call_news, hearing, turn_taking, voice
 from app.channels.base import VOICE
-from app.channels.speech import SpokenStream
+from app.channels.speech import SpokenStream, speech_pieces
 from app.channels.turn_taking import FRAME, FRAME_MS, Endpointer
 from app.core.config import settings
 from app.memory import thread_store
@@ -91,6 +92,16 @@ def test_sentences_come_out_as_soon_as_they_are_complete():
     assert pieces_of("1. Accendi il forno. Poi aspetta\n") == (["1. Accendi il forno. ", "Poi aspetta\n"], [])
 
 
+@pytest.mark.parametrize("answer, read", [
+    ("391. È il risultato di 17 per 23.", ["trecentonovantuno.", "È il risultato di diciassette per ventitré."]),
+    ("Quanto fa? 42. Poi altro.", ["Quanto fa?", "quarantadue, Poi altro."]),
+    ("1. Accendi il forno.\n2. Aspetta.", ["uno, Accendi il forno.", "due, Aspetta."]),
+])
+def test_a_number_that_opens_a_sentence_is_read(answer, read):
+    out, rest = pieces_of(answer)
+    assert " ".join(p for text in out + rest for p in speech_pieces(text, "it")) == " ".join(read)
+
+
 def test_code_and_tables_stay_whole():
     code = "```py\nx = 1. \ny = 2\n```\n"
     table = "| a | b |\n|---|---|\n| 1. | 2 |\n"
@@ -108,10 +119,10 @@ class World:
         self.speech_seconds = 0.01
         self.listening = threading.Event()  # la trascrizione aspetta qui
         self.listening.set()
-        self.verdicts, self.situations = {}, []  # parole sentite -> (che cosa farne, parole corrette)
+        self.verdicts, self.checks = {}, []  # parole sentite -> (che cosa farne, parole corrette)
 
     def check(self, text, situation, **options):
-        self.situations.append(situation)
+        self.checks.append((situation, options))
         kind, right = self.verdicts.get(text, (hearing.REQUEST, text))
         return hearing.Heard(kind=kind, text=right)
 
@@ -150,7 +161,7 @@ def phone(monkeypatch):
     monkeypatch.setattr(voice, "transcribe_samples", fake.transcribe)
     monkeypatch.setattr(voice, "speak", fake.speak)
     monkeypatch.setattr(hearing, "check", fake.check)
-    monkeypatch.setattr(hearing, "warm", lambda *a: None)
+    monkeypatch.setattr(call.Call, "_warm_model", lambda *a: None)
     monkeypatch.setattr(turn_taking, "VoiceDetector", lambda: by_volume)
     monkeypatch.setattr(agent_runner, "submit_turn", fake.submit)
     monkeypatch.setattr(agent_runner, "stop_turn", fake.stop)
@@ -268,7 +279,9 @@ def test_an_ok_over_the_voice_does_not_stop_it(phone, line):
     assert line.until("ignored")["text"] == "ok"
     line.until("resume")
     assert "clear" not in line.kinds()[line.kinds().index("hold"):] and len(phone.turns) == 1
-    assert phone.situations == [hearing.WAITING, "saying: «Una storia lunga.»"]
+    (before, options), (during, _) = phone.checks
+    assert before == hearing.WAITING and options["sensitivity"] == "private"  # il livello della chiamata, prima che la conversazione lo salvi
+    assert (during.doing, during.words, during.tag.label) == ("saying", "Una storia lunga.", Label.PRIVATE)
 
 
 def test_stop_silences_the_voice_without_an_answer(phone, line):
@@ -309,6 +322,114 @@ def test_a_broken_off_phrase_without_the_rest_is_answered(phone, line, monkeypat
     assert phone.turns[0][0] == "Vorrei sapere se"  # le parole corrette, non quelle sentite
 
 
+def test_a_broken_off_noise_does_not_cost_the_answer(phone, line, monkeypatch):
+    monkeypatch.setattr(call, "UNFINISHED_SECONDS", 0.2)
+    phone.words, phone.speech_seconds = ["racconta", "e come"], 3
+    phone.verdicts["e come"] = (hearing.UNFINISHED, "e come")
+    line.say()
+    line.until("turn")
+    phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    line.until("audio")
+    line.say()
+    line.until("hold")
+    line.until("resume")
+    assert phone.stopped == [] and len(phone.turns) == 1
+
+
+def test_the_voice_waits_for_a_user_who_is_talking(phone, line):
+    phone.words, phone.speech_seconds = ["racconta", None], 3
+    line.say()
+    line.until("turn")
+    line.ws.send_bytes(pcm(LOUD, 600))  # riprende a parlare mentre la risposta si prepara
+    line.until("state", state="hearing")
+    phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    line.until("audio")
+    assert "hold" in line.kinds()[line.kinds().index("turn"):]
+    line.ws.send_bytes(pcm(SILENT, 700))
+    line.until("resume")
+
+
+def test_two_noises_in_a_row_do_not_shorten_the_voice(phone, line):
+    phone.words, phone.speech_seconds = ["racconta", None, None], 1.2
+    line.say()
+    line.until("turn")
+    phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    line.until("audio")
+    phone.transcribed.clear()
+    phone.listening.clear()
+    line.say()
+    line.until("hold")
+    assert phone.transcribed.wait(5)
+    time.sleep(1.4)  # più di quanto dura la voce
+    line.say()
+    line.until("state", state="hearing")
+    line.until("state", state="thinking")
+    phone.listening.set()
+    line.until("resume")
+    assert line.until("state")["state"] == "speaking"
+    assert line.kinds().count("hold") == 1
+
+
+def test_voice_that_arrives_while_it_is_held_counts_from_there(phone):
+    class Socket:
+        async def send_text(self, text): ...
+        async def send_bytes(self, data): ...
+
+    async def left_after_the_pause():
+        talk = call.Call(Socket(), call.CallOptions())
+        talk._held_at = time.monotonic() - 30
+        talk._sound_ends = talk._held_at + 1
+        await talk._play([(b"\0\0" * 2000, 1000)], 0)
+        await talk._resume()
+        return talk._sound_ends - time.monotonic()
+
+    assert asyncio.run(left_after_the_pause()) == pytest.approx(3, abs=0.5)  # il secondo che mancava, più i due appena arrivati
+
+
+def test_a_microphone_that_goes_silent_closes_the_phrase(phone, line, monkeypatch):
+    monkeypatch.setattr(call, "MIC_GAP_SECONDS", 0.2)
+    phone.words = ["che ore"]
+    line.ws.send_bytes(pcm(LOUD, 600))
+    assert line.until("heard")["text"] == "che ore"
+
+
+def test_a_transcription_that_hangs_does_not_block_the_call(phone, line, monkeypatch):
+    monkeypatch.setattr(call, "TRANSCRIBE_SECONDS", 0.1)
+    phone.words = ["persa", "eccomi"]
+    phone.listening.clear()
+    line.say()
+    assert line.until("notice")["message"] == call.NOT_HEARD
+    phone.listening.set()
+    _until(lambda: phone.words == ["eccomi"])
+    line.say()
+    assert line.until("heard")["text"] == "eccomi"
+
+
+def test_a_new_conversation_stays_one_when_its_first_phrase_is_interrupted(phone, monkeypatch):
+    born, asked = threading.Event(), []
+
+    def slow(task, thread_id, **options):
+        asked.append(thread_id)
+        if len(asked) == 1:
+            born.wait(5)
+        return phone.submit(task, thread_id, **options)
+
+    monkeypatch.setattr(agent_runner, "submit_turn", slow)
+    phone.words = ["parlami di", "anzi del mare"]
+    with TestClient(api) as client, client.websocket_connect("/v1/voice/call") as ws:
+        ws.send_json({"type": "start"})
+        talk = Line(ws)
+        talk.until("state", state="listening")
+        talk.say()
+        _until(lambda: asked == [None])
+        talk.say()
+        talk.until("heard", text="anzi del mare")
+        born.set()
+        talk.until("turn")
+        assert asked == [None, "nuova"]
+        talk.end()
+
+
 def test_the_turn_gets_the_corrected_words(phone, line):
     phone.words = ["parlami di QN4"]
     phone.verdicts["parlami di QN4"] = (hearing.REQUEST, "Parlami di Qwen4.")
@@ -319,7 +440,7 @@ def test_the_turn_gets_the_corrected_words(phone, line):
     phone.words = ["aspetta"]
     line.say()
     line.until("clear")
-    assert phone.situations[-1] == "preparing the answer to: «Parlami di Qwen4.»"
+    assert phone.checks[-1][0] == hearing.Situation("preparing the answer to", "Parlami di Qwen4.")
 
 
 def test_a_pause_in_the_middle_of_a_phrase_makes_one_turn(phone, line):

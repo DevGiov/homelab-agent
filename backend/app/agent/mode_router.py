@@ -150,7 +150,9 @@ def route_turn(
         extra_instructions.append(
             "- NOTE: The user is on a phone call and waits in silence during a search. This overrides the Web Search Policy: set "
             "'web_search_needed': true only for facts that change over time (news, prices, weather, results, latest versions) or when "
-            "the user asks to search. Stable facts, history, definitions and explanations need no search.")
+            "the user asks to search. Stable facts, history, definitions and explanations need no search. The words come from speech "
+            "recognition: when the user says you misunderstood, the name in the earlier messages was probably misheard, so leave it out "
+            "of the query and describe what they mean.")
 
     groups = tool_groups.router_groups()
     group_names = [g.name for g in groups]
@@ -263,7 +265,7 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             effort=_valid_effort(parsed.get("effort")),
             difficulty=valid_difficulty(parsed.get("difficulty")),
         )
-        logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, difficulty={decision.difficulty}, query='{decision.web_search_query}' (reason: {decision.reasoning}) for '{user_input[:50]}'")
+        logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, difficulty={decision.difficulty}, query='{decision.web_search_query}'")
         return decision
 
     # 2. Fallback semantico resiliente (LLM offline, timeout o risposta vuota)

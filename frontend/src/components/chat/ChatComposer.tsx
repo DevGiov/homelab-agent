@@ -2,6 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, Image as ImageIcon, Loader2, Mic, Paperclip, Pause, Phone, Play, Send, Square, WandSparkles, X } from 'lucide-react';
 import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
+import type { DictationTarget } from '../../api/voice';
 import { canRecord, useDictation } from '../../hooks/useDictation';
 import { isAudioFile } from '../../utils/audio';
 import { STATUS_BUTTON } from '../../theme/statusFill';
@@ -26,7 +27,7 @@ interface ChatComposerProps {
   /** Riscrive il testo in una richiesta completa; null = non riuscita (lo dice la chat) e il testo resta com'era. */
   onImprove?: (text: string) => Promise<Brief | null>;
   /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
-  dictation?: { maxSeconds: number; threadId?: string | null; onError: (message: string) => void; onStart?: () => void };
+  dictation?: DictationTarget & { maxSeconds: number; onError: (message: string) => void; onStart?: () => void };
   /** Comincia una chiamata. Assente = non si può (manca la voce, o ce n'è già una). */
   onCall?: () => void;
 }
@@ -79,7 +80,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setInput((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text));
     textareaRef.current?.focus();
   }, []);
-  const voice = useDictation({ maxSeconds: dictation?.maxSeconds ?? 0, threadId: dictation?.threadId, onText: addDictated, onError: dictation?.onError ?? noop });
+  const voice = useDictation({ ...dictation, maxSeconds: dictation?.maxSeconds ?? 0, onText: addDictated, onError: dictation?.onError ?? noop });
   const isRecording = voice.state === 'recording';
 
   const toggleMic = () => {

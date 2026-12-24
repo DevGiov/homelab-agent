@@ -15,11 +15,19 @@ export const getVoiceStatus = (): Promise<VoiceStatus> => http.get('/voice');
 /** Fa caricare il modello della voce mentre l'utente parla; se non riesce, la trascrizione lo carica da sola. */
 export const warmVoice = (): Promise<unknown> => http.post('/voice/warm').catch(() => undefined);
 
-/** `threadId`: la conversazione in cui il testo finirà, per correggere le parole sentite male da ciò di cui si parla. */
-export async function transcribe(wav: Blob, threadId?: string | null): Promise<string> {
+/** Dove finirà il testo: la conversazione e il modello scelto, per correggere le parole sentite male da ciò di cui si parla. */
+export interface DictationTarget {
+  threadId?: string | null;
+  provider?: string;
+  model?: string;
+}
+
+export async function transcribe(wav: Blob, { threadId, provider, model }: DictationTarget = {}): Promise<string> {
   const form = new FormData();
   form.append('file', wav, 'audio.wav');
   if (threadId) form.append('thread_id', threadId);
+  if (provider) form.append('provider', provider);
+  if (model) form.append('model', model);
   return (await http.post<{ text: string }>('/voice/transcribe', form)).text;
 }
 

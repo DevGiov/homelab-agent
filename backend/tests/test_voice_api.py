@@ -215,8 +215,10 @@ def test_the_listening_server_replaces_the_model(client, local, saved, monkeypat
 def test_dictated_words_are_corrected_from_the_conversation(client, local, monkeypatch):
     asked = []
     monkeypatch.setattr(hearing, "corrected", lambda text, **k: asked.append((text, k)) or "Accendi la luce.")
-    res = client.post("/v1/voice/transcribe", files={"file": ("a.wav", wav(), "audio/wav")}, data={"thread_id": "t1"})
-    assert res.json() == {"text": "Accendi la luce."} and asked == [("accendi la luce", {"thread_id": "t1"})]
+    res = client.post("/v1/voice/transcribe", files={"file": ("a.wav", wav(), "audio/wav")}, data={"thread_id": "t1", "provider": "nuvola", "model": "m"})
+    assert res.json() == {"text": "Accendi la luce."}
+    # `private` anche in una conversazione pubblica: l'utente non l'ha ancora inviato
+    assert asked == [("accendi la luce", {"thread_id": "t1", "provider": "nuvola", "model": "m", "sensitivity": "private"})]
 
 
 @pytest.mark.parametrize("fields", [{"listen_engine": "server"}, {"check_heard": "forse"}, {"vocabulary": "x" * 2001}, {"vocabulary": 3},

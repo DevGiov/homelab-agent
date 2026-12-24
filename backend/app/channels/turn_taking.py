@@ -76,6 +76,11 @@ class Endpointer:
     def speaking(self) -> bool:
         return bool(self._phrase)
 
+    def finish(self) -> Heard:
+        """Chiude la frase in corso così com'è: il microfono non manda più niente."""
+        phrase, self._phrase = self._phrase, []
+        return Heard(np.concatenate(phrase))
+
     def feed(self, pcm: bytes, interrupting: bool = False) -> List[Heard]:
         """Il microfono, a pezzi di qualunque lunghezza. `interrupting`: l'agente sta parlando."""
         data = self._rest + pcm
@@ -104,5 +109,4 @@ class Endpointer:
         self._silence = 0 if p >= VOICE else self._silence + 1 if p < QUIET or self._silence else 0
         if self._silence < self._pause and len(self._phrase) * FRAME_MS < MAX_MS:
             return None
-        phrase, self._phrase = self._phrase, []
-        return Heard(np.concatenate(phrase))
+        return self.finish()

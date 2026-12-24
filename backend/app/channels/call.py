@@ -15,25 +15,28 @@ Quando l'utente parla sopra, la voce si sospende subito (`hold`). Poi si guarda 
 richiesta annulla la risposta (`clear`), «stop» la annulla senza altra risposta, un rumore o un «ok» la fanno riprendere da dove
 era (`resume`)."""
 import asyncio
+import contextvars
 import json
 import logging
 import queue
+import threading
 import time
 import uuid
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
 from starlette.websockets import WebSocketDisconnect
 
-from app.agent import mode_router
+from app.agent import mode_router, warmup
 from app.agent.nodes.delegate import FIXED_REPLY
 from app.agent.stream_session import StreamSession
 from app.api import agent_runner
 from app.channels import call_audio, call_news, hearing, voice, voice_config
 from app.channels.base import VOICE
 from app.channels.speech import SpokenStream
-from app.channels.turn_taking import RATE, Endpointer
+from app.channels.turn_taking import RATE, Endpointer, Heard
+from app.llm import providers
 from app.security import detectors, flows
 from app.security.flows import FlowDenied, Label, Tag
 
@@ -57,6 +60,7 @@ APPROVAL = "Per questo serve la tua conferma: la trovi nella chat."
 NOT_ALOUD = "Questo non lo leggo ad alta voce: è nella chat."
 FAILED = "Non ci sono riuscito: i dettagli sono nella chat."
 QUEUED = "La conversazione sta ancora lavorando: rispondo appena finisce."
+NOT_HEARD = "Ci ho messo troppo a trascrivere l'ultima frase: ripetila."
 # Nel silenzio prima della risposta: (secondi dalla fine della frase, cosa dire). Di solito la voce parte in 3-4 secondi. La seconda serve a una ricerca sul web
 WAITING = ((4.0, ("Vediamo.", "Un attimo.", "Fammi vedere.")), (10.0, ("Ci sto ancora lavorando.",)))
 
@@ -65,7 +69,10 @@ NEWS_PAUSE = 1.0  # silenzio prima di una novità: non si parla sopra a chi sta 
 IDLE_SECONDS = 600.0  # senza parole per così tanto la chiamata si chiude: tiene acceso il microfono e un modello in memoria
 QUEUE_WAIT_SECONDS = 300.0
 UNFINISHED_SECONDS = 4.0  # quanto si aspetta il resto di una frase lasciata a metà («Scusa, intendevo...»)
+MIC_GAP_SECONDS = 2.0  # il microfono manda anche il silenzio: se tace del tutto a metà di una frase (una telefonata, le cuffie staccate), la frase finisce lì
+TRANSCRIBE_SECONDS = 30.0  # una frase dura al massimo un minuto, e il server la trascrive molto più in fretta
 SAYING_CHARS = 400  # quanto di ciò che si sta leggendo vede il controllo, per riconoscerlo se torna dal microfono
+_ANSWER_TAG = flows.tag_of(Label.PRIVATE, "risposta letta ad alta voce")
 _POLL = 0.1
 
 
@@ -101,7 +108,7 @@ class Call:
         self._understanding = False  # una frase si sta trascrivendo o controllando
         self._said: List[str] = []  # le parole di una frase non ancora finita
         self._question = ""  # la richiesta a cui si sta rispondendo
-        self._saying: List[str] = []  # ciò che si sta leggendo
+        self._saying: List[Tuple[str, Tag]] = []  # ciò che si sta leggendo, con la sua etichetta
         self._turn = 0  # cambia a ogni interruzione: l'audio sintetizzato per il turno prima non parte più
         self._sending = asyncio.Lock()
         self._sound_ends = 0.0  # quando finirà ciò che il browser ha da suonare (orologio monotono)
@@ -155,7 +162,7 @@ class Call:
         """Scalda ciò che la prima frase troverebbe freddo: il modello che ascolta (fino a una decina di secondi), l'elenco dei
         tool del router, il modello della conversazione. Il saluto dice all'utente che può parlare."""
         await self._say_state("preparing")
-        hearing.warm(self.thread_id, self._options.provider, self._options.model)
+        threading.Thread(target=contextvars.copy_context().run, args=(self._warm_model, self.thread_id), name="call-warm", daemon=True).start()
         self._news = await asyncio.to_thread(call_news.TaskNews)
         hello, _, _ = await asyncio.gather(asyncio.to_thread(self._synthesize, READY, flows.PUBLIC_TAG),
                                            asyncio.to_thread(self._warm_ears),
@@ -166,6 +173,18 @@ class Call:
             self._fillers[text] = await asyncio.to_thread(self._synthesize, text, flows.PUBLIC_TAG)
         await self._until_silent()
         await self._rest()
+
+    def _warm_model(self, thread_id: Optional[str]) -> None:
+        """Il modello della conversazione e, nella sua cache, le istruzioni che la prima domanda gli farebbe rileggere, nell'ordine
+        in cui serviranno. La chiamata non aspetta."""
+        o = self._options
+        hearing.warm(thread_id, o.provider, o.model)
+        try:
+            name, model = agent_runner.turn_selection(thread_id, o.provider, o.model)
+            with providers.use_provider(providers.require_provider(name)):
+                warmup.warm_call(model, STYLE, o.reasoning_effort)
+        except providers.ProviderUnavailableError:
+            pass  # lo dirà la prima risposta
 
     @staticmethod
     def _warm_ears() -> None:
@@ -186,20 +205,33 @@ class Call:
     # --- ascoltare -----------------------------------------------------------------------------
 
     async def _listen(self) -> None:
-        while True:
-            message = await self._socket.receive()
-            if message["type"] == "websocket.disconnect":
-                raise HungUp("")
-            if message.get("bytes"):
-                for heard in self._ears.feed(message["bytes"], interrupting=self._talking()):
-                    self._last_voice = time.monotonic()
-                    if heard.samples is None:
-                        await self._hold()
-                    else:
-                        await self._say_state("thinking")
-                        self._phrases.put_nowait((heard.samples, time.monotonic()))
-            elif message.get("text") and _kind(message["text"]) == "end":
-                raise HungUp("")
+        receiving: Optional[asyncio.Future] = None
+        try:
+            while True:
+                receiving = receiving or asyncio.ensure_future(self._socket.receive())
+                done, _ = await asyncio.wait([receiving], timeout=MIC_GAP_SECONDS if self._ears.speaking else None)
+                if not done:
+                    await self._on_voice(self._ears.finish())
+                    continue
+                message, receiving = receiving.result(), None
+                if message["type"] == "websocket.disconnect":
+                    raise HungUp("")
+                if message.get("bytes"):
+                    for heard in self._ears.feed(message["bytes"], interrupting=self._talking()):
+                        await self._on_voice(heard)
+                elif message.get("text") and _kind(message["text"]) == "end":
+                    raise HungUp("")
+        finally:
+            if receiving is not None:
+                receiving.cancel()
+
+    async def _on_voice(self, heard: Heard) -> None:
+        self._last_voice = time.monotonic()
+        if heard.samples is None:
+            await self._hold()
+        else:
+            await self._say_state("thinking")
+            self._phrases.put_nowait((heard.samples, time.monotonic()))
 
     async def _converse(self) -> None:
         """Una frase alla volta. Se l'utente riprende a parlare prima che la si sia capita, non aveva finito: le parole si uniscono
@@ -208,7 +240,13 @@ class Call:
             try:
                 samples, ended = await asyncio.wait_for(self._phrases.get(), UNFINISHED_SECONDS if self._said else None)
             except asyncio.TimeoutError:
-                if not self._ears.speaking:  # non è andato avanti: si risponde a ciò che ha detto
+                if self._ears.speaking:
+                    continue
+                if self._talking() or self._answering():
+                    # Non è andato avanti, e spesso era un rumore («e come»): non vale la risposta che si stava dando
+                    self._said = []
+                    await self._resume()
+                else:
                     await self._answer_to(" ".join(self._said), time.monotonic())
                 continue
             self._understanding = True
@@ -239,17 +277,20 @@ class Call:
         """Che cosa ha detto l'utente finora, e che cosa farne. None: solo un rumore, o ha ripreso a parlare."""
         since, words = call_audio.mark(), ""
         try:
-            words = await asyncio.to_thread(voice.transcribe_samples, samples.astype(np.float32) / 32768, RATE,
-                                            flows.tag_of(Label.PRIVATE, "microfono della chiamata"))
+            words = await asyncio.wait_for(
+                asyncio.to_thread(voice.transcribe_samples, samples.astype(np.float32) / 32768, RATE,
+                                  flows.tag_of(Label.PRIVATE, "microfono della chiamata")), TRANSCRIBE_SECONDS)
             self._said.append(words)
         except voice.VoiceUnavailable as e:
             await self._send({"type": "notice", "message": str(e)})
+        except asyncio.TimeoutError:
+            await self._send({"type": "notice", "message": NOT_HEARD})
         except voice.VoiceError:
             pass  # un rumore
         doing, heard = self._doing(), None
         if self._said and not self._ears.speaking and self._phrases.empty():
-            heard = await asyncio.to_thread(hearing.check, " ".join(self._said), self._situation(), thread_id=self.thread_id,
-                                            provider=self._options.provider, model=self._options.model)
+            heard = await asyncio.to_thread(hearing.check, " ".join(self._said), self._situation(), thread_id=self.thread_id, provider=self._options.provider,
+                                            model=self._options.model, sensitivity=self._options.sensitivity)
         if self._keeps_audio:
             self._store(call_audio.save, samples, since=since, call_id=self._call_id, thread_id=self.thread_id, heard=words,
                         kind=heard.kind if heard else "", text=heard.text if heard else "", situation=doing)
@@ -258,10 +299,11 @@ class Call:
     def _doing(self) -> str:
         return "saying" if self._talking() else "preparing" if self._answering() else "idle"
 
-    def _situation(self) -> str:
+    def _situation(self) -> hearing.Situation:
         if self._talking():
-            return f"saying: «{' '.join(self._saying)[-SAYING_CHARS:]}»"
-        return f"preparing the answer to: «{self._question}»" if self._answering() else hearing.WAITING
+            return hearing.Situation("saying", " ".join(text for text, _ in self._saying)[-SAYING_CHARS:],
+                                     flows.join(*(tag for _, tag in self._saying)))
+        return hearing.Situation("preparing the answer to", self._question) if self._answering() else hearing.WAITING
 
     # --- rispondere ----------------------------------------------------------------------------
 
@@ -389,16 +431,16 @@ class Call:
             answer.cancel()
             await asyncio.gather(answer, return_exceptions=True)
         if sent is not None:
-            await asyncio.to_thread(self._withdraw, (await asyncio.gather(sent, return_exceptions=True))[0])
+            [submission] = await asyncio.gather(sent, return_exceptions=True)
+            if isinstance(submission, agent_runner.Submission):
+                await asyncio.to_thread(self._withdraw, submission)
         async with self._sending:
             self._sound_ends, self._held_at = 0.0, None
             await self._send({"type": "clear"})
 
     @staticmethod
-    def _withdraw(submission: Any) -> None:
+    def _withdraw(submission: agent_runner.Submission) -> None:
         """Toglie dalla coda il messaggio interrotto, o ferma il suo turno."""
-        if not isinstance(submission, agent_runner.Submission):
-            return  # non era partito
         queued, session = submission.queued, submission.session
         if queued is not None and not agent_runner.remove_queued(queued.thread_id, queued.queue_id):
             session = queued.session
@@ -437,7 +479,7 @@ class Call:
     def _synthesize(self, text: str, tag: Optional[Tag]) -> List[tuple]:
         """L'audio di un testo. `tag` None: ciò che scrive il modello, che è almeno `private` e si controlla frase per frase."""
         if tag is None:
-            tag = flows.join(flows.tag_of(Label.PRIVATE, "risposta letta ad alta voce"), detectors.tag_for(text, "risposta"))
+            tag = flows.join(_ANSWER_TAG, detectors.tag_for(text, "risposta"))
         try:
             return list(voice.speak(text, tag))
         except FlowDenied:
@@ -451,7 +493,7 @@ class Call:
     async def _speak(self, text: str, turn: int, tag: Optional[Tag] = flows.PUBLIC_TAG) -> None:
         sound = await asyncio.to_thread(self._synthesize, text, tag)
         if turn == self._turn:
-            self._saying.append(text)
+            self._saying.append((text, tag or _ANSWER_TAG))
         await self._play(sound, turn)
 
     async def _read_aloud(self, pieces: asyncio.Queue, turn: int) -> None:
@@ -463,14 +505,17 @@ class Call:
             async with self._sending:
                 if turn != self._turn:
                     return
-                now = time.monotonic()
+                now = time.monotonic() if self._held_at is None else self._held_at  # sospesa, la voce è ferma a quel momento
                 self._sound_ends = max(self._sound_ends, now) + len(pcm) / 2 / rate
-                if self._held_at is None and not self._ears.speaking:
+                if self._held_at is None and self._user_is_talking():
+                    self._held_at = now  # la voce è pronta, ma tocca a lui: riprende o si butta quando si sa che cosa ha detto
+                    await self._send({"type": "hold"})
+                if self._held_at is None:
                     await self._say_state("speaking")
                 await self._send({"type": "audio", "rate": rate}, pcm)
 
     async def _hold(self) -> None:
-        if self._talking():
+        if self._talking() and self._held_at is None:
             self._held_at = time.monotonic()
             await self._send({"type": "hold"})
         await self._say_state("hearing")
@@ -489,10 +534,13 @@ class Call:
     def _answering(self) -> bool:
         return self._answer is not None and not self._answer.done()
 
+    def _user_is_talking(self) -> bool:
+        """Parla, o non si sa ancora che cosa ha detto."""
+        return bool(self._ears.speaking or self._understanding or self._said or not self._phrases.empty())
+
     def _quiet(self) -> bool:
         """Nessuno parla e nessuno sta per farlo."""
-        return not (self._talking() or self._answering() or self._ears.speaking or self._understanding or self._said
-                    or not self._phrases.empty())
+        return not (self._talking() or self._answering() or self._user_is_talking())
 
     async def _until_silent(self) -> None:
         while self._talking():

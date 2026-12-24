@@ -29,6 +29,7 @@ interface Running {
   speaker: CallSpeaker;
   threadId: string | null;
   wakeLock: WakeLockSentinel | null;
+  muted: boolean;
 }
 
 /** Una chiamata con l'agente: il microfono resta aperto, il server decide quando una frase è finita e quando rispondere. */
@@ -57,7 +58,7 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
         callbacks.current.onError('Il browser dà il microfono solo a una pagina HTTPS: apri l\'app da un indirizzo https.');
         return;
       }
-      const run: Running = { socket: null, microphone: null, speaker: new CallSpeaker(), threadId: request.threadId, wakeLock: null };
+      const run: Running = { socket: null, microphone: null, speaker: new CallSpeaker(), threadId: request.threadId, wakeLock: null, muted: false };
       running.current = run;
       const active = () => running.current === run;
       const change = (next: Partial<ActiveCall>) => active() && setCall((c) => c && { ...c, ...next });
@@ -72,15 +73,22 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
       try {
         microphone = await openMicrophone((pcm) => {
           if (run.socket?.readyState === WebSocket.OPEN) run.socket.send(pcm);
-        });
+        }, () => fail('Il microfono si è scollegato: la chiamata è finita.'));
       } catch (err) {
         fail(micError(err));
         return;
       }
       if (!active()) return microphone.stop();
       run.microphone = microphone;
-      // Su un telefono lo schermo che si spegne chiude il microfono
-      navigator.wakeLock?.request('screen').then((lock) => (active() ? (run.wakeLock = lock) : void lock.release()), () => {});
+      microphone.setMuted(run.muted); // può averlo spento mentre si apriva
+      // Su un telefono lo schermo che si spegne chiude il microfono. Il browser lascia il blocco quando si passa a un'altra app
+      const stayAwake = () => {
+        if (!active()) return document.removeEventListener('visibilitychange', stayAwake);
+        if (document.visibilityState === 'visible')
+          navigator.wakeLock?.request('screen').then((lock) => (active() ? (run.wakeLock = lock) : void lock.release()), () => {});
+      };
+      document.addEventListener('visibilitychange', stayAwake);
+      stayAwake();
 
       let rate = 0;
       let words = '';
@@ -129,11 +137,11 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
   );
 
   const toggleMute = useCallback(() => {
-    setCall((c) => {
-      if (!c) return c;
-      running.current?.microphone?.setMuted(!c.muted);
-      return { ...c, muted: !c.muted };
-    });
+    const run = running.current;
+    if (!run) return;
+    run.muted = !run.muted;
+    run.microphone?.setMuted(run.muted);
+    setCall((c) => c && { ...c, muted: run.muted });
   }, []);
 
   /** La conversazione aperta è un'altra: la chiamata, che resta su quella di prima, si chiude. */

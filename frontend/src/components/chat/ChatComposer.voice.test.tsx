@@ -61,14 +61,14 @@ describe('ChatComposer: dettatura', () => {
     expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('il dettato si controlla con la conversazione aperta', async () => {
+  it('il dettato si controlla con la conversazione aperta e il modello scelto', async () => {
     withMicrophone();
     render(
-      <ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={vi.fn()} onOpenImage={vi.fn()} dictation={{ maxSeconds: 300, threadId: 't-1', onError: vi.fn() }} />,
+      <ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={vi.fn()} onOpenImage={vi.fn()} dictation={{ maxSeconds: 300, threadId: 't-1', provider: 'locale', model: 'm', onError: vi.fn() }} />,
     );
     await click('Detta il messaggio');
     await click('Ferma e trascrivi');
-    expect(transcribe).toHaveBeenCalledWith(expect.any(Blob), 't-1');
+    expect(transcribe).toHaveBeenCalledWith(expect.any(Blob), { threadId: 't-1', provider: 'locale', model: 'm' });
   });
 
   it('annullare non trascrive niente', async () => {
