@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 from app.agent import fact_extraction
 from app.agent.fact_extraction import EntityTagging, ExtractedEntity, TaggedFact
-from app.memory import facts, vector_store
+from app.memory import facts, procedures, vector_store
 from app.registry.memory import MemoryRegistry
 
 STRUCTURED = "app.agent.llm_calls.call_llm_structured"
@@ -16,6 +16,8 @@ STRUCTURED = "app.agent.llm_calls.call_llm_structured"
 def clean_memory():
     vector_store.clear_all_memories()
     facts.clear_facts()
+    for procedure in procedures.list_procedures():  # le lasciano altri test: `/stats` le conta
+        procedures.delete(procedure["id"])
     yield
 
 
