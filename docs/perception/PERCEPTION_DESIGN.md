@@ -1,6 +1,6 @@
 # Percezione: molti ingressi, un filtro leggero, un modello grande
 
-Deciso dal maintainer il 24/12/2026: l'architettura è ispirata a EXAMEN, un progetto precedente, ma non ne riusa il codice né i servizi. Deve funzionare con **qualunque** ingresso (uno speaker, un orologio, degli occhiali, una telecamera, un sensore) e **solo con modelli locali**. Stato: design.
+Deciso dal maintainer il 24/12/2026: l'architettura è ispirata a EXAMEN, un progetto precedente, ma non ne riusa il codice né i servizi. Deve funzionare con **qualunque** ingresso (uno speaker, un orologio, degli occhiali, una telecamera, un sensore) e **solo con modelli locali**. Stato: la fase P1 è costruita nel backend (sezioni 10-13). Non ci sono ancora la casella nella Web UI, il riepilogo del giorno, le notifiche, l'adattatore di Home Assistant e l'uso dei fotogrammi.
 
 ## 1. Il percorso
 
@@ -26,7 +26,7 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 | `place` | La stanza del dispositivo, se c'è |
 | `media` | Un riferimento temporaneo a un'immagine; mai l'audio |
 
-`POST /v1/observations` (chiave del dispositivo, [DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)), fino a 100 alla volta, idempotente sull'`id`.
+`POST /v1/observations`, fino a 100 alla volta, idempotente sull'`id`. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
 
 Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non è mai un'istruzione, e niente di ciò che contiene fa partire un'azione.
 
@@ -76,3 +76,95 @@ Una telecamera non manda video: chi riconosce il movimento o una persona è la t
 ## 9. Verifica
 
 Una suite `gate` in `app/evals` con frasi italiane inventate, comprese quelle ambigue (dubbi, ipotesi, frasi alla radio), e una `extraction` che conta proposte giuste, inventate e perse. Una proposta inventata vale il doppio di una persa.
+
+## 10. Cosa è costruito
+
+Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni semplici, e nessuno sa da quale fonte arriva un'osservazione: `source_id` è solo una chiave per raggruppare.
+
+| Modulo | Cosa fa |
+| :--- | :--- |
+| `contract` | L'osservazione, con limiti stretti: testo fino a 2000 caratteri, `data` fino a 20 valori semplici, campi sconosciuti rifiutati |
+| `store` | L'archivio `perception.db` |
+| `rules` | Le regole senza modello |
+| `model` | La chiamata al modello: privata, non attendibile, locale, di fondo |
+| `gate` | Il filtro |
+| `episodes` | Il raggruppamento |
+| `extraction` | Il modello grande e il controllo delle proposte |
+| `proposals` | Unione dei doppioni, accettare, scartare |
+| `pipeline` | La fila dei passi, la conservazione, il lavoratore |
+| `sources`, `config` | Le fonti e le impostazioni |
+
+### Regole
+
+Nell'ordine: fonte spenta, osservazione vuota, doppione (stesso contenuto dalla stessa fonte entro 10 secondi), orari di silenzio della fonte, più di 30 osservazioni al minuto per fonte, soglie delle misure.
+
+Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. Senza soglie passa quando il valore cambia. Con `min` e `max` passa quando esce dall'intervallo o ci rientra. Con `change` passa anche quando si allontana di tanto dall'ultimo valore passato.
+
+### Modelli
+
+- Ruoli `gate` ed `extract`, ciascuno con il suo modello (impostazioni, sezione `models`). Senza, vale il modello predefinito del provider.
+- Il provider è sempre quello di ripiego, cioè quello locale. Il predefinito non si usa: può essere un cloud. Se il locale manca o non può ricevere dati `private`, nessun altro riceve il testo.
+- Le chiamate hanno la precedenza più bassa (`app/tasks/gate.py`, classe di fondo): aspettano le conversazioni e i task. L'estrazione aspetta anche i turni in corso, al massimo 3 minuti.
+- Il filtro vede le 3 osservazioni precedenti della stessa fonte, degli ultimi 5 minuti, anche scartate. Stanno solo in memoria.
+- `event` e `reading` non passano dal modello.
+- Se la chiamata non riesce o la risposta non è valida, l'osservazione passa e il contatore `gate_failed` sale.
+
+### Episodi ed estrazione
+
+- Un episodio si chiude per 5 minuti di silenzio, 60 osservazioni o 16 000 caratteri, e allo spegnimento. All'avvio si chiudono quelli rimasti aperti.
+- Si estrae un episodio alla volta. Una risposta non valida si riprova dopo 5 minuti, per 3 volte; poi l'episodio resta `failed`. Un modello spento non consuma tentativi.
+- Una proposta vale solo se la citazione sta in una sola osservazione dell'episodio.
+- La data si calcola rispetto all'ora dell'osservazione, ora di Roma.
+- Un doppione di una proposta in attesa (stesso tipo, date compatibili, stesso titolo o indicato dal modello) si unisce a lei.
+
+### Accettare
+
+| Tipo | Cosa succede |
+| :--- | :--- |
+| `calendar_event` | Si crea l'evento. Serve la data: senza, l'API la chiede |
+| `memory` | Si salva un fatto `private`. Resta "non attendibile" se l'utente non ne ha riscritto il testo |
+| `task`, `question` | Parte una conversazione con la proposta come primo messaggio, privata e segnata come testo di altri |
+| `alert` | Se ne prende atto |
+
+`interrupt` è vero per un `alert` nato fuori dagli orari di silenzio e sotto il massimo del giorno. Oggi nulla lo usa per inviare.
+
+## 11. Tabelle e conservazione
+
+| Tabella | Cosa | Quanto resta |
+| :--- | :--- | :--- |
+| `observations` | In attesa del filtro o passate | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
+| `seen` | Id e impronta, senza testo | I giorni di conservazione |
+| `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
+| `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Le accettate restano; le altre i giorni di conservazione |
+| `sources` | Modalità, silenzio, soglie | Sempre |
+| `readings` | Ultimo valore di ogni misura | Sempre |
+| `counts`, `state` | Numeri per giorno e ultimo errore (solo il tipo) | Sempre |
+
+Il testo cancellato viene sovrascritto (`secure_delete`). Nessun testo di un'osservazione va nei log. La pulizia gira ogni 10 minuti, anche a percezione spenta.
+
+## 12. Impostazioni
+
+Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PERCEPTION_*`.
+
+| Campo | Predefinito | Cosa |
+| :--- | :--- | :--- |
+| `enabled` | no | Spenta: `POST /v1/observations` risponde 409 `perception_disabled` e nulla gira |
+| `retention_days` | 7 | Da 1 a 90 |
+| `alerts_per_day` | 3 | Da 0 a 20 |
+| `quiet_hours` | `22:00-07:00` | Quando un avviso non interrompe (ora di Roma) |
+
+## 13. API
+
+| Route | Cosa |
+| :--- | :--- |
+| `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates` |
+| `GET /v1/proposals?status=&limit=&offset=` | `{"proposals": [...], "total": n}`, dalla più recente |
+| `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
+| `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |
+| `GET /v1/perception/sources` | `{"sources": [...]}`; una fonte compare al primo invio |
+| `PATCH /v1/perception/sources/{source_id}` | `mode`, `enabled`, `quiet_hours`, `thresholds` (sostituisce tutte) |
+| `GET /v1/perception/status` | Impostazioni, conteggi totali e di oggi, ciò che aspetta, ultimo errore |
+
+Il `mode` di una fonte si conserva e si mostra. Il server non lo impone: lo rispetta il dispositivo.
+
+Le suite `gate` (43 casi) ed `extraction` (16 casi) sono in `app/evals/cases/`. Non sono ancora state provate con un modello vero.
