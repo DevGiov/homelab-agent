@@ -3,6 +3,7 @@ import logging
 import re
 import sqlite3
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
@@ -10,6 +11,11 @@ from app.core.sqlite_utils import ensure_columns
 from app.llm import roles
 
 logger = logging.getLogger("thread_store")
+
+def _new_message_id(prefix: str, now_time: float) -> str:
+    # Il solo millisecondo non basta: `INSERT OR REPLACE` sostituirebbe un messaggio salvato nello stesso istante
+    return f"{prefix}_{int(now_time * 1000)}_{uuid.uuid4().hex[:6]}"
+
 
 def _get_conn():
     return sqlite3.connect(settings.checkpoint_db_path)
@@ -308,7 +314,7 @@ def save_user_message(
     cursor = conn.cursor()
     now_time = time.time()
     time_str = timestamp_str or time.strftime("%H:%M", time.localtime(now_time))
-    msg_id = user_msg_id or f"user_{int(now_time * 1000)}"
+    msg_id = user_msg_id or _new_message_id("user", now_time)
     versions_json = json.dumps(versions, ensure_ascii=False) if versions else None
     images_json = json.dumps(images, ensure_ascii=False) if images else None
     detail_json = None
@@ -348,7 +354,7 @@ def save_assistant_message(
     cursor = conn.cursor()
     now_time = time.time()
     time_str = timestamp_str or time.strftime("%H:%M", time.localtime(now_time))
-    msg_id = ast_msg_id or f"msg_{int(now_time * 1000)}"
+    msg_id = ast_msg_id or _new_message_id("msg", now_time)
     try:
         resp_text = response_data.get("response", "")
         mode = response_data.get("mode")
@@ -494,10 +500,8 @@ def save_turn(thread_id: str, user_input: str, response_data: Dict[str, Any], im
         return
     now_time = time.time()
     time_str = time.strftime("%H:%M", time.localtime(now_time))
-    user_msg_id = f"user_{int(now_time * 1000)}"
-    ast_msg_id = f"msg_{int(now_time * 1000) + 1}"
-    save_user_message(thread_id, user_input, user_msg_id=user_msg_id, timestamp_str=time_str, images=images)
-    save_assistant_message(thread_id, response_data, ast_msg_id=ast_msg_id, timestamp_str=time_str)
+    save_user_message(thread_id, user_input, timestamp_str=time_str, images=images)
+    save_assistant_message(thread_id, response_data, timestamp_str=time_str)
 
 
 def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:

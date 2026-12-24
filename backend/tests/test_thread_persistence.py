@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from app.core.config import settings
 from app.memory import thread_store
@@ -17,6 +18,16 @@ class TestThreadPersistence(unittest.TestCase):
     def tearDown(self):
         settings.data_dir = self._orig_data_dir
         self.tmp_dir.cleanup()
+
+    def test_messages_saved_in_the_same_millisecond_are_all_kept(self):
+        thread_id = "test_thread_same_ms"
+        with patch.object(thread_store.time, "time", return_value=1_700_000_000.0):
+            thread_store.save_user_message(thread_id, "prima")
+            thread_store.save_assistant_message(thread_id, {"response": "uno"})
+            thread_store.save_user_message(thread_id, "seconda")
+            thread_store.save_assistant_message(thread_id, {"response": "due"})
+
+        self.assertEqual([m["content"] for m in thread_store.get_history(thread_id)], ["prima", "uno", "seconda", "due"])
 
     def test_save_user_message_immediate(self):
         thread_id = "test_thread_immediate"
