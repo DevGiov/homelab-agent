@@ -121,7 +121,7 @@ async def call(url: str, key: str, phrase: bytes, timeout: float) -> List[Tuple[
                             speaking = asyncio.create_task(speak())
                         elif turn:
                             break
-                    if kind == "ignored":
+                    if kind in ("ignored", "notice"):  # non l'ha presa per una richiesta, o non l'ha capita
                         break
                 await socket.send(json.dumps({"type": "end"}))
         except TimeoutError:
