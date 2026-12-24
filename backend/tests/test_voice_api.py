@@ -138,6 +138,7 @@ def saved():
 @pytest.fixture
 def speech_server(monkeypatch):
     """Il server di sintesi: i testi che ha ricevuto da leggere."""
+    monkeypatch.setattr(settings, "listen_url", "")  # il `.env` di chi esegue i test può averlo
     seen = []
 
     def handler(request):

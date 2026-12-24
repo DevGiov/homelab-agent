@@ -76,6 +76,14 @@ def test_switched_off_or_with_a_long_text_the_model_is_not_asked(model, saved):
     assert model.calls == []
 
 
+@pytest.mark.parametrize("answer", ['{"kind": "request", "text": "la lampada rossa"}', '{"kind": "la lampada rossa"}', "la lampada rossa"])
+def test_the_words_never_reach_the_logs(monkeypatch, caplog, answer):
+    monkeypatch.setattr(llm_calls, "call_llm", lambda *a, **k: {"content": answer})
+    caplog.set_level("DEBUG")
+    assert "lampada rossa" in hearing.check("accendi la lampada rossa", hearing.WAITING).text
+    assert "lampada" not in caplog.text
+
+
 def test_a_dictation_keeps_its_words_whatever_they_ask(model):
     model.answer = Heard(kind="aside", text="Ok, grazie.")
     assert hearing.corrected("Occhei, grazie.") == "Ok, grazie."

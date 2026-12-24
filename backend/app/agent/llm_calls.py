@@ -369,6 +369,7 @@ def call_llm_structured(
     tag: Tag,
     role: str,
     fallback: bool = True,
+    log_output: bool = True,
 ) -> Optional[Any]:
     """
     Chiama l'LLM richiedendo output conforme allo schema Pydantic.
@@ -377,6 +378,7 @@ def call_llm_structured(
     Include il supporto a immagini multimodali (es. per selezione tool basata su immagini).
     Solleva LLMUnavailableError se il server non completa la richiesta: si ritenta solo un output non valido.
     `role`: scopo della chiamata (app.llm.roles), passato a ogni tentativo.
+    `log_output` False: ciò che il modello ha scritto non va nei log, nemmeno se non è valido (la trascrizione di una voce).
     """
     json_schema = schema_cls.model_json_schema()
     schema_prompt = (
@@ -445,13 +447,14 @@ def call_llm_structured(
             validated = schema_cls.model_validate(parsed)
             if hasattr(validated, "raw_thinking"):
                 validated.raw_thinking = raw_res.get("reasoning_content", "") if isinstance(raw_res, dict) else ""
-            logger.info(f"Structured output valido al tentativo {attempt}: {validated.model_dump()}")
+            logger.info(f"Structured output valido al tentativo {attempt}" + (f": {validated.model_dump()}" if log_output else ""))
             return validated
         except Exception as e:
             last_error = str(e)
-            logger.warning(f"Tentativo {attempt}/{max_retries} fallito nella validazione structured output: {e}")
+            logger.warning(f"Tentativo {attempt}/{max_retries} fallito nella validazione structured output: "
+                           f"{e if log_output else type(e).__name__}")  # l'errore di pydantic cita il valore ricevuto
 
-    logger.error(f"Structured output fallito dopo {max_retries} tentativi. Ultimo errore: {last_error}")
+    logger.error(f"Structured output fallito dopo {max_retries} tentativi." + (f" Ultimo errore: {last_error}" if log_output else ""))
     return None
 
 

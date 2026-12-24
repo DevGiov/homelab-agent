@@ -29,7 +29,7 @@ TIMEOUT_SECONDS = 3.0
 MAX_CHARS = 2000  # un dettato più lungo resta com'è: riscriverlo tutto farebbe aspettare più di quanto aiuti
 CONTEXT_CHARS = 1500
 
-WAITING = "waiting for the user to speak"
+WAITING = "idle"
 DICTATING = "taking down a message the user is dictating"
 
 SYSTEM_PROMPT = """You check what a speech recogniser heard from a user who is talking to their assistant, before the assistant acts on it. \
@@ -42,7 +42,7 @@ said ("Grazie.", "Sì.", "Perfetto.", "una volta").
 when some words are garbled but the intention is clear, and when it answers a question or an offer of the assistant ("sì", "sì, grazie", \
 "no", "domani"). A greeting or small talk ("ciao", "tutto bene?") is a request too, and so is stopping or changing a job.
 - "stop": the user only wants the assistant to be quiet or to drop what it is saying ("stop", "basta così", "aspetta", "lascia stare"), \
-with nothing else to answer.
+with nothing else to answer: stopping or changing a job is a request.
 - "aside": nothing to do. A sound or a laugh, a word that has nothing to do with the conversation, the assistant's own words picked up by \
 the microphone while it is speaking, or a bare acknowledgement such as "ok", "sì", "grazie", "perfetto", "interessante" when the assistant \
 asked and offered nothing, or while it is speaking or preparing an answer.
@@ -80,7 +80,7 @@ def _ask(text: str, situation: str, thread_id: Optional[str], provider: Optional
     with providers.use_provider(providers.require_provider(name)):
         return llm_calls.call_llm_structured(prompt, system, Heard, max_tokens=120 + len(text), temperature=0.0, max_retries=1,
                                              model=model, reasoning_phase=None, images=[], tag=flows.join(recent["routing_tag"]),
-                                             role=roles.HEARING)
+                                             role=roles.HEARING, log_output=False)
 
 
 def _try(*args) -> Optional[Heard]:
