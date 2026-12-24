@@ -153,6 +153,8 @@ def test_extraction_waits_for_the_turns_in_progress_but_not_forever(env, monkeyp
     monkeypatch.setattr(pipeline, "_blocked_since", time.monotonic() - pipeline.MAX_WAIT_SECONDS - 1)
     assert pipeline.process_next(now_at(10))
     assert len(extract_prompts(calls)) == 1
+    # La volta dopo aspetta di nuovo: l'attesa di prima non vale più
+    assert pipeline._conversations_first()
 
 
 def test_the_episode_goes_to_the_model_as_untrusted_lines_with_the_time_they_were_said(env):

@@ -179,7 +179,10 @@ def _conversations_first() -> bool:
         _blocked_since = None
         return False
     _blocked_since = _blocked_since or time.monotonic()
-    return time.monotonic() - _blocked_since < MAX_WAIT_SECONDS
+    if time.monotonic() - _blocked_since < MAX_WAIT_SECONDS:
+        return True
+    _blocked_since = None  # stavolta passa; la prossima aspetta di nuovo
+    return False
 
 
 def process_next(now: Optional[datetime] = None) -> bool:

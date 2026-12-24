@@ -59,7 +59,7 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, systems): list them, read their state, act on them",
-    "notes": "note something down to come back to (only when asked), list the user's notes",
+    "notes": "the user's notes: write one when asked to, list them",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)
