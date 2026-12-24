@@ -86,18 +86,23 @@ finisce), [`call_news.py`](../../backend/app/channels/call_news.py) (gli annunci
 - **Se il modello tarda** più di 4 s, una frase già sintetizzata («Vediamo.») riempie il silenzio; a 10 s un'altra.
 - **Interruzione:** appena l'utente parla la voce si sospende. Poi si guarda che cosa ha detto ([sezione 5](#5-ciò-che-si-è-sentito-24122026)): una richiesta annulla la risposta, «stop» la
   annulla e basta, un rumore o un «ok» la fanno riprendere da dov'era. L'eco dell'altoparlante lo toglie il browser.
+- **Chi parla ha la precedenza:** una risposta pronta mentre l'utente parla resta sospesa, e finché parla non si sintetizza altro (ascolto e sintesi usano la stessa CPU). Per il controllo una
+  risposta che non ha ancora sentito è ancora «in preparazione», così le sue parole non passano per un'eco.
+- **All'inizio** si preparano il modello e, nella sua cache, le istruzioni del controllo, del router e della risposta ([`warmup.py`](../../backend/app/agent/warmup.py)), solo sul motore locale.
+- **Se il microfono tace del tutto** a metà di una frase (una telefonata, le cuffie staccate) la frase finisce lì; se la trascrizione non risponde entro 30 s si chiede di ripetere.
 - **Ricerca sul web:** in una chiamata il router la sceglie solo per ciò che cambia nel tempo o se l'utente la chiede. Prima «in che anno è uscito il primo iPhone» impiegava 20 s.
 - **La conversazione è una normale**: si vede scritta e si continua con la tastiera. Chiudere non ferma il turno in corso.
 - **Una chiamata alla volta**: una nuova chiude la precedente; dieci minuti senza parole la chiudono. In incognito non c'è.
 - **Accesso:** la chiave API sta nel primo messaggio (un browser non può metterla in un'intestazione) e il collegamento da un altro sito è rifiutato.
 
-**Tempi misurati** (Qwen4-35B-A3B su NInfer, voce Piper; frasi sintetiche; 23/12 con LFM3-Omni, 24/12 con il server di ascolto e il controllo):
+**Tempi misurati** (Qwen4-35B-A3B su NInfer, voce Piper; frasi sintetiche; 24/12 con il server di ascolto, il controllo e le istruzioni già in cache):
 
 | Dalla fine della frase | Tempo |
 | :--- | :--- |
 | Il server considera finita la frase | 0,5 s |
-| Parole trascritte | 23/12: 1,1-1,5 s. 24/12, già controllate: 1,0-1,3 s; 1,7-2,5 s se nel frattempo si sintetizza la voce, che usa la stessa CPU |
-| Prima parola della risposta, senza strumenti | 2,8-3,8 s; oltre 4 s la prima domanda, quando il modello non ha in memoria le istruzioni |
+| Parole trascritte e controllate | 0,8-1,2 s, anche parlando sopra alla voce (2,5-2,8 s quando la sintesi continuava) |
+| Prima parola della risposta, senza strumenti | 2,3-3,0 s; 3,5-4,2 s se prima si valutano dei ricordi (0,4-0,8 s) |
+| La prima domanda con le istruzioni non in cache | circa 3 s in più: router 1,6-2,0 s invece di 0,1, risposta 1,3-1,8 s invece di 0,1 |
 | «Ci penso io», per un lavoro mandato in background | 2,9-4,7 s |
 | Risposta con uno strumento, una ricerca o un task che usa lo stesso modello | riempitivo a 4,5 s, poi la risposta; con il meteo dal web circa 15 s |
 | La voce si ferma quando l'utente parla sopra | 0,3 s |
@@ -176,8 +181,12 @@ risposta, sta dicendo «…») e il vocabolario dell'utente. Restituisce le paro
 | `unfinished` | «Scusa, intendevo…» | si aspetta il resto; dopo 4 s senza altro si risponde a quello che c'è |
 
 - **È un aiuto, non un passaggio obbligato.** Spento, oltre 3 s, o senza risposta: valgono le parole com'erano, come richiesta.
-- **Riservatezza:** vede gli stessi dati del router, con la stessa etichetta e lo stesso provider. Le parole non vanno nei log.
-- **Dettatura e note vocali di Telegram:** si usa solo il testo corretto. Oltre 2000 caratteri il testo resta com'è.
+- **Riservatezza:** la richiesta ha l'etichetta della conversazione, anche se il livello è appena stato scelto. Il modello vede solo ciò che può ricevere: ciò che l'assistente sta dicendo ha la sua
+  etichetta, il vocabolario è `private`. Le parole non vanno nei log.
+- **Non carica mai un modello** (lo fa l'inizio della chiamata) e non lascia più di due richieste in sospeso su un server lento.
+- **I numeri sentiti non cambiano:** se la correzione ne toglie o ne cambia uno («container 125»), valgono le parole com'erano.
+- **Dettatura e note vocali di Telegram:** si usa solo il testo corretto. Un dettato è `private` finché l'utente non lo invia. Oltre 2000 caratteri il testo resta com'è.
+- **Un nome sentito male** e poi corretto a voce («no, intendo gli occhiali con…») non finisce nella ricerca: il router lo sa.
 - **Il vocabolario si scrive come si pronuncia:** con «IQ2_S» correggeva «la IQ2», detta giusta.
 
 Risultati, attraverso il codice vero (Qwen4-35B-A3B, 0,25-0,45 s a frase):
@@ -188,8 +197,9 @@ Risultati, attraverso il codice vero (Qwen4-35B-A3B, 0,25-0,45 s a frase):
 | Parole sbagliate nelle frasi tecniche (Nano) | 6,64% | 3,18% |
 | Termini tecnici giusti | 103 su 136 | 128 su 136 |
 | Parole sbagliate nell'italiano comune (60 frasi) | 2,02% | 2,09% |
-| Esito giusto, 115 frasi usate per mettere a punto l'istruzione | | 112 |
-| Esito giusto, 48 frasi nuove | | 45 |
+| Esito giusto, 115 frasi usate per mettere a punto l'istruzione | | 110-112 |
+| Esito giusto, 48 frasi nuove | | 43-45 |
+| Esito giusto, 22 aggiunte e reazioni mentre prepara o parla | | 22 |
 
 Gli errori rimasti trattano quasi sempre come richiesta una frase spezzata o un rumore, cioè come prima del controllo. Nessuna richiesta di fermare un lavoro è diventata un semplice «stop».
 
@@ -214,6 +224,7 @@ Un rumore in più ora costa solo una pausa di 1-2 secondi: poi la voce riprende.
 ### 5.5 Limiti
 
 L'audio non si salvava, quindi il confronto usa registrazioni pubbliche e voci sintetiche: sulla voce dell'utente, con il suo microfono, l'ascolto non è misurato. Per farlo c'è l'opzione qui sotto.
+Un nome che non è nel vocabolario né nella conversazione si sbaglia ancora: «Rokid Glasses» è diventato «Rocky the Glasses» nella prima chiamata dopo queste correzioni.
 
 ### 5.6 L'audio delle chiamate, per un giorno
 
@@ -232,7 +243,7 @@ Deciso dall'utente il 24/12/2026 e fatto: un'opzione, **spenta di base**, che co
   ancora elaborando.
 - **Chi lo legge:** nessun tool dell'agente, nessun provider e nessuna route restituisce l'audio: `GET` e `DELETE /v1/voice/recordings` dicono solo quante frasi ci sono, quanto durano, quando scade la
   prima, e le cancellano. `inspect_image`, che legge la directory dei dati, esclude questa. Il codice che gira nel processo del backend (Python senza sandbox dopo
-  l'approvazione, passi `custom_code` delle automazioni) vede tutto il suo disco, quindi anche l'audio.
+  l'approvazione, script dell'installazione negli step di codice delle automazioni) vede tutto il suo disco, quindi anche l'audio.
 - **Si vede:** durante la chiamata la barra dice che l'audio viene conservato.
 - Un salvataggio che non riesce non disturba la chiamata. Le parole non vanno nei log.
 
