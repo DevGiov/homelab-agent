@@ -6,8 +6,9 @@ La suite `multistep` esegue l'agent loop completo con i risultati dei tool simul
 La suite `synthesis` chiede solo la risposta finale su risultati già pronti: misura il livello di ragionamento della
 risposta (`--answer-level`) senza la variabilità della scelta dei tool.
 
-Le suite `gate` ed `extraction` misurano i due passi della percezione (app.perception), con le sue chiamate: vanno sempre
-al provider locale, con il modello della valutazione (`--provider` per loro non conta).
+Le suite `gate` ed `extraction` misurano i due passi della percezione (app.perception) e `suggest` la ricerca dei progetti
+tra gli appunti (app.notes.suggest), con le loro chiamate: vanno sempre al provider locale, con il modello della valutazione
+(`--provider` per loro non conta).
 
 Un giudizio restituisce `Outcome`: superato o no, con una riga che spiega l'esito; `skipped` quando il caso
 non è valutabile in questo deploy (per esempio il tool atteso non è nel catalogo).
@@ -284,6 +285,33 @@ def grade_extraction(case: Dict[str, Any], observations: List[Any], candidates: 
                "unsupported": float(unsupported), "score": round(right / total, 2) if total else 1.0}
     problems = [f"inventata: {c.type} «{c.title}» {c.date}".rstrip() for c in unused] + [f"persa: {x}" for x in lost]
     return Outcome(not problems, "; ".join(problems) or f"{right} giuste", metrics=metrics)
+
+
+# Un gruppo sbagliato vale il doppio di uno mancato (T7_3_CONTRACT, punto 7)
+WRONG_WEIGHT = 2
+
+
+def grade_suggest(case: Dict[str, Any], found: List[Any]) -> Outcome:
+    """Ogni gruppo atteso (`notes`, numerate da 1, più le eventuali `may`; `project`, il numero del progetto in corso o
+    None) si abbina a un solo gruppo trovato con quegli appunti e quel progetto. Superato solo senza sbagliati né mancati."""
+    unused = list(found)
+    lost = []
+    for expected in case["expected"]:
+        must = {str(n) for n in expected["notes"]}
+        allowed = must | {str(n) for n in expected.get("may", [])}
+        slug = f"p{expected['project']}" if expected["project"] else ""
+        match = next((f for f in unused if must <= set(f.note_ids) <= allowed and f.project_slug == slug), None)
+        if match is None:
+            lost.append(f"{'+'.join(map(str, expected['notes']))}{' in ' + slug if slug else ''}")
+        else:
+            unused.remove(match)
+    right, wrong = len(case["expected"]) - len(lost), len(unused)
+    total = right + WRONG_WEIGHT * wrong + len(lost)
+    metrics = {"right": float(right), "wrong": float(wrong), "lost": float(len(lost)),
+               "score": round(right / total, 2) if total else 1.0}
+    problems = [f"sbagliato: {'+'.join(f.note_ids)}{' in ' + f.project_slug if f.project_slug else ''} «{f.title}»"
+                for f in unused] + [f"mancato: {x}" for x in lost]
+    return Outcome(not problems, "; ".join(problems) or f"{right} giusti", metrics=metrics)
 
 
 # --- Esecutori: chiamano il modello e passano il risultato al giudizio ---
@@ -678,6 +706,14 @@ def run_extraction(case: Dict[str, Any], model: str) -> Outcome:
     return grade_extraction(case, observations, candidates, unsupported)
 
 
+def run_suggest(case: Dict[str, Any], model: str) -> Outcome:
+    from app.notes import suggest
+
+    notes = [{"id": str(i), "text": text} for i, text in enumerate(case["notes"], start=1)]
+    projects = [{"slug": f"p{i}", "title": p["title"]} for i, p in enumerate(case["projects"], start=1)]
+    return grade_suggest(case, suggest.group(notes, projects, model=model, role=roles.EVAL))
+
+
 SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "routing": run_routing,
     "tools": run_tools,
@@ -691,4 +727,5 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "brief": run_brief,
     "gate": run_gate,
     "extraction": run_extraction,
+    "suggest": run_suggest,
 }

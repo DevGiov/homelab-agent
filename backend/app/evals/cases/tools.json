@@ -15,5 +15,8 @@
   {"id": "memory-recall", "input": "Ti ricordi che distribuzione preferisco per i container?", "expected_tool": "recall_memory"},
   {"id": "conversation-search", "input": "In quale conversazione avevamo parlato del certificato di nginx sul CT 125? Ritrova cosa avevamo deciso.", "expected_tool": "search_conversations", "accept_tools": ["recall_memory"]},
   {"id": "no-tool-poem", "input": "Scrivi una poesia sul tramonto nell'homelab", "expected_tool": null},
-  {"id": "no-tool-thanks", "input": "Perfetto, grazie mille per l'aiuto!", "expected_tool": null}
+  {"id": "no-tool-thanks", "input": "Perfetto, grazie mille per l'aiuto!", "expected_tool": null},
+  {"id": "note-add", "input": "Segnati che prima o poi voglio provare a fare il sapone in casa", "expected_tool": "note_add"},
+  {"id": "note-list", "input": "Che appunti avevo preso sulla cantina?", "expected_tool": "note_list"},
+  {"id": "note-not-appointment", "input": "Segnami il dentista martedì 20 ottobre 2026 alle 15", "expected_tool": "calendar_create_event"}
 ]

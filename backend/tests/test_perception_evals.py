@@ -67,8 +67,9 @@ def test_a_model_that_knows_the_answers_passes_every_case(env):
 def test_a_model_that_keeps_everything_and_invents_is_marked_down(env):
     local, _, _ = env
     local.gate_answer = {"categories": ["task"]}
+    # Un avviso: quasi nessun caso lo aspetta, quindi è davvero inventato
     local.extract_answer = lambda p: {"proposals": [
-        proposal(title="inventata", quote=find_case(p, EXTRACTION_CASES,
+        proposal(type="alert", title="inventata", quote=find_case(p, EXTRACTION_CASES,
                                                    lambda c: [x["text"] for x in c["lines"]])["lines"][0]["text"])]}
     report = runner.evaluate_model(BIG, ["gate", "extraction"])
     gate, extraction = report["suites"]["gate"], report["suites"]["extraction"]

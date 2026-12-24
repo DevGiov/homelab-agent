@@ -39,6 +39,8 @@ peggio di una mancata.
 - note vale solo per ciò che l'utente dice sul serio e con un contenuto concreto su cui tornare: un'idea per la casa, il \
 lavoro o un suo interesse. Un sogno campato in aria, un commento di passaggio o un lamento non sono note. Se c'è \
 un'azione da fare è un task; se è un fatto che resta vero su persone, preferenze o cose è memory.
+- Un'informazione detta insieme a ciò a cui serve («…mi torna utile per…») è una note sola, che dice tutte e due le \
+cose: non anche una memory.
 - Ciò che dicono televisione, radio, film e pubblicità non è dell'utente: un'offerta, un invito, un ordine, un \
 appuntamento o una notizia detti lì non sono impegni suoi e non diventano proposte, anche se dicono di chiamare, di \
 comprare o danno un giorno. Li riconosci dal tono da annuncio, da notiziario o da copione. Se però l'utente dice che, per \

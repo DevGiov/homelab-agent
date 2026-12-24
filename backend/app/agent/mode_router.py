@@ -69,7 +69,6 @@ def get_dynamic_capabilities_summary(force_refresh: bool = False) -> str:
         "   - Calendar & Events: create, update, delete, search, inspect calendar events, check availability\n"
         "   - Automations: schedule, inspect and run recurring workflows\n"
         "   - Email & Briefing: fetch unread emails, generate morning briefings, create email drafts\n"
-        "   - Notes: note something down to come back to later, list the notes\n"
         "   - Background jobs of the assistant itself: progress, result, add a note, stop\n"
         "   - Python Sandbox: run arbitrary python code, calculations, and data transformations\n"
     )
@@ -175,7 +174,7 @@ System Capabilities Available:
 {capabilities_str}
 
 Operational Modes (decide from the meaning of the request, whatever language it is written in):
-- 'act': The user wants something read, done or changed with the assistant's tools: calendar events, notes, email, files, automations, downloads, home devices, servers and containers (list, status, start, stop, restart, backup, snapshot, commands inside one), DNS, proxy.
+- 'act': The user wants something read, done or changed with the assistant's tools: calendar events, email, files, automations, downloads, home devices, servers and containers (list, status, start, stop, restart, backup, snapshot, commands inside one), DNS, proxy.
   CRITICAL CONTINUITY POLICY: In an ongoing chat thread where the previous turn was 'act' (or tools were used), follow-up user requests that modify, continue, refine, delete, or refer to that action (e.g. "la descrizione deve contenere...", "ora eliminalo", "cambia la data a domani", "esegui anche su ct 100", "e per la cartella /root?") MUST remain in 'act'.
 - 'ask': External research, conceptual/theoretical explanations of how something works (a technology, a protocol, a concept), history and general knowledge, technology news, modern AI models, software comparisons, documentation lookup, or questions about the agent itself that need information, such as the state or the result of the jobs it is running in the background ("a che punto sei?", "hai finito?"). Stopping one of those jobs or adding a note to it is 'act'.
 - 'chat': Casual conversation, chit-chat, greetings, thanks, "who are you" / "what can you do" style questions, or direct image descriptions without tools.

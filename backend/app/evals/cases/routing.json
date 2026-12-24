@@ -12,5 +12,6 @@
   {"id": "ask-models", "input": "Quali modelli LLM open weight girano bene su 16 GB di VRAM?", "expected_mode": "ask", "expect_web": true},
   {"id": "chat-smalltalk", "input": "Oggi sono stanco, è stata una giornata lunga", "expected_mode": "chat", "expect_web": false},
   {"id": "plan-migration", "input": "Progetta la migrazione di tutti i servizi dal vecchio nodo a un nuovo nodo Proxmox con downtime minimo", "expected_mode": "plan"},
-  {"id": "plan-new-service", "input": "Pianifica in più fasi la messa in produzione di un nuovo servizio Nextcloud: container, IP, DNS, proxy e backup", "expected_mode": "plan"}
+  {"id": "plan-new-service", "input": "Pianifica in più fasi la messa in produzione di un nuovo servizio Nextcloud: container, IP, DNS, proxy e backup", "expected_mode": "plan"},
+  {"id": "act-note", "input": "Appuntati che vorrei rifare gli scaffali della cantina", "expected_mode": "act", "expect_web": false}
 ]
