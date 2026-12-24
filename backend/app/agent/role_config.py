@@ -12,7 +12,7 @@ SECTION_ID = "models"
 
 # Nell'ordine in cui la scheda li mostra
 CONFIGURABLE_ROLES = (roles.TITLE, roles.ROUTE, roles.PREFETCH, roles.BRIEF, roles.HEARING, roles.SUMMARIZE,
-                      roles.CONSOLIDATE, roles.REWRITE_EXIT, roles.PLAN, roles.ROLLBACK)
+                      roles.CONSOLIDATE, roles.REWRITE_EXIT, roles.PLAN, roles.ROLLBACK, roles.GATE, roles.EXTRACT)
 
 
 def parse_pairs(raw: Any) -> Dict[str, str]:

@@ -9,7 +9,7 @@ import {
   type ProjectFile,
   type ProjectFileContent,
 } from '../../api/projects';
-import { errorCode } from '../../api/executors';
+import { errorCode } from '../../api/http';
 import { useConfirm } from '../../hooks/useConfirm';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { MarkdownRenderer } from '../MarkdownRenderer';

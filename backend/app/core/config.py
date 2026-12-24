@@ -190,7 +190,20 @@ class Settings(BaseSettings):
     def call_audio_path(self) -> Path:
         return Path(self.call_audio_dir.strip() or Path(self.data_dir) / "call_audio")
 
+    # --- Percezione (docs/perception/PERCEPTION_DESIGN.md): si cambia anche dalla Web UI (sezione `perception`) ---
+    perception_enabled: bool = Field(default=False, alias="PERCEPTION_ENABLED")
+    # Giorni per cui resta il testo passato dal filtro e le proposte non accettate
+    perception_retention_days: int = Field(default=7, alias="PERCEPTION_RETENTION_DAYS")
+    # Avvisi che al giorno possono interrompere, e l'orario (di Roma) in cui nessuno interrompe
+    perception_alerts_per_day: int = Field(default=3, alias="PERCEPTION_ALERTS_PER_DAY")
+    perception_quiet_hours: str = Field(default="22:00-07:00", alias="PERCEPTION_QUIET_HOURS")
+
     # --- Percorsi derivati da data_dir: non configurabili singolarmente ---
+    @property
+    def perception_db_path(self) -> str:
+        """Osservazioni, episodi e proposte della percezione (app.perception.store)."""
+        return str(Path(self.data_dir) / "perception.db")
+
     @property
     def checkpoint_db_path(self) -> str:
         """Checkpoint LangGraph, thread, audit, permessi e memoria vettoriale."""

@@ -130,7 +130,7 @@ def test_a_device_key_opens_no_other_endpoint(monkeypatch):
     anyone = TestClient(api, raise_server_exceptions=False)
     refused = 0
     for method, path in calls:
-        if path.startswith("/v1/devices/message"):
+        if path in ("/v1/devices/message", "/v1/observations"):  # i due per i dispositivi: hanno i loro test
             continue
         without = anyone.request(method, path).status_code
         for headers in ({"X-API-Key": key}, {"Authorization": f"Bearer {key}"}):

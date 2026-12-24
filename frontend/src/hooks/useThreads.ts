@@ -92,9 +92,21 @@ export function useThreads() {
     setCreated((prev) => prev.filter((t) => t.thread_id !== threadId));
   }, []);
 
-  /** Vero quando l'elenco è arrivato e la conversazione non c'è: eliminata, o un link a una che non è mai esistita. */
+  // Conversazioni che la cronologia ha detto di non avere, quando l'elenco non era ancora arrivato
+  const [emptyThreads, setEmptyThreads] = useState<ReadonlySet<string>>(new Set());
+  const markEmpty = useCallback((threadId: string) => {
+    setEmptyThreads((prev) => (prev.has(threadId) ? prev : new Set(prev).add(threadId)));
+  }, []);
+
+  /** La conversazione è nell'elenco, o è nata in questa pagina. */
+  const isKnownThread = (threadId: string) => threads.some((t) => t.thread_id === threadId);
+
+  /**
+   * Vero quando la conversazione non c'è: eliminata, un link a una che non è mai esistita, o un incognito ricaricato. Lo
+   * dice l'elenco o, se non arriva, la cronologia vuota.
+   */
   const isMissingThread = (threadId: string) =>
-    hasLoadedThreads && !threads.some((t) => t.thread_id === threadId);
+    !isKnownThread(threadId) && (hasLoadedThreads || emptyThreads.has(threadId));
 
   const deleteThread = useCallback(async (threadId: string) => {
     try {
@@ -128,7 +140,9 @@ export function useThreads() {
     refreshAfterTurn,
     registerThread,
     forgetThread,
+    isKnownThread,
     isMissingThread,
+    markEmpty,
     deleteThread,
     deleteAllThreads,
   };

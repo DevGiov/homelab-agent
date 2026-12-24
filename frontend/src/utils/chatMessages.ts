@@ -61,6 +61,19 @@ export function extractMessageVersion(msg: FormattedMessage): MessageVersion {
   return version;
 }
 
+/** In incognito, il primo messaggio che il backend ha ancora: dopo un `incognito_lost`, la domanda di quella risposta. */
+export function incognitoFrom(messages: FormattedMessage[]): number {
+  const lost = messages.map((m) => Boolean(m.incognito_lost)).lastIndexOf(true);
+  if (lost < 0) return 0;
+  const question = messages.slice(0, lost).map((m) => m.sender).lastIndexOf('user');
+  return question < 0 ? lost : question;
+}
+
+/** `incognito_keep`: quanti messaggi prima di `upto` il backend ha. Gli errori e ciò che non è arrivato non li ha. */
+export function incognitoKept(messages: FormattedMessage[], upto = messages.length): number {
+  return messages.slice(incognitoFrom(messages), upto).filter((m) => !m.isError && !m.unsent).length;
+}
+
 /** Messaggio definitivo dalla risposta `final`: mantiene l'id del placeholder e il reasoning già ricevuto in streaming. */
 export function finalizeMessage(response: ChatResponse, id: string, streamedReasoning?: string): FormattedMessage {
   const final = adaptChatResponseToMessage(response);

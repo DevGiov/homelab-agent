@@ -129,6 +129,11 @@ export const MessageList: React.FC<MessageListProps> = ({
         // Sempre un frammento con la stessa chiave: una nota che arriva non rimonta il messaggio
         return (
           <React.Fragment key={item.kind === 'task' ? `task:${item.block.taskId}` : item.message.id}>
+            {item.kind !== 'task' && item.message.incognito_lost && (
+              <p role="note" className="max-w-3xl mx-auto w-full text-center text-xs text-amber-300 border-y border-dashed border-border py-1.5">
+                L'agente non ricorda più i messaggi qui sopra: la chat in incognito è scaduta o il servizio è ripartito.
+              </p>
+            )}
             {block}
             {notes.after.get(at)?.map((note) => (
               <CompactionNote key={`compaction:${note.id}`} note={note} />

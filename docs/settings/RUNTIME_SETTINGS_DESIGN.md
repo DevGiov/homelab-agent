@@ -36,6 +36,7 @@ Decisione del maintainer del 27/11/2026:
 | MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` (credenziale) (sezione `metamcp`, scheda "Server MCP", scheda del server predefinito) | UI, subito: il catalogo dei tool si ricarica | ✅ R3 ([12](#12-r3-il-server-mcp-predefinito-24122026)) |
 | Contesto della conversazione: `MEMORY_AUTOCOMPACT` (acceso), `MEMORY_AUTOCOMPACT_THRESHOLD` (0,8; da 0,5 a 0,95) (sezione `memory`, scheda "Memoria") | UI, subito (vale dal turno successivo) | W23 ([11-USAGE](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)) |
 | Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
+| Percezione: `PERCEPTION_ENABLED` (spenta), `PERCEPTION_RETENTION_DAYS`, `PERCEPTION_ALERTS_PER_DAY`, `PERCEPTION_QUIET_HOURS` (sezione `perception`) | UI, subito | [PERCEPTION_DESIGN 12](../perception/PERCEPTION_DESIGN.md#12-impostazioni) |
 
 Una variabile nuova si classifica qui quando si aggiunge (anche "solo `.env`", con il motivo).
 

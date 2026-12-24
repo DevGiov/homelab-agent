@@ -1,12 +1,14 @@
 import { useCallback, useRef, useState } from 'react';
 import { sendStreamMessage, type ChatRequest, type QueuedEvent } from '../api/chat';
 import { removeQueuedMessage, type QueuedItem } from '../api/threads';
-import { formatApiError } from '../utils/error';
+import { formatApiError, sendErrorMessage } from '../utils/error';
 import type { SendOptions } from './useChat';
 
 /** Un messaggio in coda, come lo mostra la UI: `previews` sono le immagini appena allegate (dopo un reload c'è solo il numero). */
 export interface QueuedMessage extends QueuedItem {
   previews?: string[];
+  /** In incognito: l'`incognito_keep` con cui è partito, contando le risposte che dovevano ancora arrivare. */
+  keep?: number;
 }
 
 export function toChatRequest(threadId: string, input: string, options: SendOptions, images?: string[]): ChatRequest {
@@ -21,6 +23,7 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
     incognito: options.incognito,
     isolated: options.isolated,
     clean: options.clean,
+    incognito_keep: options.incognitoKeep,
     web_search: options.webSearch,
     images,
     security_mode: options.securityMode,
@@ -41,13 +44,14 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
   }, []);
 
   /** Mette in coda, nella UI, il messaggio che il backend ha accodato (evento `queued` di un invio). */
-  const addQueued = useCallback((threadId: string, event: QueuedEvent, input: string, images?: string[]) => {
+  const addQueued = useCallback((threadId: string, event: QueuedEvent, input: string, images?: string[], keep?: number) => {
     const item: QueuedMessage = {
       queue_id: event.queue_id,
       task: input,
       created_at: new Date().toISOString(),
       images: images?.length ?? 0,
       previews: images?.length ? images : undefined,
+      keep,
     };
     setQueueMap((prev) => ({ ...prev, [threadId]: [...(prev[threadId] ?? []), item] }));
   }, []);
@@ -65,11 +69,11 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
         },
         onQueued: (event) => {
           queued = true;
-          addQueued(threadId, event, input, images);
+          addQueued(threadId, event, input, images, options.incognitoKeep);
         },
       }, controller.signal);
     } catch (err) {
-      onError(`Errore dell'API: ${formatApiError(err, 'Messaggio non messo in coda')}`);
+      onError(`Errore dell'API: ${sendErrorMessage(err, 'Messaggio non messo in coda')}`);
       return true;
     }
     return queued;
