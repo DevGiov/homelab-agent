@@ -182,3 +182,77 @@ def test_a_stopped_task_does_not_call_the_model_and_gets_an_error(local):
     local.release.set()
     chat.join(2)
     assert _until(lambda: len(local.results) == 2)
+
+
+def test_a_background_call_yields_to_conversations_and_to_running_or_waiting_tasks():
+    g = PriorityGate(grace_seconds=0)
+    chat = Holder(g.interactive)
+    assert chat.inside.wait(2)
+    background = Holder(g.background)
+    time.sleep(0.2)
+    assert not background.inside.is_set()
+    task = Holder(g.task)
+    time.sleep(0.2)
+    chat.done()
+    # Il task, arrivato dopo, passa prima del lavoro di fondo
+    assert task.inside.wait(2)
+    time.sleep(0.2)
+    assert not background.inside.is_set()
+    task.done()
+    assert background.inside.wait(2)
+    background.done()
+
+
+def test_background_calls_pass_one_at_a_time_and_hold_back_tasks_but_not_conversations():
+    g = PriorityGate(grace_seconds=0)
+    first = Holder(g.background)
+    assert first.inside.wait(2)
+    second = Holder(g.background)
+    task = Holder(g.task)
+    time.sleep(0.3)
+    assert not second.inside.is_set() and not task.inside.is_set()
+    chat = Holder(g.interactive)
+    assert chat.inside.wait(0.5)
+    chat.done()
+    first.done()
+    assert task.inside.wait(2)
+    assert not second.inside.is_set()
+    task.done()
+    assert second.inside.wait(2)
+    second.done()
+
+
+@pytest.mark.parametrize("earlier", ["interactive", "task"])
+def test_a_background_call_waits_a_little_after_the_others(earlier):
+    g = PriorityGate(grace_seconds=0.4)
+    with getattr(g, earlier)():
+        pass
+    start = time.monotonic()
+    with g.background():
+        assert time.monotonic() - start >= 0.3
+
+
+def test_a_stopped_background_work_gives_up_waiting():
+    g = PriorityGate(grace_seconds=0)
+    chat = Holder(g.interactive)
+    assert chat.inside.wait(2)
+    with pytest.raises(GateAborted):
+        with g.background(lambda: True):
+            pass
+    chat.done()
+    with g.background():
+        pass
+
+
+def test_the_background_context_picks_the_lowest_class(monkeypatch):
+    seen = []
+    monkeypatch.setattr(gate, "GATE", PriorityGate(grace_seconds=0))
+    token = gate.background_var.set(lambda: False)
+    try:
+        with gate.provider_call(local=True):
+            seen.append((gate.GATE._background_calls, gate.GATE._interactive))
+        with gate.provider_call(local=False):
+            seen.append((gate.GATE._background_calls, gate.GATE._interactive))
+    finally:
+        gate.background_var.reset(token)
+    assert seen == [(1, 0), (0, 0)]
