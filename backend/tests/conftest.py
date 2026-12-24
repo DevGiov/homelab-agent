@@ -107,3 +107,13 @@ def _fresh_search_state():
     search_cache.clear()
     search_providers.reset_suspended_engines()
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_session_from_earlier_tests():
+    """`create_session` lascia la sessione nel contesto del thread dei test: senza questo un test eredita la sessione (e
+    la finestra di contesto) di un altro."""
+    from app.agent.stream_session import current_session_var
+    token = current_session_var.set(None)
+    yield
+    current_session_var.reset(token)
