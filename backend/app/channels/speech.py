@@ -21,6 +21,9 @@ REST_NOTE = "Il resto è nella chat."
 _URL = re.compile(r"https?://\S+")
 _BULLET = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2190-\u21FF\u2300-\u27BF\u2B00-\u2BFF\uFE0F\u200D]")
+# Un modello compresso infila a volte una parola cinese o russa in una frase italiana: la voce la leggerebbe «cinese lettera, cinese lettera»
+_OTHER_SCRIPTS = re.compile("[\u0400-\u052F\u0590-\u06FF\u0900-\u0E7F\u3000-\u30FF\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]+")
+_OTHER_SCRIPT_LANGUAGES = {"ar", "be", "bg", "fa", "he", "hi", "ja", "ko", "mk", "ru", "sr", "th", "uk", "ur", "zh"}
 _ENDS = re.compile(r"[.!?…:;,]$")
 _SENTENCE = re.compile(r"(?<=[.!?…;:])\s+")
 
@@ -73,14 +76,16 @@ def _cut(text: str, size: int) -> List[str]:
 
 def speech_pieces(text: str, language: str = "") -> List[str]:
     """I pezzi da sintetizzare, in ordine. Le frasi brevi stanno insieme: un pezzo per ogni «Sì.» suona a scatti. In italiano (`language`) i numeri
-    si scrivono in lettere, perché il modello li legga giusti."""
+    si scrivono in lettere, perché il modello li legga giusti; le parole di un altro alfabeto non si leggono."""
+    if language and language not in _OTHER_SCRIPT_LANGUAGES:
+        text = _OTHER_SCRIPTS.sub(" ", text)
     spoken = spoken_text(text)
     if len(spoken) > MAX_CHARS:
         spoken = f"{spoken[:MAX_CHARS].rsplit(' ', 1)[0]}.\n{REST_NOTE}"
     if language == "it":
         spoken = "\n".join(spell_numbers(line) for line in spoken.splitlines())
     pieces: List[str] = []
-    for sentence in _SENTENCE.split(spoken):
+    for sentence in filter(re.compile(r"\w").search, _SENTENCE.split(spoken)):
         for part in _cut(sentence.strip(), PIECE_CHARS if pieces else FIRST_PIECE_CHARS):
             # Il primo pezzo resta da solo appena basta a riempire la sintesi del secondo
             limit = PIECE_CHARS if len(pieces) > 1 else FIRST_PIECE_CHARS // 2

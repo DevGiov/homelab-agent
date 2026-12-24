@@ -18,8 +18,9 @@ _CONTEXT = 64  # il modello vuole davanti a ogni pezzo la coda di quello prima
 
 VOICE = 0.5  # da qui in su è voce
 QUIET = 0.35  # sotto è silenzio; in mezzo non si cambia idea
-START_MS = 190  # voce di fila perché sia una frase
-INTERRUPT_MS = 290  # mentre parla l'agente ne serve di più, ma non tanta da perdere uno «stop» (circa 350 ms)
+START_MS = 192  # voce di fila perché sia una frase: 6 pezzi
+# Mentre parla l'agente ne serve di più, ma non tanta da perdere uno «stop»: a seconda di dove cadono i pezzi ne riempie solo 8
+INTERRUPT_MS = 256
 BEFORE_MS = 700  # audio tenuto da prima dell'inizio: la prima sillaba è spesso sotto la soglia
 MAX_MS = 60_000  # una frase più lunga si chiude qui
 

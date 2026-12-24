@@ -54,9 +54,9 @@ def test_a_phrase_starts_after_enough_voice_and_ends_after_the_pause():
 
 def test_a_cough_is_not_a_phrase_and_interrupting_takes_longer():
     assert Endpointer(600, by_volume).feed(pcm(LOUD, 120) + pcm(SILENT, 800)) == []
-    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 260))) == 1
-    assert Endpointer(600, by_volume).feed(pcm(LOUD, 260), interrupting=True) == []
-    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 350), interrupting=True)) == 1  # uno «stop»
+    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 220))) == 1
+    assert Endpointer(600, by_volume).feed(pcm(LOUD, 220), interrupting=True) == []
+    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 260), interrupting=True)) == 1  # il poco che può restare di uno «stop»
 
 
 def test_pieces_of_any_length_give_the_same_phrase():

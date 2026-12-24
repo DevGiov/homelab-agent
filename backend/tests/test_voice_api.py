@@ -236,6 +236,12 @@ def test_markup_links_and_emoji_are_not_read():
     assert speech.spoken_text(text) == "Esito.\nNextcloud usa 384 MB di swap.\nvedi la guida o."
 
 
+def test_words_in_another_alphabet_are_read_only_by_their_own_voice():
+    text = "Decide quale特征是 desiderabile. 第二个。\n\nКонец. La particella α resta."
+    assert " ".join(speech.speech_pieces(text, "it")) == "Decide quale desiderabile. La particella α resta."
+    assert speech.speech_pieces("你好", "zh") == ["你好."] and speech.speech_pieces("你好", "it") == []
+
+
 def test_blocks_are_announced_instead_of_read():
     text = "Ecco:\n```bash\nrm -rf x\n```\n| a | b |\n|---|---|\n| 1 | 2 |\nFine.\n```chart\n{}\n```"
     assert speech.spoken_text(text).splitlines() == ["Ecco:", speech.CODE_NOTE, speech.TABLE_NOTE, "Fine.", speech.CHART_NOTE]
