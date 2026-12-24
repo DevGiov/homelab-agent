@@ -120,6 +120,19 @@ describe('Chat: la chiamata', () => {
     expect(microphone.stop).toHaveBeenCalledOnce();
   });
 
+  it('dice nella barra quando l\'audio della chiamata si conserva', async () => {
+    setup();
+    await call();
+    const note = () => screen.queryByText('Audio conservato per un giorno');
+    await event({ type: 'ready', keeps_audio: false });
+    expect(note()).toBeNull();
+    await event({ type: 'ready', keeps_audio: true });
+    await event({ type: 'state', state: 'listening' });
+    expect(note()).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Chiudi la chiamata' }));
+    expect(note()).toBeNull();
+  });
+
   it('silenzia il microfono e chiude', async () => {
     setup();
     await call();

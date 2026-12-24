@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { VoiceSettings } from '../../../api/settings';
+import type { CallRecordingsSummary } from '../../../api/voice';
 import { jsonResponse, mockBackend, type RecordedRequest } from '../../../test/backend';
 import { VoiceTab } from './VoiceTab';
 
@@ -15,6 +16,7 @@ const voice: VoiceSettings = {
   call_pause_ms: { value: 600, source: 'default' },
   vocabulary: { value: 'homelab', source: 'ui' },
   check_heard: { value: 'on', source: 'default' },
+  keep_call_audio: { value: 'off', source: 'default' },
   status: { provider: 'llamacpp', server_configured: true, server_reachable: true, server_voices: ['paola', 'riccardo'], listen_server_configured: true, listen_server_reachable: true },
 };
 const models = {
@@ -24,8 +26,14 @@ const models = {
 };
 const catalog = { providers: [{ name: 'llamacpp', models: [{ id: 'omni' }, { id: 'piccolo' }] }, { name: 'cloud', models: [{ id: 'lontano' }] }], default: null };
 
-async function setup(settings: VoiceSettings = voice, patch?: (r: RecordedRequest) => Response) {
+const nothingKept: CallRecordingsSummary = { enabled: false, count: 0, seconds: 0, oldest_at: null, next_expiry: null };
+const twoKept: CallRecordingsSummary = { enabled: true, count: 2, seconds: 75.4, oldest_at: '2026-12-24T10:00:00+00:00', next_expiry: '2026-12-25T10:00:00+00:00' };
+const keeping: VoiceSettings = { ...voice, keep_call_audio: { value: 'on', source: 'ui' } };
+
+async function setup(settings: VoiceSettings = voice, patch?: (r: RecordedRequest) => Response, recordings: () => Response = () => jsonResponse(nothingKept), erase: () => Response = () => jsonResponse({ deleted: 2 })) {
   const backend = mockBackend({
+    'GET /v1/voice/recordings': recordings,
+    'DELETE /v1/voice/recordings': erase,
     'GET /v1/settings/voice': () => jsonResponse(settings),
     'PATCH /v1/settings/voice': patch ?? (() => jsonResponse(settings)),
     'GET /v1/settings/models': () => jsonResponse(models),
@@ -109,5 +117,60 @@ describe('scheda Voce e modelli', () => {
     fireEvent.click(roles().getByRole('option', { name: 'Quello della conversazione' }));
     fireEvent.click(roles().getByRole('button', { name: 'Salva i modelli' }));
     await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/models', { fields: { title: '' } }]]));
+  });
+
+  it('l\'audio delle chiamate si conserva solo se lo si chiede', async () => {
+    const { requests } = await setup();
+    const box = card().getByRole('checkbox', { name: 'Conserva l\'audio delle chiamate per un giorno' }) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(card().getByText(/Spegnendo l'opzione si cancellano/)).toBeTruthy();
+    expect(screen.queryByTestId('call-recordings')).toBeNull(); // nulla di conservato, nulla da cancellare
+    fireEvent.click(box);
+    fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
+    await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/voice', { fields: { keep_call_audio: 'on' } }]]));
+  });
+
+  it('dice quante frasi ci sono e le cancella solo dopo la conferma nell\'app', async () => {
+    let deleted = false;
+    const { requests } = await setup(keeping, undefined, () => jsonResponse(deleted ? nothingKept : twoKept), () => {
+      deleted = true;
+      return jsonResponse({ deleted: 2 });
+    });
+    const kept = await screen.findByTestId('call-recordings');
+    expect(kept.textContent).toContain('2 frasi conservate, 1:15 di audio in tutto.');
+    expect(kept.textContent).toMatch(/La prima scade il 25\/12, \d\d:00\./);
+
+    const deletes = () => requests.filter((r) => r.method === 'DELETE');
+    fireEvent.click(within(kept).getByRole('button', { name: 'Cancella ora' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(deletes()).toEqual([]);
+
+    fireEvent.click(within(kept).getByRole('button', { name: 'Cancella ora' }));
+    expect(deletes()).toEqual([]);
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancella' }));
+    await waitFor(() => expect(screen.queryByTestId('call-recordings')).toBeNull());
+    expect(deletes().map((r) => r.path)).toEqual(['/v1/voice/recordings']);
+    expect(screen.getByRole('status').textContent).toContain('Audio delle chiamate cancellato.');
+  });
+
+  it('spegnendo l\'opzione il conto delle frasi si rilegge', async () => {
+    let off = false;
+    await setup(keeping, () => {
+      off = true;
+      return jsonResponse(voice);
+    }, () => jsonResponse(off ? nothingKept : twoKept));
+    await screen.findByTestId('call-recordings');
+    fireEvent.click(card().getByRole('checkbox', { name: 'Conserva l\'audio delle chiamate per un giorno' }));
+    fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
+    await waitFor(() => expect(screen.queryByTestId('call-recordings')).toBeNull());
+  });
+
+  it('una cancellazione non riuscita si dice e le frasi restano', async () => {
+    await setup(keeping, undefined, () => jsonResponse(twoKept), () => jsonResponse({ detail: 'disco' }, 500));
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancella ora' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Cancella' }));
+    expect((await screen.findByRole('alert')).textContent).toContain('Audio non cancellato');
+    expect(screen.getByTestId('call-recordings')).toBeTruthy();
   });
 });

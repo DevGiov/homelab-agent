@@ -9,6 +9,7 @@ import { FieldHead } from '../channels/channelParts';
 import { saveButtonClass, secondaryButtonClass } from '../channels/channelStyles';
 import { ModelField } from '../providers/ModelField';
 import { inputClass } from '../providers/providerStyles';
+import { CallRecordings } from './CallRecordings';
 
 const SAMPLE = 'Ciao! Il backup è finito alle 5:12: ho copiato 384 file, senza errori. Vuoi che controlli altro?';
 
@@ -163,6 +164,14 @@ const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, m
           ))}
         </select>
       </Row>
+
+      <Row section={section} field="keep_call_audio" label="Audio delle chiamate" hint="Serve a misurare quanto bene viene capita la tua voce. Si conservano solo le frasi delle chiamate (non la dettatura), su questo server, per 24 ore. Spegnendo l'opzione si cancellano.">
+        <label className="flex items-start gap-2 text-xs text-fg cursor-pointer">
+          <input type="checkbox" checked={valueOf('keep_call_audio') === 'on'} onChange={(e) => change('keep_call_audio', e.target.checked ? 'on' : 'off')} disabled={busy} className="mt-0.5 shrink-0" />
+          <span className="min-w-0">Conserva l'audio delle chiamate per un giorno</span>
+        </label>
+      </Row>
+      <CallRecordings saved={String(settings.keep_call_audio.value)} notify={notify} />
 
       <Actions section={section} name="la voce">
         <button

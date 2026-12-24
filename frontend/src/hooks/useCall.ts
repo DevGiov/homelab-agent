@@ -13,6 +13,8 @@ export interface ActiveCall {
   ignored: boolean;
   muted: boolean;
   startedAt: number;
+  /** Le frasi di questa chiamata si conservano per un giorno: l'utente deve saperlo. */
+  keepsAudio: boolean;
 }
 
 interface CallCallbacks {
@@ -64,7 +66,7 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
         hangUp();
         callbacks.current.onError(message);
       };
-      setCall({ state: 'connecting', heard: '', ignored: false, muted: false, startedAt: Date.now() });
+      setCall({ state: 'connecting', heard: '', ignored: false, muted: false, startedAt: Date.now(), keepsAudio: false });
 
       let microphone: Microphone;
       try {
@@ -84,6 +86,8 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
       let words = '';
       const onEvent = (event: CallEvent) => {
         switch (event.type) {
+          case 'ready':
+            return change({ keepsAudio: event.keeps_audio });
           case 'state':
             return change({ state: event.state });
           case 'heard':

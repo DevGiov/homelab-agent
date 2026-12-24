@@ -29,6 +29,19 @@ export async function openSpeech(text: string, sensitivity: string | undefined, 
   return { body: res.body!, sampleRate: Number(res.headers.get('X-Sample-Rate')) || 24_000 };
 }
 
+/** Le frasi delle chiamate conservate per un giorno: quante e fino a quando, mai l'audio o le parole. */
+export interface CallRecordingsSummary {
+  enabled: boolean;
+  count: number;
+  seconds: number;
+  oldest_at: string | null;
+  next_expiry: string | null;
+}
+
+export const getCallRecordings = (): Promise<CallRecordingsSummary> => http.get('/voice/recordings');
+
+export const deleteCallRecordings = (): Promise<{ deleted: number }> => http.delete('/voice/recordings');
+
 /** La conversazione e le scelte di una chiamata: le stesse di un messaggio scritto. */
 export interface CallRequest {
   threadId: string | null;
@@ -47,7 +60,9 @@ export type CallEvent =
   | { type: 'turn'; thread_id: string }
   | { type: 'audio'; rate: number }
   /** L'utente parla sopra: la voce si sospende, poi riprende (`resume`) o si butta (`clear`). */
-  | { type: 'hold' | 'resume' | 'clear' | 'ready' }
+  | { type: 'hold' | 'resume' | 'clear' }
+  /** `keeps_audio`: le frasi di questa chiamata si conservano per un giorno. */
+  | { type: 'ready'; keeps_audio: boolean }
   | { type: 'news'; task_id: string; thread_id: string; status: string }
   | { type: 'notice' | 'error'; message: string }
   | { type: 'ended'; reason: string };

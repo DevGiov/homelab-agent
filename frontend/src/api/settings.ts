@@ -197,6 +197,8 @@ export interface VoiceSettings {
   vocabulary: SettingField<string>;
   /** Il modello controlla ciò che si è sentito prima di usarlo. */
   check_heard: SettingField<'on' | 'off'>;
+  /** L'audio delle chiamate si conserva per un giorno. */
+  keep_call_audio: SettingField<'on' | 'off'>;
   status: {
     provider: string;
     server_configured: boolean;
