@@ -9,6 +9,7 @@ import {
   type AgentMode,
   type ChatResponse,
   type ExecutionTraceItem,
+  type FallbackReason,
   type FormattedMessage,
   type MessageVersion,
   type ReasoningEffort,
@@ -551,7 +552,7 @@ export function useChat(
       const assistantMsgId = `ast_${Date.now()}`;
       updateThread(threadId, (msgs) => [
         ...msgs,
-        { id: userMsgId, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode },
+        { id: userMsgId, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode, incognito: options.incognito, webSearch: options.webSearch },
         { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp },
       ]);
 
@@ -651,7 +652,7 @@ export function useChat(
 
   /** Rigenera la risposta; `editedPrompt` è il prompt appena modificato, non ancora visibile nello stato. */
   const handleRegenerateMessage = useCallback(
-    async (assistantMsgId: string, editedPrompt?: FormattedMessage, override?: { provider: string }) => {
+    async (assistantMsgId: string, editedPrompt?: FormattedMessage, override?: { provider: string; model?: string; grant?: FallbackReason[] }) => {
       if (!currentThreadId || isLoadingChat || queuedMessages.length > 0) return;
       const threadId = currentThreadId;
       const msgs = threadMessagesMap[threadId] || [];
@@ -697,9 +698,14 @@ export function useChat(
               force_mode: (userMsg.mode as AgentMode) || undefined,
               execute: true,
               reasoning_effort: userMsg.reasoningEffort,
-              // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
+              // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito.
+              // "Rifai con ..." (9.10): il provider scelto con il suo modello, e il consenso per questa risposta
               provider: override ? override.provider : userMsg.provider,
-              model: override ? undefined : userMsg.model,
+              model: override ? override.model : userMsg.model,
+              provider_grant: override?.grant,
+              // Un turno in incognito si rifà in incognito: senza, la domanda e la risposta finirebbero nella cronologia
+              incognito: userMsg.incognito,
+              web_search: userMsg.webSearch,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
             },
@@ -714,7 +720,7 @@ export function useChat(
                 const final = finalizeMessage(response, assistantMsgId, streamedReasoning);
                 const finalVersions = versions.map((v, idx) => (idx === versionIndex ? extractMessageVersion(final) : v));
                 update((m) => ({ ...m, ...final, versions: finalVersions, versionIndex }));
-                saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
+                if (!userMsg.incognito) saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
               },
               // Il thread aveva già un turno: la richiesta è in coda, e lo storico riletto a suo tempo rimette la risposta com'era
               onQueued: (event) => {
@@ -754,7 +760,7 @@ export function useChat(
       const versionIndex = versions.length - 1;
       const editedMsg: FormattedMessage = { ...userMsg, content, mode, provider, model, reasoningEffort, timestamp, versions, versionIndex };
       messageUpdater(currentThreadId, userMsgId)(() => editedMsg);
-      saveMessageVersions(currentThreadId, userMsgId, versions, versionIndex);
+      if (!userMsg.incognito) saveMessageVersions(currentThreadId, userMsgId, versions, versionIndex);
 
       const nextMsg = msgs[userIndex + 1];
       if (nextMsg?.sender === 'assistant') {

@@ -33,28 +33,12 @@ describe('ExecutionTraceViewer: decisioni del revisore', () => {
     expect(badge.textContent).toBe('Approvato in automatico');
     expect(badge.getAttribute('title')).toBe('Lettura di un host noto.');
     expect(screen.getByTestId('auto-approved-reason').textContent).toContain('Lettura di un host noto.');
-    expect(screen.queryByTestId('auto-denied')).toBeNull();
     expect(screen.getByText('OK')).toBeTruthy();
-  });
-
-  it('una chiamata rifiutata dal revisore appare come passo non eseguito, con il motivo', () => {
-    render(
-      <ExecutionTraceViewer
-        initialCollapsed={false}
-        trace={[{ step_id: 2, tool_name: 'proxmox-mcp__stop_container', auto_denied: { reason: 'Ferma un container che nessuno ha nominato.' } }]}
-      />
-    );
-    expect(screen.getByTestId('auto-denied').textContent).toBe('Rifiutato dal revisore');
-    expect(screen.getByTestId('auto-denied-reason').textContent).toContain('Ferma un container che nessuno ha nominato.');
-    expect(screen.getByText('NON ESEGUITO')).toBeTruthy();
-    expect(screen.queryByText('OK')).toBeNull();
-    expect(screen.queryByTestId('auto-approved')).toBeNull();
   });
 
   it('senza i campi del revisore nessun badge', () => {
     render(<ExecutionTraceViewer initialCollapsed={false} trace={[{ step_id: 3, tool_name: 'list_demo_widgets' }]} />);
     expect(screen.queryByTestId('auto-approved')).toBeNull();
-    expect(screen.queryByTestId('auto-denied')).toBeNull();
   });
 
   it('tollera un auto_approved senza motivo', () => {

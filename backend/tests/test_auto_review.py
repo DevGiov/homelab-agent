@@ -289,15 +289,23 @@ def test_approve_runs_the_call_as_approved_and_records_it(cfg, reviewer, registr
     assert not permissions.is_tool_preapproved("create_lxc_snapshot", {"vmid": 101}, thread_id="t-approve")
 
 
-def test_deny_returns_the_refusal_to_the_caller(cfg, reviewer, registry):
-    reviewer.decision, reviewer.reason = "deny", "Non hai chiesto snapshot."
-    res = _run(registry, "create_lxc_snapshot", {"vmid": 101}, thread="t-deny")
+def test_deny_asks_the_user_with_the_reason_and_the_user_can_approve_anyway(cfg, reviewer, registry):
+    reviewer.decision, reviewer.reason = "deny", "Non hai chiesto snapshot"
+    args = {"vmid": 101}
+    res = _run(registry, "create_lxc_snapshot", args, thread="t-deny")
     assert registry.calls == []
-    assert res["auto_denied"] == {"reason": "Non hai chiesto snapshot.", "class": "infra_light"}
-    assert "Not executed: the auto reviewer refused it" in res["error"] and "approval_required" not in res
-    [req] = approvals._APPROVALS.values()
-    assert req.status == "denied" and req.resolved_by == approvals.AUTO_REVIEWER
+    assert res["approval_required"] and res["auto_review"]["decision"] == "deny" and not res.get("error")
+    assert res["message"].endswith("Il revisore automatico l'ha fermata: Non hai chiesto snapshot. Puoi approvarla comunque.")
+    [pending] = approvals.get_pending_approvals(thread_id="t-deny")
+    assert pending["request_id"] == res["request_id"] and pending["auto_review"]["reason"] == "Non hai chiesto snapshot"
     assert '"auto_denied"' in _auto_rows("t-deny")[0]["result_summary"]
+    # Il revisore non ha deciso la richiesta: la decide l'utente, e il suo "Sì" la esegue
+    row = approvals_db.get_automation_approval(res["request_id"])
+    assert row["status"] == "pending" and not row["resolved_by"]
+    approved = approvals.resolve_approval(res["request_id"], "approve")
+    assert approved.resolved_by == "user"
+    assert _manager(registry).execute_tool("create_lxc_snapshot", args, ["fake"], thread_id="t-deny", mode="act", security_mode="auto",
+                                           tag=PUBLIC_TAG, approved_request=approved) == {"ok": "create_lxc_snapshot"}
 
 
 def test_ask_creates_the_normal_request_with_the_review_attached(cfg, reviewer, registry):
@@ -391,7 +399,7 @@ def test_after_repeated_denials_the_next_request_goes_to_the_user_without_the_mo
     reviewer.decision = "deny"
     ctx = ReviewContext(request="niente", provider="locale-finto")
     first = [_run(registry, "create_lxc_snapshot", {"vmid": 100 + i}, ctx=ctx) for i in range(2)]
-    assert all(r.get("auto_denied") for r in first)
+    assert [r["auto_review"]["decision"] for r in first] == ["deny", "deny"]
     calls = len(reviewer.calls)
     third = _run(registry, "create_lxc_snapshot", {"vmid": 300}, ctx=ctx)
     assert third["approval_required"] and "già rifiutato" in third["auto_review"]["reason"]
@@ -518,18 +526,31 @@ def test_the_auto_decisions_api_compares_shadow_with_the_user(cfg, reviewer, reg
     cfg(phase="on")
     reviewer.decision = "approve"
     _run(registry, "create_lxc_snapshot", {"vmid": 4}, thread="t-api")
+    before = CLIENT.get("/v1/security/auto-decisions?hours=1").json()["comparison"]
+    # Con la fase attiva si confronta ciò che il revisore ha fermato; un dubbio non è un parere da confrontare
+    for vmid, decision in ((5, "deny"), (6, "ask")):
+        reviewer.decision = decision
+        stopped = _run(registry, "create_lxc_snapshot", {"vmid": vmid}, thread="t-api")
+        approvals.resolve_approval(stopped["request_id"], "approve")
+
+    # Una richiesta fermata e poi chiusa dal codice (un ritorno indietro) non è un parere dell'utente
+    reviewer.decision = "deny"
+    closed = _run(registry, "create_lxc_snapshot", {"vmid": 7}, thread="t-api")
+    approvals.resolve_approval(closed["request_id"], "deny", resolved_by="system:rollback")
 
     body = CLIENT.get("/v1/security/auto-decisions?hours=1").json()
     assert body["hours"] == 1
     ours = [r for r in body["recent"] if r["thread_id"] == "t-api"]
-    assert len(ours) == 4
+    assert len(ours) == 7
     assert set(ours[0]) == {"request_id", "created_at", "tool_name", "thread_id", "preview", "status", "class", "phase",
                             "decision", "reason", "rule", "model", "model_decision", "user_decision"}
     by_id = {r["request_id"]: r for r in ours}
     assert by_id[disagree["request_id"]]["user_decision"] == "denied"
     assert set(body["summary"]) == {"reviewed", "approved", "denied", "asked", "by_class"}
     assert body["summary"]["by_class"]["infra_light"]["reviewed"] >= 4
-    shadow = body["shadow"]
+    shadow = body["comparison"]
+    assert shadow["compared"] == before["compared"] + 1
+    assert shadow["reviewer_denied_user_approved"] == before["reviewer_denied_user_approved"] + 1
     assert set(shadow) == {"compared", "agree", "reviewer_approved_user_denied", "reviewer_denied_user_approved"}
     assert shadow["compared"] >= 3 and shadow["agree"] >= 1
     assert shadow["reviewer_approved_user_denied"] >= 1 and shadow["reviewer_denied_user_approved"] >= 1
@@ -570,18 +591,18 @@ def test_the_reviewer_prompt_never_contains_tool_results_web_text_memory_or_reas
     assert step["auto_approved"] == {"reason": "Richiesto dall'utente.", "class": "infra_light"}
 
 
-def test_a_denied_call_returns_to_the_loop_and_the_turn_continues(cfg, reviewer, registry):
+def test_a_denied_call_suspends_the_turn_and_says_why(cfg, reviewer, registry):
     reviewer.decision, reviewer.reason = "deny", "Non richiesto."
     loop = _loop(registry, [
         ToolSelection(tool_needed=True, tool_name="stop_container", arguments={"vmid": 101}),
         ToolSelection(tool_needed=False),
     ])
     result = loop.run()
-    assert not result.get("approval_required") and result["final_response"] == "fatto"
+    assert result["approval_required"] and result["auto_review"]["decision"] == "deny"
+    assert "l'ha fermata: Non richiesto." in result["final_response"]
     [step] = [s for s in result["execution_trace"] if s["tool_name"] == "stop_container"]
-    assert step["auto_denied"] == {"reason": "Non richiesto.", "class": "destructive"}
+    assert step["approval_required"] and step["auto_review"]["class"] == "destructive"
     assert registry.calls == []
-    assert any("auto reviewer refused it" in o for o in loop.observations)
 
 
 def test_an_asked_call_suspends_the_turn_with_the_review_in_the_event(cfg, reviewer, registry):

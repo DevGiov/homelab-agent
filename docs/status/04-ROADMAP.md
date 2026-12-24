@@ -201,6 +201,8 @@ Il lavoro nato dall'uso reale dell'utente dopo il 6/12/2026: diagnosi, piani e c
 | W15 | Modalità auto: il modello decide approva, rifiuta o chiedi (ruolo `auto_review`); decisa il 13/12/2026 | [AUTO_MODE_DESIGN.md](../security/AUTO_MODE_DESIGN.md) |
 | W16–W19 | Delega `auto`/`always`/`never`, pagina del task, chat pulita con note di avanzamento, etichette del calendario e barre su mobile; installati il 14/12/2026 | [10-USAGE-2026-12-14.md](10-USAGE-2026-12-14.md) |
 | W20–W25 | Tool delle etichette del calendario, visione dal server dei modelli, artefatti in chat, contesto visibile e `/compact`, grafici, diagrammi, schede e immagini nelle risposte | [11-USAGE-2026-12-15.md](11-USAGE-2026-12-15.md) |
+| W26 | Il rifiuto del revisore diventa una domanda con il motivo, invece di un blocco ✅ 2026-12-24 | [AUTO_MODE_DESIGN.md 7](../security/AUTO_MODE_DESIGN.md#7-deny-semantics) |
+| W27 | "Rifai con il provider scelto" dopo un ripiego sul modello locale, una risposta alla volta; i segreti restano fuori ✅ 2026-12-24 | [SENSITIVITY_DESIGN.md 9.10](../sensitivity/SENSITIVITY_DESIGN.md#910-rifare-una-risposta-con-il-provider-scelto) |
 
 Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02-ISSUES.md). Aperti oggi (secondo i documenti 10 e 11): la sandbox Firecracker (ISS-73, fuori da questo repository), le schede per i progressi di download, e il video, rinviato per decisione.
 

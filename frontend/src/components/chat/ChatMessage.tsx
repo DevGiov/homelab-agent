@@ -11,7 +11,7 @@ import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import ReasoningBlock from '../ReasoningBlock';
 import { STATUS_FILL } from '../../theme/statusFill';
-import { hasText, waitLabel } from '../../utils/chatMessages';
+import { hasText, providerRedo, waitLabel, type ProviderRedo } from '../../utils/chatMessages';
 import { AssistantDetails } from './AssistantDetails';
 import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
@@ -25,6 +25,8 @@ export interface MessageActions {
   onRegenerate?: (messageId: string) => void;
   /** Rigenera la risposta con il provider di ripiego, che riceve i ricordi esclusi (SENSITIVITY_DESIGN 9.7). */
   onAnswerLocally?: (messageId: string, provider: string) => void;
+  /** Rifà l'ultima risposta con il provider scelto, da cui il turno aveva ripiegato (SENSITIVITY_DESIGN 9.10). */
+  onRedoWithProvider?: (messageId: string, redo: ProviderRedo) => void;
   onEditPrompt?: (messageId: string, edit: PromptEdit) => void;
   onSwitchVersion?: (messageId: string, index: number) => void;
   onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
@@ -75,6 +77,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const [isEditing, setIsEditing] = useState(false);
   const { copied, copy } = useCopyFeedback();
   const isUser = msg.sender === 'user';
+  const redo = isUser ? null : providerRedo(msg);
   const isGenerating = isLoading && isLast;
   // Un ragionamento o un testo di soli spazi non riempie la bolla (ReasoningBlock non li mostra): si aspetta ancora
   const hasReasoning = hasText(msg.reasoning_content);
@@ -192,6 +195,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                     ? () => actions.onAnswerLocally?.(msg.id, msg.memory_withheld!.local_provider!)
                     : undefined
                 }
+                onRedo={redo && isLast && actions.onRedoWithProvider ? () => actions.onRedoWithProvider?.(msg.id, redo) : undefined}
               />
             </>
           )}

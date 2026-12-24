@@ -87,6 +87,7 @@ async def invoke_stream_endpoint(req: ChatRequest, request: Request = None):
         sensitivity=req.sensitivity,
         provider=provider,
         delegation=req.delegation,
+        grant=req.provider_grant,
     )
 
 @router.get("/v1/threads/{thread_id}/stream", dependencies=[Depends(verify_api_key)])

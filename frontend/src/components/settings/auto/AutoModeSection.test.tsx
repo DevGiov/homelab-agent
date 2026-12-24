@@ -23,7 +23,7 @@ const base: AutoModeSettings = {
 
 const noDecisions: AutoDecisionsResponse = {
   summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} },
-  shadow: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 },
+  comparison: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 },
   recent: [],
 };
 
@@ -54,7 +54,7 @@ describe('blocco Modalità Auto', () => {
     expect((screen.getByRole('radio', { name: /Attiva/ }) as HTMLInputElement).checked).toBe(false);
     expect((screen.getByLabelText('Approvazioni automatiche per turno') as HTMLInputElement).value).toBe('10');
     expect((screen.getByLabelText('Approvazioni automatiche per task o run') as HTMLInputElement).value).toBe('20');
-    expect((screen.getByLabelText('Rifiuti prima di chiedere a te') as HTMLInputElement).value).toBe('3');
+    expect((screen.getByLabelText('Rifiuti prima di saltare il revisore') as HTMLInputElement).value).toBe('3');
     expect((screen.getByLabelText('Tempo massimo del revisore (secondi)') as HTMLInputElement).value).toBe('30');
     expect(screen.getByTestId('class-web_read').textContent).toContain('http_get verso un host non ammesso');
     expect((screen.getByLabelText('Lettura dal web: il revisore può approvare') as HTMLInputElement).checked).toBe(true);
@@ -118,10 +118,10 @@ describe('blocco Modalità Auto', () => {
   it('un numero fuori intervallo non si salva', async () => {
     const { requests } = setup();
     await ready();
-    fireEvent.change(screen.getByLabelText('Rifiuti prima di chiedere a te'), { target: { value: '0' } });
+    fireEvent.change(screen.getByLabelText('Rifiuti prima di saltare il revisore'), { target: { value: '0' } });
     expect(screen.getAllByRole('alert').map((a) => a.textContent)).toContain('Scrivi un numero intero da 1 a 20.');
     expect(save().hasAttribute('disabled')).toBe(true);
-    fireEvent.change(screen.getByLabelText('Rifiuti prima di chiedere a te'), { target: { value: '2,5' } });
+    fireEvent.change(screen.getByLabelText('Rifiuti prima di saltare il revisore'), { target: { value: '2,5' } });
     expect(save().hasAttribute('disabled')).toBe(true);
     expect(sent(requests, 'PATCH', PATCH)).toHaveLength(0);
   });

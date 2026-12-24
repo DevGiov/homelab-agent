@@ -12,7 +12,6 @@ export interface TraceStep {
   error?: string | null;
   approval_required?: boolean;
   duplicate_blocked?: boolean;
-  auto_denied?: unknown;
 }
 
 export interface CardEvent {
@@ -72,7 +71,7 @@ export const baseToolName = (name: string): string => name.split('__').pop() || 
 
 /** Un risultato che si può mostrare: niente errori, rifiuti, approvazioni in attesa o chiamate bloccate come duplicate. */
 function isSuccessful(step: TraceStep): boolean {
-  if (step.error || step.approval_required || step.duplicate_blocked || step.auto_denied) return false;
+  if (step.error || step.approval_required || step.duplicate_blocked) return false;
   const result = step.result ?? step.output;
   if (!isRecord(result)) return false;
   if (result.error || result.denied || result.approval_required || result.duplicate_blocked || result.warning) return false;

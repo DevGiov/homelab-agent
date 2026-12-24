@@ -25,7 +25,7 @@ Modifiers that already exist and stay: Tier-1 patterns (`rm -rf /`, `mkfs`, ...)
 A fourth security mode, **`auto`**, selectable where the others are (chat composer, task and automation settings, channel default). In `auto` the existing rules run unchanged up to the point where they would create an approval request; there, instead of asking at once, the **reviewer** decides:
 
 - **approve**: the call runs as if the user had approved it (the same path as `approved_request_id`), and the decision is recorded;
-- **deny**: the call does not run; the loop receives a tool result saying it was refused and why, so the model can take another way;
+- **deny**: the call does not run by itself; the user gets the approval card, which says that the reviewer stopped it and why, and can approve it anyway ([section 7](#7-deny-semantics));
 - **ask**: the normal approval card, with the reviewer's reason shown on it.
 
 Nothing that is blocked today becomes possible: Tier 1 and blocked tools are checked before the reviewer and stay blocked.
@@ -71,7 +71,11 @@ They are criteria, not regex: the reviewer applies them to the call. They never 
 
 ## 7. Deny semantics
 
-A denied call returns to the loop as a tool result: "Not executed: the auto reviewer refused it (reason). Do not retry the same call; continue without it or ask the user." The trace and the chat show it. Repeated denials escalate to the user (section 5.4). In a background task a denial does not fail the task: the task continues, and the task's report lists what was refused.
+**Changed on 24/12/2026 (maintainer):** a refusal is a question, not a block. The call does not run, the turn (or the task, or the automation run) waits, and the approval card says "Il revisore automatico l'ha fermata: <reason> Puoi approvarla comunque.", in the Web UI and on Telegram. The reviewer can be wrong, and an action the user wants must not be lost without the user knowing.
+
+Before that date a denied call returned to the loop as a tool result ("Not executed: the auto reviewer refused it") and the turn went on without it.
+
+What stays: only the reviewer's approvals apply by themselves; its refusals still count for the budget of section 5.4, and past it the requests of that turn or run reach the user without calling the reviewer, so a looping model cannot rephrase a call until the reviewer accepts it. Tier 1 patterns and blocked tools remain blocks without a question.
 
 ## 8. Audit and UI
 
@@ -138,7 +142,7 @@ Every approval request maps to one class (`auto_review.classify`): by tool categ
 ### 12.4 Phases
 
 - `shadow`: the reviewer runs on every request in `auto` mode and records its decision; the user is still asked, and the card shows "the reviewer would: approve / deny / ask, because ...". The user's decision is recorded next to it.
-- `on`: the reviewer's decision applies.
+- `on`: the reviewer's approvals apply; what it denies or doubts goes to the user.
 - The phase is a setting; it starts as `shadow`. The orchestrator moves it to `on` only after the shadow data and its own tests show no case where the reviewer approves something the user denied, and the maintainer agrees.
 
 ### 12.5 Settings section `auto_mode` (runtime settings)
@@ -150,8 +154,8 @@ Fields: `phase` (`shadow` | `on`, default `shadow`), `classes` (object class -> 
 - Approval requests get `auto_review: {decision, reason, rule, phase, model, class}` (stored with the request; returned by the pending-approvals API and in the `approval_required` event).
 - On resolution, the user's decision is stored next to the reviewer's.
 - Audit `flow`/result values: `auto_approved`, `auto_denied`, `auto_asked`.
-- `GET /v1/security/auto-decisions?hours=` returns `{summary: {reviewed, approved, denied, asked, by_class}, shadow: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [...]}`.
-- Trace steps executed by an auto-approval carry `auto_approved: {reason, class}`; denied calls appear as a step with `auto_denied: {reason}`.
+- `GET /v1/security/auto-decisions?hours=` returns `{summary: {reviewed, approved, denied, asked, by_class}, comparison: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [...]}`.
+- Trace steps executed by an auto-approval carry `auto_approved: {reason, class}`. `comparison` counts the requests the user answered: all of them in `shadow`, those the reviewer denied in `on`.
 
 ### 12.7 Security mode
 
@@ -159,13 +163,13 @@ Fields: `phase` (`shadow` | `on`, default `shadow`), `classes` (object class -> 
 
 ### 12.8 Tests
 
-Fake model for every outcome (approve, deny, ask, no answer, invalid, timeout); classification of every tool category and approval kind; locked classes never approved even if the model says approve; budgets and denial escalation; shadow records and still asks; the reviewer context never contains tool results, web content or the agent's reasoning (assert on the built prompt); untrusted args always ask; data exits with detector hits locked; a denied call returns the refusal to the loop and the turn continues.
+Fake model for every outcome (approve, deny, ask, no answer, invalid, timeout); classification of every tool category and approval kind; locked classes never approved even if the model says approve; budgets and denial escalation; shadow records and still asks; the reviewer context never contains tool results, web content or the agent's reasoning (assert on the built prompt); untrusted args always ask; data exits with detector hits locked; a denied call suspends the turn, and the user can approve it.
 
 ## 13. As built (W15 backend, 13/12/2026)
 
 Code: `backend/app/security/auto_review.py` (classification, reviewer context and call, limits, budgets, recording summary), `backend/app/security/auto_mode_config.py` (settings section `auto_mode` and class catalogue), the hook in `ToolRegistryManager._auto_decide` (`backend/app/registry/manager.py`). Tests: `backend/tests/test_auto_review.py`.
 
-**How a request is reviewed.** In `auto`, `policy.enforce_guardrails`, `manager._flow_check` and `approvals.request_runtime_approval` create the request with status `reviewing`: it is not in the pending list and cannot be resolved, so the card cannot appear (or be clicked) while the reviewer thinks. `_auto_decide` then classifies it, calls the reviewer and moves it out of review with `approvals.conclude_review`: to `pending` (ask, and always in `shadow`), or to `approved` / `denied` with `resolved_by = auto_reviewer`. An approval runs the call again with `approved_request` (the user's path); it is valid for that one execution and never becomes a chat or "always" permission. The combined card (guard + data exit) is reviewed once, with the strictest of its classes, and the approval covers both capabilities as the user's "Yes" does.
+**How a request is reviewed.** In `auto`, `policy.enforce_guardrails`, `manager._flow_check` and `approvals.request_runtime_approval` create the request with status `reviewing`: it is not in the pending list and cannot be resolved, so the card cannot appear (or be clicked) while the reviewer thinks. `_auto_decide` then classifies it, calls the reviewer and moves it out of review with `approvals.conclude_review`: to `pending` (ask, deny, and always in `shadow`), or to `approved` with `resolved_by = auto_reviewer`. An approval runs the call again with `approved_request` (the user's path); it is valid for that one execution and never becomes a chat or "always" permission. The combined card (guard + data exit) is reviewed once, with the strictest of its classes, and the approval covers both capabilities as the user's "Yes" does.
 
 **Differences from section 12, and choices the contract left open:**
 
@@ -178,7 +182,7 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
 7. **Clearance:** what the reviewer sees is labelled as the join of the call's tag (arguments without a tag count as `private`), the request (`internal` when the caller gives no tag), the user's rules and permissions (`internal`) and each user message's saved label. If the provider of the chat (the turn's provider var; for tasks and automations theirs) cannot receive it: ask, no fallback to another model.
 8. **Budgets** are counted in memory per turn (the agent loop's `review_turn`, kept in its checkpoint so a resumed turn keeps its count; a plan run has its own) and per run (task id or automation run id); only phase `on` counts. After a backend restart the counters start again. In `on`, once the denials reach `denials_before_asking` in the turn or run, every later request of that turn or run goes to the user without calling the reviewer (stricter than "the next one").
 9. **Recording:** column `auto_review_json` on `automation_approvals`; the user's decision is the existing `resolution_action` / `resolved_by` (a reviewer decision has `resolved_by = auto_reviewer`). The audit rows of the reviewer have `registry = auto_review` and a result keyed `auto_approved`, `auto_denied`, `auto_asked` or `auto_shadow`; they are excluded from tool call counts. The `flow` column is not used (it feeds the data-exits view).
-10. **Automations:** the reviewer's "request" is the automation's definition (name, description, step instructions or tool and parameters as saved), never the rendered prompt with data read by earlier steps, and no conversation messages. A denied deterministic tool step fails the step (it cannot take another way); an agentic step continues.
+10. **Automations:** the reviewer's "request" is the automation's definition (name, description, step instructions or tool and parameters as saved), never the rendered prompt with data read by earlier steps, and no conversation messages. A denied call makes the run wait for the user, like any other approval.
 11. **Telegram:** the approval message adds the reviewer's line. Channels now run in `auto` (there is no channel setting for the mode yet).
 12. **Model reasoning is off** for the reviewer (`thinking="off"`, role `auto_review`), and its output is shortened to 300 characters.
 
@@ -241,6 +245,6 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
 **API shapes:**
 
 - `auto_review` (on the `approval_required` tool result and SSE event, on `GET /v1/approvals` items, on `ChatResponse`, and on the execution trace step that asked): `{decision, reason, rule, phase, model, provider, class, model_decision}`; `model_decision` is what the model answered before the code limits (null when the model was not called).
-- Trace steps: `auto_approved: {reason, class}`; denied steps `auto_denied: {reason, class}` (the tool result also carries `auto_denied`, `error` and `blocked_by_guardrail`).
+- Trace steps: `auto_approved: {reason, class}`.
 - `GET /v1/settings/auto_mode`: the fields `phase`, `classes`, `rules`, `max_auto_per_turn`, `max_auto_per_run`, `denials_before_asking`, `timeout_s` (each `{value, source}`), and `status.catalog: [{id, label, description, locked, default}]`.
-- `GET /v1/security/auto-decisions?hours=` (default 168): `{hours, summary: {reviewed, approved, denied, asked, by_class: {<class>: {reviewed, approved, denied, asked}}}, shadow: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [{request_id, created_at, tool_name, thread_id, preview, status, class, phase, decision, reason, rule, model, model_decision, user_decision}]}`. `shadow` counts the shadow-phase requests the user answered; a reviewer `ask` counts as compared but neither agreeing nor disagreeing.
+- `GET /v1/security/auto-decisions?hours=` (default 168): `{hours, summary: {reviewed, approved, denied, asked, by_class: {<class>: {reviewed, approved, denied, asked}}}, comparison: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [{request_id, created_at, tool_name, thread_id, preview, status, class, phase, decision, reason, rule, model, model_decision, user_decision}]}`. `shadow` counts the shadow-phase requests the user answered; a reviewer `ask` counts as compared but neither agreeing nor disagreeing.

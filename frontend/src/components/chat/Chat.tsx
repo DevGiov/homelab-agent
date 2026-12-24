@@ -32,7 +32,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { SensitivityBar, SensitivityHeaderChip } from '../sensitivity/SensitivityBar';
 import { useSensitivityBarVisibility } from '../sensitivity/useSensitivityBarVisibility';
 import { useConversationLevel } from '../sensitivity/useConversationLevel';
-import { lastAssistant } from '../../utils/chatMessages';
+import { lastAssistant, redoWarning, type ProviderRedo } from '../../utils/chatMessages';
 import { swapFor, swapRequest } from '../../utils/modelSwap';
 import { usageBeforeCompaction, usageOf } from '../../utils/contextUsage';
 import { runSlashCommand } from '../../utils/slashCommands';
@@ -57,6 +57,7 @@ interface ChatProps {
   onSendMessage: (input: string, options: SendOptions) => Promise<void>;
   onRegenerate?: (assistantMsgId: string) => Promise<void> | void;
   onAnswerLocally?: (assistantMsgId: string, provider: string) => Promise<void> | void;
+  onRedoWithProvider?: (assistantMsgId: string, redo: ProviderRedo) => Promise<void> | void;
   onEditPrompt?: (userMsgId: string, edit: PromptEdit) => Promise<void> | void;
   onSwitchVersion?: (messageId: string, targetIndex: number) => void;
   onStop?: () => void;
@@ -92,6 +93,7 @@ export const Chat: React.FC<ChatProps> = ({
   onSendMessage,
   onRegenerate,
   onAnswerLocally,
+  onRedoWithProvider,
   onEditPrompt,
   onSwitchVersion,
   onStop,
@@ -219,6 +221,12 @@ export const Chat: React.FC<ChatProps> = ({
     onRegenerate: queuedMessages.length > 0 ? undefined : onRegenerate,
     onEditPrompt: queuedMessages.length > 0 ? undefined : onEditPrompt,
     onAnswerLocally: queuedMessages.length > 0 ? undefined : onAnswerLocally,
+    onRedoWithProvider:
+      queuedMessages.length > 0 || !onRedoWithProvider
+        ? undefined
+        : async (id, redo) => {
+            if (await confirm({ title: `Rifare la risposta con ${redo.provider}?`, message: redoWarning(redo), confirmLabel: 'Rifai' })) void onRedoWithProvider(id, redo);
+          },
     onSwitchVersion,
     onApprovalResolved,
     onInspect: onInspectMessage,

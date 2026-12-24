@@ -56,12 +56,12 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
   }, [load]);
 
   const summary = data?.summary;
-  const shadow = data?.shadow;
+  const comparison = data?.comparison;
   const byClass = Object.entries(summary?.by_class ?? {}).sort((a, b) => num(b[1]?.reviewed) - num(a[1]?.reviewed));
   const recent: AutoDecisionEvent[] = data?.recent ?? [];
   const reviewed = num(summary?.reviewed);
-  const dangerous = num(shadow?.reviewer_approved_user_denied);
-  const compared = num(shadow?.compared);
+  const dangerous = num(comparison?.reviewer_approved_user_denied);
+  const compared = num(comparison?.compared);
 
   return (
     <section className="bg-panel/70 border border-border rounded-xl p-3.5 stack-y-2.5" data-testid="auto-decisions" aria-label="Decisioni del revisore">
@@ -136,14 +136,14 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
             </div>
           )}
 
-          <div className="stack-y-1 pt-1 border-t border-border/60" data-testid="auto-shadow">
-            <div className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Confronto in fase ombra</div>
+          <div className="stack-y-1 pt-1 border-t border-border/60" data-testid="auto-comparison">
+            <div className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Confronto con le tue risposte</div>
             {compared === 0 ? (
               <p className="text-xs text-fg-muted">Nessuna richiesta con la tua risposta da confrontare.</p>
             ) : (
               <ul className="stack-y-1 text-xs">
                 <li data-testid="shadow-agree" className="text-fg">
-                  Il revisore era d'accordo con te: <span className="tabular-nums font-semibold">{num(shadow?.agree)}</span> su <span className="tabular-nums">{compared}</span>
+                  Il revisore era d'accordo con te: <span className="tabular-nums font-semibold">{num(comparison?.agree)}</span> su <span className="tabular-nums">{compared}</span>
                 </li>
                 <li
                   data-testid="shadow-dangerous"
@@ -160,7 +160,7 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
                   </span>
                 </li>
                 <li data-testid="shadow-strict" className="text-fg">
-                  Il revisore avrebbe rifiutato ciò che hai approvato: <span className="tabular-nums font-semibold">{num(shadow?.reviewer_denied_user_approved)}</span>
+                  Il revisore ha rifiutato ciò che hai approvato: <span className="tabular-nums font-semibold">{num(comparison?.reviewer_denied_user_approved)}</span>
                 </li>
               </ul>
             )}

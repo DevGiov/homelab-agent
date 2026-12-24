@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ChatRequest(BaseModel):
@@ -24,6 +24,15 @@ class ChatRequest(BaseModel):
     # Livello minimo della conversazione (app.security.flows): vale per questo messaggio e per i successivi del thread.
     # None lascia quello già scelto (public se mai scelto)
     sensitivity: Optional[Literal["public", "internal", "private"]] = None
+    # «Rifai con il provider scelto»: per questa sola risposta `provider` riceve dati oltre il suo livello, mai i segreti
+    # (`label`), o supera il tetto di spesa (`budget`). Conta solo per il turno in streaming (app.security.provider_grant)
+    provider_grant: Optional[List[Literal["label", "budget"]]] = None
+
+    @model_validator(mode="after")
+    def _grant_names_its_provider(self) -> "ChatRequest":
+        if self.provider_grant and not self.provider:
+            raise ValueError("'provider_grant' vale per un provider preciso: indica 'provider'")
+        return self
 
     @field_validator("web_search", mode="before")
     @classmethod
@@ -55,8 +64,9 @@ class ChatResponse(BaseModel):
     thread_title: Optional[str] = None
     # Sensibilità del turno: {"label", "untrusted", "reasons"} (app.security.flows.Tag)
     sensitivity: Optional[Dict[str, Any]] = None
-    # Chiamate del turno andate al modello locale: [{"from", "to", "reason": "label" | "budget"}], senza ripetizioni
-    fallbacks: Optional[List[Dict[str, str]]] = None
+    # Chiamate del turno andate al modello locale: [{"from", "to", "reason": "label" | "budget"}], senza ripetizioni, con
+    # `granted` (i motivi che l'utente aveva già concesso) in una risposta rifatta con il provider scelto
+    fallbacks: Optional[List[Dict[str, Any]]] = None
     # Ricordi di altri contesti esclusi perché il provider del turno non li può ricevere: {"count", "relevant", "labels"}
     memory_withheld: Optional[Dict[str, Any]] = None
     approval_required: Optional[bool] = None

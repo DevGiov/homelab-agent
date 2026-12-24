@@ -14,6 +14,8 @@ interface AssistantDetailsProps {
   onExecutePlan: (summary: string) => void;
   /** Presente se la risposta si può rigenerare con il provider di ripiego. */
   onAnswerLocally?: () => void;
+  /** Rifà la risposta con il provider da cui il turno ha ripiegato, dopo una conferma. */
+  onRedo?: () => void;
   onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
 }
 
@@ -58,6 +60,7 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
   onExecutePlan,
   onApprovalResolved,
   onAnswerLocally,
+  onRedo,
 }) => {
   const approval = pendingApproval(msg);
   const sources = msg.web_prefetch?.sources ?? [];
@@ -109,6 +112,16 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
             </li>
           ))}
         </ul>
+      )}
+      {fallbacks.length > 0 && onRedo && (
+        <button
+          type="button"
+          onClick={onRedo}
+          disabled={isLoading}
+          className="mt-1.5 max-w-full rounded-md border border-border px-2 py-0.5 text-xs text-fg [overflow-wrap:anywhere] hover:border-accent hover:text-accent-text transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
+        >
+          Rifai con {fallbacks[0].from}
+        </button>
       )}
 
       {withheld && withheld.relevant > 0 && (

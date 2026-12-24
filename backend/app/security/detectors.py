@@ -23,11 +23,15 @@ class Finding:
     end: int
 
 
+REMOVED = "[RIMOSSO: segreto]"  # il segnaposto di un segreto tolto da un testo
+
 # --- Espressioni regolari precompilate a livello di modulo -----------------------------------------
 
-# Blocchi PEM di chiavi private
+# Blocchi PEM di chiavi private, anche PKCS8 («BEGIN PRIVATE KEY»). Un blocco troncato, senza la fine, vale per le righe
+# base64 che seguono l'intestazione (gli a capo possono essere `\n` scritti per esteso, dentro un JSON)
 _PEM_PRIVATE_KEY_PATTERN = re.compile(
-    r"-----BEGIN [A-Z0-9 _-]+PRIVATE KEY-----[\s\S]+?-----END [A-Z0-9 _-]+PRIVATE KEY-----"
+    r"-----BEGIN (?:[A-Z0-9 _-]+ )?PRIVATE KEY-----"
+    r"(?:[\s\S]{1,10000}?-----END (?:[A-Z0-9 _-]+ )?PRIVATE KEY-----|(?:(?:\\[nr]|\s)*[A-Za-z0-9+/=]{8,})+)"
 )
 
 # Token con prefissi noti
@@ -38,10 +42,13 @@ _KNOWN_TOKENS_PATTERN = re.compile(
       | github_pat_[0-9A-Za-z_]{10,}
       | glpat-[0-9A-Za-z_-]{10,}
       | sk-ant-[0-9A-Za-z_-]{10,}
-      | sk-proj-[0-9A-Za-z_-]{10,}
+      | sk-(?:proj|or|svcacct|admin)-[0-9A-Za-z_-]{10,}
+      | [rs]k_(?:live|test|mt)_[0-9A-Za-z]{10,}
       | sk-[0-9A-Za-z]{20,}
       | xox[baprs]-[0-9A-Za-z-]{10,}
-      | AKIA[0-9A-Z]{16}
+      | (?:AKIA|ASIA)[0-9A-Z]{16}
+      | npm_[0-9A-Za-z]{30,}
+      | \d{8,10}:AA[0-9A-Za-z_-]{30,}
       | AIza[0-9A-Za-z_-]{35}
       | hf_[0-9A-Za-z]{30,}
     )\b
@@ -53,21 +60,34 @@ _JWT_PATTERN = re.compile(
     r"\beyJ[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+\.[0-9A-Za-z_-]+\b"
 )
 
-# Valori dopo chiavi di autenticazione/password (lo span catturato è solo il valore)
+# I nomi che annunciano un segreto. Prima può esserci `_` o `-` (DB_PASSWORD, x-api-key), non una lettera
+_SECRET_NAMES = (r"(?:password|passwd|passphrase|pwd|(?:access|auth|refresh|bot|id)?[_-]?token|(?:client|app)?[_-]?secret"
+                 r"|(?:api|access|secret|private|encryption)[_-]?key)")
+
+# Valori dopo quei nomi (lo span catturato è solo il valore): `nome=valore`, `nome: "valore"`, `"nome": "valore"` di un JSON,
+# anche dentro un altro JSON (con le virgolette precedute da `\`), e l'opzione `--nome valore` di un comando
 _KV_SECRET_PATTERN = re.compile(
     r"""(?ix)
     (?:
-        \b(?:password|passwd|pwd|token|secret|api_key|apikey|access_key)\s*[:=]\s*
-      | \bauthorization\s*[:=]\s*bearer\s+
-      | \bauthorization\s*[:=]\s*bearer\s*[:=]\s*
+        (?<![A-Za-z0-9])""" + _SECRET_NAMES + r"""(?:\\*["'])?\s*[:=]\s*
+      | (?<!\S)--?(?:[a-z0-9]+-)*""" + _SECRET_NAMES + r"""\s+(?!-)
+      | \bauthorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:bearer|basic|token)\s*[:=]?\s*
     )
     (?:
-        "(?P<val_dq>[^"\r\n]{8,})"
+        \\+"(?P<val_esc>[^"\\\r\n]{8,})\\+"
+      | "(?P<val_dq>[^"\r\n]{8,})"
       | '(?P<val_sq>[^'\r\n]{8,})'
-      | (?P<val_raw>\S{8,})
+      | (?P<val_raw>(?!["'\\])\S{8,})
     )
     """
 )
+
+# `Bearer <token>` da solo, le credenziali dentro un indirizzo (`postgres://utente:password@host`) e la frase «la password è
+# ...» (solo con una cifra dentro: «la password è sbagliata» non è un segreto)
+_BEARER_PATTERN = re.compile(r"(?i)\bbearer\s+(?P<val>(?=[^\s\"']*\d)[A-Za-z0-9._~+/=-]{16,})")
+_URL_PASSWORD_PATTERN = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,20}://[^\s/:@\"'<>]{0,100}:(?P<val>[^\s/@\"'<>]{3,200})@")
+_SPOKEN_SECRET_PATTERN = re.compile(
+    r"(?i)\b(?:password|passphrase|token|chiave(?:\s+api)?|api\s+key)\s+(?:è|e'|era|is)\s*:?\s*[\"'«`]?(?P<val>(?=\S*\d)[^\s\"'»`]{6,})")
 
 # IBAN (2 lettere, 2 cifre, 11-30 caratteri alfanumerici, spazi opzionali a gruppi di 4)
 _IBAN_PATTERN = re.compile(
@@ -240,20 +260,21 @@ def _scan_secrets(text: str) -> List[Finding]:
     for m in _JWT_PATTERN.finditer(text):
         findings.append(Finding(kind="secret", label=Label.SECRET, start=m.start(), end=m.end()))
 
-    # 4. Valori chiave-valore (password=..., Bearer ...)
+    # 4. Valori chiave-valore (password=..., "password": "...", Bearer ...)
     for m in _KV_SECRET_PATTERN.finditer(text):
-        if m.group("val_dq") is not None:
-            v_start, v_end = m.start("val_dq"), m.end("val_dq")
-        elif m.group("val_sq") is not None:
-            v_start, v_end = m.start("val_sq"), m.end("val_sq")
-        else:
-            raw = m.group("val_raw")
-            stripped = raw.rstrip(".,;")
-            if len(stripped) < 8:
-                continue
-            v_start = m.start("val_raw")
-            v_end = v_start + len(stripped)
-        findings.append(Finding(kind="secret", label=Label.SECRET, start=v_start, end=v_end))
+        group = next(g for g in ("val_esc", "val_dq", "val_sq", "val_raw") if m.group(g) is not None)
+        value = m.group(group)
+        if group == "val_raw":
+            value = value.rstrip(".,;")
+        if len(value) >= 8 and not value.startswith(REMOVED[:9]):  # già tolto: non è un altro segreto
+            findings.append(Finding(kind="secret", label=Label.SECRET, start=m.start(group), end=m.start(group) + len(value)))
+
+    # 5. Token e password scritti in altri modi
+    for pattern in (_BEARER_PATTERN, _URL_PASSWORD_PATTERN, _SPOKEN_SECRET_PATTERN):
+        for m in pattern.finditer(text):
+            value = m.group("val").rstrip(".,;")
+            if value and not value.startswith(REMOVED[:9]):
+                findings.append(Finding(kind="secret", label=Label.SECRET, start=m.start("val"), end=m.start("val") + len(value)))
 
     return _remove_overlaps(findings)
 
@@ -375,8 +396,16 @@ def tag_for(text: str, reason_prefix: str, person_names: Iterable[str] = (), kin
     return Tag(label=label, untrusted=False, reasons=reasons)
 
 
+_SECRET_NAME = re.compile(r"(?i)(?:^|.*[^a-z0-9]|.*(?-i:[a-z0-9](?=[A-Z])))" + _SECRET_NAMES + r"$")
+
+
+def is_secret_name(name: str) -> bool:
+    """Il nome di un campo il cui valore è un segreto (`password`, `DB_PASSWORD`, `accessToken`)."""
+    return bool(_SECRET_NAME.match(name))
+
+
 def redact_secrets(text: str) -> Tuple[str, int]:
-    """Sostituisce ogni span 'secret' con '[RIMOSSO: segreto]' e restituisce il testo e il numero di sostituzioni."""
+    """Sostituisce ogni span 'secret' con `REMOVED` e restituisce il testo e il numero di sostituzioni."""
     secrets = scan(text, kinds=("secret",))
     if not secrets:
         return text, 0
@@ -384,5 +413,5 @@ def redact_secrets(text: str) -> Tuple[str, int]:
     secrets.sort(key=lambda f: f.start, reverse=True)
     res = text
     for s in secrets:
-        res = res[:s.start] + "[RIMOSSO: segreto]" + res[s.end:]
+        res = res[:s.start] + REMOVED + res[s.end:]
     return res, len(secrets)

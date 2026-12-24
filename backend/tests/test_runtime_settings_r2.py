@@ -558,7 +558,13 @@ def test_a_setting_that_cannot_be_read_leaves_the_scheduler_as_it_is(services, m
 
 def test_the_sampler_restarts_with_the_saved_interval(services, monkeypatch):
     purged, done = [], threading.Event()
-    monkeypatch.setattr(health.store, "purge_older_than", lambda days: purged.append(days) or done.set() or 0)
+
+    def purge(days):
+        purged.append(days)
+        if days == 3:
+            done.set()
+        return 0
+    monkeypatch.setattr(health.store, "purge_older_than", purge)
     startup.start(warm_embeddings=False)
     assert not health.sampler_running()
     _ui("system", metrics_sample_interval_s=30)
@@ -568,12 +574,11 @@ def test_the_sampler_restarts_with_the_saved_interval(services, monkeypatch):
     _ui("system", metrics_sample_interval_s=45)
     second = health._sampler
     assert second is not first and second.interval_s == 45 and first._stop.is_set()
-    # Una conservazione più corta vale subito: il campionatore riparte e pulisce
-    done.wait(3)
-    purged.clear()
-    done.clear()
+    # Una conservazione più corta vale subito: il campionatore riparte e pulisce. I due di prima puliscono quando capita,
+    # con la conservazione di prima
+    assert 3 not in purged
     _ui("system", metrics_retention_days=3)
-    assert done.wait(3) and purged == [3]
+    assert health._sampler is not second and done.wait(5)
     _ui("system", metrics_sample_interval_s=0)
     assert not health.sampler_running() and health._sampler is None
 

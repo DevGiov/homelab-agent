@@ -5,7 +5,8 @@ approvazione (guardrail, comandi shell, uscita di dati, capability a runtime: `a
 nasce `reviewing` e la vede prima un modello, il **revisore**, che risponde `approve`, `deny` o `ask`:
 
 - `approve`: la chiamata parte come dopo il "Sì" dell'utente (la stessa strada di `approved_request`);
-- `deny`: la chiamata non parte e il loop riceve un risultato che dice perché (`refusal`): il turno continua;
+- `deny`: la chiamata non parte da sola: la scheda va all'utente e dice che il revisore l'ha fermata e perché. Il revisore
+  può sbagliare, e un'azione si deve poter approvare comunque (decisione dell'utente del 24/12/2026);
 - `ask`: la scheda di sempre, con il motivo del revisore accanto (`auto_review`).
 
 In fase `shadow` (la partenza) il revisore decide e la decisione si registra, ma la scheda va sempre all'utente.
@@ -22,7 +23,8 @@ segnalato.
 - i blocchi (Tier 1, tool bloccati) restano prima del revisore: qui non si arriva;
 - una classe `ask` o bloccata (`locked`) non dà mai `approve`: diventa `ask`;
 - oltre `max_auto_per_turn` / `max_auto_per_run` approvazioni, `approve` diventa `ask`;
-- dopo `denials_before_asking` rifiuti nel turno o nella run, le richieste successive vanno all'utente senza revisore;
+- dopo `denials_before_asking` rifiuti nel turno o nella run, le richieste successive vanno all'utente senza revisore: un
+  modello che riprova con altre parole non trova quella che lo convince;
 - nessuna risposta, tempo scaduto, risposta non valida, contesto non leggibile, argomenti troppo lunghi per mostrarli
   interi, o un modello che non può ricevere l'etichetta di ciò che vedrebbe: `ask`.
 """
@@ -614,17 +616,21 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
                    model_decision=answer.decision)
 
 
-# --- Il loop: rifiuto e passi approvati -------------------------------------------------------------------
+# --- Il loop: passi approvati -----------------------------------------------------------------------------
 
-REFUSAL = ("Not executed: the auto reviewer refused it ({reason}). Do not retry the same call; continue without it or "
-           "ask the user.")
-
-
-def refusal(auto: Mapping[str, Any]) -> Dict[str, Any]:
-    """Il risultato del tool per una chiamata rifiutata dal revisore (sezione 7): il loop lo riceve e continua."""
-    return {"error": REFUSAL.format(reason=auto.get("reason") or ""),
-            "auto_denied": {"reason": auto.get("reason"), "class": auto.get("class")},
-            "blocked_by_guardrail": True}
+def note(auto: Mapping[str, Any]) -> str:
+    """La frase accanto a una richiesta che decide l'utente: perché il revisore non l'ha approvata o, nella fase shadow,
+    cosa avrebbe fatto."""
+    decision = auto.get("decision")
+    reason = (auto.get("reason") or "Nessun motivo indicato.").strip()
+    if not reason.endswith((".", "!", "?", "…", ")")):
+        reason += "."
+    if auto.get("phase") == "shadow":
+        verb = {"approve": "approverebbe", "deny": "rifiuterebbe"}.get(decision, "chiederebbe a te")
+        return f"Il revisore automatico {verb}: {reason}"
+    if decision == "deny":
+        return f"Il revisore automatico l'ha fermata: {reason} Puoi approvarla comunque."
+    return f"Il revisore automatico chiede a te: {reason}"
 
 
 _auto_approved: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("auto_approved", default=None)
@@ -646,21 +652,23 @@ def take_auto_approved() -> Optional[Dict[str, Any]]:
 
 def _user_decision(row: Mapping[str, Any]) -> Optional[str]:
     from app.security.approvals import AUTO_REVIEWER
-    if row.get("resolved_by") == AUTO_REVIEWER:
+    resolver = row.get("resolved_by") or ""
+    # `system:*`: chiusa dal codice (un ritorno indietro, una run annullata), non è un parere dell'utente
+    if resolver == AUTO_REVIEWER or resolver.startswith("system:"):
         return None
     action = row.get("resolution_action")
     return action if action in ("approved", "denied") else None
 
 
 def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
-    """Le decisioni del revisore delle ultime `hours` ore: riepilogo (anche per classe), confronto con l'utente nella
-    fase shadow (le richieste a cui l'utente ha risposto) e le più recenti."""
+    """Le decisioni del revisore delle ultime `hours` ore: riepilogo (anche per classe), confronto con l'utente sulle
+    richieste a cui ha risposto (tutte nella fase shadow, quelle fermate dal revisore nella fase `on`) e le più recenti."""
     from app.automations.db import approvals as approvals_db
     since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
     rows = approvals_db.list_auto_reviews(since)
     names = {"approve": "approved", "deny": "denied", "ask": "asked"}
     summary: Dict[str, Any] = {"reviewed": 0, "approved": 0, "denied": 0, "asked": 0, "by_class": {}}
-    shadow = {"compared": 0, "agree": 0, "reviewer_approved_user_denied": 0, "reviewer_denied_user_approved": 0}
+    compared = {"compared": 0, "agree": 0, "reviewer_approved_user_denied": 0, "reviewer_denied_user_approved": 0}
     items = []
     for row in rows:
         auto = row.get("auto_review") or {}
@@ -672,14 +680,14 @@ def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
         per["reviewed"] += 1
         per[decision] += 1
         user = _user_decision(row)
-        if auto.get("phase") == "shadow" and user is not None:
-            shadow["compared"] += 1
+        if user is not None and (auto.get("phase") == "shadow" or decision == "denied"):
+            compared["compared"] += 1
             if (decision, user) in (("approved", "approved"), ("denied", "denied")):
-                shadow["agree"] += 1
+                compared["agree"] += 1
             elif decision == "approved" and user == "denied":
-                shadow["reviewer_approved_user_denied"] += 1
+                compared["reviewer_approved_user_denied"] += 1
             elif decision == "denied" and user == "approved":
-                shadow["reviewer_denied_user_approved"] += 1
+                compared["reviewer_denied_user_approved"] += 1
         if len(items) < recent:
             preview = row.get("command_preview") or json.dumps(row.get("arguments") or {}, ensure_ascii=False,
                                                                 default=str)
@@ -691,4 +699,4 @@ def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
                 "decision": auto.get("decision"), "reason": auto.get("reason"), "rule": auto.get("rule"),
                 "model": auto.get("model"), "model_decision": auto.get("model_decision"), "user_decision": user,
             })
-    return {"summary": summary, "shadow": shadow, "recent": items}
+    return {"summary": summary, "comparison": compared, "recent": items}

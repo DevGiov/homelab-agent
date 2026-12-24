@@ -27,6 +27,7 @@ from app.llm.model_availability import availability_fields, unavailable_reason
 from app.llm.reasoning import Reasoning, resolve
 from app.llm.roles import check_role
 from app.observability.turns import record_llm_call
+from app.security import provider_grant
 from app.security.flows import Destination, FlowDenied, Label, Tag, can_flow, provider_destination
 from app.tasks import gate
 
@@ -244,11 +245,15 @@ class LLMProvider(ABC):
         aspetta che la conversazione non stia usando il modello; se intanto il task viene fermato non parte ('error').
         """
         check_role(role)
-        destination = self.destination()
+        own = self.destination()
+        destination = provider_grant.call_destination(self.name, own, tag)
         decision = can_flow(tag, destination)
         if not decision.allowed:
             logger.warning(f"Chiamata a {destination.id} negata: {decision.reason}")
             raise FlowDenied(decision)
+        if destination is not own:
+            messages = provider_grant.without_secrets(messages)
+            provider_grant.record_exit(self.name, destination, tag)
         start = time.monotonic()
         model = self.effective_model(model)
         if reasoning is None:

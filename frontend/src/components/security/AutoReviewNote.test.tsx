@@ -38,6 +38,13 @@ describe('parere del revisore sulla scheda di approvazione', () => {
     expect(text).not.toContain('avrebbe');
   });
 
+  it("con la fase attiva un rifiuto dice perché l'azione è ferma e che si può approvare comunque", () => {
+    render(<AutoReviewNote review={review({ phase: 'on', decision: 'deny', reason: 'Nessuno ha nominato quel container.' })} />);
+    const text = screen.getByTestId('auto-review').textContent;
+    expect(text).toBe("Il revisore l'ha fermata: Nessuno ha nominato quel container.Puoi approvarla comunque.");
+    expect(screen.getByTestId('auto-review').className).toContain('rose');
+  });
+
   it('tollera campi mancanti: niente parere, niente decisione riconosciuta, niente motivo', () => {
     const { container, rerender } = render(<AutoReviewNote review={null} />);
     expect(container.textContent).toBe('');

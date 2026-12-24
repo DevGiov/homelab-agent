@@ -42,7 +42,7 @@ from app.llm import providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
-from app.security import detectors, flows
+from app.security import detectors, flows, provider_grant
 from app.security.flows import Tag
 
 logger = logging.getLogger("api")
@@ -335,6 +335,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
             raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
         turn_checkpoints.delete(request_id)
         sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
+        sess.provider_grant = provider_grant.grant(provider, meta.get("provider_grant"))
         _begin_turn(thread_id, sess, incognito)
 
     def worker():
@@ -467,7 +468,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -480,6 +481,8 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     `extra_tag`: etichetta aggiunta a quella della richiesta, per contenuto scritto da altri (un messaggio inoltrato:
     pubblico e non attendibile). `style_hint`: una riga di stile che le risposte del modello ricevono (capacità del canale).
     `delegation`: la scelta del messaggio (auto | always | never) per il task in background; None = il default del canale.
+    `grant`: i motivi di ripiego che l'utente ha tolto per questa risposta (`label`, `budget`: app.security.provider_grant).
+    Un turno così non delega: il consenso non vale per un task.
     `provider`: il provider della richiesta (turn_selection). Il lavoratore lo imposta come provider del turno:
     ogni chiamata interna del turno lo usa, anche quando un altro turno in parallelo ne usa un altro.
 
@@ -495,7 +498,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
             raise ThreadBusyError(effective_thread_id)
         return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                                   web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
-                                  style_hint, provider, delegation)
+                                  style_hint, provider, "never" if grant else delegation, grant)
 
 
 _START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
@@ -533,7 +536,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
-                       provider: Optional[str], delegation: Optional[str] = None) -> StreamSession:
+                       provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         # Un canale non sceglie la modalità: vale quella predefinita, `auto` (W15, 12.7)
@@ -581,6 +584,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
             needs_title_generation = bool(title_prompt)
 
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
+    sess.provider_grant = provider_grant.grant(provider, grant)
     _begin_turn(effective_thread_id, sess, incognito)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     if not incognito:
@@ -684,12 +688,12 @@ def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any]) -> Non
             thread_store.save_assistant_message(thread_id, data)
 
 
-def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):
+def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None):
     """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
     occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
     submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_effort=reasoning_effort, model=model,
                              incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
-                             sensitivity=sensitivity, provider=provider, delegation=delegation)
+                             sensitivity=sensitivity, provider=provider, delegation=delegation, grant=grant)
     if submission.queued is not None:
         queued = submission.queued
         event = {"type": "queued", "thread_id": queued.thread_id, "queue_id": queued.queue_id, "position": queued.position}

@@ -31,7 +31,7 @@ from app.api import agent_runner
 from app.channels import messages, render, speech, threads, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.core import runtime_settings
-from app.security import audit_log, detectors, flows
+from app.security import audit_log, auto_review, detectors, flows
 from app.security.flows import Label, Tag
 from app.tasks import store as task_store
 
@@ -789,10 +789,8 @@ def _approval_text(details: Dict[str, Any]) -> str:
         lines.append(f"Motivo: {_shorten(details['risk_reason'], PREVIEW_LIMIT)}")
     auto = details.get("auto_review")
     if isinstance(auto, dict) and auto.get("reason"):
-        # La modalità auto ha passato la richiesta all'utente (o, in fase shadow, dice cosa farebbe il revisore)
-        verb = {"approve": "approverebbe", "deny": "rifiuterebbe"}.get(auto.get("decision"), "chiede a te")
         reason, _ = detectors.redact_secrets(_shorten(str(auto["reason"]), PREVIEW_LIMIT))
-        lines.append(f"Revisore automatico ({verb}): {reason}")
+        lines.append(auto_review.note({**auto, "reason": reason}))
     return "\n".join(lines)
 
 

@@ -617,9 +617,28 @@ Non si riscrive la risposta senza i dati riservati: la riscrittura delle uscite 
 
 Verifica: test con il modello finto per ogni esito (non rivelate, rivelate, errore, nessuna risposta, risposta non valida) in `tests/test_private_exits.py`, `tests/test_memory_exits.py`, `tests/test_consolidation.py` e `tests/test_channels.py`; 18 mutazioni sulle regole di sicurezza del primo giro, 17 colte dai test, la rimasta equivalente (il controllo dei rilevatori dei risultati prima di renderli verificabili, che l'unione dei tag fa già); le correzioni della revisione hanno 21 test che fallivano sul codice di prima.
 
+### 9.10 Rifare una risposta con il provider scelto
+
+Decisione del 24/12/2026. Quando il provider scelto non può ricevere i dati del turno, o ha raggiunto il tetto di spesa, la chiamata passa al provider di ripiego e il messaggio lo dice (PROVIDERS_DESIGN 5.7). Finora l'utente non poteva scegliere altrimenti, se non alzando il livello del provider per tutto. Ora sotto l'ultima risposta che ha ripiegato c'è "Rifai con <provider>".
+
+**Cosa concede.** Una conferma dice cosa riceverà il provider; poi la stessa domanda riparte con quel provider e il suo modello. Il consenso ([`provider_grant.py`](../../backend/app/security/provider_grant.py)) ha uno o due motivi, gli stessi del ripiego: `label` (dati fino a `private`) e `budget` (oltre il tetto). Se la risposta rifatta ripiega di nuovo per l'altro motivo, il pulsante chiede entrambi (il ripiego salva con sé `granted`, ciò che era già concesso). La richiesta riparte da capo: se la risposta di prima ha usato dei tool, la conferma avvisa che può ripetere le azioni.
+
+**Cosa non concede.**
+
+- Vale per un provider e per una risposta: sta sulla sessione del turno, e un turno finito o fermato non ne ha più. Il livello del provider non cambia. Dopo un'approvazione chiesta a metà della risposta il consenso resta, perché la risposta è la stessa.
+- Un turno così non delega: un task ha una sessione sua, senza consenso.
+- La memoria richiamata resta quella che il provider può ricevere (9.7), e il revisore della modalità auto non lo usa: con un provider che non può vedere i dati, chiede all'utente.
+- **I segreti restano fuori**, senza un "approva comunque" (decisione 15). L'etichetta `secret` è negata a ogni livello. In più, un segreto dentro un testo privato (una chiave scritta in chat, l'output di un comando) si toglie dai messaggi prima dell'invio, con gli stessi rilevatori delle uscite; gli argomenti dei tool si puliscono valore per valore, così restano JSON valido. Il modello vede un segnaposto e non può scriverlo al posto del segreto: un'azione che lo ha negli argomenti non parte. Un segreto che i rilevatori non riconoscono, o dentro un'immagine, esce: la conferma lo rende una scelta dell'utente, non una garanzia.
+
+**Chi può darlo.** Solo la richiesta HTTP dell'utente (`ChatRequest.provider_grant`, che vuole `provider`). Il modello e i canali non hanno modo di chiederlo. Il primo invio che ne ha bisogno finisce nell'audit con esito `approved` (tool `provider_answer`), tranne in incognito.
+
+**Revisione indipendente del 24/12/2026** (prima dell'installazione). Nessuna fuga del consenso verso altri turni, provider o lavori. Corretti: i rilevatori non vedevano formati comuni (`"password": "..."` in un JSON, `DB_PASSWORD=`, chiavi PKCS8 o troncate, credenziali in un indirizzo, `sk-or-`), e ora li vedono ovunque si usino; la pulizia rompeva il JSON degli argomenti; rigenerare o modificare in incognito salvava la conversazione; l'audit segnava un invio anche quando la chiamata restava in locale.
+
+Test: `backend/tests/test_provider_grant.py`, `backend/tests/test_detectors.py`, `frontend/src/components/chat/Chat.redo.test.tsx`.
+
 ## 10. Decisioni
 
-Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11), il 6/12/2026 (12) e il 7/12/2026 (13).
+Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11), il 6/12/2026 (12), il 7/12/2026 (13) e il 24/12/2026 (14-15).
 
 | # | Domanda | Decisione | Note |
 | :--- | :--- | :--- | :--- |
@@ -636,6 +655,8 @@ Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (1
 | 11 | Memoria richiamata con un provider cloud (30/11/2026) | Prima il filtro per livello al richiamo, con l'avviso e "Rispondi in locale"; poi il classificatore in modalità "proposte" | [9.7](#97-memoria-richiamata-secondo-il-provider) |
 | 12 | Un ricordo richiamato rende privata ogni uscita del turno? (6/12/2026) | Solo se esce davvero: lo decide il modello locale, e se la verifica fallisce si chiede come prima. Secondo giro (stesso giorno): vale anche per le risposte salvate da un turno con ricordi; nei turni non attendibili solo senza testo esterno negli argomenti; una scheda sola quando servono l'approvazione del tool e quella dell'uscita | [9.8](#98-ricordi-che-non-escono) |
 | 13 | Le etichette per provenienza fanno chiedere conferme che nell'uso reale erano tutte falsi positivi (7/12/2026) | L'etichetta di un fatto nuovo la propone il modello locale dal contenuto; la verifica "i dati riservati escono davvero?" vale per ogni parte di cui si conosce il testo e per i canali; i pavimenti deterministici e l'etichetta scelta dall'utente restano | [9.9](#99-etichette-decise-dal-modello) |
+| 14 | Dopo il ripiego sul modello locale, l'utente può volere comunque il provider scelto? (24/12/2026) | Sì, una risposta alla volta e con una conferma | [9.10](#910-rifare-una-risposta-con-il-provider-scelto) |
+| 15 | Un "approva comunque" per i segreti? (24/12/2026) | No: restano bloccati verso ogni destinazione | [9.10](#910-rifare-una-risposta-con-il-provider-scelto) |
 
 ## 11. Alternative scartate
 

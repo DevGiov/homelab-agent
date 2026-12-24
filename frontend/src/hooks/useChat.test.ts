@@ -137,6 +137,34 @@ describe('useChat — versioni', () => {
     expect(saved?.body.versions).toHaveLength(2);
   });
 
+  it('rifatta con il provider scelto, solo quella richiesta porta il consenso', async () => {
+    const { requests } = setupBackend();
+    const { result } = await renderChat();
+    await act(() => result.current.handleSendMessage('domanda', { execute: true, provider: 'llamacpp', model: 'locale' }));
+    const assistantId = result.current.currentMessages[1].id;
+
+    await act(() => result.current.handleRegenerateMessage(assistantId, undefined, { provider: 'openrouter', model: 'nuvola', grant: ['label'] }));
+    expect(streamRequests(requests)[1].body).toMatchObject({ input: 'domanda', provider: 'openrouter', model: 'nuvola', provider_grant: ['label'] });
+
+    // Una rigenerazione normale non lo eredita: il consenso valeva per quella risposta
+    await act(() => result.current.handleRegenerateMessage(assistantId));
+    expect(streamRequests(requests)[2].body.provider_grant).toBeUndefined();
+  });
+
+  it('in incognito rigenerare o modificare resta in incognito, e nulla si salva', async () => {
+    const { requests } = setupBackend();
+    const { result } = await renderChat();
+    await act(() => result.current.handleSendMessage('domanda', { execute: true, incognito: true, webSearch: 'off' }));
+    const [user, answer] = result.current.currentMessages;
+    await act(() => result.current.handleRegenerateMessage(answer.id));
+    await act(() => result.current.handleRegenerateMessage(answer.id, undefined, { provider: 'openrouter', grant: ['label'] }));
+    await act(() => result.current.handleEditPrompt(user.id, { content: 'altra domanda', mode: 'chat' }));
+    const sent = streamRequests(requests);
+    expect(sent).toHaveLength(4);
+    for (const r of sent) expect(r.body).toMatchObject({ incognito: true, web_search: 'off' });
+    expect(requests.some((r) => r.path.includes('versions'))).toBe(false);
+  });
+
   it('la modifica del prompt rigenera la risposta con il testo nuovo', async () => {
     const { requests } = setupBackend();
     const { result } = await renderChat();

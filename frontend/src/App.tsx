@@ -223,6 +223,7 @@ function MainLayout() {
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}
             onAnswerLocally={(id: string, provider: string) => handleRegenerateMessage(id, undefined, { provider })}
+            onRedoWithProvider={(id, redo) => handleRegenerateMessage(id, undefined, redo)}
             onEditPrompt={handleEditPrompt}
             onSwitchVersion={handleSwitchVersion}
             onStop={handleStop}
