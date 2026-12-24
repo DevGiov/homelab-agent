@@ -26,6 +26,7 @@ class FakeProvider(LLMProvider):
         self.calls = calls
         self.gate_answer: Any = None
         self.extract_answer: Any = None
+        self.suggest_answer: Any = None
 
     def chat(self, messages, *, tag, role, model=None, **kwargs):
         self.calls.append({"provider": self.name, "role": role, "model": model or self.default_model, "tag": tag,
@@ -35,9 +36,12 @@ class FakeProvider(LLMProvider):
 
     def _chat(self, messages, **kwargs):
         prompt = messages[-1]["content"]
-        answer = self.gate_answer if "ATTUALE:" in prompt else self.extract_answer
-        if answer is None:
-            answer = keep_all if "ATTUALE:" in prompt else no_proposals
+        if "Appunti aperti:" in prompt:
+            answer = self.suggest_answer if self.suggest_answer is not None else no_groups
+        else:
+            answer = self.gate_answer if "ATTUALE:" in prompt else self.extract_answer
+            if answer is None:
+                answer = keep_all if "ATTUALE:" in prompt else no_proposals
         if callable(answer):
             answer = answer(prompt)
         self.calls[-1]["background_calls"] = task_gate.GATE._background_calls
@@ -59,6 +63,10 @@ def keep_all(prompt: str):
 
 def no_proposals(prompt: str):
     return {"proposals": []}
+
+
+def no_groups(prompt: str):
+    return {"groups": []}
 
 
 def current_sentence(prompt: str) -> str:
