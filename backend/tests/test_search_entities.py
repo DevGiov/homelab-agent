@@ -206,6 +206,7 @@ class TestExecuteSearch:
             return ProviderResults([_page(query, f"https://example.com/{len(seen)}")])
 
         with patch("app.registry.web_search_service.search_searxng_api", side_effect=searx), \
+                patch("app.registry.web_search_service.search_ddgs_library", return_value=ProviderResults()), \
                 patch("app.registry.web_search_service.is_safe_url", return_value=True), \
                 patch("app.registry.web_search_service.fetch_webpage_content", return_value={"success": False}):
             execute_search("Confronta Nimbus X2, Cedar GO3")

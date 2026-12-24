@@ -13,6 +13,7 @@ import os
 import socket
 import tempfile
 
+import primp
 import pytest
 
 # Deve avvenire prima di ogni import di moduli backend
@@ -75,6 +76,10 @@ def _guarded_connect_ex(self, address):
     return _real_connect_ex(self, address)
 
 
+def _blocked_client(*args, **kwargs):
+    raise NetworkBlockedError("Rete bloccata nei test non live: client HTTP di ddgs")
+
+
 @pytest.fixture(autouse=True)
 def _block_external_network(request, monkeypatch):
     if request.node.get_closest_marker("live"):
@@ -82,6 +87,8 @@ def _block_external_network(request, monkeypatch):
         return
     monkeypatch.setattr(socket.socket, "connect", _guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", _guarded_connect_ex)
+    # `ddgs` esce con un client HTTP in Rust, che non passa da `socket`
+    monkeypatch.setattr(primp, "Client", _blocked_client)
     yield
 
 
