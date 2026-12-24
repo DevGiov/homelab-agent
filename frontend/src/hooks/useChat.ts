@@ -29,12 +29,14 @@ import {
 } from '../api/threads';
 import type { ResolveApprovalResponse } from '../api/approvals';
 import type { TaskSummary } from '../api/tasks';
-import { formatApiError } from '../utils/error';
+import { sendErrorMessage } from '../utils/error';
 import {
   applySnapshot,
   diagnosticsOf,
   extractMessageVersion,
   finalizeMessage,
+  incognitoFrom,
+  incognitoKept,
   lastAssistant,
   markApprovalResolved,
   markResolvedApprovals,
@@ -47,6 +49,7 @@ import {
 } from '../utils/chatMessages';
 import type { ModelRef } from '../api/providers';
 import { isLevel, type SensitivityLevel } from '../utils/sensitivity';
+import type { ConversationChoices } from './useConversationChoices';
 import { toChatRequest, useTurnQueue } from './useTurnQueue';
 
 // Dopo un `final` con `queued_next` il turno nuovo parte quasi subito: si riprova per circa 3 s finché il thread è attivo
@@ -80,6 +83,8 @@ interface Follow {
   finished: boolean;
   /** Il backend ha messo il messaggio in coda: lo stream si chiude da solo senza `final`. */
   queued: boolean;
+  /** La richiesta è arrivata al backend: ha risposto, o il turno risulta in corso. */
+  reached: boolean;
   abortedBy: AbortReason | null;
   /** In attesa del prossimo tentativo di riaggancio. */
   reconnecting: boolean;
@@ -100,12 +105,17 @@ function newFollow(): Follow {
     gotEvent: false,
     finished: false,
     queued: false,
+    reached: false,
     abortedBy: null,
     reconnecting: false,
     wake: null,
     update: null,
     track: (h) => ({
       ...h,
+      onOpen: () => {
+        follow.reached = true;
+        h.onOpen?.();
+      },
       onActivity: () => {
         follow.lastActivity = Date.now();
         h.onActivity?.();
@@ -155,6 +165,8 @@ export interface SendOptions {
   incognito?: boolean;
   isolated?: boolean;
   clean?: boolean;
+  /** Solo in incognito: quanti messaggi vengono prima (lo calcola `handleSendMessage`). */
+  incognitoKeep?: number;
   webSearch?: WebSearchMode;
   images?: string[];
   securityMode?: SecurityMode;
@@ -178,6 +190,7 @@ export type ApprovalResolution = ResolveApprovalResponse & {
   response?: string;
   execution_trace?: ExecutionTraceItem[];
   arguments?: Record<string, any>;
+  incognito_lost?: boolean;
 };
 
 export function useChat(
@@ -186,11 +199,17 @@ export function useChat(
   /** Un turno è finito (`final`): chi ha l'elenco delle conversazioni lo rilegge. */
   onTurnFinished?: (threadId: string) => void,
   /** Una conversazione in incognito è stata lasciata e cancellata. */
-  onIncognitoDiscarded?: (threadId: string) => void
+  onIncognitoDiscarded?: (threadId: string) => void,
+  /** Ciò che la pagina mostra di ogni conversazione: ogni invio lo porta. */
+  choices?: ConversationChoices
 ) {
   const [threadMessagesMap, setThreadMessagesMap] = useState<Record<string, FormattedMessage[]>>({});
   // I task di ogni conversazione, come li ha dati l'ultima lettura della cronologia: la chat ne raggruppa i messaggi (W18)
   const [threadTasksMap, setThreadTasksMap] = useState<Record<string, TaskSummary[]>>({});
+  const messagesRef = useRef(threadMessagesMap);
+  messagesRef.current = threadMessagesMap;
+  // Cosa ha detto la lettura della cronologia: `empty` non è una conversazione salvata
+  const [savedHistory, setSavedHistory] = useState<Record<string, 'saved' | 'empty'>>({});
   const [currentThreadTitle, setCurrentThreadTitle] = useState<string | null>(null);
   const [isLoadingChat, setIsLoadingChat] = useState<boolean>(false);
   const [isPaused, setIsPaused] = useState<boolean>(false);
@@ -348,13 +367,15 @@ export function useChat(
         setThreadLevel(isLevel(details.sensitivity_level) ? details.sensitivity_level : null);
         setThreadModel(details.provider && details.model ? { provider: details.provider, model: details.model } : null);
       }
+      const level = details.sensitivity_level;
+      if (isLevel(level)) choices?.update(threadId, (c) => (c.level === level ? c : { ...c, level }));
       updateThread(threadId, () => messages);
       setThreadTasksMap((prev) => ({ ...prev, [threadId]: details.tasks ?? [] }));
       setQueue(threadId, details.queued);
       setDiagnostics(diagnosticsOf(lastAssistant(messages)));
       return messages;
     },
-    [updateThread, setQueue]
+    [updateThread, setQueue, choices]
   );
 
   /** Il messaggio che l'aggancio a un turno in corso riempie: l'ultimo dell'assistente, o uno nuovo. */
@@ -389,7 +410,10 @@ export function useChat(
       // In incognito non c'è uno storico da rileggere: si riprende il messaggio che si stava riempiendo
       const local = incognitoRef.current.has(threadId) ? follow.update : null;
       const messages = local ? [] : applyHistory(threadId, details);
+      if (details.is_active) follow.reached = true;
       if (!details.is_active) {
+        // In incognito non c'è uno storico che dica se il messaggio è arrivato: senza risposta del backend, è un errore
+        if (local && !follow.reached) throw new StreamError('La connessione è caduta e non si sa se il messaggio è arrivato. Riprova.');
         local?.((m) => ({ ...m, reconnecting: false }));
         follow.finished = true;
         return;
@@ -476,11 +500,16 @@ export function useChat(
           follow.reconnecting = false;
           retrying = true;
         }
+      } catch (err) {
+        // Il backend fa partire il messaggio in coda anche dopo un turno finito male. In incognito non c'è uno storico
+        // dove ritrovarlo: si segue da qui, come dopo un turno andato bene
+        if (incognitoRef.current.has(threadId) && queuedOf(threadId).length > 0) followQueueRef.current = threadId;
+        throw err;
       } finally {
         endFollow(threadId, follow);
       }
     },
-    [runAttempt, resync, endFollow]
+    [runAttempt, resync, endFollow, queuedOf]
   );
 
   // La pagina torna visibile (o riemerge dalla cache indietro/avanti): uno stream caduto mentre era in background si riprende
@@ -513,7 +542,7 @@ export function useChat(
    * Il turno dopo di una conversazione in incognito (dalla coda, o partito subito): lo storico del backend non c'è, quindi la
    * domanda è quella che la pagina ha in mano (`started`, o il messaggio uscito dalla coda).
    */
-  const startedRef = useRef<{ threadId: string; input: string; images?: string[] } | null>(null);
+  const startedRef = useRef<{ threadId: string; input: string; images?: string[]; keep?: number } | null>(null);
   const followIncognito = useCallback(
     async (threadId: string) => {
       const started = startedRef.current?.threadId === threadId ? startedRef.current : null;
@@ -537,7 +566,10 @@ export function useChat(
       const waiting = new Set((details.queued ?? []).map((q) => q.queue_id));
       const before = queuedOf(threadId);
       const left = before.find((q) => !waiting.has(q.queue_id));
-      const next = started ?? (left && { input: left.task, images: left.previews });
+      const next = started ?? (left && { input: left.task, images: left.previews, keep: left.keep });
+      // Partito contando anche risposte che poi non sono arrivate (un errore, un messaggio tolto dalla coda): il backend ne
+      // ha di meno senza aver perso nulla, e il suo `incognito_lost` non vale
+      const overcounted = (next?.keep ?? 0) > incognitoKept(messagesRef.current[threadId] ?? []);
       setQueue(threadId, before.filter((q) => waiting.has(q.queue_id)));
       const stamp = Date.now();
       const assistantMsgId = `ast_${stamp}`;
@@ -550,9 +582,17 @@ export function useChat(
       const update = messageUpdater(threadId, assistantMsgId);
       void followTurn(threadId, (signal, follow) => {
         follow.update = update;
-        return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, next?.input ?? '')), signal);
+        const handlers = turnHandlers(threadId, update, next?.input ?? '');
+        const onFinal = overcounted ? (response: ChatResponse) => handlers.onFinal?.({ ...response, incognito_lost: false }) : handlers.onFinal;
+        return attachToThreadStream(threadId, follow.track({ ...handlers, onFinal }), signal);
       })
-        .catch((err) => console.error('Errore nello stream riagganciato:', err))
+        .catch((err) => {
+          console.error('Errore nello stream riagganciato:', err);
+          // Non c'è uno storico da rileggere: l'errore si mette qui, e la risposta mancata non si conta
+          const errMsg = sendErrorMessage(err, 'Errore durante la generazione');
+          setChatError(`Errore dell'API: ${errMsg}`);
+          update((m) => ({ ...m, content: `Errore: ${errMsg}`, isError: true }));
+        })
         .finally(() => void followQueue());
     },
     [settleLoading, queuedOf, setQueue, updateThread, messageUpdater, followTurn, turnHandlers, followQueue]
@@ -579,6 +619,8 @@ export function useChat(
         return;
       }
 
+      const history = details.messages?.length ? 'saved' : 'empty';
+      setSavedHistory((prev) => (prev[threadId] === history ? prev : { ...prev, [threadId]: history }));
       const messages = applyHistory(threadId, details);
       if (!details.is_active) {
         settleLoading();
@@ -639,10 +681,20 @@ export function useChat(
       setIsPaused(false);
 
       const threadId = currentThreadId || `thread_${Date.now()}`;
+      // Ciò che la pagina mostra parte con il messaggio, anche da chi non lo dice (piano, modifica di un invio fallito)
+      const { sensitivity, ...modes } = choices?.protectionOf(currentThreadId) ?? {};
+      const asked: SendOptions = sensitivity && !chosen.sensitivity ? { ...chosen, sensitivity } : chosen;
       // Una conversazione in incognito lo resta, qualunque cosa dica chi invia; le altre due modalità lì non servono
       const options: SendOptions = chosen.incognito || incognitoRef.current.has(threadId)
-        ? { ...chosen, incognito: true, isolated: undefined, clean: undefined }
-        : chosen;
+        ? {
+            ...asked,
+            incognito: true,
+            isolated: undefined,
+            clean: undefined,
+            // I messaggi in coda partono prima di questo, ognuno con la sua risposta
+            incognitoKeep: incognitoKept(messagesRef.current[threadId] ?? []) + 2 * queuedOf(threadId).length,
+          }
+        : { ...asked, ...modes };
       if (options.incognito) setIncognitoThread(threadId, true);
 
       // Turno in corso: il messaggio va in coda e compare a parte; parte quando finisce il turno attuale
@@ -652,7 +704,7 @@ export function useChat(
         if (!(await submitQueued(threadId, input, options))) {
           // Il turno è partito subito: lo si segue appena finisce quello in corso (se è già finito, subito)
           // In incognito non c'è uno storico da cui rileggere la domanda: la si tiene da parte per l'aggancio
-          if (options.incognito) startedRef.current = { threadId, input, images: options.images };
+          if (options.incognito) startedRef.current = { threadId, input, images: options.images, keep: options.incognitoKeep };
           if (streamsRef.current.has(threadId)) followQueueRef.current = threadId;
           else await loadThreadHistory(threadId, true);
         }
@@ -674,26 +726,37 @@ export function useChat(
       const request = toChatRequest(threadId, input, options, images);
       const update = messageUpdater(threadId, assistantMsgId);
       setDiagnostics({});
+      let sentBy: Follow | undefined;
+      const markUnsent = () => {
+        if (sentBy?.reached) return;
+        updateThread(threadId, (msgs) => msgs.map((m) => (m.id === userMsgId || m.id === assistantMsgId ? { ...m, unsent: true } : m)));
+      };
       try {
         await followTurn(threadId, (signal, follow) => {
+          sentBy = follow;
           follow.update = update;
           return sendStreamMessage(
             request,
             follow.track({
               ...turnHandlers(threadId, update, input),
+              onEvent: (type) => {
+                if (type !== 'queued') choices?.delivered(threadId, options);
+              },
               // Il thread aveva già un turno (fermato da poco, o di un altro dispositivo): il messaggio è in coda, non in conversazione
               onQueued: (event) => {
                 updateThread(threadId, (msgs) => msgs.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId));
-                addQueued(threadId, event, input, images);
+                addQueued(threadId, event, input, images, options.incognitoKeep);
                 followQueueRef.current = threadId;
               },
             }),
             signal
           );
         });
+        markUnsent();
       } catch (err) {
         console.error('Invio del messaggio fallito:', err);
-        const errMsg = formatApiError(err, "Invio del messaggio all'agente non riuscito");
+        markUnsent();
+        const errMsg = sendErrorMessage(err, "Invio del messaggio all'agente non riuscito");
         setChatError(`Errore dell'API: ${errMsg}`);
         updateThread(threadId, (msgs) => [
           ...msgs.filter((m) => m.id !== assistantMsgId),
@@ -702,7 +765,7 @@ export function useChat(
       }
       await followQueue();
     },
-    [currentThreadId, onThreadCreated, updateThread, messageUpdater, turnHandlers, followTurn, addQueued, submitQueued, loadThreadHistory, followQueue, setIncognitoThread]
+    [currentThreadId, onThreadCreated, updateThread, messageUpdater, turnHandlers, followTurn, addQueued, submitQueued, loadThreadHistory, followQueue, setIncognitoThread, choices, queuedOf]
   );
 
   /** Il thread a cui vanno stop, pausa e ripresa: quello che l'utente vede se lavora, altrimenti l'ultimo che lavora. */
@@ -784,12 +847,17 @@ export function useChat(
       ];
       const versionIndex = versions.length - 1;
       const update = messageUpdater(threadId, assistantMsgId);
-      // In incognito il backend ricorda solo ciò che gli si dice di tenere: i messaggi prima della domanda che si rifà (gli
-      // avvisi di errore non li ha mai avuti). Quelli dopo li dimentica, e spariscono anche di qui
+      const incognito = userMsg.incognito || incognitoRef.current.has(threadId) || undefined;
+      const { sensitivity, ...modes } = choices?.protectionOf(threadId) ?? {};
+      // In incognito il backend ricorda solo ciò che gli si dice di tenere: i messaggi prima della domanda che si rifà.
+      // Quelli dopo li dimentica, e spariscono anche di qui
       let keep: number | undefined;
-      if (userMsg.incognito) {
+      // Rifare un messaggio che sta sopra quelli persi: la riga si sposta qui
+      let forgotten = false;
+      if (incognito) {
         const userIndex = msgs.slice(0, astIndex).map((m) => m.sender).lastIndexOf('user');
-        keep = msgs.slice(0, userIndex).filter((m) => !m.isError).length;
+        keep = incognitoKept(msgs, userIndex);
+        forgotten = userIndex > 0 && userIndex <= incognitoFrom(msgs);
         updateThread(threadId, (all) => all.slice(0, astIndex + 1));
       }
       update((m) => ({
@@ -811,8 +879,10 @@ export function useChat(
       let streamedReasoning = '';
 
       setDiagnostics({});
+      let sentBy: Follow | undefined;
       try {
         await followTurn(threadId, (signal, follow) => {
+          sentBy = follow;
           follow.update = updateWithVersion;
           return sendStreamMessage(
             {
@@ -827,14 +897,19 @@ export function useChat(
               model: override ? override.model : userMsg.model,
               provider_grant: override?.grant,
               // Un turno in incognito si rifà in incognito: senza, la domanda e la risposta finirebbero nella cronologia
-              incognito: userMsg.incognito,
+              incognito,
               incognito_keep: keep,
+              ...(incognito ? {} : modes),
+              sensitivity,
               web_search: userMsg.webSearch,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
             },
             follow.track({
               ...live,
+              onEvent: (type) => {
+                if (type !== 'queued' && !incognito) choices?.delivered(threadId, modes);
+              },
               onReasoning: (delta) => {
                 streamedReasoning += delta;
                 live.onReasoning?.(delta);
@@ -843,8 +918,8 @@ export function useChat(
                 finishTurn(threadId, response);
                 const final = finalizeMessage(response, assistantMsgId, streamedReasoning);
                 const finalVersions = versions.map((v, idx) => (idx === versionIndex ? extractMessageVersion(final) : v));
-                update((m) => ({ ...m, ...final, versions: finalVersions, versionIndex }));
-                if (!userMsg.incognito) saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
+                update((m) => ({ ...m, ...final, ...(forgotten ? { incognito_lost: true } : {}), versions: finalVersions, versionIndex }));
+                if (!incognito) saveMessageVersions(threadId, assistantMsgId, finalVersions, versionIndex);
               },
               // Il thread aveva già un turno: la richiesta è in coda, e lo storico riletto a suo tempo rimette la risposta com'era
               onQueued: (event) => {
@@ -857,13 +932,15 @@ export function useChat(
         });
       } catch (err) {
         console.error('Rigenerazione fallita:', err);
-        const errMsg = formatApiError(err, 'Errore durante la rigenerazione');
+        const errMsg = sendErrorMessage(err, 'Errore durante la rigenerazione');
         setChatError(errMsg);
         update((m) => ({ ...m, content: `[Errore: ${errMsg}]`, isError: true }));
       }
+      // La domanda che non era mai arrivata, se ora è arrivata si conta
+      if (userMsg.unsent && sentBy?.reached) messageUpdater(threadId, userMsg.id)((m) => ({ ...m, unsent: undefined }));
       await followQueue();
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, liveHandlers, finishTurn, followTurn, addQueued, followQueue, choices]
   );
 
   const handleEditPrompt = useCallback(
@@ -896,6 +973,7 @@ export function useChat(
           reasoningEffort,
           provider,
           model,
+          webSearch: userMsg.webSearch,
           images: userMsg.images,
           securityMode: userMsg.security_mode,
         });
@@ -958,6 +1036,7 @@ export function useChat(
             mode: 'act',
             tool_used: res.tool_name,
             execution_trace: executionTrace,
+            ...(res.incognito_lost ? { incognito_lost: true } : {}),
           },
         ]);
         setDiagnostics((d) => ({
@@ -980,6 +1059,7 @@ export function useChat(
     isIncognitoThread: currentThreadId !== null && incognitoThreads.has(currentThreadId),
     currentMessages,
     currentTasks,
+    savedHistory,
     queuedMessages,
     handleRemoveQueued,
     /** Un turno di un'altra conversazione è in corso: qui non si può scrivere finché non finisce. */

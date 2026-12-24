@@ -252,14 +252,15 @@ describe('Memoria della chat: conversazione salvata', () => {
     expect(toggle('Pulita').disabled).toBe(true);
   });
 
-  it('Pulita si cambia subito con PATCH, e il messaggio dopo non la ripete', async () => {
+  it('Pulita si cambia subito con PATCH, e il messaggio dopo la porta con sé', async () => {
     const { requests, onThreadModesSaved, onSendMessage } = await savedChat();
     fireEvent.click(toggle('Pulita'));
     expect(toggle('Pulita').checked).toBe(true);
     await waitFor(() => expect(onThreadModesSaved).toHaveBeenCalled());
     expect(patches(requests)).toEqual([{ clean: true }]);
     send('domanda');
-    expect(onSendMessage.mock.calls[0][1]).not.toHaveProperty('clean');
+    expect(onSendMessage.mock.calls[0][1]).toMatchObject({ clean: true });
+    expect(onSendMessage.mock.calls[0][1]).not.toHaveProperty('isolated');
   });
 
   it('se il PATCH fallisce torna com\'era e lo dice', async () => {

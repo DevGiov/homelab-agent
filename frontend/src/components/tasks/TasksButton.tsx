@@ -1,11 +1,15 @@
 import React, { useState } from 'react';
 import { ListChecks } from 'lucide-react';
 import { useActiveTasks } from '../../hooks/useActiveTasks';
-import { TasksPanel } from './TasksPanel';
+import { TasksPanel, type ExternalScope } from './TasksPanel';
 import { createPortal } from 'react-dom';
 
 /** Pulsante "Attività" dell'intestazione, con il numero dei task attivi; apre il pannello. */
-export const TasksButton: React.FC<{ refreshKey?: unknown; threadId?: string | null }> = ({ refreshKey, threadId = null }) => {
+export const TasksButton: React.FC<{ refreshKey?: unknown; threadId?: string | null; conversation?: ExternalScope }> = ({
+  refreshKey,
+  threadId = null,
+  conversation,
+}) => {
   const [open, setOpen] = useState(false);
   const { active, all, refresh } = useActiveTasks(open, refreshKey);
   const count = active.length;
@@ -30,7 +34,7 @@ export const TasksButton: React.FC<{ refreshKey?: unknown; threadId?: string | n
         )}
       </button>
       {/* Nel body: l'intestazione ha backdrop-filter, che confinerebbe il pannello sotto la fascia della sensibilità */}
-      {open && createPortal(<TasksPanel threadId={threadId} tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />, document.body)}
+      {open && createPortal(<TasksPanel threadId={threadId} conversation={conversation} tasks={all.length > 0 ? all : active} onClose={() => setOpen(false)} onChanged={refresh} />, document.body)}
     </>
   );
 };

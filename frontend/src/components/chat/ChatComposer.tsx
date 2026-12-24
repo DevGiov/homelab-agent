@@ -13,6 +13,8 @@ interface ChatComposerProps {
   isLoading: boolean;
   /** Un turno di un'altra conversazione è in corso: scrivere qui è bloccato finché non finisce. */
   isBusyElsewhere?: boolean;
+  /** Perché ora non si invia (il testo resta nel campo). */
+  blocked?: string;
   isPaused: boolean;
   /** Modello scelto che probabilmente non supporta le immagini allegate, se c'è. */
   textOnlyModel: string | null;
@@ -42,6 +44,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   attachments,
   isLoading,
   isBusyElsewhere = false,
+  blocked,
   isPaused,
   textOnlyModel,
   onSend,
@@ -120,7 +123,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!canSend || isBusyElsewhere) return;
+    if (!canSend || isBusyElsewhere || blocked) return;
     // Il campo si svuota alla partenza dell'invio, non prima: se chi manda dice di no, chi scrive non perde il testo.
     // Un secondo invio mentre il primo aspetta una conferma non parte.
     if (pendingRef.current) return;
@@ -147,7 +150,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const openFilePicker = () => fileInputRef.current?.click();
 
   // Brevi: a 16 px (schermi piccoli) un testo più lungo va a capo e la casella di una riga lo taglia
-  const placeholder = isBusyElsewhere
+  const placeholder = blocked
+    ? blocked
+    : isBusyElsewhere
     ? "Un'altra conversazione sta lavorando..."
     : isLoading
     ? isPaused
@@ -406,7 +411,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           {micButton}
           <button
             type="submit"
-            disabled={!canSend}
+            disabled={!canSend || Boolean(blocked)}
             className="p-1.5 sm:p-2 bg-accent hover:bg-accent-hover disabled:opacity-40 disabled:hover:bg-accent text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
             title={images.length > 0 && !input.trim() ? "Invia immagine per l'analisi automatica" : 'Invia messaggio'}
             aria-label="Invia"

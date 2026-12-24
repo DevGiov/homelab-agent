@@ -7,6 +7,7 @@ import type { ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
+import { useConversationChoices, type ConversationChoices } from '../../hooks/useConversationChoices';
 import { useConversationModes } from '../../hooks/useConversationModes';
 import { MemoryBanner } from './MemoryBanner';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
@@ -48,6 +49,10 @@ interface ChatProps {
   onThreadLevelSaved?: (level: SensitivityLevel) => void;
   /** La conversazione aperta è in incognito. */
   incognitoThread?: boolean;
+  /** Modalità e livello di ogni conversazione, tenuti da App; senza, li tiene la chat finché resta montata. */
+  choices?: ConversationChoices;
+  /** Non si sa ancora se la conversazione aperta esiste: non ci si scrive. */
+  unverified?: boolean;
   /** Isolata o Pulita cambiate sul backend. */
   onThreadModesSaved?: () => void;
   /** Il modello (con il suo provider) salvato nella conversazione; null se non ne ha uno. */
@@ -91,6 +96,8 @@ export const Chat: React.FC<ChatProps> = ({
   threadLevel = null,
   onThreadLevelSaved,
   incognitoThread = false,
+  choices,
+  unverified = false,
   onThreadModesSaved,
   threadModel = null,
   messages,
@@ -123,17 +130,34 @@ export const Chat: React.FC<ChatProps> = ({
   const options = useChatOptions(currentThreadId, models.startModel, threadModel);
   const { confirm, dialog: swapDialog } = useConfirm();
   const attachments = useImageAttachments();
-  const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved, incognitoThread);
+  const ownChoices = useConversationChoices(currentThreadId);
+  const store = choices ?? ownChoices;
+  const conversation = useConversationLevel(currentThreadId, threadLevel, onThreadLevelSaved, incognitoThread, store);
   // Il contesto (W23): il misuratore, il riepilogo, le note di ripiegamento e il comando /compact
   const { feedback, notify } = useFeedback();
   const voice = useVoiceStatus();
-  const memory = useConversationModes(currentThreadId, { incognitoThread, isLoading, notify, onSaved: onThreadModesSaved });
-  const { incognito, isolated, clean } = memory.controls;
   const voiceError = useCallback((message: string) => notify('error', message), [notify]);
   const { speaking, speak, stop: stopSpeaking } = useSpeech(voiceError);
   // Cambiando conversazione la lettura di quella prima si ferma
   useEffect(() => stopSpeaking, [currentThreadId, stopSpeaking]);
-  const { call, start: startCall, hangUp, toggleMute, leaveThread } = useCall({ onTurn: onCallTurn ?? (() => {}), onError: voiceError });
+  const { call, start: startCall, hangUp, toggleMute, leaveThread } = useCall({
+    // La prima frase di una chiamata cominciata in una chat nuova le dà l'id, come un primo messaggio
+    onTurn: (threadId, words) => {
+      store.markSent();
+      onCallTurn?.(threadId, words);
+    },
+    onError: voiceError,
+  });
+  const memory = useConversationModes(currentThreadId, {
+    choices: store,
+    incognitoThread,
+    isLoading,
+    inCall: call !== null,
+    unverified,
+    notify,
+    onSaved: onThreadModesSaved,
+  });
+  const { incognito, isolated, clean } = memory.controls;
   useEffect(() => leaveThread(currentThreadId), [currentThreadId, leaveThread]);
   const threadContext = useThreadContext(currentThreadId, { isLoading, incognito, notify });
   const contextUsage = useMemo(() => usageOf(messages), [messages]);
@@ -179,7 +203,19 @@ export const Chat: React.FC<ChatProps> = ({
   const conversationTag = joinTags(levelTag, lastAssistant(messages)?.sensitivity);
   const sensitivityBar = useSensitivityBarVisibility(conversationTag);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
-  const bannerError = error || conversation.error;
+  const bannerError = error || conversation.error || memory.notice;
+  const clearBanner = () => {
+    memory.clearNotice();
+    onClearError();
+  };
+  const checking = unverified ? 'Sto controllando la conversazione...' : undefined;
+
+  const changeLevel = (next: SensitivityLevel) => {
+    if (next === conversation.level) return;
+    // Le frasi di una chiamata portano il livello con cui è cominciata, e rimetterebbero quello
+    if (call) notify('error', 'Il livello si cambia a chiamata finita.');
+    else if (!unverified) conversation.requestChange(next);
+  };
 
   const title = incognitoThread ? 'Conversazione in incognito' : currentThreadTitle || (currentThreadId ? `Conversazione ${currentThreadId}` : 'Nuova conversazione');
   const textOnlyModel = options.selection && !models.isVisionModel(options.selection) ? options.selection.model : null;
@@ -188,7 +224,7 @@ export const Chat: React.FC<ChatProps> = ({
   const send = (text: string): boolean | Promise<boolean> => {
     const images = attachments.images.map((img) => img.dataUrl);
     const go = () => {
-      memory.markSent();
+      store.markSent();
       onSendMessage(text, { ...options.toSendOptions(images.length > 0 ? images : undefined), ...memory.sendModes(), sensitivity: conversation.level });
       attachments.clear();
       return true;
@@ -202,6 +238,7 @@ export const Chat: React.FC<ChatProps> = ({
   const beginCall = async () => {
     const swap = swapFor(models.providers, options.selection);
     if (swap && !(await confirm(swapRequest(swap)))) return;
+    if (!(await memory.confirmForCall())) return;
     stopSpeaking();
     const { provider, model, reasoningEffort } = options.toSendOptions(undefined);
     await startCall({ threadId: currentThreadId, provider, model, reasoningEffort, sensitivity: conversation.level });
@@ -276,7 +313,17 @@ export const Chat: React.FC<ChatProps> = ({
         onExecuteChange={options.setExecute}
         onOpenMobileSidebar={onOpenMobileSidebar}
         onOpenMobileToolLog={onOpenMobileToolLog}
-        actions={<TasksButton threadId={currentThreadId} refreshKey={messages.filter((m) => m.task).length} />}
+        actions={
+          <TasksButton
+            threadId={currentThreadId}
+            refreshKey={messages.filter((m) => m.task).length}
+            conversation={{
+              blocked: checking ?? (incognito ? 'In incognito non si avviano lavori esterni: il lavoro e il suo risultato si salvano.' : undefined),
+              isolated,
+              clean,
+            }}
+          />
+        }
         status={sensitivityBar.hidden ? <SensitivityHeaderChip tag={conversationTag} onShow={sensitivityBar.show} /> : null}
       />
 
@@ -289,7 +336,7 @@ export const Chat: React.FC<ChatProps> = ({
       <ConfirmDialog {...swapDialog} />
       <ConfirmDialog {...memory.dialog} />
 
-      {bannerError && <ChatErrorBanner message={bannerError} onClose={onClearError} />}
+      {bannerError && <ChatErrorBanner message={bannerError} onClose={clearBanner} />}
 
       <MessageList
         messages={messages}
@@ -312,7 +359,7 @@ export const Chat: React.FC<ChatProps> = ({
           models={models}
           memory={memory.controls}
           level={conversation.level}
-          onLevelChange={conversation.requestChange}
+          onLevelChange={changeLevel}
           contextGauge={
             <ContextGauge
               usage={contextUsage}
@@ -334,6 +381,7 @@ export const Chat: React.FC<ChatProps> = ({
           isBusyElsewhere={isBusyElsewhere}
           isPaused={isPaused}
           textOnlyModel={textOnlyModel}
+          blocked={checking}
           onSend={send}
           onStop={onStop}
           onPause={onPause}
@@ -342,9 +390,9 @@ export const Chat: React.FC<ChatProps> = ({
           onCommand={runCommand}
           onImprove={improve}
           dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, threadId: incognito ? null : currentThreadId, provider: options.selection?.provider, model: options.selection?.model, onError: voiceError, onStart: stopSpeaking } : undefined}
-          // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare. In
-          // una conversazione nuova isolata o pulita la chiamata partirebbe normale: le modalità viaggiano solo con un messaggio
-          onCall={voice?.listen && voice.speak && !call && !incognito && (currentThreadId || (!isolated && !clean)) && onCallTurn ? () => void beginCall() : undefined}
+          // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare.
+          // Isolata e Pulita che il backend non ha ancora non le porterebbe: viaggiano solo con un messaggio
+          onCall={voice?.listen && voice.speak && !call && memory.canCall && onCallTurn ? () => void beginCall() : undefined}
         />
       </div>
 

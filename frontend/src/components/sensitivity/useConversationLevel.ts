@@ -1,30 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { setThreadSensitivity } from '../../api/threads';
+import { useConversationChoices, type ConversationChoices } from '../../hooks/useConversationChoices';
 import type { ConfirmRequest } from '../ConfirmDialog';
 import { compareLabels, LABEL_NAMES, type SensitivityLevel } from '../../utils/sensitivity';
 
 /**
  * Livello minimo della conversazione. Per una chat già salvata il cambio va subito al backend; per una chat nuova parte
  * con il primo messaggio. Abbassarlo chiede conferma: i messaggi successivi potranno uscire verso destinazioni che
- * prima non li ricevevano.
+ * prima non li ricevevano. La scelta segue la sua conversazione (useConversationChoices), e solo quella.
  */
 export function useConversationLevel(threadId: string | null, savedLevel: SensitivityLevel | null,
                                      onSaved?: (level: SensitivityLevel) => void,
                                      /** In incognito il livello resta in questa pagina: non c'è una conversazione salvata. */
-                                     incognito = false) {
-  const [level, setLevel] = useState<SensitivityLevel>(savedLevel ?? 'public');
+                                     incognito = false,
+                                     choices?: ConversationChoices) {
+  const ownChoices = useConversationChoices(threadId);
+  const store = choices ?? ownChoices;
   const [pending, setPending] = useState<SensitivityLevel | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  // Un'altra conversazione riparte dal suo livello; il thread nato dal primo messaggio di una chat nuova (da null a un
-  // id) è la stessa chat e tiene la scelta finché il backend non restituisce il livello salvato
-  const previousThread = useRef(threadId);
-  useEffect(() => {
-    const bornFromNewChat = previousThread.current === null && threadId !== null;
-    previousThread.current = threadId;
-    if (bornFromNewChat && savedLevel === null) return;
-    setLevel(savedLevel ?? 'public');
-  }, [threadId, savedLevel]);
+  const level = store.get(threadId).level ?? savedLevel ?? 'public';
 
   const apply = useCallback(
     async (next: SensitivityLevel) => {
@@ -39,9 +33,9 @@ export function useConversationLevel(threadId: string | null, savedLevel: Sensit
         }
         onSaved?.(next);
       }
-      setLevel(next);
+      store.update(threadId, (c) => ({ ...c, level: next }));
     },
-    [threadId, onSaved, incognito]
+    [threadId, onSaved, incognito, store]
   );
 
   const requestChange = (next: SensitivityLevel) => {
