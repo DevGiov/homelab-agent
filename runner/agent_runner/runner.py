@@ -6,6 +6,7 @@ import json
 import logging
 import math
 import os
+import re
 import signal
 import uuid
 from dataclasses import dataclass, field
@@ -24,6 +25,9 @@ OUTPUT_LINE_CAP = 4000
 OUTPUT_EVENTS_CAP = 5000
 NOTE_PREFIX = "Nota dell'utente arrivata durante il lavoro: "
 RESTART_REASON = "interrotto dal riavvio"
+# "Error: Not signed in", "[error] ...", "fatal: ...": the line that explains a failure, among those of the output
+ERROR_LINE = re.compile(r"\s*\W{0,2}(error|errore|fatal)\b\W", re.IGNORECASE)
+REASON_CAP = 300
 
 
 @dataclass
@@ -54,6 +58,7 @@ class Run:
     note_interrupt: bool = False
     session_id: str | None = None
     output_events: int = 0
+    complaint: str = ""  # what the CLI last said was wrong, for the reason of a failure
     stoppers: set[asyncio.Task] = field(default_factory=set)
 
 
@@ -295,6 +300,8 @@ class Runner:
                 break
             if inv.exit_code != 0 and not inv.interrupted_for_note:
                 failure = f"il wrapper {job['cli']} è uscito con codice {inv.exit_code}"
+                if run.complaint:
+                    failure = f"{failure}: {run.complaint}"
                 break
             pending = self.store.pending_notes(job_id)
             if not pending:
@@ -365,6 +372,7 @@ class Runner:
         remaining: float, number: int, new_session: str | None = None,
     ) -> Invocation:
         inv = Invocation(number=number, kind=kind, resume=resume)
+        run.complaint = ""
         minutes = max(1, math.ceil(remaining / 60))
         command = self._command(job, worktree, resume, minutes, new_session)
         self.event(job["id"], "invocation", {"number": number, "kind": kind, "resume": resume, "minutes": minutes})
@@ -437,6 +445,8 @@ class Runner:
                     usage = json.loads(text.removeprefix("GROK_USAGE "))
                 except json.JSONDecodeError:
                     pass
+            if ERROR_LINE.match(text):
+                run.complaint = gitops.strip_credentials(" ".join(text.split()))[:REASON_CAP]
             run.output_events += 1
             if run.output_events <= OUTPUT_EVENTS_CAP:
                 self.event(run.job_id, "output", {"line": text[:OUTPUT_LINE_CAP]})

@@ -102,8 +102,15 @@ def test_test_timeout(make_app, workspace, tmp_path):
 
 def test_wrapper_failure_is_failed_with_diff(client):
     job = wait_status(client, submit(client, "EDIT:half.txt=1\nFAIL", cli="grok"), "failed")
-    assert "codice 3" in job["reason"]
+    assert job["reason"] == "il wrapper grok è uscito con codice 3"
     assert job["result"]["changed_paths"] == ["half.txt"]
+
+
+def test_a_failure_says_what_the_cli_complained_about(client):
+    prompt = ("STDERR:Error: Not signed in at https://me:secret@example.org/x\nSTDERR:  grok login --device-code\n"
+              "STDERR:0 errors in the last run\nFAIL")
+    job = wait_status(client, submit(client, prompt, cli="grok"), "failed")
+    assert job["reason"] == "il wrapper grok è uscito con codice 3: Error: Not signed in at https://example.org/x"
 
 
 def test_note_for_claude_resumes_the_session(client, tmp_path):
