@@ -208,13 +208,12 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
     try:
         syn_tag = flows.join(flows.tag_of(thread_store.thread_label(req.thread_id) or "public", "conversazione")
                              if req.thread_id else None, flows.result_tag(req.tool_name, req.arguments, result))
-        # Al livello della risposta del turno, come ogni sintesi (docs/reasoning/REASONING_EFFORT_DESIGN.md, 3.2)
-        reasoning_inputs = (meta_of(checkpoint).get("reasoning") if checkpoint else None) or {}
+        # Al livello di una risposta (docs/reasoning/REASONING_EFFORT_DESIGN.md, 3.2). Senza un turno salvato, difficoltà e scelta non si sanno
         syn_res = call_llm(
             summary_prompt,
             system_prompt=summary_system_prompt,
             max_tokens=4096,
-            thinking=TurnReasoning.from_dict({**reasoning_inputs, "mode": req.mode or "act"}).answer(),
+            thinking=TurnReasoning.from_dict({"mode": req.mode or "act"}).answer(),
             stream_mode="none",
             tag=syn_tag,
             role=roles.ANSWER,
