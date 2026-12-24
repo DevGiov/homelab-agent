@@ -22,18 +22,16 @@ export const MemorySwitches: React.FC<{ memory: MemoryControls }> = ({ memory })
         const disabled = reason !== undefined;
         return (
           <div key={mode} className="flex items-start justify-between gap-3">
-            <div className="min-w-0 flex-1">
-              <label htmlFor={`${id}-${mode}`} className={`block text-xs ${disabled ? '' : 'cursor-pointer'}`}>
-                <span className="block font-semibold text-fg-muted">{MODE_NAMES[mode]}</span>
-              </label>
-              <p id={`${id}-${mode}-hint`} className="text-xs text-fg-muted">
-                {MODE_HINTS[mode]}
-                {reason && <span className="block italic">{reason}</span>}
-              </p>
-            </div>
+            {/* Anche il testo è l'interruttore: il bersaglio al tocco è tutta la riga */}
+            <label htmlFor={`${id}-${mode}`} className={`block min-w-0 flex-1 text-xs text-fg-muted ${disabled ? '' : 'cursor-pointer'}`}>
+              <span className="block font-semibold">{MODE_NAMES[mode]}</span>
+              <span id={`${id}-${mode}-hint`} className="block">{MODE_HINTS[mode]}</span>
+              {reason && <span id={`${id}-${mode}-reason`} className="block italic">{reason}</span>}
+            </label>
             <Toggle
               id={`${id}-${mode}`}
-              describedBy={`${id}-${mode}-hint`}
+              label={MODE_NAMES[mode]}
+              describedBy={reason ? `${id}-${mode}-hint ${id}-${mode}-reason` : `${id}-${mode}-hint`}
               checked={checked}
               disabled={disabled}
               onChange={(on) => memory.toggle(mode, on)}

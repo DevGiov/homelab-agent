@@ -29,7 +29,7 @@ export function activeModes({ isolated, clean, incognito }: ModeFlags): MemoryMo
 
 /** La riga sopra la chat: una frase sola per le modalità attive; null se la conversazione è normale. */
 export function modeSentence(flags: ModeFlags): string | null {
-  if (flags.incognito) return 'Incognito: non viene salvata e non scambia nulla con le altre chat.';
+  if (flags.incognito) return 'Incognito: non si salva e non tocca le altre chat.';
   if (flags.isolated && flags.clean) return 'Isolata e pulita: non scambia nulla con le altre chat.';
   if (flags.isolated) return 'Isolata: le altre chat e la memoria non leggono questa.';
   if (flags.clean) return 'Pulita: risponde senza profilo, ricordi e altre chat.';

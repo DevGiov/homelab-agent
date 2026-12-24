@@ -123,6 +123,10 @@ describe('Memoria della chat: conversazione nuova', () => {
     // Il testo spiega l'interruttore anche a un lettore di schermo
     const hint = document.getElementById(toggle('Pulita').getAttribute('aria-describedby')!);
     expect(hint?.textContent).toContain('Risponde senza usare profilo');
+    // Il bersaglio al tocco è tutta la riga, spiegazione compresa
+    fireEvent.click(hint!);
+    expect(toggle('Pulita').checked).toBe(true);
+    fireEvent.click(hint!);
     expect(banner()).toBeNull();
   });
 
@@ -133,7 +137,7 @@ describe('Memoria della chat: conversazione nuova', () => {
     fireEvent.click(toggle('Incognito'));
     expect(states()).toEqual([[true, true], [true, true], [true, false]]);
     expect(chips()).toEqual(['Incognito']);
-    expect(banner()).toBe('Incognito: non viene salvata e non scambia nulla con le altre chat.');
+    expect(banner()).toBe('Incognito: non si salva e non tocca le altre chat.');
     expect(screen.queryByTestId('project-label')).toBeNull();
     expect(screen.queryByRole('button', { name: /^Chiama$/ })).toBeNull();
     send('domanda');
