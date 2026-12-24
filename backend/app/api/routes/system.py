@@ -22,6 +22,7 @@ async def status():
     import httpx
 
     from app.llm import providers
+    from app.mcp import config as mcp_config
 
     def _llamacpp_url() -> str:
         try:
@@ -41,9 +42,10 @@ async def status():
         except Exception as e:
             return {"name": name, "url": url, "ok": False, "error": str(e)[:120]}
 
+    metamcp_url = mcp_config.connection().url  # vuoto = nessun server predefinito
     results = await asyncio.gather(
         _ping("llamacpp", f"{_llamacpp_url()}/models"),
-        _ping("metamcp", _origin(settings.metamcp_url)),
+        *([_ping("metamcp", _origin(metamcp_url))] if metamcp_url else []),
         return_exceptions=True,
     )
     services = [r for r in results if isinstance(r, dict)]

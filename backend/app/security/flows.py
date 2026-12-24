@@ -391,6 +391,22 @@ def delete_mcp_flow_setting(scope: str) -> bool:
         return bool(conn.execute("DELETE FROM mcp_flow_settings WHERE scope = ?", (scope,)).rowcount)
 
 
+def forget_mcp_flow_settings(keep_server_ids: List[str]) -> int:
+    """Toglie la classificazione di tutto ciò che non è di uno dei server dati (`<id>` o `<id>__tool`): quella scelta per
+    il server predefinito e per i suoi tool, che torna la più stretta. Restituisce quante ne ha tolte."""
+    ids = set(keep_server_ids)
+    with _connect() as conn:
+        scopes = [r["scope"] for r in conn.execute("SELECT scope FROM mcp_flow_settings")
+                  if r["scope"].partition("__")[0] not in ids]
+        conn.executemany("DELETE FROM mcp_flow_settings WHERE scope = ?", [(s,) for s in scopes])
+    return len(scopes)
+
+
+def internal_tools() -> frozenset:
+    """I tool di questo codice (non di un server MCP)."""
+    return frozenset(_TOOL_FLOWS)
+
+
 def mcp_setting_for(tool_name: str, table: Optional[Dict[str, McpFlowSetting]] = None) -> McpFlowSetting:
     """La regola del tool, poi quella del suo server, poi il default più stretto."""
     table = mcp_flow_settings() if table is None else table

@@ -601,7 +601,7 @@ ADMIN_CALLS = {"create", "patch", "delete", "reset", "set_clearance", "update_se
 
 # Le impostazioni della UI (app.core.runtime_settings, /v1/settings): il codice dell'agente legge (`get`, `snapshot`)
 # e dichiara le sezioni, ma non cambia nulla e non costruisce la vista delle API
-SETTINGS_ADMIN_CALLS = {"update", "reset", "view", "validate_secret", "init_db", "_write", "_connect", "_LOCK",
+SETTINGS_ADMIN_CALLS = {"update", "reset", "view", "preview", "validate_secret", "init_db", "_write", "_connect", "_LOCK",
                         "_apply_all", "_sealed"}
 
 
@@ -645,9 +645,10 @@ def test_no_agent_tool_can_reach_the_provider_settings():
     assert _settings_aliases(ast.parse((app_dir / "channels" / "hub.py").read_text(encoding="utf-8")))
     # Il backend stesso (le sue API su localhost) non è un host che http_get o un altro tool di rete raggiunge
     for url in ("http://localhost:8090/v1/providers", "http://127.0.0.1:8090/v1/providers/settings",
-                "http://localhost:8090/v1/settings/channels", "http://127.0.0.1:8090/v1/settings/channels/telegram/test"):
+                "http://localhost:8090/v1/settings/channels", "http://127.0.0.1:8090/v1/settings/channels/telegram/test",
+                "http://localhost:8090/v1/settings/metamcp", "http://127.0.0.1:8090/v1/settings/metamcp/test"):
         with pytest.raises(network.NetworkBlocked):
             network.check_url(url)
     # E nessun tool del catalogo porta il nome di queste API
     from app.security.flows import _TOOL_FLOWS
-    assert not [t for t in _TOOL_FLOWS if "provider" in t or "settings" in t]
+    assert not [t for t in _TOOL_FLOWS if "provider" in t or "settings" in t or "metamcp" in t]

@@ -12,6 +12,7 @@ from app.api.deps import verify_api_key
 from app.channels import telegram
 from app.core import runtime_settings
 from app.core.runtime_settings import SettingsError
+from app.mcp import config as mcp_config
 
 router = APIRouter(tags=["settings"])
 AUTH = [Depends(verify_api_key)]
@@ -65,3 +66,18 @@ def _test_token(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
 def test_telegram(body: Optional[Dict[str, Any]] = Body(default=None)):
     """"Prova il bot": `getMe` con il token della bozza o con quello salvato. Solo `{ok, bot_username, error}`."""
     return _call(_test_token, body)
+
+
+def _test_metamcp(body: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    before, after, given = runtime_settings.preview(mcp_config.SECTION_ID, body or {})
+    problem = mcp_config.draft_problem(before, after, given)
+    if problem:
+        return {"ok": False, "tools": None, "error": problem}
+    return mcp_config.probe(after)
+
+
+@router.post("/v1/settings/metamcp/test", dependencies=AUTH)
+def test_metamcp(body: Optional[Dict[str, Any]] = Body(default=None)):
+    """"Prova la connessione" con l'indirizzo e la chiave della bozza (`{"fields"?, "secrets"?}`), senza salvarli. Solo
+    `{ok, tools, error}`; con un indirizzo nuovo la chiave di quello di prima non parte."""
+    return _call(_test_metamcp, body)

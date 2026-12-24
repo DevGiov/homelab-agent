@@ -36,6 +36,17 @@ _ANNOTATION_FIELDS = {
 }
 
 
+def _reason(error: BaseException, api_key: str) -> str:
+    """Il motivo di un errore senza la chiave: un server può ripeterla nella risposta, e l'errore arriva alla UI e ai log."""
+    while isinstance(error, BaseExceptionGroup) and error.exceptions:
+        error = error.exceptions[0]  # "unhandled errors in a TaskGroup" non dice niente
+    text = str(error) or type(error).__name__
+    if api_key:
+        for form in (api_key, api_key.encode("unicode_escape").decode("ascii")):
+            text = text.replace(form, "***")
+    return text
+
+
 def tool_annotations(tool: Any) -> Dict[str, bool]:
     """I suggerimenti booleani che il server dichiara per il tool, con i nomi del protocollo; {} se non ne dichiara.
     Accetta l'oggetto dell'SDK (attributi snake_case) e un dict (camelCase, come arriva in JSON)."""
@@ -55,6 +66,7 @@ def tool_annotations(tool: Any) -> Dict[str, bool]:
 class MCPClient:
     def __init__(self, url: str, api_key: str = ""):
         self.url = url
+        self._api_key = api_key
         self.headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._lock = threading.Lock()
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -86,7 +98,7 @@ class MCPClient:
             if not ready.done():
                 ready.set_exception(e)
             else:
-                logger.warning(f"Sessione MCP chiusa con errore: {e}")
+                logger.warning(f"Sessione MCP chiusa con errore: {_reason(e, self._api_key)}")
 
     async def _open(self):
         ready = asyncio.get_running_loop().create_future()
@@ -121,7 +133,7 @@ class MCPClient:
             try:
                 self._run(self._close(self._close_event, self._holder), 10)
             except Exception as e:
-                logger.debug(f"Chiusura sessione MCP: {e}")
+                logger.debug(f"Chiusura sessione MCP: {_reason(e, self._api_key)}")
         self._session = self._close_event = self._holder = None
 
     def close(self) -> None:
@@ -153,9 +165,10 @@ class MCPClient:
                     ]
                 except Exception as e:
                     self._reset()
+                    reason = _reason(e, self._api_key)
                     if attempt == 2:
-                        raise RuntimeError(f"MCP list_tools fallito: {e}") from e
-                    logger.warning(f"MCP list_tools fallito ({e}): nuova sessione e nuovo tentativo")
+                        raise RuntimeError(f"MCP list_tools fallito: {reason}") from None
+                    logger.warning(f"MCP list_tools fallito ({reason}): nuova sessione e nuovo tentativo")
         raise AssertionError("unreachable")
 
     def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -170,9 +183,10 @@ class MCPClient:
                 except Exception as e:
                     self._reset()
                     retry = attempt == 1 and reused and not isinstance(e, TimeoutError)
+                    reason = _reason(e, self._api_key)
                     if not retry:
-                        raise RuntimeError(f"MCP call_tool('{tool_name}') fallito: {e}") from e
-                    logger.warning(f"MCP call_tool('{tool_name}') fallito su sessione esistente ({e}): nuova sessione e nuovo tentativo")
+                        raise RuntimeError(f"MCP call_tool('{tool_name}') fallito: {reason}") from None
+                    logger.warning(f"MCP call_tool('{tool_name}') fallito su sessione esistente ({reason}): nuova sessione e nuovo tentativo")
         raise AssertionError("unreachable")
 
 

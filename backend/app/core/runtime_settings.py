@@ -2,8 +2,9 @@
 
 - **Sezioni dichiarate nel codice** (`Section`, `Field`), nei moduli di `SECTION_MODULES`: ogni campo ha l'attributo di
   `Settings` da cui viene il valore di base, il validatore del valore della UI, e se vale solo dal prossimo riavvio.
-  Una sezione può avere credenziali, una funzione `apply` chiamata dopo un salvataggio (sotto il lock) e un controllo
-  `confirm` che dice quando un cambio va confermato.
+  Una sezione può avere credenziali, una funzione `apply` chiamata dopo un salvataggio (sotto il lock), un controllo
+  `confirm` che dice quando un cambio va confermato, uno `require_secret` per le credenziali legate a un indirizzo e
+  una funzione `before_save` per ciò che un cambio deve revocare prima di essere scritto.
 - **Tabella `runtime_settings` in `mcp.db`**: `(section, key, value_json, updated_at)`; una riga assente vale il `.env`.
   Le credenziali di una sezione stanno in una riga sola, `(section, "__secrets__")`, cifrate con `secret_box`: senza
   API_SECRET_KEY non si salvano (409 `no_secret_key`).
@@ -11,7 +12,7 @@
   sono tutti i campi per chi li usa mentre lavora, con i predefiniti se la lettura fallisce.
 - **Audit**: `settings_update` e `settings_reset` con la sezione e i nomi dei campi, mai i valori delle credenziali.
 
-Le funzioni che cambiano qualcosa (`update`, `reset`) e la vista per le API (`view`) le chiamano solo le API
+Le funzioni che cambiano qualcosa (`update`, `reset`), la vista e le bozze (`view`, `preview`) le chiamano solo le API
 dell'utente (app.api.routes.settings, dietro `verify_api_key`); il codice che l'agente esegue legge solo con `get` e
 `snapshot` o `effective` (tests/test_runtime_settings_api.py lo verifica).
 """
@@ -35,7 +36,8 @@ logger = logging.getLogger("runtime_settings")
 # I moduli che dichiarano le sezioni (ognuno ha `SECTIONS`). R2 e R3 aggiungono qui i loro
 SECTION_MODULES = ("app.channels.config", "app.tasks.config", "app.executors.config", "app.registry.search_config",
                    "app.security.auto_mode_config", "app.memory.context_config", "app.channels.voice_config",
-                   "app.agent.role_config", "app.agent.limits_config", "app.observability.system_config")
+                   "app.agent.role_config", "app.agent.limits_config", "app.observability.system_config",
+                   "app.mcp.config")
 
 SECRETS_KEY = "__secrets__"
 
@@ -101,8 +103,10 @@ class Section:
     """Una sezione. `secrets`: nome della credenziale -> attributo di `Settings` (il valore del `.env`).
     `secret_validators`: il controllo di una credenziale (senza, basta un testo non vuoto). `parts`: le sezioni che le
     API mostrano dentro questa (`GET /v1/settings/channels` contiene `telegram`); una parte non ha una route sua.
-    `confirm(prima, dopo)`: il motivo per cui il cambio va confermato, o None. `apply()`: rende effettivo un
-    salvataggio. `status(valori)`: lo stato da mostrare accanto ai campi. `check(valori)`: un vincolo tra campi violato,
+    `confirm(prima, dopo)`: il motivo per cui il cambio va confermato, o None. `require_secret(prima, dopo, date)`:
+    perché una credenziale va reinserita (409 `secret_required`), o None; `date`: quelle scritte in questa richiesta.
+    `before_save(prima, dopo)`: prima di scrivere (anche un ripristino); se fallisce non si salva nulla. `apply()`: rende
+    effettivo un salvataggio. `status(valori)`: lo stato da mostrare accanto ai campi. `check(valori)`: un vincolo tra campi violato,
     o None."""
     id: str
     fields: Tuple[Field, ...]
@@ -110,6 +114,8 @@ class Section:
     secret_validators: Mapping[str, Callable[[str], str]] = field(default_factory=dict)
     parts: Tuple[str, ...] = ()
     confirm: Optional[Callable[["Resolved", "Resolved"], Optional[str]]] = None
+    require_secret: Optional[Callable[["Resolved", "Resolved", frozenset], Optional[str]]] = None
+    before_save: Optional[Callable[["Resolved", "Resolved"], None]] = None
     apply: Optional[Callable[[], None]] = None
     status: Optional[Callable[["Resolved"], Dict[str, Any]]] = None
     check: Optional[Callable[[Mapping[str, Any]], Optional[Conflict]]] = None
@@ -332,6 +338,12 @@ def view(section_id: str) -> Dict[str, Any]:
 
 # --- Modifiche -------------------------------------------------------------------------------------
 
+def _given_secrets(body: Any) -> frozenset:
+    """Le credenziali scritte in una richiesta (non quelle tolte con `null`)."""
+    secrets = body.get("secrets") if isinstance(body, dict) else None
+    return frozenset(name for name, value in secrets.items() if value is not None) if isinstance(secrets, dict) else frozenset()
+
+
 def _audit(action: str, section_id: str, details: Dict[str, Any]) -> None:
     """Chi (l'utente, dalle API), quando (il timestamp della riga), quali campi. Mai un valore di una credenziale."""
     from app.security import audit_log
@@ -378,6 +390,16 @@ def _validate_secret(s: Section, name: str, value: Any) -> str:
         raise invalid(f"La credenziale '{name}' vuole un testo.")
     check = s.secret_validators.get(name)
     return check(value.strip()) if check else value.strip()
+
+
+def preview(section_id: str, body: Any) -> Tuple[Resolved, Resolved, frozenset]:
+    """I valori di adesso, quelli che una bozza (`{"fields"?, "secrets"?}`) darebbe e le credenziali che la bozza scrive.
+    Non salva nulla: serve alle prove di connessione."""
+    s = section(section_id)
+    with _connect() as conn:
+        row = _read(conn, s)
+    new, _, _ = _changed(s, row, body)
+    return _resolve(s, row), _resolve(s, new), _given_secrets(body)
 
 
 def validate_secret(section_id: str, name: str, value: Any) -> str:
@@ -446,7 +468,7 @@ def update(section_id: str, body: Any) -> Dict[str, Any]:
     own = {k: body[k] for k in ("fields", "secrets") if k in body}
     targets = [(s, own or None)] + [(section(p), body.get(p)) for p in s.parts]
     with _LOCK, _connect() as conn:
-        plans = []
+        plans, changes = [], []
         for target, change in targets:
             row = _read(conn, target)
             new, fields, secrets = _changed(target, row, change)
@@ -455,11 +477,18 @@ def update(section_id: str, body: Any) -> Dict[str, Any]:
             before, after = _resolve(target, row), _resolve(target, new)
             if after.conflict and set(fields) & set(after.conflict.keys):
                 raise invalid(after.conflict.message)
+            missing = target.require_secret(before, after, _given_secrets(change)) if target.require_secret else None
+            if missing:
+                raise SettingsError(409, "secret_required", missing)
             reason = target.confirm(before, after) if target.confirm else None
             if reason and not confirm:
                 raise SettingsError(409, "confirm_required", reason)
             sealed = _sealed(new) if secrets else ...
             plans.append((target, new, fields, secrets, sealed, bool(reason)))
+            changes.append((target, before, after))
+        for target, before, after in changes:
+            if target.before_save:
+                target.before_save(before, after)
         for target, new, fields, _, sealed, _ in plans:
             _write(conn, target, new, fields, sealed)
         conn.commit()
@@ -475,6 +504,10 @@ def reset(section_id: str) -> Dict[str, Any]:
     s = _top(section_id)
     targets = [s] + [section(p) for p in s.parts]
     with _LOCK, _connect() as conn:
+        for target in targets:
+            if target.before_save:
+                row = _read(conn, target)
+                target.before_save(_resolve(target, row), _resolve(target, _Row()))
         for target in targets:
             conn.execute("DELETE FROM runtime_settings WHERE section = ?", (target.id,))
         conn.commit()

@@ -683,7 +683,8 @@ def test_every_settings_route_requires_the_api_key(monkeypatch):
     routes = [r for r in settings_routes.router.routes if isinstance(r, APIRoute)]
     assert {(next(iter(r.methods)), r.path) for r in routes} == {
         ("GET", "/v1/settings/{section}"), ("PATCH", "/v1/settings/{section}"),
-        ("POST", "/v1/settings/{section}/reset"), ("POST", "/v1/settings/channels/telegram/test")}
+        ("POST", "/v1/settings/{section}/reset"), ("POST", "/v1/settings/channels/telegram/test"),
+        ("POST", "/v1/settings/metamcp/test")}
     for route in routes:
         assert verify_api_key in [d.call for d in route.dependant.dependencies], route.path
     monkeypatch.setattr(settings, "api_secret_key", KEY)

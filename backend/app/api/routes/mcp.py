@@ -54,7 +54,7 @@ def _server_view(server: MCPServer, status: Optional[ServerStatus]) -> dict:
 
 def _editable_server(server_id: str) -> MCPServer:
     if server_id == store.BUILTIN_SERVER_ID:
-        raise HTTPException(400, "Il server predefinito si configura dal .env (METAMCP_URL, METAMCP_API_KEY).")
+        raise HTTPException(400, "Il server predefinito si modifica dalle sue impostazioni (indirizzo e chiave).")
     server = store.get_server(server_id)
     if server is None:
         raise HTTPException(404, f"Server MCP '{server_id}' non trovato.")
@@ -83,7 +83,7 @@ def list_servers():
 @router.post("/servers", status_code=201)
 def create_server(body: ServerCreate):
     hub = get_mcp_hub()
-    if any(s.id == body.id for s in hub.servers()):
+    if body.id == store.BUILTIN_SERVER_ID or any(s.id == body.id for s in hub.servers()):
         raise HTTPException(409, f"Esiste già un server con id '{body.id}'.")
     # L'id diventa il prefisso dei tool: non deve coincidere con un namespace già nel catalogo
     if any(t["name"].startswith(f"{body.id}__") for t in hub.tools(include_disabled=True)):

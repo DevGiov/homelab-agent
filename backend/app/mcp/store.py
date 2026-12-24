@@ -1,6 +1,7 @@
 """Server MCP registrati dalla UI e impostazioni per tool, in `mcp.db`.
 
-Il server predefinito (MetaMCP) viene dal `.env` e non è salvato qui: vedi `builtin_server()`.
+Il server predefinito (MetaMCP) non è salvato qui: indirizzo e chiave sono la sezione `metamcp` delle impostazioni
+(`app.mcp.config`), vedi `builtin_server()`.
 Il token di un server è cifrato a riposo con `secret_box`.
 """
 import re
@@ -43,14 +44,13 @@ class ToolSetting:
     risk: ToolRisk = "auto"
 
 
-def builtin_server() -> MCPServer:
-    return MCPServer(
-        id=BUILTIN_SERVER_ID,
-        name="MetaMCP",
-        url=settings.metamcp_url,
-        token=settings.metamcp_api_key,
-        builtin=True,
-    )
+def builtin_server() -> Optional[MCPServer]:
+    """Il server predefinito con l'indirizzo e la chiave di adesso; None senza un indirizzo."""
+    from app.mcp.config import connection
+    conn = connection()
+    if not conn.url:
+        return None
+    return MCPServer(id=BUILTIN_SERVER_ID, name="MetaMCP", url=conn.url, token=conn.api_key, builtin=True)
 
 
 _lock = threading.Lock()
@@ -118,7 +118,7 @@ def get_server(server_id: str) -> Optional[MCPServer]:
 def save_server(server: MCPServer) -> MCPServer:
     """Crea o aggiorna un server; il predefinito non è modificabile."""
     if server.id == BUILTIN_SERVER_ID:
-        raise ValueError("Il server predefinito si configura dal .env (METAMCP_URL, METAMCP_API_KEY).")
+        raise ValueError("Il server predefinito si modifica dalle sue impostazioni (indirizzo e chiave).")
     if not SERVER_ID_PATTERN.match(server.id):
         raise ValueError("Id non valido: 2-31 caratteri tra minuscole, cifre e '-', iniziando con lettera o cifra.")
     now = datetime.now(timezone.utc).isoformat()
@@ -149,6 +149,18 @@ def delete_server(server_id: str) -> bool:
 
 
 # --- Impostazioni per tool -----------------------------------------------------------
+
+def forget_tool_settings(keep_server_ids: List[str]) -> int:
+    """Riporta ai valori di partenza le impostazioni di ogni tool che non è di uno dei server dati (il loro nome inizia
+    con `<id>__`): quelle scelte per il server predefinito. Restituisce quante ne ha tolte."""
+    prefixes = tuple(f"{server_id}__" for server_id in keep_server_ids)
+    with _connect() as conn:
+        names = [r["tool_name"] for r in conn.execute("SELECT tool_name FROM mcp_tool_settings")
+                 if not r["tool_name"].startswith(prefixes)]
+        conn.executemany("DELETE FROM mcp_tool_settings WHERE tool_name = ?", [(n,) for n in names])
+    _invalidate_tool_settings()
+    return len(names)
+
 
 def tool_settings() -> Dict[str, ToolSetting]:
     """Impostazioni dei tool modificate dall'utente; i tool assenti valgono `ToolSetting()`. Tenute in memoria."""

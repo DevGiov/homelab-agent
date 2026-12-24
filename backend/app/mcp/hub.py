@@ -43,12 +43,15 @@ class MCPHub:
         self._discoveries: Dict[str, _Discovery] = {}
         self._routes: Dict[str, Tuple[str, str]] = {}  # nome nel catalogo -> (server, nome remoto)
         self._loaded_at = 0.0
+        # Sale a ogni `invalidate`: una ricarica partita prima non scrive il catalogo di un server che non c'è più
+        self._generation = 0
 
     # --- server e client -----------------------------------------------------------
 
     def servers(self) -> List[MCPServer]:
-        """Server predefinito (dal .env) seguito da quelli registrati dalla UI."""
-        return [store.builtin_server(), *store.list_servers()]
+        """Server predefinito (se ha un indirizzo) seguito da quelli registrati dalla UI."""
+        builtin = store.builtin_server()
+        return [*([builtin] if builtin else []), *store.list_servers()]
 
     def _client(self, server: MCPServer) -> MCPClient:
         key = (server.url, server.token)
@@ -57,7 +60,7 @@ class MCPHub:
             if cached and cached[0] == key:
                 return cached[1]
             if cached:
-                cached[1].close()
+                self._close_later(cached[1])
             client = MCPClient(server.url, api_key=server.token)
             self._clients[server.id] = (key, client)
             return client
@@ -66,13 +69,20 @@ class MCPHub:
         """Forza la ricarica del catalogo; con `server_id` chiude anche il client di quel server."""
         with self._lock:
             self._loaded_at = 0.0
+            self._generation += 1
             if server_id is not None:
                 cached = self._clients.pop(server_id, None)
                 self._discoveries.pop(server_id, None)
+                self._routes = {name: route for name, route in self._routes.items() if route[0] != server_id}
             else:
                 cached = None
         if cached:
-            cached[1].close()
+            self._close_later(cached[1])
+
+    @staticmethod
+    def _close_later(client: MCPClient) -> None:
+        """`close` aspetta la chiamata in corso sul client (fino a minuti): chi cambia un server non la aspetta."""
+        threading.Thread(target=client.close, name="mcp-client-close", daemon=True).start()
 
     # --- discovery -----------------------------------------------------------------
 
@@ -96,22 +106,27 @@ class MCPHub:
             # Un'altra richiesta può aver appena ricaricato mentre questa aspettava
             if not force and self._is_fresh():
                 return
-            servers = [s for s in self.servers() if s.enabled]
-            with ThreadPoolExecutor(max_workers=max(1, len(servers))) as pool:
-                results = dict(zip([s.id for s in servers], pool.map(self._discover, servers), strict=True))
+            while True:
+                generation = self._generation
+                servers = [s for s in self.servers() if s.enabled]
+                with ThreadPoolExecutor(max_workers=max(1, len(servers))) as pool:
+                    results = dict(zip([s.id for s in servers], pool.map(self._discover, servers), strict=True))
 
-            routes: Dict[str, Tuple[str, str]] = {}
-            for server in servers:
-                for tool in results[server.id].tools:
-                    name = server.tool_name(tool["name"])
-                    if name in routes:
-                        logger.warning(f"Tool '{name}' esposto da più server: resta quello di '{routes[name][0]}'")
-                        continue
-                    routes[name] = (server.id, tool["name"])
-            with self._lock:
-                self._discoveries = results
-                self._routes = routes
-                self._loaded_at = time.time()
+                routes: Dict[str, Tuple[str, str]] = {}
+                for server in servers:
+                    for tool in results[server.id].tools:
+                        name = server.tool_name(tool["name"])
+                        if name in routes:
+                            logger.warning(f"Tool '{name}' esposto da più server: resta quello di '{routes[name][0]}'")
+                            continue
+                        routes[name] = (server.id, tool["name"])
+                with self._lock:
+                    if generation != self._generation:
+                        continue  # un server è cambiato mentre lo si interrogava: si ricarica
+                    self._discoveries = results
+                    self._routes = routes
+                    self._loaded_at = time.time()
+                    return
 
     def tools(self, include_disabled: bool = False, force: bool = False) -> List[Dict[str, Any]]:
         """Catalogo: [{name, description, parameters, server, enabled, risk, annotations}]; senza `include_disabled` solo

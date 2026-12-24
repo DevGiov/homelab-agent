@@ -341,6 +341,26 @@ def revoke_permission(permission_id: int) -> bool:
         return False
 
 
+def revoke_all_except(tool_names: Set[str]) -> int:
+    """Toglie ogni permesso, per sempre o per una chat, dei tool che non sono tra quelli dati. Un errore di scrittura
+    passa al chiamante: chi revoca non deve proseguire come se l'avesse fatto."""
+    removed = 0
+    with _session_lock:
+        for thread_id, keys in _SESSION_PERMISSIONS.items():
+            kept = {k for k in keys if k.split(":", 1)[0] in tool_names}
+            removed += len(keys) - len(kept)
+            _SESSION_PERMISSIONS[thread_id] = kept
+    conn = _get_conn()
+    try:
+        ids = [(row_id,) for row_id, name in conn.execute("SELECT id, tool_name FROM tool_permissions")
+               if name not in tool_names]
+        conn.executemany("DELETE FROM tool_permissions WHERE id = ?", ids)
+        conn.commit()
+    finally:
+        conn.close()
+    return removed + len(ids)
+
+
 def revoke_thread_permissions(thread_id: str) -> None:
     """Azzera tutti i permessi temporanei associati a un thread."""
     with _session_lock:
