@@ -238,3 +238,24 @@ def test_many_requests_at_once_do_not_pass_the_limit(clock, monkeypatch):
     for thread in threads:
         thread.join()
     assert outcomes.count(True) == 20 and outcomes.count(False) == 40 and len(rows("SELECT * FROM seen")) == 20
+
+
+# --- Di chi è un id --------------------------------------------------------------------------------------------
+
+def test_an_id_belongs_to_its_source(env):
+    local = env[0]
+    local.gate_answer = lambda prompt: {"categories": [] if "niente di che" in prompt.split("ATTUALE:")[1] else ["task"]}
+    assert ingest(obs("evt-1", "devo comprare il pane", source="a"))["queued"] == 1
+    assert ingest(obs("evt-1", "devo comprare il latte", source="b"))["queued"] == 1
+    assert ingest(obs("evt-1", "niente di che", source="c"))["queued"] == 1
+    assert ingest(obs("evt-1", "devo comprare il pane", source="a"))["duplicates"] == 1
+    drain(T0)
+    kept = rows("SELECT source_id, state, episode_id FROM observations ORDER BY source_id")
+    assert [(r["source_id"], r["state"]) for r in kept] == [("a", "passed"), ("b", "passed")]  # «c» scartata da sola
+    assert kept[0]["episode_id"] != kept[1]["episode_id"]
+
+
+def test_a_batch_may_carry_the_same_id_for_two_sources_and_counts_each_once(clock, monkeypatch):
+    monkeypatch.setattr(limits, "API_PER_MINUTE", 2)
+    result = ingest(obs("evt-1", "uno", source="a"), obs("evt-1", "due", source="b"), obs("evt-1", "uno", source="a"))
+    assert (result["queued"], result["duplicates"]) == (2, 1)

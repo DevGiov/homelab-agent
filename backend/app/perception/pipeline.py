@@ -87,7 +87,7 @@ def _receive(observation: Observation, now: datetime) -> str:
 
 def ingest(observations: Sequence[Observation], now: Optional[datetime] = None, *,
            device_id: Optional[str] = None) -> Dict[str, int]:
-    """Riceve un gruppo di osservazioni, in ordine di tempo. Idempotente sull'id. Quelle con un'ora fuori dalla finestra
+    """Riceve un gruppo di osservazioni, in ordine di tempo. Idempotente su fonte e id. Quelle con un'ora fuori dalla finestra
     si contano e non entrano; le altre sì, tutte insieme o nessuna (limits.Refused). `device_id`: il dispositivo che le
     manda, None per la chiave dell'API."""
     if not config.enabled():
@@ -98,7 +98,8 @@ def ingest(observations: Sequence[Observation], now: Optional[datetime] = None, 
               "out_of_time": len(observations) - len(timely)}
     with store.LOCK:  # i limiti e le scritture insieme
         with store.connect() as conn:
-            limits.admit(conn, device_id, [o for o in timely if not store.received(conn, o)])
+            new = {(o.source_id, o.id): o for o in timely if not store.received(conn, o)}
+            limits.admit(conn, device_id, list(new.values()))
         for observation in sorted(timely, key=lambda o: o.at):
             result[_receive(observation, now)] += 1
         with store.connect() as conn:
@@ -125,7 +126,7 @@ def _gate_one(observation: Observation, now: datetime) -> None:
     if result.passed:
         episodes.add(observation, result.categories, result.failed, now)
     else:
-        store.delete_observation(observation.id)
+        store.delete_observation(observation.source_id, observation.id)
     # Il contesto del filtro solo ora: una che non si riesce a lavorare non deve entrare nel prompt di quelle dopo
     _recent.setdefault(observation.source_id, deque(maxlen=gate.CONTEXT_SIZE)).append(observation)
     if not result.passed:

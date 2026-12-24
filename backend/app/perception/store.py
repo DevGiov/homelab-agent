@@ -3,7 +3,7 @@
 - `observations`: solo ciò che le regole hanno tenuto. `pending` aspetta il filtro, `passed` è in un episodio, `failed` non
   si è riuscita a lavorare. Ciò che il filtro scarta si cancella subito: `secure_delete` sovrascrive le pagine, il testo non
   resta nel file.
-- `seen`: per ogni id ricevuto, senza testo (un'impronta per i doppioni): l'idempotenza vale anche per gli scartati.
+- `seen`: per ogni id ricevuto da ogni fonte, senza testo (un'impronta per i doppioni): l'idempotenza vale anche per gli scartati.
 - `sources`: modalità, orari di silenzio, soglie di ogni fonte. `readings`: l'ultimo valore di ogni misura.
 - `episodes`: `open`, `closed` (da estrarre), `done`, `failed`.
 - `proposals`: `pending`, `accepting`, `accepted`, `dismissed`.
@@ -26,13 +26,14 @@ from app.perception.contract import LOCAL_ZONE, Observation
 LOCK = threading.RLock()
 
 _SCHEMA = (
-    "CREATE TABLE IF NOT EXISTS observations (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, at TEXT NOT NULL,"
+    # L'id vale dentro la sua fonte: due fonti possono usare lo stesso
+    "CREATE TABLE IF NOT EXISTS observations (source_id TEXT NOT NULL, id TEXT NOT NULL, at TEXT NOT NULL,"
     " received_at TEXT NOT NULL, payload_json TEXT NOT NULL, state TEXT NOT NULL, categories_json TEXT,"
-    " gate_failed INTEGER NOT NULL DEFAULT 0, episode_id INTEGER)",
+    " gate_failed INTEGER NOT NULL DEFAULT 0, episode_id INTEGER, PRIMARY KEY (source_id, id))",
     "CREATE INDEX IF NOT EXISTS idx_observations_state ON observations (state, at)",
     "CREATE INDEX IF NOT EXISTS idx_observations_episode ON observations (episode_id, at)",
-    "CREATE TABLE IF NOT EXISTS seen (id TEXT PRIMARY KEY, source_id TEXT NOT NULL, at TEXT NOT NULL,"
-    " received_at TEXT NOT NULL, digest TEXT NOT NULL, kept INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS seen (source_id TEXT NOT NULL, id TEXT NOT NULL, at TEXT NOT NULL,"
+    " received_at TEXT NOT NULL, digest TEXT NOT NULL, kept INTEGER NOT NULL, PRIMARY KEY (source_id, id))",
     "CREATE INDEX IF NOT EXISTS idx_seen_source ON seen (source_id, at)",
     "CREATE TABLE IF NOT EXISTS sources (source_id TEXT PRIMARY KEY, mode TEXT NOT NULL DEFAULT 'on_request',"
     " enabled INTEGER NOT NULL DEFAULT 1, quiet_hours TEXT NOT NULL DEFAULT '',"
@@ -89,8 +90,9 @@ def observation_of(row: sqlite3.Row) -> Observation:
 
 
 def received(conn: sqlite3.Connection, observation: Observation) -> bool:
-    """Se quest'id è già arrivato."""
-    return conn.execute("SELECT 1 FROM seen WHERE id = ?", (observation.id,)).fetchone() is not None
+    """Se quest'id è già arrivato dalla stessa fonte."""
+    return conn.execute("SELECT 1 FROM seen WHERE source_id = ? AND id = ?",
+                        (observation.source_id, observation.id)).fetchone() is not None
 
 
 def add_observation(conn: sqlite3.Connection, observation: Observation, received_at: str) -> None:
@@ -114,9 +116,9 @@ def set_aside(source_id: str, observation_id: str) -> None:
             (source_id, observation_id)).rowcount)
 
 
-def delete_observation(observation_id: str) -> None:
+def delete_observation(source_id: str, observation_id: str) -> None:
     with connect() as conn:
-        conn.execute("DELETE FROM observations WHERE id = ?", (observation_id,))
+        conn.execute("DELETE FROM observations WHERE source_id = ? AND id = ?", (source_id, observation_id))
 
 
 def episode_observations(episode_id: int) -> List[Observation]:

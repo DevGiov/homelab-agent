@@ -29,7 +29,7 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 
 `at` e `until` stanno intorno all'ora del server: al più 7 giorni indietro e 5 minuti avanti, e `until` al più 24 ore dopo `at`. Un'osservazione fuori dalla finestra non entra, le altre del gruppo sì; il server le porta in UTC.
 
-`POST /v1/observations`, fino a 100 alla volta, idempotente sull'`id`. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
+`POST /v1/observations`, fino a 100 alla volta. L'`id` vale dentro la sua fonte: l'invio è idempotente sulla coppia `source_id` e `id`, e due fonti possono usare lo stesso. Oggi chiede la chiave dell'API; le chiavi dei dispositivi ([DEVICES_DESIGN.md](../channels/DEVICES_DESIGN.md)) si accetteranno nello stesso punto (`observation_sender`).
 
 Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non è mai un'istruzione, e niente di ciò che contiene fa partire un'azione.
 
@@ -120,7 +120,7 @@ Una misura è una `reading` con `data.value` numerico; il nome è `data.name`. S
 
 ### Quanto si accetta
 
-Contano le osservazioni con un id mai ricevuto e l'ora nella finestra. Oltre un limite il gruppo si rifiuta intero e non se ne salva nulla.
+Contano le osservazioni con un id mai ricevuto dalla sua fonte e l'ora nella finestra. Oltre un limite il gruppo si rifiuta intero e non se ne salva nulla.
 
 | Limite | Valore | Oltre |
 | :--- | :--- | :--- |
@@ -165,7 +165,7 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 | Tabella | Cosa | Quanto resta |
 | :--- | :--- | :--- |
 | `observations` | In attesa del filtro, passate o messe da parte (`failed`) | Scartata dal filtro: subito. Il resto: i giorni di conservazione |
-| `seen` | Id e impronta, senza testo | I giorni di conservazione |
+| `seen` | Fonte, id e impronta, senza testo | I giorni di conservazione |
 | `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
 | `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Accettate: sempre. Scartate: i giorni di conservazione. In attesa: 30 giorni, senza citazione dopo quelli di conservazione |
 | `sources` | Modalità, orari, silenzio, soglie | Sempre |

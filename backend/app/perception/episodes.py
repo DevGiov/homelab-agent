@@ -37,7 +37,8 @@ def add(observation: Observation, categories: Sequence[str], gate_failed: bool, 
                      " last_added_at = ?, size = size + 1, chars = chars + ? WHERE id = ?",
                      (start, end, store.stamp(now), len(body(observation)), episode_id))
         conn.execute("UPDATE observations SET state = 'passed', categories_json = ?, gate_failed = ?, episode_id = ?"
-                     " WHERE id = ?", (json.dumps(list(categories)), int(gate_failed), episode_id, observation.id))
+                     " WHERE source_id = ? AND id = ?",
+                     (json.dumps(list(categories)), int(gate_failed), episode_id, observation.source_id, observation.id))
         size, chars = conn.execute("SELECT size, chars FROM episodes WHERE id = ?", (episode_id,)).fetchone()
         if size >= MAX_SIZE or chars >= MAX_CHARS:
             _close(conn, episode_id, "size")
