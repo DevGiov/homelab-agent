@@ -12,6 +12,7 @@ in qualsiasi modo); un errore lì finisce nel log e non fa fallire il task.
 import logging
 import threading
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.agent.stream_session import StreamSession
@@ -72,6 +73,34 @@ def _tests_line(tests: Optional[Dict[str, Any]]) -> str:
     return "passati" if tests.get("exit_code") == 0 else f"falliti (codice {tests.get('exit_code')})"
 
 
+def base_line(data: Dict[str, Any]) -> Optional[str]:
+    """Da dove parte il lavoro (T5A_CONTRACT, punto 1.1): `data` è l'evento `worktree` o il job del runner. `None` per un job
+    di prima, senza questi campi."""
+    ref, sha = data.get("base_used"), data.get("base_sha")
+    if not ref or not sha:
+        return None
+    try:
+        date = f" del {datetime.fromisoformat(data.get('base_date') or ''):%d/%m/%Y}"
+    except ValueError:
+        date = ""
+    return f"Parte da {ref}, commit {sha[:7]}{date}."
+
+
+def base_warnings(data: Dict[str, Any]) -> List[str]:
+    """Ciò che l'utente deve sapere sul codice di partenza: il remoto non letto, i commit locali rimasti fuori."""
+    warnings = []
+    if data.get("fetched") is False:
+        reason = f" ({data['fetch_error']})" if data.get("fetch_error") else ""
+        warnings.append("Attenzione: il runner non ha potuto aggiornare il repository dal remoto, il codice può essere "
+                        f"vecchio{reason}.")
+    left_out = data.get("left_out") or 0
+    if left_out == 1:
+        warnings.append("Attenzione: 1 commit locale non è sul remoto ed è rimasto fuori.")
+    elif left_out > 1:
+        warnings.append(f"Attenzione: {left_out} commit locali non sono sul remoto e sono rimasti fuori.")
+    return warnings
+
+
 def result_text(task: Dict[str, Any], job: Dict[str, Any]) -> str:
     """Il messaggio di un job `completed` (6.2, punto 8)."""
     result = job.get("result") or {}
@@ -82,8 +111,9 @@ def result_text(task: Dict[str, Any], job: Dict[str, Any]) -> str:
     stat = (result.get("diff_stat") or "").rstrip()
     changes = (f"**Modifiche** sul ramo `{branch}`, non pubblicato:\n```\n{stat}\n```" if result.get("changed_paths") or stat
                else NO_CHANGES)
+    start = "".join(f"{line}\n\n" for line in (base_line(job), *base_warnings(job)) if line)
     return (f"**{CLI_NAMES.get(task['executor'], task['executor'])}** ha finito su `{task['repo']}` in "
-            f"{_seconds(result.get('seconds'))}.\n\n{report}\n\n{changes}\n**Test:** {_tests_line(result.get('tests'))}")
+            f"{_seconds(result.get('seconds'))}.\n\n{start}{report}\n\n{changes}\n**Test:** {_tests_line(result.get('tests'))}")
 
 
 NOTE_WITHHELD = "Nota salvata, ma l'esecutore non la riceve: {reason} La troverai in fondo al risultato."
@@ -295,6 +325,9 @@ class ExternalWorker:
             steps: List[Tuple[str, int, str, Optional[bool]]] = []
             if kind == "worktree":
                 text = f"Worktree pronta sul ramo {data.get('branch')}"
+                start = base_line(data)
+                if start:
+                    text = " ".join([f"{text}.", start, *base_warnings(data)])
                 steps = [("start", WORKTREE_STEP, text, None), ("end", WORKTREE_STEP, text, True)]
             elif kind == "invocation":
                 text = f"{name} riprende con la nota" if data.get("kind") == "note" else f"{name} al lavoro"
