@@ -193,6 +193,10 @@ class _TurnGraph:
 
     def invoke(self, state, config=None):
         sess = current_session_var.get()
+        # Il turno parte prima che il client si iscriva: ciò che esce prima non gli arriva come evento
+        deadline = time.monotonic() + 10
+        while not sess.subscribers and time.monotonic() < deadline:
+            time.sleep(0.005)
         sess.context.set_memory_parts(profile="", summary="s" * 800, recent="m" * 1600, memory="")
         self.provider.chat(_msgs(), tag=TAG, role=roles.SELECT_TOOL, model="m")
         self.provider.chat(_msgs(), tag=TAG, role=roles.ANSWER, model="m")
