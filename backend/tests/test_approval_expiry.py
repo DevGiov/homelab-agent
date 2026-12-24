@@ -118,6 +118,12 @@ class TestRestoreUsesTheRealDeadline(_Base):
         self.assertAlmostEqual(req.created_at, datetime.fromisoformat(stored["created_at"]).timestamp(), delta=0.01)
         self.assertAlmostEqual(req.created_at + req.ttl_seconds, datetime.fromisoformat(stored["expires_at"]).timestamp(), delta=1)
 
+    def test_the_list_says_the_real_age_after_a_restart(self):
+        _row("apr_age", created=timedelta(minutes=-7))
+        self.restart()
+        [item] = self.client.get("/v1/approvals", headers=self.headers).json()["pending"]
+        self.assertAlmostEqual(item["age_seconds"], 7 * 60, delta=5)
+
     def test_restore_before_deadline_records_the_click(self):
         _row("apr_restore_open", expires=timedelta(minutes=20))
         req = approvals.resolve_approval("apr_restore_open", action="deny", resolved_by="user")

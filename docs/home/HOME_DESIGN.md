@@ -63,7 +63,7 @@ La tabella ricorda l'**identità** della cosa scelta (per Home Assistant l'id de
 
 ## 3. Conferme
 
-La regola si applica dove si decide l'esecuzione (`policy.enforce_guardrails`, prima di ogni scorciatoia), sulla coppia **risorsa e azione**, non sul nome del tool. «Per questa chat» e «sempre» valgono per quella coppia (`command_prefix` = `thing:<connettore>/<risorsa>#<azione>`). L'esecuzione riparte solo se ciò che farebbe è ancora ciò che è stato deciso: se nel frattempo cambiano la cosa, i membri o le regole, si ferma.
+La regola si applica dove si decide l'esecuzione (`policy.enforce_guardrails`, prima di ogni scorciatoia), sulla coppia **risorsa e azione**, non sul nome del tool. «Per questa chat» e «sempre» valgono per quella coppia (`command_prefix` = `thing:<connettore>/<risorsa>#<azione>`). L'esecuzione riparte solo se ciò che farebbe è ancora ciò che è stato deciso: se nel frattempo cambiano la cosa, i membri (contano gli id, non i nomi) o le regole, si ferma.
 
 **Protetto.** Non contano permessi, `dangerous`, il gate di un'automazione, il revisore. Conta solo una richiesta che:
 
@@ -76,13 +76,13 @@ Lo stato che cambia prima del «Sì» non cambia l'azione: «Apri» resta «apri
 
 **Automazioni.** Una run ferma su una richiesta protetta scaduta finisce come fallita e lo notifica: si riavvia e chiede di nuovo. Aspettare 24 ore, come per le altre conferme, terrebbe viva una richiesta che non si può più approvare.
 
-**La scheda** mostra una frase («Apri: Cancello (esterno)»), e per un gruppo su cosa agisce, prima le cose più protette. Il motivo dice da dove viene la richiesta quando non è l'utente a farla in quella conversazione: un'automazione, un lavoro in background, o un turno che ha letto contenuto scritto da altri.
+**La scheda** mostra una frase («Apri: Cancello (esterno)»), e per un gruppo su cosa agisce, prima le cose più protette. Il motivo dice da dove viene la richiesta quando non è l'utente a farla in quella conversazione: un dispositivo (con nome e stanza: può averla detta chiunque sia lì), un'automazione, un lavoro in background, o un turno che ha letto contenuto scritto da altri.
 
 **Il risultato** riporta lo stato riletto: `done` vale `true` (confermato), `false` (il servizio ha accettato e lo stato dice altro), `null` (non si può sapere: una scena, una risposta che non arriva). Lo stesso comando ripetuto entro 10 secondi non riparte, se il primo non è rimasto senza effetto.
 
 **Dati.** Lo stato di una cosa privata ha etichetta `private` e non compare nell'elenco; un modello che non può riceverlo sa solo che c'è. Vale anche per le cose protette: un allarme inserito dice che in casa non c'è nessuno. Il resto è `internal`, compreso il risultato di un'azione, che il modello ha appena chiesto.
 
-**Modalità `auto`.** «Con conferma» è la classe `thing_action` del revisore, che può approvarla se la richiesta dell'utente la chiedeva.
+**Modalità `auto`.** «Con conferma» è la classe `thing_action` del revisore, che può approvarla se la richiesta dell'utente la chiedeva. Mai se la richiesta viene da un dispositivo.
 
 ## 4. Home Assistant
 

@@ -675,7 +675,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                         "command_preview": d.get("command_preview"),
                         "risk_reason": d.get("risk_reason"),
                         "command_prefix": d.get("command_prefix"),
-                        "age_seconds": 0,
+                        "age_seconds": int(now - (_parse_utc(d.get("created_at")) or now)),
                         "auto_review": d.get("auto_review"),
                     })
         except Exception:
