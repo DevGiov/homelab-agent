@@ -12,7 +12,7 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from app.memory import hybrid_search, vector_store
+from app.memory import chat_modes, hybrid_search, vector_store
 
 logger = logging.getLogger("facts")
 
@@ -381,35 +381,39 @@ def confirm(fact_id: int, thread_id: Optional[str]) -> None:
 
 
 def thread_facts(thread_id: str) -> List[int]:
-    """I fatti (anche superati) nati in questa conversazione e detti solo lì."""
+    """I fatti (anche superati) che reggono solo su questa conversazione: detti qui (nati o confermati) e, altrove, solo in
+    conversazioni isolate."""
+    isolated = chat_modes.isolated_threads()
     conn = vector_store._get_conn()
     try:
-        rows = conn.execute("SELECT id, metadata_json FROM vec_memory WHERE kind = 'fact' AND thread_id = ?", (thread_id,)).fetchall()
+        rows = conn.execute("SELECT id, thread_id, metadata_json FROM vec_memory WHERE kind = 'fact'").fetchall()
     finally:
         conn.close()
-    return [fact_id for fact_id, metadata in rows
-            if not [other for other in json.loads(metadata or "{}").get("confirmed_by") or [] if other != thread_id]]
+    return [fact_id for fact_id, origin, metadata in rows
+            if chat_modes.held_only_by(thread_id, [origin or "", *(json.loads(metadata or "{}").get("confirmed_by") or [])],
+                                       isolated)]
 
 
 def superseded_from(thread_id: str, forgotten: Iterable[int]) -> List[int]:
     """I fatti da far valere di nuovo quando si dimenticano i fatti `forgotten` di questa conversazione: quelli che uno di
-    loro aveva sostituito e quelli smentiti leggendola. Restano superati se il sostituto non si dimentica, o se a sua
-    volta è stato superato da un fatto che resta."""
+    loro aveva sostituito e quelli smentiti leggendola (anche da un sostituto che non c'è più). Restano superati se il
+    sostituto non si dimentica, o se a sua volta è stato superato da un fatto che resta."""
     ids = set(forgotten)
     conn = vector_store._get_conn()
     try:
-        rows = conn.execute("SELECT id, superseded_by, json_extract(metadata_json, '$.superseded_in') FROM vec_memory "
+        rows = conn.execute("SELECT id, superseded_by, json_extract(metadata_json, '$.superseded_in'), "
+                            "EXISTS (SELECT 1 FROM vec_memory b WHERE b.id = f.superseded_by) FROM vec_memory f "
                             "WHERE kind = 'fact' AND invalid_at IS NOT NULL").fetchall()
     finally:
         conn.close()
-    replaced_by = {fact_id: by for fact_id, by, _ in rows}
+    replaced_by = {fact_id: by for fact_id, by, _, _ in rows}
 
-    def undone(fact_id: int, by: Optional[int], read_in: Optional[str]) -> bool:
-        if by is None:
+    def undone(by: Optional[int], read_in: Optional[str], by_exists: bool) -> bool:
+        if not by_exists:  # smentito, o il sostituto è già stato tolto
             return read_in == thread_id
         return by in ids and (replaced_by.get(by) is None or replaced_by[by] in ids)
 
-    return [fact_id for fact_id, by, read_in in rows if fact_id not in ids and undone(fact_id, by, read_in)]
+    return [fact_id for fact_id, by, read_in, by_exists in rows if fact_id not in ids and undone(by, read_in, by_exists)]
 
 
 def update_fact(fact_id: int, content: str, entities: Iterable[Dict[str, str]]) -> Optional[Dict[str, Any]]:

@@ -14,6 +14,7 @@ from app.agent.identity import opening
 from app.agent.llm_calls import call_llm
 from app.agent.turn_reasoning import TurnReasoning
 from app.agent.turn_resume import meta_of
+from app.api.deps import refuse_incognito
 from app.api.schemas import ResolveApprovalRequest
 from app.core.text_utils import clean_synthesis_content
 from app.llm import roles
@@ -66,6 +67,9 @@ def resolve_request(request_id: str, action: str, resolved_by: str = "user") -> 
         return resumed_run
 
     checkpoint = turn_checkpoints.load(request_id)
+    pending = approvals.get_approval_request(request_id)
+    if checkpoint is None and pending is not None:
+        refuse_incognito(pending.thread_id)  # senza il turno salvato, esito e risposta finirebbero su disco
     # Un'approvazione chiesta da un task riprende il task, non un turno della conversazione (T1_CONTRACT, punto 6)
     task_id = meta_of(checkpoint).get("task_id") if checkpoint else None
     if task_id:

@@ -12,6 +12,7 @@ finché l'utente non le approva nella vista Memoria; quelle scritte dall'utente 
 come `rejected`, così la stessa proposta non torna. Le approvate sono anche record `kind='procedure'` della memoria
 vettoriale (testo = titolo e contenuto), per la ricerca ibrida dei piani modello.
 """
+import json
 import logging
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
@@ -51,8 +52,9 @@ def init_procedures_db() -> None:
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
-        # Riproposta da un'altra conversazione: dimenticare quella da cui è nata non la toglie (app.memory.forget)
-        ensure_columns(conn, "procedures", {"confirmed_elsewhere": "INTEGER"})
+        # Le altre conversazioni che l'hanno riproposta ("" è l'utente), come `confirmed_by` dei fatti: finché una conta,
+        # dimenticare quella da cui è nata non la toglie (app.memory.forget)
+        ensure_columns(conn, "procedures", {"confirmed_by": "TEXT"})
         conn.commit()
     finally:
         conn.close()
@@ -166,24 +168,29 @@ def propose(kind: str, title: str, content: str, *, tool_name: Optional[str] = N
 
 
 def _confirm(procedure_id: int, thread_id: Optional[str]) -> None:
+    other = thread_id or ""
     conn = thread_store._get_conn()
     try:
-        conn.execute("UPDATE procedures SET confirmed_elsewhere = 1 WHERE id = ? AND COALESCE(thread_id, '') != ?",
-                     (procedure_id, thread_id or ""))
+        row = conn.execute("SELECT thread_id, confirmed_by FROM procedures WHERE id = ?", (procedure_id,)).fetchone()
+        confirmed = json.loads(row[1] or "[]") if row else []
+        if row is None or (row[0] or "") == other or other in confirmed:
+            return
+        conn.execute("UPDATE procedures SET confirmed_by = ? WHERE id = ?", (json.dumps([*confirmed, other]), procedure_id))
         conn.commit()
     finally:
         conn.close()
 
 
 def thread_proposals(thread_id: str) -> List[int]:
-    """Le proposte non ancora decise nate in questa conversazione e solo lì."""
+    """Le proposte non ancora decise che reggono solo su questa conversazione, come `facts.thread_facts`."""
+    isolated = chat_modes.isolated_threads()
     conn = thread_store._get_conn()
     try:
-        rows = conn.execute("SELECT id FROM procedures WHERE thread_id = ? AND status = 'proposed' "
-                            "AND COALESCE(confirmed_elsewhere, 0) = 0", (thread_id,)).fetchall()
+        rows = conn.execute("SELECT id, thread_id, confirmed_by FROM procedures WHERE status = 'proposed'").fetchall()
     finally:
         conn.close()
-    return [row[0] for row in rows]
+    return [procedure_id for procedure_id, origin, confirmed in rows
+            if chat_modes.held_only_by(thread_id, [origin or "", *json.loads(confirmed or "[]")], isolated)]
 
 
 def create(kind: str, title: str, content: str, *, tool_name: Optional[str] = None) -> Dict[str, Any]:

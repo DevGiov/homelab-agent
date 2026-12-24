@@ -43,13 +43,13 @@ Se una conversazione isolata viene eliminata, in `thread_metadata` resta il segn
 
 | Lettore | Regola | Dove sta |
 | :--- | :--- | :--- |
-| Consolidamento notturno e a mano (`consolidate_messages`, `pending`) | Salta le isolate. Se la si isola mentre il modello lavora, non scrive e non smentisce nulla | `memory_consolidation._consolidable_threads`, `_apply` |
+| Consolidamento notturno e a mano (`consolidate_messages`, `pending`) | Salta le isolate. Si controlla a ogni scrittura: isolata mentre la si legge, non scrive e non smentisce più nulla, e il segno di dove era arrivata resta fermo | `memory_consolidation._consolidable_threads`, `_read_block`, `_stop_if_isolated` |
 | Episodi (anche dei task) | Non si salvano | `nodes/respond.remember_turn` |
 | Distillazione delle procedure | Non si propone, anche se la si isola mentre il modello lavora | `procedure_distillation.distill` |
 | `propose_procedure` | Non si offre, e se arriva si rifiuta | `chat_modes.refusal`, `offered_tools`, `registry/manager` |
 | `search_conversations` da un'altra conversazione | Esclude le isolate, anche per `thread_id`, prima del limite dei risultati. Dentro l'isolata trova i suoi messaggi | `hybrid_search.search_messages` |
 | Tool sui task (elenco, dettaglio, nota, stop) e stato dei lavori in una chiamata | I lavori nati in un'isolata non si vedono | `tasks_tool`, `chat_modes.visible` |
-| `project_read` | Non dà i lavori nati in un'isolata, né il motivo delle loro voci del piano | `projects_tool`, `chat_modes.visible` |
+| `project_read` | Non dà i lavori nati in un'isolata: né il motivo delle loro voci del piano, né i file sotto `tasks/<id>/` (in elenco, in lettura e negli eventi) | `projects_tool`, `chat_modes.visible` |
 | «Nuova dal riepilogo» | La conversazione nuova eredita le due modalità | `routes/thread_context` |
 | Conversazione eliminata | Il segno `isolated` resta (sezione 1) | `routes/threads` |
 
@@ -70,11 +70,16 @@ Come è fatta la regola:
 - Le chiamate che lasciano traccia non vanno in parallelo (`agent_loop`): un turno si sospende solo su una chiamata singola.
 - Le compensazioni (rollback di un passo già approvato) non richiedono conferma.
 
+**Codice senza sandbox.** Se la sandbox non c'è, Python può partire sul server solo con un permesso a parte, e da lì si scrive dove le altre conversazioni leggono. In un'isolata o in incognito vale soltanto il permesso dato «per questa chat» (o l'approvazione di quella chiamata): `dangerous`, il permesso «per sempre» e il revisore di `auto` non bastano (`registry/manager`).
+
+**Lavori esterni.** `start_external_task` in un'isolata chiede conferma come ogni azione. Il lavoro che l'utente chiede dal modulo dell'interfaccia (`POST /v1/tasks/external`) è un suo atto esplicito e parte senza un'altra conferma; il lavoro resta dell'isolata, quindi le altre non lo vedono.
+
 **Accenderla dopo.** Se la conversazione ha già lasciato fatti, episodi o procedure proposte in memoria, l'utente sceglie se tenerli o dimenticarli (`forget`, in `app/memory/forget.py`). «Dimenticare» toglie solo ciò che viene da questa conversazione, anche dagli indici vettoriale e delle parole.
 
-- Restano: un fatto o una proposta detti anche altrove (`confirmed_by`, `confirmed_elsewhere`), un fatto riscritto a mano, le procedure già approvate.
+- Restano: un fatto o una proposta detti anche in una conversazione non isolata o confermati a mano (`confirmed_by`), un fatto riscritto a mano, le procedure già approvate. Le conferme di altre conversazioni isolate non contano: detta solo in chat isolate, una cosa si dimentica quando lo si chiede all'ultima che la regge, anche se è nata altrove.
 - I fatti che questa conversazione aveva superato o smentito tornano validi.
 - Il segno del consolidamento torna a zero: se la conversazione torna normale, si rilegge dall'inizio.
+- Se il consolidamento stava scrivendo, alla fine del blocco dimentica di nuovo ciò che ha scritto dopo la richiesta (`forget.times_asked`).
 - Un fatto ripetuto altrove risulta confermato solo se il consolidamento lo scrive di nuovo e trova il doppione. Se il modello non propone nulla perché lo sa già, «dimentica» lo toglie.
 
 **Spegnerla.** Da quel momento il consolidamento legge tutta la conversazione, anche i messaggi già scritti: l'interfaccia lo dice prima.
@@ -102,9 +107,10 @@ Si può accendere e spegnere in ogni momento: vale dal messaggio successivo.
   - audit senza argomenti né risultato, metriche senza testo degli errori;
   - ogni riga di log del turno diventa «Turno in incognito: messaggio omesso» (`incognito_store.redact_logs`, attivato all'avvio).
 - Limiti: 20 conversazioni, 200 messaggi l'una, 2 ore senza messaggi e poi si cancella. Un riavvio le perde. Con la conversazione vanno le sue richieste di approvazione e i permessi «per questa chat».
-- `DELETE /v1/incognito/{thread_id}` la cancella subito: ferma il turno in corso e toglie i messaggi in coda. Il client la chiama quando si apre un'altra conversazione.
-- **Rigenerare o modificare.** Il client dice con `incognito_keep` quanti messaggi vengono prima di quello che manda. Il server dimentica il resto, con le richieste di approvazione ferme.
-  - Contano i messaggi dell'utente e dell'agente, in ordine. Contano anche quelli usciti per il limite dei 200.
+- `DELETE /v1/incognito/{thread_id}` la cancella subito: ferma il turno in corso, toglie i messaggi in coda e la sessione del turno, che ha domanda e risposta. La sessione va via anche quando finisce un turno di una conversazione nel frattempo cancellata o scaduta. Il client la chiama quando si apre un'altra conversazione.
+- **Non si salva niente sotto il suo id.** Finché il server ce l'ha, ciò che scriverebbe su disco per quell'id risponde 409 `incognito`: un turno non in incognito (anche accodato), titolo, versioni, sensibilità, modalità, lavoro esterno dal modulo, approvazione senza il turno salvato. Una chiamata si rifiuta. `start_external_task` non si offre e, se arriva, si rifiuta: l'esito di un lavoro si scrive nella conversazione.
+- **Rigenerare o modificare.** A **ogni** messaggio il client dice con `incognito_keep` quanti messaggi della conversazione mostra prima di quello che manda. Se il server ne ha di più dimentica il resto, con le richieste di approvazione ferme; se ne ha di meno (scaduta, servizio ripartito, un messaggio mai arrivato) la risposta porta `incognito_lost: true`.
+  - Contano i messaggi dell'utente e dell'agente, in ordine. Per un messaggio accodato conta anche la risposta che manca a ciascun turno davanti. Contano anche quelli usciti per il limite dei 200.
   - Gli avvisi di errore non contano: il server non li tiene.
   - Un turno sospeso su un'approvazione conta due messaggi dell'agente: la richiesta e la risposta ripresa.
   - Un turno fermato tiene il testo già scritto con la nota dello stop.
@@ -116,7 +122,10 @@ Si può accendere e spegnere in ogni momento: vale dal messaggio successivo.
 | Endpoint | Cosa |
 | :--- | :--- |
 | `POST /v1/chat` e lo streaming, `ChatRequest.isolated`, `ChatRequest.clean`: `Optional[bool]` | Come `sensitivity`: il valore si salva nella conversazione prima del turno; `None` lascia quello che c'è. Con `incognito` si ignorano |
-| `ChatRequest.incognito_keep`: `Optional[int]` (>= 0) | Solo in incognito: quanti messaggi vengono prima di questo (sezione 4). `None` non toglie nulla; un valore più grande della cronologia non è un errore |
+| `ChatRequest.incognito_keep`: `Optional[int]` (>= 0) | Solo in incognito, mandato a ogni messaggio: quanti messaggi vengono prima di questo (sezione 4). `None` non toglie nulla |
+| `ChatResponse.incognito_lost`: `true` o assente | Nella risposta sincrona e nell'evento finale dello streaming (`response`): il server ha meno messaggi di `incognito_keep`, quindi la risposta non ha visto tutta la conversazione |
+| `POST /v1/tasks/external`, `isolated`, `clean`: `Optional[bool]` | Per una conversazione nuova: si salvano prima di tutto, come in `ChatRequest`. 409 `incognito` per una conversazione in incognito |
+| Endpoint che salvano (chat e streaming non in incognito, `PATCH` del titolo e delle modalità, `title/generate`, versioni, `PUT` della sensibilità) | 409 `incognito` se l'id è di una conversazione in incognito che il server ha ancora. Dopo la scadenza o un riavvio il server non lo riconosce più |
 | `GET /v1/threads` | Ogni elemento ha `isolated: bool` e `clean: bool`. Le conversazioni in incognito non si elencano |
 | `GET /v1/threads/{id}` | Gli stessi due campi. Per un incognito risponde 200 con `is_active` e `queued` giusti, `messages` vuoto e `active_snapshot` nullo; `/stream` funziona come per le altre |
 | `GET /v1/threads/{id}/modes` | `{"isolated": bool, "clean": bool, "remembered": int}`: `remembered` = fatti, episodi e procedure proposte che vengono solo da questa conversazione |

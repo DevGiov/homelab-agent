@@ -30,6 +30,7 @@ from app.channels import call_audio, hearing, voice
 from app.channels.call import Call, CallOptions
 from app.core.config import settings
 from app.llm.providers import ProviderUnavailableError, require_provider
+from app.memory import incognito_store
 from app.security.flows import FlowDenied, Label, tag_of
 
 logger = logging.getLogger("channels.call")
@@ -147,6 +148,8 @@ def _refusal(start: CallStart) -> Optional[str]:
         return "Chiave API mancante o non valida."
     if not voice.can_listen() or not voice.can_speak():
         return "Per una chiamata servono chi ascolta e una voce: sceglili nelle impostazioni, in «Voce e modelli»."
+    if incognito_store.has(start.thread_id):
+        return "Questa conversazione è in incognito e una chiamata la salverebbe: aprine un'altra."
     try:
         require_provider(turn_selection(start.thread_id, start.provider, start.model)[0])
     except ProviderUnavailableError as e:

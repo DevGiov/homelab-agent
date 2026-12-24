@@ -35,15 +35,20 @@ class ExternalTask(BaseModel):
     request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=service.MAX_REQUEST)]
     allow_exit: bool = False
     project: Optional[str] = None  # lo slug di un progetto (T4A_CONTRACT, punto 6); deve esistere
+    # Modalità della conversazione (docs/memory/CHAT_MODES_DESIGN.md), come in `ChatRequest`
+    isolated: Optional[bool] = None
+    clean: Optional[bool] = None
 
 
 @router.post("/v1/tasks/external", status_code=201, dependencies=[Depends(verify_api_key)])
 def create_external_task(body: ExternalTask):
     """Un task per un esecutore esterno: 201 con il `TaskSummary`. 409 `executors_disabled`, 422 `unknown_cli`,
     `cli_disabled`, `unknown_repo`, 502 `runner_unreachable`, 429 `daily_limit`, 409 `flow_denied` (`detail` con `label`,
-    `destination` e `can_override`); 422 `unknown_project` se il progetto indicato non esiste."""
+    `destination` e `can_override`); 422 `unknown_project` se il progetto indicato non esiste; 409 `incognito` se la
+    conversazione è in incognito."""
     try:
-        return service.create_from_ui(body.thread_id, body.cli, body.repo, body.request, body.allow_exit, body.project)
+        return service.create_from_ui(body.thread_id, body.cli, body.repo, body.request, body.allow_exit, body.project,
+                                      body.isolated, body.clean)
     except ExecutorError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from e
 

@@ -20,8 +20,9 @@ class ChatRequest(BaseModel):
     # incognito, che è isolato e pulito
     isolated: Optional[bool] = None
     clean: Optional[bool] = None
-    # Solo in incognito: quanti messaggi (utente e agente, in ordine, senza gli errori) vengono prima di questo. Il server
-    # dimentica quelli dopo: così si rigenera e si modifica. None non toglie nulla
+    # Solo in incognito, a ogni messaggio: quanti messaggi (utente e agente, in ordine, senza gli errori) vengono prima di
+    # questo. Il server dimentica quelli dopo (così si rigenera e si modifica); se ne ha meno lo dice `incognito_lost`.
+    # None non toglie nulla
     incognito_keep: Optional[int] = Field(None, ge=0)
     web_search: Union[Literal["auto", "on", "off"], bool] = "auto"
     security_mode: Optional[Literal["safest", "normal", "auto", "dangerous"]] = "auto"
@@ -91,6 +92,8 @@ class ChatResponse(BaseModel):
     task: Optional[Dict[str, Any]] = None
     # Il task da cui nasce questa risposta (il risultato, un'approvazione chiesta dal task)
     task_id: Optional[str] = None
+    # In incognito il server ha meno messaggi di quelli indicati da `incognito_keep`: true, altrimenti assente
+    incognito_lost: Optional[bool] = None
 
 
 class ThreadControlRequest(BaseModel):
