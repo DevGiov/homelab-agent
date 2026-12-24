@@ -2,7 +2,7 @@
 proposte di procedure, che entrano in uso solo dopo l'approvazione dell'utente."""
 from typing import Any, Dict, List
 
-from app.memory import facts, hybrid_search, procedures
+from app.memory import chat_modes, facts, hybrid_search, procedures
 from app.registry.base import BaseToolRegistry
 from app.security import flows
 
@@ -155,7 +155,7 @@ class MemoryRegistry(BaseToolRegistry):
         try:
             procedure_id, created = procedures.propose(
                 args.get("kind", ""), args.get("title", ""), args.get("content", ""),
-                tool_name=args.get("tool_name"), source="agent",
+                tool_name=args.get("tool_name"), source="agent", thread_id=chat_modes.current_conversation(),
             )
         except ValueError as e:
             return {"error": str(e)}

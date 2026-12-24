@@ -98,9 +98,9 @@ def prefix_covers(command: str, prefix: Optional[str]) -> bool:
 
 
 def is_shell_command_preapproved(tool_name: str, command: str, prefix: Optional[str],
-                                 thread_id: Optional[str] = None) -> bool:
+                                 thread_id: Optional[str] = None, *, always: bool = True) -> bool:
     """Il comando shell è coperto da un permesso per il suo prefisso (vedi `prefix_covers`)."""
-    return prefix_covers(command, prefix) and is_command_preapproved(tool_name, prefix, thread_id)
+    return prefix_covers(command, prefix) and is_command_preapproved(tool_name, prefix, thread_id, always=always)
 
 
 def normalize_tool_name(tool_name: str) -> str:
@@ -110,8 +110,9 @@ def normalize_tool_name(tool_name: str) -> str:
     return re.sub(r'^[a-zA-Z0-9_-]+__', '', tool_name)
 
 
-def is_tool_level_approved(tool_name: str, thread_id: Optional[str] = None) -> bool:
-    """Verifica se il tool stesso è stato autorizzato a livello generale (tool-level) per questo thread o a livello globale."""
+def is_tool_level_approved(tool_name: str, thread_id: Optional[str] = None, *, always: bool = True) -> bool:
+    """Verifica se il tool stesso è stato autorizzato a livello generale (tool-level) per questo thread o a livello globale.
+    `always=False`: contano solo i permessi dati per questa chat."""
     if not tool_name:
         return False
     clean_name = normalize_tool_name(tool_name)
@@ -126,6 +127,8 @@ def is_tool_level_approved(tool_name: str, thread_id: Optional[str] = None) -> b
                 if c_name in thread_perms:
                     return True
 
+    if not always:
+        return False
     try:
         conn = _get_conn()
         c = conn.cursor()
@@ -144,7 +147,8 @@ def is_tool_level_approved(tool_name: str, thread_id: Optional[str] = None) -> b
     return False
 
 
-def is_command_preapproved(tool_name: str, cmd_prefix: Optional[str], thread_id: Optional[str] = None) -> bool:
+def is_command_preapproved(tool_name: str, cmd_prefix: Optional[str], thread_id: Optional[str] = None, *,
+                           always: bool = True) -> bool:
     """Verifica se lo specifico comando/prefisso è nella allow-list del thread o globale (ALWAYS)."""
     if not tool_name or not cmd_prefix:
         return False
@@ -165,6 +169,8 @@ def is_command_preapproved(tool_name: str, cmd_prefix: Optional[str], thread_id:
                     return True
 
     # 2. Allow-list permanente (ALWAYS in SQLite)
+    if not always:
+        return False
     try:
         conn = _get_conn()
         c = conn.cursor()
@@ -184,7 +190,8 @@ def is_command_preapproved(tool_name: str, cmd_prefix: Optional[str], thread_id:
     return False
 
 
-def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optional[str] = None) -> bool:
+def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optional[str] = None, *,
+                        always: bool = True) -> bool:
     """
     Verifica se il tool (o il comando specifico se shell) è già stato pre-approvato.
     Per tool shell:
@@ -203,9 +210,9 @@ def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optiona
         if not is_shell_tool(tool_name):
             return False  # un tool di un altro server MCP con lo stesso nome non eredita i permessi del tool shell
         raw_cmd = str(args.get("command") or args.get("cmd") or "")
-        if cmd_prefix and is_shell_command_preapproved(tool_name, raw_cmd, cmd_prefix, thread_id):
+        if cmd_prefix and is_shell_command_preapproved(tool_name, raw_cmd, cmd_prefix, thread_id, always=always):
             return True
-        if is_tool_level_approved(tool_name, thread_id):
+        if is_tool_level_approved(tool_name, thread_id, always=always):
             try:
                 from app.security.policy import analyze_shell_command_nature
                 nature, _, _ = analyze_shell_command_nature(str(raw_cmd))
@@ -215,7 +222,7 @@ def is_tool_preapproved(tool_name: str, args: Dict[str, Any], thread_id: Optiona
                 pass
         return False
 
-    return is_tool_level_approved(tool_name, thread_id)
+    return is_tool_level_approved(tool_name, thread_id, always=always)
 
 
 def grant_permission(

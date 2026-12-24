@@ -329,7 +329,7 @@ def add_fact(
     `sensitivity`: etichetta del fatto nuovo (public, internal, private); senza, al richiamo vale il default `private`.
     `untrusted`: il fatto viene da contenuto non attendibile (una risposta scritta dopo aver letto una pagina web).
     `sensitivity_by`: chi ha deciso l'etichetta (`content`: il modello locale al consolidamento, design 9.9).
-    Un quasi-duplicato tiene l'etichetta e il segno del fatto esistente."""
+    Un quasi-duplicato tiene l'etichetta e il segno del fatto esistente, e ricorda chi altro lo ha detto (`confirm`)."""
     content = content.strip()
     if not content:
         return None, False
@@ -347,6 +347,8 @@ def add_fact(
     fact_id = duplicate or vector_store.add_memory(content, kind="fact", thread_id=thread_id, metadata=metadata, created_at=created_at)
     if fact_id is None:
         return None, False
+    if duplicate:
+        confirm(fact_id, thread_id)
     if entities_checked:
         tag_fact(fact_id, entities)
     else:
@@ -359,6 +361,57 @@ def add_fact(
     return fact_id, duplicate is None
 
 
+def confirm(fact_id: int, thread_id: Optional[str]) -> None:
+    """Il fatto è stato detto anche altrove (`thread_id`; None: dall'utente a mano): dimenticare la conversazione da cui è
+    nato non lo toglie (app.memory.forget)."""
+    other = thread_id or ""
+    conn = vector_store._get_conn()
+    try:
+        row = conn.execute("SELECT thread_id, metadata_json FROM vec_memory WHERE id = ? AND kind = 'fact'", (fact_id,)).fetchone()
+        if row is None or (row[0] or "") == other:
+            return
+        confirmed = json.loads(row[1] or "{}").get("confirmed_by") or []
+        if other in confirmed:
+            return
+        conn.execute("UPDATE vec_memory SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.confirmed_by', json(?)) "
+                     "WHERE id = ?", (json.dumps([*confirmed, other]), fact_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def thread_facts(thread_id: str) -> List[int]:
+    """I fatti (anche superati) nati in questa conversazione e detti solo lì."""
+    conn = vector_store._get_conn()
+    try:
+        rows = conn.execute("SELECT id, metadata_json FROM vec_memory WHERE kind = 'fact' AND thread_id = ?", (thread_id,)).fetchall()
+    finally:
+        conn.close()
+    return [fact_id for fact_id, metadata in rows
+            if not [other for other in json.loads(metadata or "{}").get("confirmed_by") or [] if other != thread_id]]
+
+
+def superseded_from(thread_id: str, forgotten: Iterable[int]) -> List[int]:
+    """I fatti da far valere di nuovo quando si dimenticano i fatti `forgotten` di questa conversazione: quelli che uno di
+    loro aveva sostituito e quelli smentiti leggendola. Restano superati se il sostituto non si dimentica, o se a sua
+    volta è stato superato da un fatto che resta."""
+    ids = set(forgotten)
+    conn = vector_store._get_conn()
+    try:
+        rows = conn.execute("SELECT id, superseded_by, json_extract(metadata_json, '$.superseded_in') FROM vec_memory "
+                            "WHERE kind = 'fact' AND invalid_at IS NOT NULL").fetchall()
+    finally:
+        conn.close()
+    replaced_by = {fact_id: by for fact_id, by, _ in rows}
+
+    def undone(fact_id: int, by: Optional[int], read_in: Optional[str]) -> bool:
+        if by is None:
+            return read_in == thread_id
+        return by in ids and (replaced_by.get(by) is None or replaced_by[by] in ids)
+
+    return [fact_id for fact_id, by, read_in in rows if fact_id not in ids and undone(fact_id, by, read_in)]
+
+
 def update_fact(fact_id: int, content: str, entities: Iterable[Dict[str, str]]) -> Optional[Dict[str, Any]]:
     """Nuovo testo (ricalcolando l'embedding solo se cambia) e nuove entità del fatto."""
     current = get_fact(fact_id)
@@ -366,6 +419,7 @@ def update_fact(fact_id: int, content: str, entities: Iterable[Dict[str, str]]) 
         return None
     if content.strip() != current["content"]:
         vector_store.update_memory_content(fact_id, content)
+    confirm(fact_id, None)
     conn = vector_store._get_conn()
     try:
         # Un fatto riscritto o confermato a mano dall'utente è suo: non è più "da contenuto non attendibile"
@@ -423,8 +477,10 @@ def tag_fact(fact_id: int, entities: Iterable[Dict[str, str]]) -> None:
         conn.close()
 
 
-def supersede_fact(fact_id: int, *, by: Optional[int] = None, at: Optional[str] = None) -> bool:
-    """Il fatto smette di valere da `at` (default adesso), sostituito dal fatto `by` o semplicemente non più vero."""
+def supersede_fact(fact_id: int, *, by: Optional[int] = None, at: Optional[str] = None,
+                   thread_id: Optional[str] = None) -> bool:
+    """Il fatto smette di valere da `at` (default adesso), sostituito dal fatto `by` o semplicemente non più vero.
+    `thread_id`: la conversazione da cui lo si è capito, per poterlo disfare."""
     if by == fact_id:
         return False
     conn = vector_store._get_conn()
@@ -434,6 +490,9 @@ def supersede_fact(fact_id: int, *, by: Optional[int] = None, at: Optional[str] 
             "WHERE id = ? AND kind = 'fact' AND invalid_at IS NULL",
             (at, by, fact_id),
         )
+        if cur.rowcount and thread_id:
+            conn.execute("UPDATE vec_memory SET metadata_json = json_set(COALESCE(metadata_json, '{}'), '$.superseded_in', ?) "
+                         "WHERE id = ?", (thread_id, fact_id))
         conn.commit()
         return cur.rowcount > 0
     finally:
@@ -444,7 +503,9 @@ def restore_fact(fact_id: int) -> Optional[Dict[str, Any]]:
     """Un fatto superato torna valido (per esempio se la sostituzione era sbagliata)."""
     conn = vector_store._get_conn()
     try:
-        cur = conn.execute("UPDATE vec_memory SET invalid_at = NULL, superseded_by = NULL WHERE id = ? AND kind = 'fact'", (fact_id,))
+        cur = conn.execute("UPDATE vec_memory SET invalid_at = NULL, superseded_by = NULL, "
+                           "metadata_json = json_remove(COALESCE(metadata_json, '{}'), '$.superseded_in') "
+                           "WHERE id = ? AND kind = 'fact'", (fact_id,))
         conn.commit()
     finally:
         conn.close()

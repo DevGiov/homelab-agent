@@ -16,6 +16,12 @@ class ChatRequest(BaseModel):
     provider: Optional[str] = None
     model: Optional[str] = None
     incognito: bool = False
+    # Modalità della conversazione (docs/memory/CHAT_MODES_DESIGN.md), salvate prima del turno; None le lascia. Ignorate in
+    # incognito, che è isolato e pulito
+    isolated: Optional[bool] = None
+    clean: Optional[bool] = None
+    # Solo in incognito: l'id che il client dà al suo messaggio. Rimandato, quel messaggio e i successivi si dimenticano
+    message_id: Optional[str] = Field(None, max_length=128)
     web_search: Union[Literal["auto", "on", "off"], bool] = "auto"
     security_mode: Optional[Literal["safest", "normal", "auto", "dangerous"]] = "auto"
     # Se il turno diventa un task in background (W16): auto | always | never. None = il default del canale
@@ -97,6 +103,8 @@ class ThreadSummary(BaseModel):
     checkpoint_count: int
     is_active: bool = False
     queued: int = 0  # messaggi in coda del thread
+    isolated: bool = False  # modalità della conversazione (docs/memory/CHAT_MODES_DESIGN.md)
+    clean: bool = False
 
 
 class SetThreadTitleRequest(BaseModel):

@@ -8,6 +8,7 @@ from app.agent.procedure_distillation import distill
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var, turn_stopped
 from app.llm import providers
+from app.memory import chat_modes
 from app.memory.episodes import remember_episode
 from app.security import flows
 
@@ -86,8 +87,10 @@ def _format_tool_result(tool_name: str, result: Any) -> str:
 
 def remember_turn(state: AgentState, task: str, thread_id: str, learn: bool = True) -> None:
     """Salva l'episodio di esecuzione del turno e, con `learn`, l'eventuale procedura che insegna, come proposta. Non
-    bloccante: un errore si registra e basta."""
+    bloccante: un errore si registra e basta. Di una conversazione isolata (anche di un suo task) non si salva nulla."""
     try:
+        if chat_modes.of_thread(thread_id).isolated:
+            return
         turn_tag = flows.join(state.get("tag"))
         if remember_episode(task, state["mode"], state["execution_trace"], thread_id, sensitivity=turn_tag.label.key):
             logger.info(f"Memoria: episodio di esecuzione salvato dal thread '{thread_id}'")

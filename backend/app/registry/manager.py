@@ -7,6 +7,7 @@ from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent import tool_catalog
+from app.memory import chat_modes
 from app.registry.automations_tool import AutomationRegistry
 from app.registry.base import BaseToolRegistry, current_thread_var
 from app.registry.calendar_tool import CalendarRegistry
@@ -137,9 +138,16 @@ class ToolRegistryManager:
                                             result={"blocked": "segreto rimosso negli argomenti"}, is_error=True, duration_ms=0,
                                             automation_id=automation_id, run_id=run_id, step_run_id=step_run_id)
                     return {"error": PLACEHOLDER_REFUSED, "blocked_by_guardrail": True}
+                # Tool che questa conversazione non ha (chat pulita, isolata, incognito): prima di chiedere una conferma
+                refused = chat_modes.refusal(tool_name, thread_id)
+                if refused:
+                    audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name,
+                                            result={"blocked": refused}, is_error=True, duration_ms=0,
+                                            automation_id=automation_id, run_id=run_id, step_run_id=step_run_id)
+                    return {"error": refused, "blocked_by_guardrail": True}
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
                 guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
-                                                  task=task, provenance=provenance,
+                                                  task=task, provenance=provenance, compensation=compensation,
                                                   approved_request_id=approved_request.request_id if approved_request else None)
                 if guard is not None:
                     if guard.get("blocked"):

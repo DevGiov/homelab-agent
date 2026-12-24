@@ -20,7 +20,7 @@ from app.api.schemas import (
 )
 from app.channels import call_audio
 from app.core.config import settings
-from app.memory import thread_store
+from app.memory import chat_modes, forget, thread_store
 from app.tasks import store as task_store
 from app.tasks.manager import KEY_PREFIX as TASK_KEY_PREFIX
 from app.tasks.manager import is_task_key
@@ -70,6 +70,7 @@ async def list_threads():
 
             sess = get_session(tid)
             is_active = sess is not None and sess.is_active()
+            modes = chat_modes.of_thread(tid)
 
             summaries.append(ThreadSummary(
                 thread_id=tid,
@@ -78,6 +79,8 @@ async def list_threads():
                 checkpoint_count=count,
                 is_active=is_active,
                 queued=agent_runner.queued_count(tid),
+                isolated=modes.isolated,
+                clean=modes.clean,
             ))
 
         # Aggiungi eventuali sessioni attive non ancora persistite in SQLite
@@ -85,8 +88,10 @@ async def list_threads():
         with _sessions_lock:
             active_items = [(tid, s) for tid, s in _active_sessions.items() if s.is_active()]
         for atid, asess in active_items:
-            # La sessione di un task (`task:<id>`) non è una conversazione: il task sta in quella di partenza
-            if atid not in found_tids and not is_task_key(atid):
+            # La sessione di un task (`task:<id>`) non è una conversazione: il task sta in quella di partenza. Una
+            # conversazione in incognito non si elenca
+            if atid not in found_tids and not is_task_key(atid) and not asess.incognito:
+                modes = chat_modes.of_thread(atid)
                 summaries.insert(0, ThreadSummary(
                     thread_id=atid,
                     title=titles_map.get(atid),
@@ -94,6 +99,8 @@ async def list_threads():
                     checkpoint_count=0,
                     is_active=True,
                     queued=agent_runner.queued_count(atid),
+                    isolated=modes.isolated,
+                    clean=modes.clean,
                 ))
 
         return summaries
@@ -160,6 +167,7 @@ async def get_thread(thread_id: str):
                 })
 
         provider, model = thread_store.get_thread_model(thread_id)
+        modes = chat_modes.of_thread(thread_id)
         return {
             "thread_id": thread_id,
             "title": thread_store.get_thread_title(thread_id),
@@ -169,6 +177,8 @@ async def get_thread(thread_id: str):
             "model": model,
             # Livello minimo della conversazione scelto dall'utente (app.security.flows); None = public
             "sensitivity_level": thread_store.get_thread_sensitivity(thread_id),
+            "isolated": modes.isolated,
+            "clean": modes.clean,
             "checkpoint_count": count,
             "messages": stored_messages,
             "is_active": is_active,
@@ -236,6 +246,13 @@ def _cancel_tasks(thread_id: Optional[str]) -> None:
             logger.warning(f"Task '{task['task_id']}' non annullato con la conversazione: {e}")
 
 
+def _keep_isolated(thread_ids) -> None:
+    """Di una conversazione isolata eliminata resta il segno: i suoi task finiti restano in elenco, e senza diventerebbero
+    leggibili dalle altre conversazioni."""
+    for thread_id in thread_ids:
+        chat_modes.set_modes(thread_id, isolated=True)
+
+
 def _delete_checkpoints(cursor: sqlite3.Cursor, thread_ids: List[str]) -> int:
     """Checkpoint e scritture in sospeso (`writes`) di LangGraph per quei thread; quanti checkpoint ha tolto. Senza le
     scritture, ogni conversazione eliminata lascerebbe nel database i risultati intermedi dei suoi passi."""
@@ -260,9 +277,12 @@ async def delete_single_thread(thread_id: str):
         cursor = conn.cursor()
         deleted_rows = _delete_checkpoints(cursor, [thread_id])
         _delete_checkpoints(cursor, task_threads)
+        isolated = chat_modes.of_thread(thread_id).isolated
         cursor.execute("DELETE FROM thread_metadata WHERE thread_id = ?", (thread_id,))
         conn.commit()
         conn.close()
+        if isolated:
+            _keep_isolated([thread_id])
 
         thread_store.delete_thread_messages(thread_id)
 
@@ -281,9 +301,11 @@ async def delete_all_threads():
         cursor.execute("DELETE FROM checkpoints")
         deleted_rows = cursor.rowcount
         cursor.execute("DELETE FROM writes")
+        isolated = chat_modes.isolated_threads()
         cursor.execute("DELETE FROM thread_metadata")
         conn.commit()
         conn.close()
+        _keep_isolated(isolated)
 
         thread_store.clear_all_thread_messages()
 
@@ -306,3 +328,39 @@ async def set_thread_sensitivity(thread_id: str, req: SensitivityLevelRequest):
     thread_store.set_thread_sensitivity(thread_id, req.level)
     audit_log.log_label_lowered("thread", previous, req.level, thread_id=thread_id)
     return {"thread_id": thread_id, "sensitivity_level": req.level, "previous": previous}
+
+
+class ModesRequest(BaseModel):
+    isolated: Optional[bool] = None
+    clean: Optional[bool] = None
+    forget: bool = False  # conta solo insieme a `isolated: true`
+
+
+def _modes_view(thread_id: str) -> dict:
+    modes = chat_modes.of_thread(thread_id)
+    return {"isolated": modes.isolated, "clean": modes.clean, "remembered": forget.remembered(thread_id)}
+
+
+@router.get("/v1/threads/{thread_id}/modes", dependencies=[Depends(verify_api_key)])
+def get_thread_modes(thread_id: str):
+    """Le modalità della conversazione e quanti elementi la memoria ha preso solo da lei."""
+    return _modes_view(thread_id)
+
+
+@router.patch("/v1/threads/{thread_id}/modes", dependencies=[Depends(verify_api_key)])
+def set_thread_modes(thread_id: str, req: ModesRequest):
+    """Cambia le modalità (docs/memory/CHAT_MODES_DESIGN.md, 2). Isolando con `forget` la memoria dimentica ciò che viene
+    solo da qui."""
+    if not thread_store.conversation_exists(thread_id):
+        raise HTTPException(status_code=404, detail={"code": "no_conversation"})
+    # Prima la modalità: da qui in poi niente di nuovo entra in memoria, poi si toglie ciò che c'è
+    chat_modes.set_modes(thread_id, isolated=req.isolated, clean=req.clean)
+    forgotten = forget.forget(thread_id) if req.forget and req.isolated else 0
+    return {**_modes_view(thread_id), "forgotten": forgotten}
+
+
+@router.delete("/v1/incognito/{thread_id}", status_code=204, dependencies=[Depends(verify_api_key)])
+def delete_incognito(thread_id: str):
+    """La conversazione in incognito si cancella subito; 204 anche se non c'era."""
+    agent_runner.discard_incognito(thread_id)
+    return Response(status_code=204)

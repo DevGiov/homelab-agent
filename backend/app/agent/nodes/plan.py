@@ -13,6 +13,7 @@ from app.agent.state import AgentState
 from app.agent.stream_session import turn_stopped
 from app.agent.turn_reasoning import TurnReasoning
 from app.llm import roles
+from app.memory import chat_modes
 from app.security import flows
 from app.security.flows import Tag
 
@@ -23,7 +24,7 @@ def _plan_tools() -> List[Dict[str, Any]]:
     """Il piano viene eseguito con il catalogo di act."""
     from app.registry.manager import get_registry_manager
 
-    return get_registry_manager().get_tools_for_mode(get_mode_policy("act").allowed_registries)
+    return chat_modes.offered_tools(get_registry_manager().get_tools_for_mode(get_mode_policy("act").allowed_registries))
 
 
 def plan_system_prompt() -> str:

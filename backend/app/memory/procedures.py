@@ -16,7 +16,8 @@ import logging
 import re
 from typing import Any, Dict, List, Literal, Optional, Tuple
 
-from app.memory import hybrid_search, thread_store, vector_store
+from app.core.sqlite_utils import ensure_columns
+from app.memory import chat_modes, hybrid_search, thread_store, vector_store
 
 logger = logging.getLogger("procedures")
 
@@ -50,6 +51,8 @@ def init_procedures_db() -> None:
                 updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
             )
         """)
+        # Riproposta da un'altra conversazione: dimenticare quella da cui è nata non la toglie (app.memory.forget)
+        ensure_columns(conn, "procedures", {"confirmed_elsewhere": "INTEGER"})
         conn.commit()
     finally:
         conn.close()
@@ -155,10 +158,32 @@ def propose(kind: str, title: str, content: str, *, tool_name: Optional[str] = N
         raise ValueError("Una nota su un tool deve indicare il tool.")
     duplicate = _duplicate_of(kind, title, content, tool_name)
     if duplicate:
+        _confirm(duplicate, thread_id)
         return duplicate, False
     procedure_id = _insert(kind, title, content, tool_name, "proposed", source, thread_id)
     logger.info(f"Procedura proposta #{procedure_id} ({kind}, fonte {source}): {title}")
     return procedure_id, True
+
+
+def _confirm(procedure_id: int, thread_id: Optional[str]) -> None:
+    conn = thread_store._get_conn()
+    try:
+        conn.execute("UPDATE procedures SET confirmed_elsewhere = 1 WHERE id = ? AND COALESCE(thread_id, '') != ?",
+                     (procedure_id, thread_id or ""))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def thread_proposals(thread_id: str) -> List[int]:
+    """Le proposte non ancora decise nate in questa conversazione e solo lì."""
+    conn = thread_store._get_conn()
+    try:
+        rows = conn.execute("SELECT id FROM procedures WHERE thread_id = ? AND status = 'proposed' "
+                            "AND COALESCE(confirmed_elsewhere, 0) = 0", (thread_id,)).fetchall()
+    finally:
+        conn.close()
+    return [row[0] for row in rows]
 
 
 def create(kind: str, title: str, content: str, *, tool_name: Optional[str] = None) -> Dict[str, Any]:
@@ -263,8 +288,11 @@ def delete(procedure_id: int) -> bool:
 
 
 def approved_tool_notes() -> Dict[str, List[str]]:
-    """Note approvate per nome del tool, per il catalogo di act e plan."""
+    """Note approvate per nome del tool, per il catalogo di act e plan. In una chat pulita o in incognito nessuna: sono
+    imparate da altre conversazioni."""
     notes: Dict[str, List[str]] = {}
+    if chat_modes.current().clean:
+        return notes
     for p in list_procedures(status="approved", kind="tool_note"):
         notes.setdefault(p["tool_name"], []).append(p["content"])
     return notes

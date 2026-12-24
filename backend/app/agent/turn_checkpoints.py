@@ -1,7 +1,8 @@
 """Stato di un lavoro sospeso in attesa di un'approvazione: il loop, il piano o lo step di automazione che l'ha chiesta.
 
 Sta nel database, indicizzato dall'id della richiesta, così la ripresa sopravvive a un riavvio del backend. Si cancella
-quando il lavoro riprende; i record mai risolti scadono dopo MAX_AGE_HOURS.
+quando il lavoro riprende; i record mai risolti scadono dopo MAX_AGE_HOURS. Quello di un turno in incognito sta in memoria
+(app.memory.incognito_store).
 """
 import json
 import logging
@@ -9,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from app.agent.stream_session import current_session_var
-from app.memory import thread_store
+from app.memory import chat_modes, incognito_store, thread_store
 
 logger = logging.getLogger("turn_checkpoints")
 
@@ -37,6 +38,12 @@ def save(request_id: str, kind: str, state: Dict[str, Any]) -> bool:
     sess = current_session_var.get()
     if sess is not None:
         state = {**state, "reasoning_used": sess.reasoning_used.snapshot()}
+    if chat_modes.incognito_turn():
+        # In memoria, con la sua conversazione: mai su disco. La copia è quella che si leggerebbe dal database
+        if sess is None or sess.deleted:
+            return False
+        frozen = json.loads(json.dumps(state, ensure_ascii=False, default=str))
+        return incognito_store.save_pending(sess.thread_id, request_id, {"kind": kind, "state": frozen})
     try:
         conn = _conn()
         try:
@@ -54,6 +61,9 @@ def save(request_id: str, kind: str, state: Dict[str, Any]) -> bool:
 
 def load(request_id: str) -> Optional[Dict[str, Any]]:
     """{"kind", "state"} del lavoro sospeso su questa richiesta, o None."""
+    pending = incognito_store.load_pending(request_id)
+    if pending is not None:
+        return pending
     conn = _conn()
     try:
         row = conn.execute("SELECT kind, state FROM turn_checkpoints WHERE request_id = ?", (request_id,)).fetchone()
@@ -63,6 +73,7 @@ def load(request_id: str) -> Optional[Dict[str, Any]]:
 
 
 def delete(request_id: str) -> None:
+    incognito_store.delete_pending(request_id)
     conn = _conn()
     try:
         conn.execute("DELETE FROM turn_checkpoints WHERE request_id = ?", (request_id,))
