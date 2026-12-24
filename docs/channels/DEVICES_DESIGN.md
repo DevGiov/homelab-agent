@@ -63,7 +63,7 @@ Primo messaggio, senza altri campi: `{"type": "start", "device_key": "...", "pro
 - L'audio va mandato al ritmo del microfono: al più 2 s per messaggio binario e non oltre 10 s avanti rispetto all'orologio dall'inizio della chiamata. Oltre, o con più di 16 frasi in attesa di essere trascritte, la chiamata si chiude con il motivo.
 - Il dispositivo non sceglie conversazione, modello né sicurezza.
 - Chiave sconosciuta o dispositivo spento: `{"type": "error", "message": "..."}` e chiusura 1008. Un primo messaggio di un'altra forma: solo 1008.
-- Il dispositivo disattivato, eliminato o con una chiave nuova, anche a metà chiamata: `{"type": "ended", "reason": "..."}`. Non esce e non entra altro. Il turno che lavorava per lui si ferma. Un lavoro già mandato in background continua.
+- Il dispositivo disattivato, eliminato o con una chiave nuova, anche a metà chiamata: `{"type": "ended", "reason": "..."}`. Non esce e non entra altro. Si fermano tutti i suoi turni non finiti, in corso o in coda: anche quelli di una chiamata chiusa o sostituita da una nuova, e di un messaggio la cui richiesta ha già risposto 504. Un lavoro già mandato in background continua.
 - Una nuova chiamata dello stesso dispositivo chiude solo la sua di prima.
 - Il dispositivo si collega al backend o allo stesso indirizzo della Web UI: il proxy del frontend inoltra anche questo WebSocket.
 

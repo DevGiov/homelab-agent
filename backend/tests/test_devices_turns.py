@@ -329,3 +329,21 @@ def test_the_streamed_text_carries_the_label_of_its_prompt(monkeypatch):
         assert session.content_tag.label == flows.Label.INTERNAL  # sale e non scende
     finally:
         llm_calls.stream_queue.reset(token)
+
+
+@pytest.mark.parametrize("how", ["disabled", "deleted", "new key"])
+def test_a_revocation_also_stops_a_turn_whose_request_gave_up_waiting(graph, monkeypatch, how):
+    monkeypatch.setattr(message, "TIMEOUT_SECONDS", 0.2)
+    graph.gate = threading.Event()
+    device, key = make()
+    assert send(key).status_code == 504
+    session = agent_runner._running[conversation.current(device)]
+    assert session.is_active()
+    if how == "disabled":
+        client.patch(f"/v1/devices/{device.id}", json={"enabled": False})
+    elif how == "deleted":
+        client.delete(f"/v1/devices/{device.id}")
+    else:
+        client.post(f"/v1/devices/{device.id}/key")
+    assert session.is_stopped()
+    graph.gate.set()

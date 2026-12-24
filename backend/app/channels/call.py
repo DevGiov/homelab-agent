@@ -126,6 +126,7 @@ class Call:
     def __init__(self, socket: Any, options: CallOptions, profile: CallProfile = CallProfile()) -> None:  # noqa: B008
         self.socket = socket
         self.profile = profile
+        self.entry = WEB  # da dove si chiama: lo dice `serve`
         self._options = options
         self.thread_id = options.thread_id
         config = voice_config.current()
@@ -162,8 +163,8 @@ class Call:
             self._hung_up.set_result(reason)
 
     def cut(self, reason: str) -> None:
-        """L'ingresso non vale più: da qui non esce né entra altro, e il turno che stava lavorando per lui si ferma. Si può
-        chiamare da qualunque thread."""
+        """L'ingresso non vale più: da qui non esce né entra altro. I suoi turni li ritira `revoke`. Si può chiamare da
+        qualunque thread."""
         self._cut = reason
         self._loop.call_soon_threadsafe(self.hang_up, reason)
 
@@ -172,7 +173,7 @@ class Call:
 
     async def run(self) -> str:
         """Fino alla fine della chiamata. Restituisce il motivo, vuoto se ha chiuso l'utente. Un turno in corso non si
-        ferma (salvo dopo `cut`): la risposta resta nella conversazione."""
+        ferma (lo ferma solo `revoke`): la risposta resta nella conversazione."""
         jobs = [asyncio.create_task(job()) for job in (
             self._listen, self._start, self._converse, self._tell_news, self._watch_silence, self._until_hung_up)]
         try:
@@ -190,9 +191,7 @@ class Call:
                 job.cancel()
             await asyncio.gather(*running, return_exceptions=True)
             if self._submission is not None:  # il turno che stava nascendo dà ancora un nome alla conversazione
-                [submission] = await asyncio.gather(self._submission, return_exceptions=True)
-                if self._cut is not None and isinstance(submission, agent_runner.Submission):
-                    await asyncio.to_thread(agent_runner.withdraw, submission)
+                await asyncio.gather(self._submission, return_exceptions=True)
             await asyncio.gather(*self._storing, return_exceptions=True)
             call_audio.forget(self._call_id)
 
@@ -403,8 +402,14 @@ class Call:
                 self.cut(reason)
                 raise HungUp(reason)
             thread_id, more = self.profile.turn(self.thread_id)
-            return agent_runner.submit_turn(words, thread_id, channel=VOICE, style_hint=STYLE, provider=o.provider, model=o.model,
-                                            sensitivity=o.sensitivity, reasoning_effort=o.reasoning_effort, **more)
+            submission = agent_runner.submit_turn(words, thread_id, channel=VOICE, style_hint=STYLE, provider=o.provider,
+                                                  model=o.model, sensitivity=o.sensitivity,
+                                                  reasoning_effort=o.reasoning_effort, **more)
+            track(self.entry, submission)
+            if reason := self.profile.revoked():  # revocato mentre il messaggio partiva: `revoke` può non averlo visto
+                self.cut(reason)
+                agent_runner.withdraw(submission)
+            return submission
 
         self._submission = sent = asyncio.ensure_future(asyncio.to_thread(send))
         sent.add_done_callback(self._name_conversation)
@@ -654,11 +659,32 @@ class Call:
 
 # Le chiamate in corso, una per ingresso
 _live: Dict[str, Call] = {}
+# I messaggi mandati da ogni ingresso il cui turno non è finito, anche da una chiamata chiusa o sostituita: una revoca li
+# ritira tutti
+_sent: Dict[str, List[agent_runner.Submission]] = {}
+_sent_lock = threading.Lock()
+
+
+def _over(submission: agent_runner.Submission) -> bool:
+    """Il turno è finito, o non partirà."""
+    queued, session = submission.queued, submission.session
+    if queued is not None:
+        if not queued.settled():
+            return False
+        session = queued.session
+    return session is None or not session.is_active()
+
+
+def track(entry: str, submission: agent_runner.Submission) -> None:
+    """Un messaggio mandato per conto di un ingresso: `revoke` lo ritira finché il suo turno non è finito."""
+    with _sent_lock:
+        _sent[entry] = [*(s for s in _sent.get(entry, ()) if not _over(s)), submission]
 
 
 async def serve(call: Call, entry: str) -> None:
     """La chiamata di un ingresso (`WEB` o un dispositivo) sul suo socket già accettato, fino al motivo della fine. Una nuova
     chiude solo quella prima dello stesso ingresso: un telefono che ha perso la rete la lascia aperta."""
+    call.entry = entry
     previous = _live.get(entry)
     if previous is not None:
         previous.hang_up(TAKEN_OVER)
@@ -681,9 +707,14 @@ async def serve(call: Call, entry: str) -> None:
 
 
 def revoke(entry: str, reason: str) -> None:
-    """Chiude subito la chiamata in corso di un ingresso, se c'è."""
+    """Chiude subito la chiamata in corso di un ingresso, se c'è, e ritira ogni suo turno non finito. Un lavoro già mandato
+    in background continua. Si chiama dopo aver cambiato il registro."""
     if call := _live.get(entry):
         call.cut(reason)
+    with _sent_lock:
+        sent = _sent.pop(entry, [])
+    for submission in reversed(sent):  # prima quelli in coda: fermato il turno in corso, partirebbero
+        agent_runner.withdraw(submission)
 
 
 def _plain(text: str) -> str:
