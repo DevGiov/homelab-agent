@@ -205,7 +205,7 @@ def test_the_ui_values_are_used_by_every_reader(client, monkeypatch):
 def test_without_an_address_there_is_no_default_server(client, monkeypatch):
     res = _patch(client, "")  # nessuna conferma: nessuno riceve niente
     assert res.status_code == 200, res.text
-    assert res.json()["status"] == {"ok": None, "tool_count": 0, "error": None, "key_withheld": True}
+    assert res.json()["status"] == {"ok": None, "tool_count": 0, "error": None, "key_withheld": False}
     assert store.builtin_server() is None and store.get_server("metamcp") is None
     assert client.get("/v1/mcp/servers").json() == [] and _catalog() == []
     assert not [t for t in health.targets() if t.service.startswith("mcp:")]

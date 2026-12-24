@@ -126,7 +126,7 @@ def _apply() -> None:
 
 def _status(r: rs.Resolved) -> Dict[str, Any]:
     conn = _connection(r)
-    out = {"ok": None, "tool_count": 0, "error": None, "key_withheld": conn.key_withheld}
+    out = {"ok": None, "tool_count": 0, "error": None, "key_withheld": conn.key_withheld and bool(conn.url)}
     if conn.url:
         from app.mcp.hub import get_mcp_hub
         hub = get_mcp_hub()

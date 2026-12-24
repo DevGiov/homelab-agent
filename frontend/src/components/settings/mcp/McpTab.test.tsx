@@ -153,11 +153,16 @@ describe('server predefinito nella scheda MCP', () => {
   });
 
   it('senza indirizzo la scheda resta, per rimetterlo', async () => {
-    setup({ servers: [], settings: { ...base, url: { value: '', source: 'ui' }, status: { ok: null, tool_count: 0, error: null, key_withheld: true } } });
+    setup({ servers: [], settings: { ...base, url: { value: '', source: 'ui' }, status: { ok: null, tool_count: 0, error: null, key_withheld: false } } });
     expect(await screen.findByText('Nessun indirizzo')).toBeTruthy();
     expect(screen.queryByTitle('Prova connessione')).toBeNull();
     await open();
     expect(address().value).toBe('');
+  });
+
+  it('dice quando la chiave del .env non parte verso questo indirizzo', async () => {
+    setup({ settings: { ...base, status: { ...base.status, key_withheld: true } } });
+    await open();
     expect(form().getByText(/non viene mandata/)).toBeTruthy();
   });
 
