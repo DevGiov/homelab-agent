@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
-from app.agent.stream_session import current_session_var, turn_stopped
+from app.agent.stream_session import StreamSession, current_session_var, turn_stopped
 from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
@@ -306,6 +306,8 @@ def call_llm(
                     q.put(ev)
             elif ev_type == "content":
                 if stream_mode in ("all", "content_only"):
+                    if isinstance(q, StreamSession):
+                        q.note_content(tag)
                     q.put(ev)
                 if draft is not None:
                     draft += ev.get("delta") or ""

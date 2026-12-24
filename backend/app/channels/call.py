@@ -13,7 +13,10 @@ risposta.
 
 Quando l'utente parla sopra, la voce si sospende subito (`hold`). Poi si guarda che cosa ha detto (app.channels.hearing): una
 richiesta annulla la risposta (`clear`), «stop» la annulla senza altra risposta, un rumore o un «ok» la fanno riprendere da dove
-era (`resume`)."""
+era (`resume`).
+
+Parlano da qui la Web UI e i dispositivi: ciò che cambia da un ingresso all'altro sta in `CallProfile`, e `serve` tiene una
+chiamata per ingresso."""
 import asyncio
 import contextvars
 import json
@@ -22,7 +25,7 @@ import queue
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 import numpy as np
@@ -59,6 +62,9 @@ DELEGATED = "Ci penso io: ti avviso appena ho finito."
 APPROVAL = "Per questo serve la tua conferma: la trovi nella chat."
 NOT_ALOUD = "Questo non lo leggo ad alta voce: è nella chat."
 FAILED = "Non ci sono riuscito: i dettagli sono nella chat."
+PRIVATE_DATA = "È un dato privato, lo trovi nell'app."
+TAKEN_OVER = "La chiamata continua su un altro dispositivo."
+WEB = "web"  # l'ingresso della Web UI (`serve`); gli altri sono gli id dei dispositivi
 QUEUED = "La conversazione sta ancora lavorando: rispondo appena finisce."
 NOT_HEARD = "Ci ho messo troppo a trascrivere l'ultima frase: ripetila."
 # Nel silenzio prima della risposta: (secondi dalla fine della frase, cosa dire). Di solito la voce parte in 3-4 secondi. La seconda serve a una ricerca sul web
@@ -90,9 +96,28 @@ class CallOptions:
     reasoning_effort: Optional[str] = None
 
 
+def _same_conversation(thread_id: Optional[str]) -> Tuple[Optional[str], Dict[str, Any]]:
+    return thread_id, {}
+
+
+@dataclass(frozen=True)
+class CallProfile:
+    """Ciò che di una chiamata cambia secondo l'ingresso. I valori iniziali sono quelli della Web UI, dove chi parla è davanti
+    alla sua conversazione; quello di un dispositivo lo dà `app.devices.profile`. Tutto si chiama fuori dal ciclo di eventi."""
+    # L'etichetta più alta che si dice ad alta voce. La Web UI non ha un limite suo: un segreto lo ferma la voce
+    clearance: Callable[[], Label] = field(default=lambda: Label.SECRET)
+    # La conversazione della prossima frase e gli altri argomenti del suo turno
+    turn: Callable[[Optional[str]], Tuple[Optional[str], Dict[str, Any]]] = field(default=_same_conversation)
+    approval: Callable[[], str] = field(default=lambda: APPROVAL)  # cosa dire di un turno fermo su una conferma
+    announces: Callable[[Dict[str, Any]], bool] = field(default=lambda task: True)  # quali lavori dire quando finiscono
+    news: Callable[[Dict[str, Any]], Tuple[str, Tag]] = field(default=lambda task: call_news.spoken(task))
+    revoked: Callable[[], Optional[str]] = field(default=lambda: None)  # perché l'ingresso non può continuare
+
+
 class Call:
-    def __init__(self, socket: Any, options: CallOptions) -> None:
-        self._socket = socket
+    def __init__(self, socket: Any, options: CallOptions, profile: CallProfile = CallProfile()) -> None:  # noqa: B008
+        self.socket = socket
+        self.profile = profile
         self._options = options
         self.thread_id = options.thread_id
         config = voice_config.current()
@@ -104,7 +129,9 @@ class Call:
         self._phrases: asyncio.Queue = asyncio.Queue()
         self._answer: Optional[asyncio.Task] = None
         self._submission: Optional[asyncio.Future] = None  # il messaggio mandato alla conversazione, finché il suo turno lavora
-        self._hung_up: asyncio.Future = asyncio.get_running_loop().create_future()
+        self._loop = asyncio.get_running_loop()
+        self._hung_up: asyncio.Future = self._loop.create_future()
+        self._cut: Optional[str] = None
         self._understanding = False  # una frase si sta trascrivendo o controllando
         self._said: List[str] = []  # le parole di una frase non ancora finita
         self._question = ""  # la richiesta a cui si sta rispondendo
@@ -126,12 +153,18 @@ class Call:
         if not self._hung_up.done():
             self._hung_up.set_result(reason)
 
+    def cut(self, reason: str) -> None:
+        """L'ingresso non vale più: da qui non esce né entra altro, e il turno che stava lavorando per lui si ferma. Si può
+        chiamare da qualunque thread."""
+        self._cut = reason
+        self._loop.call_soon_threadsafe(self.hang_up, reason)
+
     async def _until_hung_up(self) -> None:
         raise HungUp(await self._hung_up)
 
     async def run(self) -> str:
         """Fino alla fine della chiamata. Restituisce il motivo, vuoto se ha chiuso l'utente. Un turno in corso non si
-        ferma: la risposta resta nella conversazione."""
+        ferma (salvo dopo `cut`): la risposta resta nella conversazione."""
         jobs = [asyncio.create_task(job()) for job in (
             self._listen, self._start, self._converse, self._tell_news, self._watch_silence, self._until_hung_up)]
         try:
@@ -149,7 +182,9 @@ class Call:
                 job.cancel()
             await asyncio.gather(*running, return_exceptions=True)
             if self._submission is not None:  # il turno che stava nascendo dà ancora un nome alla conversazione
-                await asyncio.gather(self._submission, return_exceptions=True)
+                [submission] = await asyncio.gather(self._submission, return_exceptions=True)
+                if self._cut is not None and isinstance(submission, agent_runner.Submission):
+                    await asyncio.to_thread(agent_runner.withdraw, submission)
             await asyncio.gather(*self._storing, return_exceptions=True)
             call_audio.forget(self._call_id)
 
@@ -165,13 +200,13 @@ class Call:
         await self._say_state("preparing")
         threading.Thread(target=contextvars.copy_context().run, args=(self._warm_model, self.thread_id), name="call-warm", daemon=True).start()
         self._news = await asyncio.to_thread(call_news.TaskNews)
-        hello, _, _ = await asyncio.gather(asyncio.to_thread(self._synthesize, READY, flows.PUBLIC_TAG),
+        (_, hello), _, _ = await asyncio.gather(asyncio.to_thread(self._synthesize, READY, flows.PUBLIC_TAG),
                                            asyncio.to_thread(self._warm_ears),
                                            asyncio.to_thread(mode_router.get_dynamic_capabilities_summary))
         await self._send({"type": "ready", "keeps_audio": self._keeps_audio})
         await self._play(hello, self._turn)
         for text in (text for _, texts in WAITING for text in texts):
-            self._fillers[text] = await asyncio.to_thread(self._synthesize, text, flows.PUBLIC_TAG)
+            self._fillers[text] = (await asyncio.to_thread(self._synthesize, text, flows.PUBLIC_TAG))[1]
         await self._until_silent()
         await self._rest()
 
@@ -209,7 +244,7 @@ class Call:
         receiving: Optional[asyncio.Future] = None
         try:
             while True:
-                receiving = receiving or asyncio.ensure_future(self._socket.receive())
+                receiving = receiving or asyncio.ensure_future(self.socket.receive())
                 done, _ = await asyncio.wait([receiving], timeout=MIC_GAP_SECONDS if self._ears.speaking else None)
                 if not done:
                     await self._on_voice(self._ears.finish())
@@ -344,15 +379,22 @@ class Call:
     async def _follow_turn(self, words: str, pieces: asyncio.Queue, waiting: asyncio.Task) -> None:
         """Fa partire il turno e mette in `pieces` ciò che va letto, man mano che il modello lo scrive."""
         o = self._options
-        self._submission = sent = asyncio.ensure_future(asyncio.to_thread(
-            agent_runner.submit_turn, words, self.thread_id, channel=VOICE, style_hint=STYLE, provider=o.provider, model=o.model,
-            sensitivity=o.sensitivity, reasoning_effort=o.reasoning_effort))
+
+        def send() -> agent_runner.Submission:
+            if reason := self.profile.revoked():
+                self.cut(reason)
+                raise HungUp(reason)
+            thread_id, more = self.profile.turn(self.thread_id)
+            return agent_runner.submit_turn(words, thread_id, channel=VOICE, style_hint=STYLE, provider=o.provider, model=o.model,
+                                            sensitivity=o.sensitivity, reasoning_effort=o.reasoning_effort, **more)
+
+        self._submission = sent = asyncio.ensure_future(asyncio.to_thread(send))
         sent.add_done_callback(self._name_conversation)
         submission = await asyncio.shield(sent)  # chi interrompe adesso deve poter fermare il turno che sta nascendo
         session = submission.session
         if submission.queued is not None:  # c'è il turno di un messaggio scritto, o quello interrotto che si sta chiudendo
             self.thread_id = submission.queued.thread_id
-            patience = asyncio.get_running_loop().call_later(2.0, pieces.put_nowait, (QUEUED, flows.PUBLIC_TAG))
+            patience = self._loop.call_later(2.0, pieces.put_nowait, (QUEUED, flows.PUBLIC_TAG, None))
             try:
                 session = await asyncio.to_thread(submission.queued.wait_started, QUEUE_WAIT_SECONDS)
             finally:
@@ -383,7 +425,7 @@ class Call:
             for text in texts:
                 wrote = True
                 waiting.cancel()
-                pieces.put_nowait((text, None))
+                pieces.put_nowait((text, None, session.content_tag))
 
         try:
             read(stream.feed((snapshot or {}).get("content") or ""))
@@ -404,27 +446,33 @@ class Call:
                 elif kind == "final":
                     read(stream.flush())
                     final = event.get("response") or {}
-                    ending = self._ending(final, wrote)
+                    ending = await self._ending(final, wrote)
                     if ending:
                         waiting.cancel()
-                        pieces.put_nowait((ending, None))
+                        pieces.put_nowait(ending)
                     return
                 elif event is None:
                     return
         finally:
             session.unsubscribe(events)
 
-    def _ending(self, final: dict, wrote: bool) -> str:
-        """Ciò che resta da dire alla fine del turno: di solito niente, il testo è già stato letto mentre arrivava."""
+    async def _ending(self, final: dict, wrote: bool) -> Optional[Tuple[str, Optional[Tag], Optional[Tag]]]:
+        """Ciò che resta da dire alla fine del turno, come pezzo di `_read_aloud`: di solito niente, il testo è già stato
+        letto mentre arrivava."""
         task = final.get("task") or {}
         if task.get("task_id"):
             if self._news:
                 self._news.follow(task["task_id"])
-            return DELEGATED
+            return DELEGATED, flows.PUBLIC_TAG, None
         if final.get("approval_required"):
-            return APPROVAL
+            return await asyncio.to_thread(self.profile.approval), flows.PUBLIC_TAG, None
         text = final.get("response") or ""
-        return "" if wrote or text == FIXED_REPLY else text or FAILED
+        if wrote or text == FIXED_REPLY:
+            return None
+        if not text:
+            return FAILED, flows.PUBLIC_TAG, None
+        label = final.get("sensitivity")
+        return text, None, Tag.from_dict(label) if label else None
 
     async def _interrupt(self) -> None:
         """L'utente ha detto qualcosa: ciò che l'agente stava dicendo, o preparando, non serve più."""
@@ -441,19 +489,10 @@ class Call:
             [submission] = await asyncio.gather(asyncio.shield(sent), return_exceptions=True)
             self._submission = None
             if isinstance(submission, agent_runner.Submission):
-                await asyncio.to_thread(self._withdraw, submission)
+                await asyncio.to_thread(agent_runner.withdraw, submission)
         async with self._sending:
             self._sound_ends, self._held_at = 0.0, None
             await self._send({"type": "clear"})
-
-    @staticmethod
-    def _withdraw(submission: agent_runner.Submission) -> None:
-        """Toglie dalla coda il messaggio interrotto, o ferma il suo turno."""
-        queued, session = submission.queued, submission.session
-        if queued is not None and not agent_runner.remove_queued(queued.thread_id, queued.queue_id):
-            session = queued.session
-        if session is not None and session.is_active():
-            agent_runner.stop_turn(session.thread_id)
 
     async def _fill_silence(self, turn: int, ended: float) -> None:
         for after, phrases in WAITING:
@@ -472,7 +511,9 @@ class Call:
             if self._news is None:
                 continue
             for task in await asyncio.to_thread(self._news.check):
-                text, tag = await asyncio.to_thread(call_news.spoken, task)
+                if not self.profile.announces(task):
+                    continue
+                text, tag = await asyncio.to_thread(self.profile.news, task)
                 while not (self._quiet() and time.monotonic() - max(self._sound_ends, self._last_voice) > NEWS_PAUSE):
                     await asyncio.sleep(_POLL)
                 await self._send({"type": "news", "task_id": task["task_id"], "thread_id": task["thread_id"], "status": task["status"]})
@@ -484,34 +525,47 @@ class Call:
 
     # --- la voce -------------------------------------------------------------------------------
 
-    def _synthesize(self, text: str, tag: Optional[Tag]) -> List[tuple]:
-        """L'audio di un testo. `tag` None: ciò che scrive il modello, che è almeno `private` e si controlla frase per frase."""
+    def _synthesize(self, text: str, tag: Optional[Tag], origin: Optional[Tag] = None) -> Tuple[bool, List[tuple]]:
+        """L'audio di un testo: da qui passa tutto ciò che la chiamata dice. `tag` None: l'ha scritto il modello, con un
+        prompt di etichetta `origin` (None: non si sa, vale `private`), e si controlla frase per frase. Ciò che è sopra il
+        limite dell'ingresso non si legge: al suo posto c'è `PRIVATE_DATA`, e il primo valore è True."""
+        heard = tag
         if tag is None:
-            tag = flows.join(_ANSWER_TAG, detectors.tag_for(text, "risposta"))
+            found = detectors.tag_for(text, "risposta")
+            tag, heard = flows.join(_ANSWER_TAG, found), flows.join(origin or _ANSWER_TAG, found)
+        withheld = heard.label > self.profile.clearance()
+        if withheld:
+            text, tag = PRIVATE_DATA, flows.PUBLIC_TAG
         try:
-            return list(voice.speak(text, tag))
+            return withheld, list(voice.speak(text, tag))
         except FlowDenied:
-            return list(voice.speak(NOT_ALOUD, flows.PUBLIC_TAG))
+            return withheld, list(voice.speak(NOT_ALOUD, flows.PUBLIC_TAG))
         except voice.VoiceUnavailable as e:
             logger.warning(f"Frase della chiamata non letta: {e}")
-            return []
+            return withheld, []
         except voice.VoiceError:
-            return []  # niente da leggere: solo simboli
+            return withheld, []  # niente da leggere: solo simboli
 
-    async def _speak(self, text: str, turn: int, tag: Optional[Tag] = flows.PUBLIC_TAG) -> None:
-        sound = await asyncio.to_thread(self._synthesize, text, tag)
+    async def _speak(self, text: str, turn: int, tag: Optional[Tag] = flows.PUBLIC_TAG, origin: Optional[Tag] = None) -> bool:
+        """True se al posto di `text` si è detto che è un dato privato."""
+        withheld, sound = await asyncio.to_thread(self._synthesize, text, tag, origin)
         if turn == self._turn:
-            self._saying.append((text, tag or _ANSWER_TAG))
+            self._saying.append((PRIVATE_DATA, flows.PUBLIC_TAG) if withheld else (text, tag or _ANSWER_TAG))
         await self._play(sound, turn)
         if turn == self._turn and self._held_at is None:
             self._audible = True
+        return withheld
 
     async def _read_aloud(self, pieces: asyncio.Queue, turn: int) -> None:
+        withheld = False
         while (piece := await pieces.get()) is not None:
+            text, tag, origin = piece
+            if withheld and tag is None:
+                continue  # detto una volta che è privata, il resto della risposta non serve
             # Mentre l'utente parla non si sintetizza: ascolto e sintesi usano la stessa CPU, e quella frase forse non serve più
             while self._user_is_talking():
                 await asyncio.sleep(_POLL)
-            await self._speak(piece[0], turn, piece[1])
+            withheld = await self._speak(text, turn, tag, origin) or withheld
 
     async def _play(self, sound: List[tuple], turn: int) -> None:
         for pcm, rate in sound:
@@ -570,12 +624,48 @@ class Call:
             await self._send({"type": "state", "state": state})
 
     async def _send(self, event: dict, sound: Optional[bytes] = None) -> None:
+        if self._cut is not None:
+            raise HungUp(self._cut)
         try:
-            await self._socket.send_text(json.dumps(event, ensure_ascii=False))
+            await self.socket.send_text(json.dumps(event, ensure_ascii=False))
             if sound is not None:
-                await self._socket.send_bytes(sound)
+                await self.socket.send_bytes(sound)
         except (WebSocketDisconnect, RuntimeError):  # RuntimeError: Starlette, su un collegamento già chiuso
             raise HungUp("") from None
+
+
+# Le chiamate in corso, una per ingresso
+_live: Dict[str, Call] = {}
+
+
+async def serve(call: Call, entry: str) -> None:
+    """La chiamata di un ingresso (`WEB` o un dispositivo) sul suo socket già accettato, fino al motivo della fine. Una nuova
+    chiude solo quella prima dello stesso ingresso: un telefono che ha perso la rete la lascia aperta."""
+    previous = _live.get(entry)
+    if previous is not None:
+        previous.hang_up(TAKEN_OVER)
+    _live[entry] = call
+    logger.info(f"Chiamata iniziata ({entry})")
+    try:
+        # L'ingresso può essere stato revocato mentre la chiamata nasceva, quando non c'era ancora niente da chiudere
+        if reason := await asyncio.to_thread(call.profile.revoked):
+            call.cut(reason)
+        reason = await call.run()
+    except Exception as e:
+        logger.error(f"Chiamata interrotta: {e}", exc_info=True)
+        reason = "La chiamata si è interrotta per un errore."
+    finally:
+        if _live.get(entry) is call:
+            del _live[entry]
+        logger.info(f"Chiamata finita ({entry})")
+    await call.socket.send_json({"type": "ended", "reason": reason})
+    await call.socket.close()
+
+
+def revoke(entry: str, reason: str) -> None:
+    """Chiude subito la chiamata in corso di un ingresso, se c'è."""
+    if call := _live.get(entry):
+        call.cut(reason)
 
 
 def _plain(text: str) -> str:

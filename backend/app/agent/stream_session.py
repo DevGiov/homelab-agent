@@ -19,6 +19,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from app.agent import background_gate
 from app.agent.context_usage import ContextUsage
 from app.agent.reasoning_record import ReasoningRecord
+from app.security import flows
 from app.security.provider_grant import ProviderGrant
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,9 @@ class StreamSession:
 
         self.reasoning_content = ""
         self.partial_content = ""
+        # L'etichetta dei prompt che hanno scritto il testo trasmesso (app.agent.llm_calls): chi lo legge ad alta voce decide
+        # con questa se dirlo. None: non si sa
+        self.content_tag: Optional[flows.Tag] = None
         self.active_tool: Optional[str] = None
         self.plan_steps: Optional[List[str]] = None
         self.plan_structure: Optional[Dict[str, Any]] = None
@@ -196,6 +200,11 @@ class StreamSession:
         if reasoning is not None:
             metrics["reasoning"] = reasoning
         return metrics
+
+    def note_content(self, tag: flows.Tag) -> None:
+        """Prima del testo che segue: l'etichetta di ciò che l'ha scritto. Sale e non scende per tutto il turno."""
+        with self._lock:
+            self.content_tag = flows.join(self.content_tag, tag)
 
     def put(self, event: Any) -> None:
         """

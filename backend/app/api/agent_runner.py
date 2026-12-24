@@ -174,6 +174,10 @@ class QueuedTurn:
         self._started.wait(timeout)
         return self.session
 
+    def settled(self) -> bool:
+        """Il messaggio non è più in attesa: il turno è partito, oppure non partirà."""
+        return self._started.is_set()
+
 
 @dataclass
 class Submission:
@@ -272,6 +276,15 @@ def remove_queued(thread_id: str, queue_id: str) -> bool:
         item.removed = True
         item._started.set()
         return True
+
+
+def withdraw(submission: Submission) -> None:
+    """Toglie dalla coda un messaggio mandato con `submit_turn`, o ferma il suo turno."""
+    queued, session = submission.queued, submission.session
+    if queued is not None and not remove_queued(queued.thread_id, queued.queue_id):
+        session = queued.session
+    if session is not None and session.is_active():
+        stop_turn(session.thread_id)
 
 
 def forget_thread(thread_id: Optional[str] = None) -> None:
@@ -414,6 +427,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
         "final_response": "",
         "incognito": incognito,
         "security_mode": security_mode,
+        "device": None,  # lo stato resta salvato: una conversazione di un dispositivo continuata da qui non lo è più
     }
     input_tag = _input_tag(effective_thread_id, graph_task, images, sensitivity, incognito)
     initial_state["tag"] = input_tag.to_dict()
@@ -468,7 +482,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, device: Optional[Dict[str, str]] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -489,7 +503,9 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     È l'unico percorso che può delegare (T1_CONTRACT, punto 1): fuori dall'incognito, un
     turno che il router manda in act o plan crea un task (agent.nodes.delegate) quando la scelta `delegation` lo vuole
     (auto: decide il modello del router) e chiude con la risposta fissa; il task parte dopo che la risposta è salvata.
-    `channel_chat`: la chat del canale, dove va la notifica del task."""
+    `channel_chat`: la chat del canale, dove va la notifica del task. Di un turno `voice` è l'id del dispositivo che l'ha
+    chiesto (assente per la Web UI): la conferma che il turno o il suo task chiedono va al telefono (app.devices.phone).
+    `device`: nome e stanza di quel dispositivo, che il modello riceve come dati."""
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
@@ -498,7 +514,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
             raise ThreadBusyError(effective_thread_id)
         return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                                   web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
-                                  style_hint, provider, "never" if grant else delegation, grant)
+                                  style_hint, provider, "never" if grant else delegation, grant, device)
 
 
 _START_TURN_SIGNATURE = inspect.signature(start_turn)  # `submit_turn` normalizza gli argomenti con questa
@@ -536,7 +552,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                        model: Optional[str], incognito: bool, web_search: Union[str, bool], images: Optional[List[str]],
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
-                       provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None) -> StreamSession:
+                       provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None,
+                       device: Optional[Dict[str, str]] = None) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         # Un canale non sceglie la modalità: vale quella predefinita, `auto` (W15, 12.7)
@@ -567,6 +584,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     }
     # Sempre presente: lo stato del grafo resta salvato, e dopo una chiamata si continua a scrivere nella stessa conversazione
     initial_state["channel"] = channel
+    initial_state["device"] = device
     input_tag = flows.join(_input_tag(effective_thread_id, graph_task, images, sensitivity, incognito), extra_tag)
     initial_state["tag"] = input_tag.to_dict()
 
@@ -593,6 +611,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
             "security_mode": security_mode, "sensitivity": sensitivity, "reasoning_effort": reasoning_effort,
             # Il risultato di un lavoro chiesto in una chiamata si legge nella chat: niente stile parlato
             "execute": execute, "style_hint": None if channel == VOICE else style_hint, "channel": channel, "channel_chat": channel_chat,
+            "device": device,
             "delegation": _delegation_setting(channel, delegation),
         }
     delegated: Dict[str, Any] = {}
@@ -619,6 +638,9 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                     daemon=True
                 ).start()
             sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(effective_thread_id) > 0})
+            if channel == VOICE and channel_chat and resp.approval_required:  # chiesta a un dispositivo
+                from app.devices import phone
+                phone.ask(resp.request_id, resp.sensitivity, effective_thread_id)
         except Exception as e:
             _save_note(effective_thread_id, sess, {"response": f"[Errore durante l'elaborazione: {str(e)}]", "error": True})
             sess.put({"type": "error", "error": str(e)})
