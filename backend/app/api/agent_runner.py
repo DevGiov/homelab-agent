@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from app.agent import context_usage, turn_checkpoints
-from app.agent.graph import build_graph
+from app.agent.graph import build_graph, get_checkpointer
 from app.agent.llm_calls import (
     channel_style_var,
     rich_answer_var,
@@ -52,6 +52,11 @@ logger = logging.getLogger("api")
 def get_app_graph():
     """Grafo compilato condiviso dalle richieste API."""
     return build_graph()
+
+
+@lru_cache(maxsize=1)
+def get_incognito_graph():
+    return build_graph(persistent=False)
 
 
 def turn_selection(thread_id: Optional[str], provider: Optional[str], model: Optional[str]) -> Tuple[str, Optional[str]]:
@@ -200,7 +205,8 @@ def _turn_in_progress(thread_id: str) -> bool:
     return bool(sess and sess.is_active())
 
 
-def _begin_turn(thread_id: str, sess: StreamSession) -> None:
+def _begin_turn(thread_id: str, sess: StreamSession, incognito: bool) -> None:
+    sess.incognito = incognito
     _running[thread_id] = sess
 
 
@@ -215,6 +221,8 @@ def _finish_turn(thread_id: str, sess: StreamSession) -> None:
     with _thread_lock(thread_id):
         if _running.get(thread_id) is sess:
             del _running[thread_id]
+            if sess.deleted:  # il grafo può aver scritto il suo stato anche dopo
+                get_checkpointer().delete_thread(thread_id)
         if thread_id in _running:
             return
         pending = _queues.get(thread_id)
@@ -266,6 +274,19 @@ def remove_queued(thread_id: str, queue_id: str) -> bool:
         return True
 
 
+def forget_thread(thread_id: Optional[str] = None) -> None:
+    """La conversazione (o tutte, senza `thread_id`) sta per essere eliminata: via i messaggi in coda, e il turno in corso si
+    ferma senza più scrivere niente. Senza, la sua risposta la farebbe ricomparire."""
+    clear_queue(thread_id)
+    for tid in [thread_id] if thread_id else list(_running):
+        with _thread_lock(tid):
+            sess = _running.get(tid)
+            if sess is not None:
+                sess.deleted = True
+                if sess.is_active():
+                    sess.stop()
+
+
 def clear_queue(thread_id: Optional[str] = None) -> int:
     """Toglie tutti i messaggi in coda di un thread (o di tutti, senza `thread_id`): si usa quando la conversazione viene
     eliminata, così un messaggio in coda non parte dopo su un thread che non esiste più. Restituisce quanti ne ha tolti."""
@@ -314,7 +335,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
             raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
         turn_checkpoints.delete(request_id)
         sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
-        _begin_turn(thread_id, sess)
+        _begin_turn(thread_id, sess, incognito)
 
     def worker():
         stream_queue.set(sess)
@@ -331,15 +352,11 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
                          "model": model, "incognito": incognito, "security_mode": security_mode, **result}
                 state.update(respond_node(state))
             resp = _chat_response(state, thread_id, mode, provider, model, security_mode, sess)
-            if not incognito and sess.is_stopped():
-                _keep_partial(thread_id, sess, resp)
-            elif not incognito:
-                thread_store.save_assistant_message(thread_id, resp.model_dump())
+            _save_answer(thread_id, sess, resp)
             sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(thread_id) > 0})
         except Exception as e:
             logger.error(f"Ripresa del turno dopo l'approvazione '{request_id}' non riuscita: {e}", exc_info=True)
-            if not incognito and not sess.is_stopped():
-                thread_store.save_assistant_message(thread_id, {"response": f"[Errore durante la ripresa: {str(e)}]", "error": True})
+            _save_note(thread_id, sess, {"response": f"[Errore durante la ripresa: {str(e)}]", "error": True})
             sess.put({"type": "error", "error": str(e)})
         finally:
             sess.put(None)
@@ -359,7 +376,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
         if _turn_in_progress(effective_thread_id) or _queues.get(effective_thread_id):
             raise HTTPException(status_code=409, detail={"code": "thread_busy"})
         sess = create_session(effective_thread_id, task=task, mode=force_mode)
-        _begin_turn(effective_thread_id, sess)
+        _begin_turn(effective_thread_id, sess, incognito)
     try:
         return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                               web_search, images, security_mode, sensitivity, provider)
@@ -419,16 +436,18 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     instruction_token = turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
     try:
         with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
-            final_state = get_app_graph().invoke(initial_state, config=cfg)
+            final_state = (get_incognito_graph() if incognito else get_app_graph()).invoke(initial_state, config=cfg)
             turn.mode = final_state.get("mode")
 
         resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
 
         # Salva la risposta dell'assistente nello store SQLite solo se non in modalità incognito. Un turno fermato senza
         # nulla di prodotto ha come risposta la nota che `stop_turn` ha già salvato
-        if not incognito and not (sess.is_stopped() and resp.response == INTERRUPTED_NOTE):
-            thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
-            if needs_title_generation:
+        if not (sess.is_stopped() and resp.response == INTERRUPTED_NOTE):
+            with _thread_lock(effective_thread_id):
+                if sess.keep:
+                    thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
+            if sess.keep and needs_title_generation:
                 threading.Thread(
                     target=thread_store.generate_and_save_title,
                     args=(effective_thread_id, title_prompt, model, input_tag, provider),
@@ -437,11 +456,9 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
         return resp
     except Exception as e:
-        if not incognito:
-            thread_store.save_assistant_message(effective_thread_id, {
-                "response": f"[Errore durante l'esecuzione: {str(e)}]",
-                "error": True
-            })
+        with _thread_lock(effective_thread_id):
+            if sess.keep:
+                thread_store.save_assistant_message(effective_thread_id, {"response": f"[Errore durante l'esecuzione: {str(e)}]", "error": True})
         raise HTTPException(status_code=500, detail=f"Graph execution failed: {str(e)}") from e
     finally:
         providers.turn_provider_var.reset(provider_token)
@@ -564,7 +581,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
             needs_title_generation = bool(title_prompt)
 
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
-    _begin_turn(effective_thread_id, sess)
+    _begin_turn(effective_thread_id, sess, incognito)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     if not incognito:
         # Gli argomenti con cui il task rifarà il turno (agent.nodes.delegate); il config non resta nello stato salvato
@@ -588,39 +605,28 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         context_usage.begin_turn(sess, model, graph_task)
         try:
             with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
-                final_state = get_app_graph().invoke(initial_state, config=cfg)
+                final_state = (get_incognito_graph() if incognito else get_app_graph()).invoke(initial_state, config=cfg)
                 turn.mode = final_state.get("mode")
             delegated.update(final_state.get("delegated_task") or {})
             resp = _chat_response(final_state, effective_thread_id, force_mode, provider, model, security_mode, sess)
-            if not incognito and sess.is_stopped():
-                _keep_partial(effective_thread_id, sess, resp)
-            elif not incognito:
-                thread_store.save_assistant_message(effective_thread_id, resp.model_dump())
-                if needs_title_generation:
-                    threading.Thread(
-                        target=thread_store.generate_and_save_title,
-                        args=(effective_thread_id, title_prompt, model, input_tag, provider),
-                        daemon=True
-                    ).start()
+            if _save_answer(effective_thread_id, sess, resp) and needs_title_generation:
+                threading.Thread(
+                    target=thread_store.generate_and_save_title,
+                    args=(effective_thread_id, title_prompt, model, input_tag, provider),
+                    daemon=True
+                ).start()
             sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(effective_thread_id) > 0})
         except Exception as e:
-            if not incognito and not sess.is_stopped():
-                thread_store.save_assistant_message(effective_thread_id, {
-                    "response": f"[Errore durante l'elaborazione: {str(e)}]",
-                    "error": True
-                })
+            _save_note(effective_thread_id, sess, {"response": f"[Errore durante l'elaborazione: {str(e)}]", "error": True})
             sess.put({"type": "error", "error": str(e)})
         finally:
             try:
-                if not incognito and not sess.is_stopped():
+                if sess.keep and not sess.is_stopped():
                     msgs = thread_store.get_thread_messages(effective_thread_id)
                     has_assistant = any(m.get("sender") == "assistant" for m in msgs)
                     if not has_assistant:
-                        thread_store.save_assistant_message(effective_thread_id, {
-                            "response": "[Esecuzione completata]",
-                            "error": False,
-                            "sensitivity": flows.PUBLIC_TAG.to_dict()
-                        })
+                        _save_note(effective_thread_id, sess, {"response": "[Esecuzione completata]", "error": False,
+                                                               "sensitivity": flows.PUBLIC_TAG.to_dict()})
                         if needs_title_generation:
                             threading.Thread(
                                 target=thread_store.generate_and_save_title,
@@ -647,22 +653,35 @@ def stop_turn(thread_id: str) -> bool:
         if not sess or not sess.is_active():
             return False
         sess.stop()
+        if not sess.keep:
+            return True
         # Un testo fisso è pubblico: senza etichetta varrebbe `private`, e da lì la conversazione non potrebbe più cercare sul web
         sess.stop_note_id = thread_store.save_assistant_message(thread_id, {"response": INTERRUPTED_NOTE, "error": False,
                                                                             "sensitivity": flows.PUBLIC_TAG.to_dict()})
         return True
 
 
-def _keep_partial(thread_id: str, sess: StreamSession, resp: ChatResponse) -> None:
-    """Un turno fermato a metà della risposta: il testo già scritto, con la sua etichetta, va nel messaggio della nota. Chi
-    interrompe spesso chiede proprio di quello («qual era il secondo?»)."""
-    text = (resp.response or "").strip()
-    if not text or resp.isError or text == INTERRUPTED_NOTE:
-        return
-    with _thread_lock(thread_id):  # `stop_turn` può essere ancora a metà
-        note = sess.stop_note_id
-        if note and thread_store.has_message(thread_id, note):  # la conversazione c'è ancora
-            thread_store.save_assistant_message(thread_id, {**resp.model_dump(), "response": f"{text}\n\n{INTERRUPTED_NOTE}"}, ast_msg_id=note)
+def _save_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> bool:
+    """La risposta di un turno finito nella conversazione, se si conserva; True se è una risposta intera. Di un turno fermato
+    a metà il testo già scritto, con la sua etichetta, va nel messaggio della nota: chi interrompe spesso chiede proprio di
+    quello («qual era il secondo?»)."""
+    with _thread_lock(thread_id):  # `stop_turn` e `forget_thread` possono essere ancora a metà
+        if not sess.keep:
+            return False
+        if not sess.is_stopped():
+            thread_store.save_assistant_message(thread_id, resp.model_dump())
+            return True
+        text = (resp.response or "").strip()
+        if text and not resp.isError and text != INTERRUPTED_NOTE and sess.stop_note_id:
+            thread_store.save_assistant_message(thread_id, {**resp.model_dump(), "response": f"{text}\n\n{INTERRUPTED_NOTE}"},
+                                                ast_msg_id=sess.stop_note_id)
+        return False
+
+
+def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any]) -> None:
+    with _thread_lock(thread_id):
+        if sess.keep and not sess.is_stopped():
+            thread_store.save_assistant_message(thread_id, data)
 
 
 def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None):

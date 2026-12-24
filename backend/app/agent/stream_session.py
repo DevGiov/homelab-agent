@@ -72,6 +72,8 @@ class StreamSession:
         # La richiesta su cui il turno si sta sospendendo (evento `approval_required`), per lo `sync`
         self.approval: Optional[Dict[str, Any]] = None
         self.stop_note_id = ""  # il messaggio con la nota dello stop, che riceve il testo già scritto
+        self.incognito = False
+        self.deleted = False  # la conversazione è stata eliminata mentre il turno lavorava
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
@@ -95,6 +97,11 @@ class StreamSession:
     def is_active(self) -> bool:
         """Indica se il processo di elaborazione è attualmente in corso (running o paused)."""
         return self.status in ("running", "paused") and not self.stop_event.is_set()
+
+    @property
+    def keep(self) -> bool:
+        """Il turno si scrive nella conversazione. Chi scrive lo legge con il lock del thread (`agent_runner._thread_lock`)."""
+        return not (self.incognito or self.deleted)
 
     def is_stopped(self) -> bool:
         return self.stop_event.is_set() or self.status == "stopped"

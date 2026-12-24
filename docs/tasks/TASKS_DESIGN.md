@@ -344,7 +344,7 @@ Registrati in [02-ISSUES.md](../status/02-ISSUES.md). Si correggono comunque, an
 | Issue | Cosa |
 | :--- | :--- |
 | [ISS-41](../status/02-ISSUES.md#iss-41) | Un messaggio mandato mentre un turno lavora viene salvato ma non elaborato. Telegram lo scarta |
-| [ISS-42](../status/02-ISSUES.md#iss-42) | Lo stop non ferma il piano (`_PlanRun.advance` non lo controlla), e dopo lo stop il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto da nessuno |
+| [ISS-42](../status/02-ISSUES.md#iss-42) | Lo stop non ferma il piano (`_PlanRun.advance` non lo controlla), e dopo lo stop il grafo arriva comunque in fondo; `timeout_seconds` delle modalità non è letto da nessuno. Risolta il 24/12/2026 |
 | [ISS-43](../status/02-ISSUES.md#iss-43) | Il rollback del piano chiama il client MCP direttamente, senza registry, controlli e audit |
 | [ISS-44](../status/02-ISSUES.md#iss-44) | L'annullamento di una run durante l'ultimo step è sovrascritto da `completed`; la Web UI non ha un pulsante per annullare una run |
 | [ISS-45](../status/02-ISSUES.md#iss-45) | `trigger_automation_run` esegue la run dentro il turno della chat ed eredita lo stop della chat |

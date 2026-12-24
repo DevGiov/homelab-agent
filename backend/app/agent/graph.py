@@ -48,7 +48,8 @@ def _unless_stopped(workflow: StateGraph, source: str, choose: Callable[[AgentSt
     workflow.add_conditional_edges(source, route, list(dict.fromkeys([*targets, "respond"])))
 
 
-def build_graph():
+def build_graph(persistent: bool = True):
+    """`persistent` False: lo stato del turno non si scrive su disco, nemmeno mentre lavora (turni in incognito)."""
     workflow = StateGraph(AgentState)
 
     workflow.add_node("intake", intake_node)
@@ -83,4 +84,4 @@ def build_graph():
 
     workflow.add_edge("respond", END)
 
-    return workflow.compile(checkpointer=get_checkpointer())
+    return workflow.compile(checkpointer=get_checkpointer() if persistent else None)

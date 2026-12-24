@@ -3,6 +3,7 @@
 Il grafo è sostituito da `GatedGraph`: ogni messaggio aspetta un evento che il test apre, così si decide quando un turno
 finisce. Nessun modello e nessuna rete."""
 import json
+import sqlite3
 import threading
 import time
 import uuid
@@ -12,10 +13,12 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.agent import llm_calls, mode_router
 from app.agent.nodes.retrieve_memory import recent_turns_node
 from app.agent.stream_session import get_session, remove_session
 from app.api import agent_runner
 from app.api.main import api
+from app.core.config import settings
 from app.memory import thread_store
 from app.security import flows
 
@@ -390,11 +393,64 @@ def test_a_stopped_answer_keeps_what_was_already_written(graph, thread, label):
     assert thread_store.get_thread_messages(thread)[1]["sensitivity"]["label"] == label  # del testo, non della nota
 
 
-def test_a_conversation_deleted_while_its_turn_is_closing_stays_deleted(graph, thread):
-    gate = _stopped(graph, thread, "Il primo è Marte")
-    thread_store.delete_thread_messages(thread)
+def _on_disk(thread):
+    """Quante righe parlano di questa conversazione, per tabella."""
+    with sqlite3.connect(settings.checkpoint_db_path) as conn:
+        return {table: n for table in ("thread_messages", "thread_metadata", "checkpoints", "writes")
+                if (n := conn.execute(f"SELECT COUNT(*) FROM {table} WHERE thread_id = ?", (thread,)).fetchone()[0])}
+
+
+@pytest.mark.parametrize("route", ["one", "all"])
+@pytest.mark.parametrize("stopped", [False, True])
+@pytest.mark.parametrize("failing", [False, True])
+def test_a_conversation_deleted_while_its_turn_works_stays_deleted(graph, thread, client, monkeypatch, route, stopped, failing):
+    invoke = graph.invoke
+
+    def late(state, config=None):
+        out = invoke(state, config)
+        with sqlite3.connect(settings.checkpoint_db_path) as conn:  # come il grafo vero: scrive il suo stato alla fine
+            conn.execute("INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES (?, 'c1')", (thread,))
+        if failing:
+            raise RuntimeError("modello spento")
+        return out
+
+    monkeypatch.setattr(graph, "invoke", late)
+    gate = graph.gate("uno")
+    sess = agent_runner.submit_turn("uno", thread, model="m").session
+    queued = agent_runner.submit_turn("due", thread, model="m").queued
+    assert graph.entered_event("uno").wait(5)
+    if stopped:
+        agent_runner.stop_turn(thread)
+    assert client.delete(f"/v1/threads/{thread}" if route == "one" else "/v1/threads").status_code == 200
+    assert sess.is_stopped() and queued.removed  # nessuno aspetta più la risposta
     gate.set()
-    assert _idle(thread) and _contents(thread) == []
+    assert _idle(thread) and _on_disk(thread) == {}
+
+
+@pytest.mark.parametrize("path", ["stream", "sync"])
+@pytest.mark.parametrize("incognito", [False, True])
+def test_an_incognito_turn_writes_nothing_on_disk(thread, monkeypatch, path, incognito):
+    """Con il grafo vero: è lui che scrive lo stato del turno."""
+    monkeypatch.setattr(thread_store, "generate_and_save_title", lambda *a, **k: None)
+    monkeypatch.setattr(mode_router, "_ask_router_model", lambda *a, **k: {"mode": "chat", "web_search_needed": False})
+    during = []
+    monkeypatch.setattr(llm_calls, "call_llm", lambda *a, **k: during.append(_on_disk(thread)) or {"content": "Ciao.", "reasoning_content": ""})
+    if path == "sync":
+        assert agent_runner.run_agent_flow("ciao", thread, incognito=incognito).response == "Ciao."
+    else:
+        sess = agent_runner.submit_turn("ciao", thread, incognito=incognito).session
+        assert _idle(thread) and _final(sess)["response"] == "Ciao."
+    assert during and (during[-1] == {}) is incognito
+    assert sorted(_on_disk(thread)) == ([] if incognito else ["checkpoints", "thread_messages", "thread_metadata", "writes"])
+
+
+def test_the_stop_of_an_incognito_turn_leaves_no_note(monkeypatch, graph, thread):
+    monkeypatch.setattr(agent_runner, "get_incognito_graph", lambda: graph)
+    gate = graph.gate("uno")
+    agent_runner.submit_turn("uno", thread, model="m", incognito=True)
+    assert graph.entered_event("uno").wait(5) and agent_runner.stop_turn(thread)
+    gate.set()
+    assert _idle(thread) and _on_disk(thread) == {}
 
 
 def test_the_note_of_a_stop_does_not_make_the_conversation_private(graph, thread):

@@ -249,7 +249,7 @@ def _delete_checkpoints(cursor: sqlite3.Cursor, thread_ids: List[str]) -> int:
 
 @router.delete("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def delete_single_thread(thread_id: str):
-    agent_runner.clear_queue(thread_id)
+    agent_runner.forget_thread(thread_id)
     _cancel_tasks(thread_id)
     # Anche i thread dei suoi task (`task:<id>`): la loro storia non ha più una conversazione a cui tornare
     task_threads = [f"{TASK_KEY_PREFIX}{t['task_id']}" for t in task_store.list_tasks("all", thread_id)]
@@ -272,7 +272,7 @@ async def delete_single_thread(thread_id: str):
 
 @router.delete("/v1/threads", dependencies=[Depends(verify_api_key)])
 async def delete_all_threads():
-    agent_runner.clear_queue()
+    agent_runner.forget_thread()
     _cancel_tasks(None)
     try:
         call_audio.wipe()
