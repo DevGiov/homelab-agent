@@ -12,10 +12,12 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.agent.nodes.retrieve_memory import recent_turns_node
 from app.agent.stream_session import get_session, remove_session
 from app.api import agent_runner
 from app.api.main import api
 from app.memory import thread_store
+from app.security import flows
 
 
 class GatedGraph:
@@ -365,6 +367,17 @@ def test_a_stopped_turn_still_occupies_the_thread_until_it_closes(graph, thread)
     gate.set()
     assert queued.wait_started(5) is not None and _idle(thread)
     assert graph.order == ["uno", "due"]
+
+
+def test_the_note_of_a_stop_does_not_make_the_conversation_private(graph, thread):
+    gate = graph.gate("uno")
+    agent_runner.submit_turn("uno", thread, model="m")
+    assert graph.entered_event("uno").wait(5) and agent_runner.stop_turn(thread)
+    gate.set()
+    assert _idle(thread) and _contents(thread)[-1] == ("assistant", "[Esecuzione interrotta dall'utente]")
+    # Ciò che il router del turno dopo può mandare sul web
+    state = recent_turns_node({"thread_id": thread, "tag": flows.PUBLIC_TAG.to_dict()})
+    assert state["routing_tag"]["label"] == "public"
 
 
 def test_a_message_behind_a_non_empty_queue_never_starts_on_its_own(graph, thread):

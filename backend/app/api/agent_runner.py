@@ -612,7 +612,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                     if not has_assistant:
                         thread_store.save_assistant_message(effective_thread_id, {
                             "response": "[Esecuzione completata]",
-                            "error": False
+                            "error": False,
+                            "sensitivity": flows.PUBLIC_TAG.to_dict()
                         })
                         if needs_title_generation:
                             threading.Thread(
@@ -639,7 +640,9 @@ def stop_turn(thread_id: str) -> bool:
     if not sess or not sess.is_active():
         return False
     sess.stop()
-    thread_store.save_assistant_message(thread_id, {"response": "[Esecuzione interrotta dall'utente]", "error": False})
+    # Un testo fisso è pubblico: senza etichetta varrebbe `private`, e da lì la conversazione non potrebbe più cercare sul web
+    thread_store.save_assistant_message(thread_id, {"response": "[Esecuzione interrotta dall'utente]", "error": False,
+                                                    "sensitivity": flows.PUBLIC_TAG.to_dict()})
     return True
 
 
