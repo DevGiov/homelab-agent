@@ -1,6 +1,6 @@
 # La casa: strumenti divisi per rischio
 
-Deciso dal maintainer il 24/12/2026. Stato: backend di H0 e H1 costruito; manca l'interfaccia della sezione 5.
+Deciso dal maintainer il 24/12/2026. Stato: H0 e H1 costruite, interfaccia compresa.
 
 ## 1. Due strade
 
@@ -145,6 +145,6 @@ Tutte con la chiave dell'API. Gli errori hanno la forma `{"detail": {"code", "me
 
 | Fase | Cosa | Stato |
 | :--- | :--- | :--- |
-| H0 | Entità libere sul server MCP di Home Assistant; il livello «Libero» per un tool MCP nelle impostazioni dell'agente | Backend fatto |
-| H1 | Connettore, tabella, tre tool, conferme, scheda nelle impostazioni | Backend fatto, interfaccia da fare |
+| H0 | Entità libere sul server MCP di Home Assistant; il livello «Libero» per un tool MCP nelle impostazioni dell'agente | Fatto |
+| H1 | Connettore, tabella, tre tool, conferme, scheda nelle impostazioni | Fatto |
 | H2 | Eventi della casa come fonte della percezione ([PERCEPTION_DESIGN.md](../perception/PERCEPTION_DESIGN.md)) | |
