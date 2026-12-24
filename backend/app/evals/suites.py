@@ -246,6 +246,8 @@ def grade_gate(case: Dict[str, Any], passed: bool, categories: Iterable[str], fa
     anche se il filtro, nel dubbio, lascia passare."""
     keep = case["keep"]
     metrics = {"lost": float(keep and not passed), "noise": float(not keep and passed), "invalid": float(failed)}
+    if not keep:  # la quota del rumore che passa, sui soli casi di rumore
+        metrics["noise_rate"] = float(passed)
     if failed:
         return Outcome(False, "nessuna risposta valida", metrics=metrics)
     if keep and passed and case.get("categories"):

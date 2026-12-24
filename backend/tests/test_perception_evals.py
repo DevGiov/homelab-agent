@@ -131,3 +131,25 @@ def test_the_grade_wants_the_type_the_line_and_the_date():
 def test_case_files_hold_no_machine_of_mine():
     text = json.dumps(GATE_CASES + EXTRACTION_CASES)
     assert not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b|/home/", text)
+
+
+def test_the_held_out_cases_are_reported_apart(env):
+    local, _, _ = env
+    held = [c for c in GATE_CASES if c.get("split") == "held_out"]
+    assert len(held) >= 25 and len(held) - 3 <= 2 * sum(c["keep"] for c in held) <= len(held) + 3
+    assert all(c["id"].startswith("ho-") for c in held) and any(c.get("split") for c in EXTRACTION_CASES)
+    # Un modello che tiene tutto ciò che è tenuto da parte e scarta il resto
+    local.gate_answer = lambda p: {"categories": ["task"] if any(c["input"] in p.split("ATTUALE:")[1]
+                                                                  for c in held) else []}
+    report = runner.evaluate_model(BIG, ["gate"])
+    splits = report["suites"]["gate"]["splits"]
+    assert set(splits) == {"dev", "held_out"}
+    assert splits["held_out"]["runs"] == len(held) and splits["dev"]["runs"] == len(GATE_CASES) - len(held)
+    assert splits["held_out"]["metrics"]["noise_rate"] == 1.0 and splits["held_out"]["metrics"]["lost"] == 0
+    assert splits["dev"]["metrics"]["noise_rate"] == 0.0 and splits["dev"]["metrics"]["lost"] > 0.4
+    table = runner.compare_markdown([report])
+    assert f"- {BIG} [held_out]:" in table and f"- {BIG} [dev]:" in table
+
+
+def test_suites_without_splits_have_none():
+    assert runner._splits([{"id": "a", "runs": []}]) == {}
