@@ -109,6 +109,7 @@ class Call:
         self._said: List[str] = []  # le parole di una frase non ancora finita
         self._question = ""  # la richiesta a cui si sta rispondendo
         self._saying: List[Tuple[str, Tag]] = []  # ciò che si sta leggendo, con la sua etichetta
+        self._audible = False  # l'utente ne ha già sentito qualcosa: pronta ma sospesa, per lui la risposta non è cominciata
         self._turn = 0  # cambia a ogni interruzione: l'audio sintetizzato per il turno prima non parte più
         self._sending = asyncio.Lock()
         self._sound_ends = 0.0  # quando finirà ciò che il browser ha da suonare (orologio monotono)
@@ -297,13 +298,14 @@ class Call:
         return heard
 
     def _doing(self) -> str:
-        return "saying" if self._talking() else "preparing" if self._answering() else "idle"
+        return "saying" if self._talking() and self._audible else "preparing" if self._answering() else "idle"
 
     def _situation(self) -> hearing.Situation:
-        if self._talking():
+        doing = self._doing()
+        if doing == "saying":
             return hearing.Situation("saying", " ".join(text for text, _ in self._saying)[-SAYING_CHARS:],
                                      flows.join(*(tag for _, tag in self._saying)))
-        return hearing.Situation("preparing the answer to", self._question) if self._answering() else hearing.WAITING
+        return hearing.Situation("preparing the answer to", self._question) if doing == "preparing" else hearing.WAITING
 
     # --- rispondere ----------------------------------------------------------------------------
 
@@ -426,7 +428,7 @@ class Call:
         self._turn += 1
         answer, sent = self._answer, self._submission
         self._answer = self._submission = None
-        self._saying = []
+        self._saying, self._audible = [], False
         if answer is not None:
             answer.cancel()
             await asyncio.gather(answer, return_exceptions=True)
@@ -468,7 +470,7 @@ class Call:
                 while not (self._quiet() and time.monotonic() - max(self._sound_ends, self._last_voice) > NEWS_PAUSE):
                     await asyncio.sleep(_POLL)
                 await self._send({"type": "news", "task_id": task["task_id"], "thread_id": task["thread_id"], "status": task["status"]})
-                self._saying = []
+                self._saying, self._audible = [], False
                 await self._speak(text, self._turn, tag)
                 await self._until_silent()
                 if self._quiet():
@@ -495,6 +497,8 @@ class Call:
         if turn == self._turn:
             self._saying.append((text, tag or _ANSWER_TAG))
         await self._play(sound, turn)
+        if turn == self._turn and self._held_at is None:
+            self._audible = True
 
     async def _read_aloud(self, pieces: asyncio.Queue, turn: int) -> None:
         while (piece := await pieces.get()) is not None:
@@ -524,7 +528,7 @@ class Call:
         """Era un rumore: la voce sospesa riprende."""
         if self._held_at is not None:
             self._sound_ends += time.monotonic() - self._held_at
-            self._held_at = None
+            self._held_at, self._audible = None, True
             await self._send({"type": "resume"})
         await self._say_state("speaking" if self._talking() else "thinking" if self._answering() else "listening")
 

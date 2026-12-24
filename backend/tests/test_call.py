@@ -337,7 +337,7 @@ def test_a_broken_off_noise_does_not_cost_the_answer(phone, line, monkeypatch):
 
 
 def test_the_voice_waits_for_a_user_who_is_talking(phone, line):
-    phone.words, phone.speech_seconds = ["racconta", None], 3
+    phone.words, phone.speech_seconds = ["racconta", None, "basta"], 3
     line.say()
     line.until("turn")
     line.ws.send_bytes(pcm(LOUD, 600))  # riprende a parlare mentre la risposta si prepara
@@ -347,6 +347,22 @@ def test_the_voice_waits_for_a_user_who_is_talking(phone, line):
     assert "hold" in line.kinds()[line.kinds().index("turn"):]
     line.ws.send_bytes(pcm(SILENT, 700))
     line.until("resume")
+    line.say()  # adesso l'ha sentita
+    line.until("heard", text="basta")
+    assert phone.checks[-1][0].doing == "saying"
+
+
+def test_an_answer_not_heard_yet_is_still_being_prepared(phone, line):
+    phone.words, phone.speech_seconds = ["parlami della luna", "e anche di marte"], 3
+    line.say()
+    line.until("turn")
+    line.ws.send_bytes(pcm(LOUD, 600))
+    line.until("state", state="hearing")
+    phone.turns[0][1].put({"type": "content", "delta": "La Luna è un satellite. "})
+    line.until("audio")
+    line.ws.send_bytes(pcm(SILENT, 700))
+    line.until("heard", text="e anche di marte")
+    assert phone.checks[-1][0] == hearing.Situation("preparing the answer to", "parlami della luna")
 
 
 def test_two_noises_in_a_row_do_not_shorten_the_voice(phone, line):
