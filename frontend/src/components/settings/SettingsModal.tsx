@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bot, Boxes, Brain, Cpu, House, ListChecks, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
+import { AudioLines, Bot, Boxes, Brain, Cpu, Ear, House, ListChecks, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
 import { AgentTab } from './agent/AgentTab';
 import { AppearanceTab } from './AppearanceTab';
 import { AssistantTab } from './assistant/AssistantTab';
@@ -10,6 +10,7 @@ import { GeneralTab } from './GeneralTab';
 import { HomeTab } from './home/HomeTab';
 import { McpTab } from './mcp/McpTab';
 import { MemoryTab } from './memory/MemoryTab';
+import { PerceptionTab } from './perception/PerceptionTab';
 import { ProvidersTab } from './providers/ProvidersTab';
 import { SearchTab } from './search/SearchTab';
 import { SecurityTab } from './SecurityTab';
@@ -20,10 +21,10 @@ import { notifyModelCatalogChanged } from '../../hooks/useModelCatalog';
 import { navigate } from '../../hooks/useRoute';
 import { viewRoute } from '../../utils/route';
 
-type SettingsTab = 'assistant' | 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'home' | 'devices' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
+type SettingsTab = 'assistant' | 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'home' | 'devices' | 'perception' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
-export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCloseModal }) => {
+export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: SettingsTab }> = ({ onClose: onCloseModal, initialTab = 'general' }) => {
   // Le impostazioni cambiano provider e modello predefinito: chiudendole la chat rilegge il catalogo
   const onClose = () => {
     notifyModelCatalogChanged();
@@ -31,7 +32,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
   };
   const titleId = useId();
   const baseId = useId();
-  const [activeTab, setActiveTab] = useState<SettingsTab>('general');
+  const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
   const dialogRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   useModalFocus(dialogRef, { onClose });
@@ -46,6 +47,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
     { id: 'channels', label: 'Canali', icon: Send, iconColor: 'text-indigo-400' },
     { id: 'home', label: 'Casa e servizi', icon: House, iconColor: 'text-amber-400' },
     { id: 'devices', label: 'Dispositivi', icon: Speaker, iconColor: 'text-sky-400' },
+    { id: 'perception', label: 'Ascolto e sensori', icon: Ear, iconColor: 'text-emerald-400' },
     { id: 'tasks', label: 'Task', icon: ListChecks, iconColor: 'text-purple-400' },
     { id: 'memory', label: 'Memoria', icon: Brain, iconColor: 'text-cyan-400' },
     { id: 'search', label: 'Ricerca web', icon: Search, iconColor: 'text-rose-400' },
@@ -108,7 +110,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
                 }`}
               >
                 <Icon size={13} className={`shrink-0 ${isActive ? 'text-accent-contrast' : iconColor ?? ''}`} />
-                <span className="max-w-full truncate">{label}</span>
+                <span className="max-w-full text-center leading-tight">{label}</span>
               </button>
             );
           })}
@@ -131,6 +133,7 @@ export const SettingsModal: React.FC<{ onClose: () => void }> = ({ onClose: onCl
             />
           )}
           {activeTab === 'devices' && <DevicesTab />}
+          {activeTab === 'perception' && <PerceptionTab />}
           {activeTab === 'tasks' && <TaskTab />}
           {activeTab === 'memory' && <MemoryTab />}
           {activeTab === 'search' && <SearchTab />}

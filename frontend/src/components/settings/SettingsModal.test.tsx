@@ -22,7 +22,7 @@ vi.mock('./assistant/AssistantTab', () => ({ AssistantTab: () => <div>contenuto 
 
 afterEach(cleanup);
 
-const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Casa e servizi', 'Dispositivi', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
+const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Casa e servizi', 'Dispositivi', 'Ascolto e sensori', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {
