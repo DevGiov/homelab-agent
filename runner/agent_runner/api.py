@@ -15,7 +15,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, gitops
+from . import __version__, base, gitops
 from .config import Config
 from .projects import ProjectError, Projects
 from .repos import ManifestError, list_repos
@@ -67,6 +67,7 @@ def summary(job: dict) -> dict:
     keys = (
         "id", "cli", "repo", "status", "reason", "minutes", "base_ref", "base_sha", "branch", "branch_deleted",
         "test_command", "session_id", "created_at", "started_at", "finished_at", "published_at",
+        "base_used", "base_date", "fetched", "fetch_error", "left_out",
     )
     out = {key: job[key] for key in keys}
     out["job_id"] = out.pop("id")
@@ -178,7 +179,12 @@ def create_app(config: Config) -> FastAPI:
             if body.test_command not in allowed:
                 raise error(422, "test_command_not_allowed", "test_command non è fra i comandi configurati per questo repo")
         if body.base_ref is not None:
-            if not gitops.valid_ref(body.base_ref) or await gitops.resolve_commit(repo, body.base_ref) is None:
+            found = gitops.valid_ref(body.base_ref) and await base.known(repo, body.base_ref)
+            if not found and gitops.valid_ref(body.base_ref):  # it may be new on the remote
+                async with runner.lock(repo):
+                    await base.update(repo)
+                    found = await base.known(repo, body.base_ref)
+            if not found:
                 raise error(422, "bad_base_ref", "base_ref non è un commit di questo repository")
         minutes = config.max_minutes_per_job
         if body.limits and body.limits.minutes is not None:

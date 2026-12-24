@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 TERMINAL = ("completed", "failed", "canceled")
+# Columns added to `jobs` after the first version: a database from before gets them at start, NULL for its old jobs
+ADDED_COLUMNS = {"published_at": "TEXT", "base_used": "TEXT", "base_date": "TEXT", "fetched": "INTEGER",
+                 "fetch_error": "TEXT", "left_out": "INTEGER"}
 STATUSES = ("submitted", "working", *TERMINAL)
 
 SCHEMA = """
@@ -35,7 +38,12 @@ CREATE TABLE IF NOT EXISTS jobs (
     branch TEXT NOT NULL,
     branch_deleted INTEGER NOT NULL DEFAULT 0,
     result TEXT,
-    published_at TEXT
+    published_at TEXT,
+    base_used TEXT,
+    base_date TEXT,
+    fetched INTEGER,
+    fetch_error TEXT,
+    left_out INTEGER
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, seq);
 CREATE INDEX IF NOT EXISTS jobs_day ON jobs (cli, day);
@@ -73,8 +81,10 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
-        if "published_at" not in {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}:
-            self.db.execute("ALTER TABLE jobs ADD COLUMN published_at TEXT")  # a database from before T5b
+        present = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
+        for column, kind in ADDED_COLUMNS.items():
+            if column not in present:
+                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
         self.listeners: list[Callable[[dict], None]] = []
 
     def close(self) -> None:
@@ -157,4 +167,6 @@ def _job(row: sqlite3.Row) -> dict:
     job["test_command"] = json.loads(job["test_command"]) if job["test_command"] else None
     job["result"] = json.loads(job["result"]) if job["result"] else None
     job["branch_deleted"] = bool(job["branch_deleted"])
+    if job["fetched"] is not None:
+        job["fetched"] = bool(job["fetched"])
     return job
