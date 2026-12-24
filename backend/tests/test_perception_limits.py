@@ -1,5 +1,6 @@
 """Percezione: ciò che non si accetta, e ciò che non deve bloccare il resto (docs/perception/PERCEPTION_DESIGN.md, 3 e 10).
 Il provider del modello è finto."""
+import logging
 import threading
 from datetime import datetime, timedelta, timezone
 
@@ -8,7 +9,7 @@ from fastapi.testclient import TestClient
 from perception_fakes import T0, WINDOW, drain, extract_prompts, obs, rows, setup, teardown
 
 from app.api.main import api
-from app.perception import extraction, limits, pipeline, store
+from app.perception import extraction, limits, model, pipeline, store
 from app.perception.contract import Observation
 
 
@@ -259,3 +260,39 @@ def test_a_batch_may_carry_the_same_id_for_two_sources_and_counts_each_once(cloc
     monkeypatch.setattr(limits, "API_PER_MINUTE", 2)
     result = ingest(obs("evt-1", "uno", source="a"), obs("evt-1", "due", source="b"), obs("evt-1", "uno", source="a"))
     assert (result["queued"], result["duplicates"]) == (2, 1)
+
+
+# --- Dove va il testo ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url", [
+    "http://localhost:8080/v1", "http://127.0.0.1:8080/v1", "http://127.1/v1", "http://[::1]:8080/v1",
+    "http://10.1.2.3/v1", "http://172.16.0.9/v1", "http://192.168.7.7:8080/v1", "http://169.254.1.1/v1",
+    "http://[fe80::1]/v1", "http://[fd00::5]/v1", "http://100.64.0.1/v1", "http://100.127.255.254/v1",
+    "http://modelli:8080/v1", "http://server.local/v1", "http://server.lan/v1", "http://host.docker.internal:11434",
+    "http://nas.home.arpa/v1", "http://Server.LAN./v1",
+])
+def test_an_address_of_the_house_is_local(url):
+    assert model.local_address(url)
+
+
+@pytest.mark.parametrize("url", [
+    "https://models.example.com/v1", "https://api.example.com", "http://8.8.8.8/v1", "http://100.128.0.1/v1",
+    "http://[2606:4700::1111]/v1", "http://134744072/v1", "http://lan.example.com/v1", "http://example.local.com/v1",
+    "http://localhost@models.example.com/v1", "modelli.example.com:8080", "", "http:///v1",
+])
+def test_any_other_address_is_not(url):
+    assert not model.local_address(url)
+
+
+def test_an_openai_compatible_server_on_a_public_name_never_receives_the_words(env, caplog):
+    local, _, calls = env
+    local.base_url = "https://models.example.com/v1"
+    ingest(obs("a", "frase zafferano"))
+    with caplog.at_level(logging.DEBUG):
+        drain(T0)
+        pipeline.episodes.close_all("test")
+        drain(T0 + timedelta(hours=1))
+    assert calls == []
+    assert states() == {"a": "passed"} and [r["state"] for r in rows("SELECT * FROM episodes")] == ["closed"]
+    assert store.last_error()["error"] == "NoLocalModel"
+    assert "metti nel provider quell'indirizzo o un nome locale" in caplog.text and "zafferano" not in caplog.text

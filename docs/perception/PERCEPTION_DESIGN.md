@@ -135,6 +135,7 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 
 - Ruoli `gate` ed `extract`, ciascuno con il suo modello (impostazioni, sezione `models`). Senza, vale il modello predefinito del provider.
 - Il provider è sempre quello di ripiego, cioè quello locale. Il predefinito non si usa: può essere un cloud. Se il locale manca o non può ricevere dati `private`, nessun altro riceve il testo.
+- Locale lo dice l'indirizzo del server, non il tipo del provider: loopback, IP privato o link-local, IP di Tailscale (100.64.0.0/10), nome senza punti, o nome che finisce in `.local`, `.lan`, `.internal`, `.home.arpa`. Il nome non si risolve: un dominio pubblico si rifiuta (`NoLocalModel`) anche se in casa porta a un indirizzo privato; nel provider va messo l'indirizzo o un nome locale.
 - Le chiamate hanno la precedenza più bassa (`app/tasks/gate.py`, classe di fondo): aspettano le conversazioni e i task. L'estrazione aspetta anche i turni in corso, al massimo 3 minuti.
 - Il filtro vede le 3 osservazioni precedenti della stessa fonte, degli ultimi 5 minuti, anche scartate. Stanno solo in memoria.
 - `event` e `reading` non passano dal modello.

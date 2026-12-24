@@ -22,6 +22,7 @@ WINDOW = (limits.MAX_PAST, limits.MAX_FUTURE)  # la finestra vera sull'ora del s
 class FakeProvider(LLMProvider):
     def __init__(self, name: str, clearance: Label, calls: List[Dict[str, Any]]):
         self.name, self.clearance, self.default_model = name, clearance, DEFAULT
+        self.base_url = "http://localhost:1/v1"
         self.calls = calls
         self.gate_answer: Any = None
         self.extract_answer: Any = None
