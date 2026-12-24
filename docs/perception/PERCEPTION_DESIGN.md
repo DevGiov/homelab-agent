@@ -42,11 +42,12 @@ Ogni osservazione è `private` e **non attendibile**: sono parole di altri. Non 
 ## 4. Episodi ed estrazione
 
 - Le osservazioni passate, con quelle vicine come contesto, si raggruppano per fonte: un silenzio di 5 minuti o 60 osservazioni chiudono l'episodio.
-- L'estrazione (modello grande, in background) produce **proposte**: `task`, `calendar_event`, `memory`, `question` (una domanda aperta a cui si può rispondere), `alert`. Ognuna con le parole da cui nasce, la data detta e quella calcolata, e perché. Una proposta senza una citazione che la sostiene si scarta.
+- L'estrazione (modello grande, in background) produce **proposte**: `task`, `calendar_event`, `memory`, `note` (un'idea o un'informazione su cui tornare: un appunto), `question` (una domanda aperta a cui si può rispondere), `alert`. Ognuna con le parole da cui nasce, la data detta e quella calcolata, e perché. Una proposta senza una citazione che la sostiene si scarta.
 - Un episodio non entra nella memoria a lungo termine da solo: ci entra una proposta `memory` accettata.
 
 ## 5. Proposte
 
+- Le proposte di tipo `project` non vengono dall'ascolto: nascono dagli appunti ([T7_3_CONTRACT](../tasks/T7_3_CONTRACT.md)) e stanno nella stessa casella.
 - Una proposta in attesa non sparisce in silenzio: resta 30 giorni. Dopo i giorni di conservazione perde le parole citate (restano titolo, dettagli, motivo e data). Ogni proposta dice quando scade (`expires_at`).
 - Una casella nella Web UI, e un riepilogo al giorno sul canale scelto. Si accetta, si modifica o si scarta; accettare esegue il tool normale, con le sue conferme.
 - **Interrompere è l'eccezione**: solo `alert`, con orari di silenzio e un massimo al giorno (predefinito 3).
@@ -86,13 +87,15 @@ Una telecamera non manda video: chi riconosce il movimento o una persona è la t
 
 ## 9. Verifica
 
-Una suite `gate` in `app/evals` con frasi italiane inventate, comprese quelle ambigue (dubbi, ipotesi, frasi alla radio), e una `extraction` che conta proposte giuste, inventate e perse. Una proposta inventata vale il doppio di una persa.
+Una suite `gate` in `app/evals` con frasi italiane inventate, comprese quelle ambigue (dubbi, ipotesi, frasi alla radio), e una `extraction` che conta proposte giuste, inventate e perse. Una proposta inventata vale il doppio di una persa. La suite `suggest` misura la ricerca dei progetti negli appunti: un gruppo sbagliato vale il doppio di uno mancato.
 
-Ogni suite ha casi di sviluppo e casi tenuti da parte (`split: "held_out"`), riportati separati: `gate` 43 + 30, `extraction` 16 + 8. Sui tenuti da parte non si aggiustano i prompt. Nel `gate`, `noise` è la quota di tutti i casi in cui passa del rumore, `noise_rate` la quota dei soli casi di rumore.
+Ogni suite ha casi di sviluppo e casi tenuti da parte (`split: "held_out"`), riportati separati: `gate` 43 + 30, `extraction` 24 + 12, `suggest` 16 + 9. Sui tenuti da parte non si aggiustano i prompt. Nel `gate`, `noise` è la quota di tutti i casi in cui passa del rumore, `noise_rate` la quota dei soli casi di rumore.
 
 Misura del 24/12/2026 del `gate`, sui 73 casi: con il modello grande locale nessuna frase utile persa, passa il 15% del rumore, 0,2 s a chiamata; con uno da 2 miliardi di parametri nessuna persa, ma passa l'85% del rumore. Nove varianti del prompt hanno tolto rumore a quello piccolo solo perdendo anche frasi utili: il prompt è rimasto. Il filtro usa quindi il modello grande (il predefinito); quello piccolo ha senso solo se il grande è troppo occupato. Da rifare su parlato vero.
 
-Misura del 24/12/2026 di `extraction` con il modello grande locale: 24 su 24, nessuna inventata, nessuna persa (l'ultima correzione del prompt è stata fatta sui casi di sviluppo).
+Misura del 24/12/2026 di `extraction` con il modello grande locale: 36 su 36, nessuna inventata, nessuna persa (l'ultima correzione del prompt è stata fatta sui casi di sviluppo).
+
+Misura del 24/12/2026 di `suggest` con il modello grande locale: sviluppo 15 su 16, nessun gruppo sbagliato e uno mancato; tenuti da parte 6 su 9, un gruppo sbagliato (incompleto) e tre mancati.
 
 ## 10. Cosa è costruito
 
@@ -111,6 +114,8 @@ Il pacchetto è `backend/app/perception/`. Ogni passo è un modulo con funzioni 
 | `proposals` | Unione dei doppioni, accettare, scartare |
 | `pipeline` | La fila dei passi, la conservazione, il lavoratore |
 | `sources`, `config` | Le fonti e le impostazioni |
+
+Il lavoratore fa anche la ricerca dei progetti negli appunti (`app/notes/suggest.py`): è l'ultimo passo, gira anche a percezione spenta, usa la stessa chiamata al modello (ruolo `suggest`) e come l'estrazione aspetta i turni in corso.
 
 ### Regole
 
@@ -133,7 +138,7 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 
 ### Modelli
 
-- Ruoli `gate` ed `extract`, ciascuno con il suo modello (impostazioni, sezione `models`). Senza, vale il modello predefinito del provider.
+- Ruoli `gate`, `extract` e `suggest`, ciascuno con il suo modello (impostazioni, sezione `models`). Senza, vale il modello predefinito del provider.
 - Il provider è sempre quello di ripiego, cioè quello locale. Il predefinito non si usa: può essere un cloud. Se il locale manca o non può ricevere dati `private`, nessun altro riceve il testo.
 - Locale lo dice l'indirizzo del server, non il tipo del provider: loopback, IP privato o link-local, IP di Tailscale (100.64.0.0/10), nome senza punti, o nome che finisce in `.local`, `.lan`, `.internal`, `.home.arpa`. Il nome non si risolve: un dominio pubblico si rifiuta (`NoLocalModel`) anche se in casa porta a un indirizzo privato; nel provider va messo l'indirizzo o un nome locale.
 - Le chiamate hanno la precedenza più bassa (`app/tasks/gate.py`, classe di fondo): aspettano le conversazioni e i task. L'estrazione aspetta anche i turni in corso, al massimo 3 minuti.
@@ -156,6 +161,8 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 | :--- | :--- |
 | `calendar_event` | Si crea l'evento. Serve la data: senza, l'API la chiede |
 | `memory` | Si salva un fatto `private`. Resta "non attendibile" se l'utente non ne ha riscritto il testo |
+| `note` | Si crea un appunto `private` e non attendibile |
+| `project` | Si crea il progetto, o si aggiungono gli appunti al suo `notes.md`; serve `allow_exit` se l'etichetta è sopra `internal` |
 | `task`, `question` | Parte una conversazione con la proposta come primo messaggio, privata e segnata come testo di altri |
 | `alert` | Se ne prende atto |
 
@@ -169,6 +176,7 @@ Il conto del minuto sta in memoria: un riavvio lo azzera. Un gruppo di un dispos
 | `seen` | Fonte, id e impronta, senza testo | I giorni di conservazione |
 | `episodes` | `open`, `closed`, `done`, `failed` | I giorni di conservazione |
 | `proposals` | `pending`, `accepting`, `accepted`, `dismissed` | Accettate: sempre. Scartate: i giorni di conservazione. In attesa: 30 giorni, senza citazione dopo quelli di conservazione |
+| `proposal_notes` | Di una proposta `project`: gli appunti, il progetto a cui si aggiungono, l'etichetta | Quanto la proposta |
 | `sources` | Modalità, orari, silenzio, soglie | Sempre |
 | `readings` | Ultimo valore di ogni misura | Sempre |
 | `counts`, `state` | Numeri per giorno e ultimo errore (solo il tipo) | Sempre |
@@ -192,10 +200,10 @@ Sezione `perception` (`GET/PATCH /v1/settings/perception`), con le variabili `PE
 | :--- | :--- |
 | `POST /v1/observations` | `{"observations": [...]}`; risponde 202 con `received`, `queued`, `discarded`, `duplicates`, `out_of_time` (con un'ora fuori dalla finestra). Oltre i limiti di quantità 429, 409 o 503 (sezione 10). Con la chiave dell'API, o con quella di un dispositivo (`Authorization: Bearer`): allora `source_id` è il suo id o `<id>:<nome>`, altrimenti 403 `foreign_source`; senza `place` vale la sua stanza |
 | `GET /v1/proposals?status=&limit=&offset=` | `{"proposals": [...], "total": n}`, dalla più recente |
-| `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`; risponde `{"proposal": ..., "already": bool}` |
+| `POST /v1/proposals/{id}/accept` | Corpo facoltativo `title`, `details`, `date`, `allow_exit`; risponde `{"proposal": ..., "already": bool}` |
 | `POST /v1/proposals/{id}/dismiss` | `{"proposal": ...}`; 409 se già accettata |
 | `GET /v1/perception/sources` | `{"sources": [...]}`; una fonte compare al primo invio |
 | `PATCH /v1/perception/sources/{source_id}` | `mode`, `enabled`, `quiet_hours`, `scheduled_hours`, `thresholds` (sostituisce tutte) |
 | `GET /v1/perception/status` | Impostazioni, conteggi totali e di oggi, ciò che aspetta, ultimo errore |
 
-Ogni proposta ha anche `expires_at` (ora UTC; nullo per le accettate).
+Ogni proposta ha anche `expires_at` (ora UTC; nullo per le accettate). Una di tipo `project` ha in più `notes` (`[{"id", "text"}]`) e `project` (`{"slug", "title"}`, o nullo per un progetto nuovo).
