@@ -6,7 +6,7 @@
 - `seen`: per ogni id ricevuto da ogni fonte, senza testo (un'impronta per i doppioni): l'idempotenza vale anche per gli scartati.
 - `sources`: modalità, orari di silenzio, soglie di ogni fonte. `readings`: l'ultimo valore di ogni misura.
 - `episodes`: `open`, `closed` (da estrarre), `done`, `failed`.
-- `proposals`: `pending`, `accepting`, `accepted`, `dismissed`.
+- `proposals`: `pending`, `accepting`, `accepted`, `dismissed`. `proposal_notes`: gli appunti di una proposta di progetto.
 - `counts`: quanti per giorno e per passo (mai testo). `state`: l'ultimo errore.
 
 Gli istanti sono UTC in ISO 8601, sempre con la stessa forma: si confrontano come testo.
@@ -52,6 +52,8 @@ _SCHEMA = (
     " updated_at TEXT NOT NULL, decided_at TEXT, merged INTEGER NOT NULL DEFAULT 0,"
     " interrupt INTEGER NOT NULL DEFAULT 0, result_json TEXT)",
     "CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, created_at)",
+    "CREATE TABLE IF NOT EXISTS proposal_notes (proposal_id TEXT PRIMARY KEY, note_ids_json TEXT NOT NULL,"
+    " project_slug TEXT NOT NULL, project_title TEXT NOT NULL, label TEXT NOT NULL, untrusted INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,"
     " PRIMARY KEY (day, name))",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",

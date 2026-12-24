@@ -1,7 +1,8 @@
 """I passi in fila: ricezione (limiti e regole), filtro, episodi, estrazione, conservazione, e il lavoratore che li muove.
 
-Un lavoratore solo: prima le osservazioni in attesa del filtro, poi un episodio alla volta. Le chiamate al modello
-hanno la precedenza più bassa (app.tasks.gate); l'estrazione aspetta anche che non ci siano turni in corso."""
+Un lavoratore solo: prima le osservazioni in attesa del filtro, poi un episodio alla volta, poi la ricerca dei progetti
+tra gli appunti (app.notes.suggest), che gira anche a percezione spenta. Le chiamate al modello hanno la precedenza più
+bassa (app.tasks.gate); l'estrazione e la ricerca aspettano anche che non ci siano turni in corso."""
 import logging
 import sqlite3
 import threading
@@ -12,6 +13,7 @@ from typing import Any, Deque, Dict, List, Optional, Sequence
 
 from app.agent import background_gate
 from app.llm.providers import LLMUnavailableError
+from app.notes import suggest
 from app.perception import config, episodes, extraction, gate, limits, proposals, rules, sources, store
 from app.perception.contract import LOCAL_ZONE, Observation
 from app.security.flows import FlowDenied
@@ -171,7 +173,7 @@ def _extract_one(episode: Dict[str, Any], now: datetime) -> None:
 
 
 def _conversations_first() -> bool:
-    """True finché l'estrazione deve aspettare i turni in corso."""
+    """True finché l'estrazione e la ricerca tra gli appunti devono aspettare i turni in corso."""
     global _blocked_since
     if not background_gate.active_turns():
         _blocked_since = None
@@ -181,30 +183,39 @@ def _conversations_first() -> bool:
 
 
 def process_next(now: Optional[datetime] = None) -> bool:
-    """Un passo di lavoro: chiude gli episodi scaduti, poi filtra un'osservazione o estrae un episodio. False se non
-    c'era niente da fare (o la percezione è spenta)."""
-    if not config.enabled():
-        _recent.clear()
-        return False
+    """Un passo di lavoro: quello della percezione, o la ricerca tra gli appunti. False se non c'era niente da fare."""
     now = now or _now()
     with _step_lock:
-        episodes.close_due(now)
-        pending = store.next_pending()
-        if pending:
-            try:
-                _gate_one(store.observation_of(pending), now)
-            except _OUTAGES:
-                raise
-            except Exception as e:
-                if not _stop.is_set():
-                    logger.warning(f"Filtro: un'osservazione non si riesce a lavorare ({type(e).__name__}): messa da parte")
-                    store.set_aside(pending["source_id"], pending["id"])
-                    store.set_error("gate", type(e).__name__)
+        if config.enabled():
+            if _perceive(now):
+                return True
+        else:
+            _recent.clear()
+        if suggest.due(now) and not _conversations_first():
+            suggest.run(now, aborted=_stop.is_set)
             return True
-        episode = episodes.next_to_extract(now)
-        if episode and not _conversations_first():
-            _extract_one(episode, now)
-            return True
+    return False
+
+
+def _perceive(now: datetime) -> bool:
+    """Chiude gli episodi scaduti, poi filtra un'osservazione o estrae un episodio. False se non c'era niente da fare."""
+    episodes.close_due(now)
+    pending = store.next_pending()
+    if pending:
+        try:
+            _gate_one(store.observation_of(pending), now)
+        except _OUTAGES:
+            raise
+        except Exception as e:
+            if not _stop.is_set():
+                logger.warning(f"Filtro: un'osservazione non si riesce a lavorare ({type(e).__name__}): messa da parte")
+                store.set_aside(pending["source_id"], pending["id"])
+                store.set_error("gate", type(e).__name__)
+        return True
+    episode = episodes.next_to_extract(now)
+    if episode and not _conversations_first():
+        _extract_one(episode, now)
+        return True
     return False
 
 
@@ -273,6 +284,11 @@ def stop() -> None:
 def settings_changed() -> None:
     if not config.enabled():
         _recent.clear()
+    wake()
+
+
+def wake() -> None:
+    """C'è qualcosa da fare: il lavoratore non aspetta il prossimo giro."""
     _wake.set()
 
 

@@ -13,7 +13,7 @@ from app.perception.contract import LOCAL_ZONE, Observation, body, line, normali
 
 logger = logging.getLogger("perception")
 
-TYPES = ("task", "calendar_event", "memory", "question", "alert")
+TYPES = ("task", "calendar_event", "memory", "note", "question", "alert")
 MAX_PROPOSALS = 10
 MAX_TITLE, MAX_DETAILS, MAX_QUOTE, MAX_DATE_SAID, MAX_REASON = 120, 600, 300, 80, 300
 # Una citazione più corta vale solo se è tutta l'osservazione: «sì» si troverebbe ovunque
@@ -27,6 +27,8 @@ Tipi:
 - task: una cosa che l'utente deve o vuole fare, compreso ciò che si impegna a fare lui («ci penso io»);
 - calendar_event: un appuntamento o un impegno con un giorno preciso;
 - memory: un'informazione che dura, da ricordare (una persona, una preferenza, dove sta una cosa);
+- note: un'idea, un proposito o un'informazione utile a qualcosa che l'utente vuole fare o approfondire, senza un'azione \
+precisa da segnare: un appunto su cui tornare;
 - question: una domanda dell'utente rimasta senza risposta, anche detta tra sé («chissà…», «mi chiedo…»);
 - alert: qualcosa che richiede attenzione subito, come un guasto o un pericolo, chiunque lo segnali.
 
@@ -34,6 +36,9 @@ Regole:
 - Proponi solo ciò che è stato detto davvero e che riguarda l'utente. Dubbi su cosa fare, ipotesi, desideri vaghi, \
 scherzi e frasi sarcastiche non diventano proposte. Una cosa poi smentita o annullata nemmeno. Una proposta inventata è \
 peggio di una mancata.
+- note vale solo per ciò che l'utente dice sul serio e con un contenuto concreto su cui tornare: un'idea per la casa, il \
+lavoro o un suo interesse. Un sogno campato in aria, un commento di passaggio o un lamento non sono note. Se c'è \
+un'azione da fare è un task; se è un fatto che resta vero su persone, preferenze o cose è memory.
 - Ciò che dicono televisione, radio, film e pubblicità non è dell'utente: un'offerta, un invito, un ordine, un \
 appuntamento o una notizia detti lì non sono impegni suoi e non diventano proposte, anche se dicono di chiamare, di \
 comprare o danno un giorno. Li riconosci dal tono da annuncio, da notiziario o da copione. Se però l'utente dice che, per \
@@ -44,15 +49,15 @@ un'informazione. Se qualcuno risponde, non è più aperta.
 - date_said: il giorno o l'ora come sono stati detti (per esempio «giovedì prossimo»); vuoto se non ci sono.
 - date: la data calcolata rispetto al giorno e all'ora della riga in cui è stata detta, non a oggi: AAAA-MM-GG, oppure \
 AAAA-MM-GGTHH:MM se c'è l'ora (ora di Roma). Vuota se non si può calcolare.
-- title: breve, nella lingua delle parole ascoltate. details: ciò che serve sapere; per memory la frase completa, \
-comprensibile da sola.
+- title: breve, nella lingua delle parole ascoltate. details: ciò che serve sapere; per memory e note la frase \
+completa, comprensibile da sola.
 - reason: in una frase, perché la proponi.
 - same_as: se è la stessa cosa di una proposta già in attesa, il suo codice (P1, P2, ...); altrimenti vuoto.
 - Se non c'è niente di utile, l'elenco è vuoto."""
 
 
 class Extracted(BaseModel):
-    type: Literal["task", "calendar_event", "memory", "question", "alert"]
+    type: Literal["task", "calendar_event", "memory", "note", "question", "alert"]
     title: str
     details: str = ""
     quote: str

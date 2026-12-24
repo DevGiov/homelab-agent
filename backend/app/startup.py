@@ -35,6 +35,7 @@ from app.memory import (
     thread_store,
     vector_store,
 )
+from app.notes import store as notes_store
 from app.observability import health, system_config
 from app.observability.store import init_metrics_db
 from app.perception import pipeline as perception
@@ -107,9 +108,10 @@ def init_storage() -> None:
     init_automations_db()
     init_calendar_db()
     init_metrics_db()
-    # tasks.db: task in background e i loro eventi
+    # tasks.db: task in background e i loro eventi, progetti e appunti
     task_store.init_db()
     projects_store.init_db()
+    notes_store.init_db()
     # perception.db: osservazioni, episodi, proposte
     perception_store.init_db()
     # I provider dal .env e dalla configurazione della UI (provider_configs in mcp.db)

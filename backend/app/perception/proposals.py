@@ -1,5 +1,8 @@
-"""Le proposte: ciò che l'estrazione suggerisce e l'utente decide. Accettare fa l'azione con le funzioni di sempre;
-accettare due volte non la rifà."""
+"""Le proposte: ciò che l'estrazione (e, per i progetti, la ricerca tra gli appunti: app.notes.suggest) suggerisce e l'utente
+decide. Accettare fa l'azione con le funzioni di sempre; accettare due volte non la rifà.
+
+Una proposta di progetto (`type: project`) ha in più, in `proposal_notes`, gli appunti da cui nasce, il progetto a cui si
+aggiungono (vuoto: uno nuovo) e l'etichetta degli appunti, che vale anche per il suo titolo e il suo obiettivo."""
 import json
 import logging
 import secrets
@@ -7,6 +10,10 @@ import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
+from app.executors.service import ExecutorError
+from app.notes import service as notes
+from app.notes import store as notes_store
+from app.notes.suggest import Found
 from app.perception import config, store
 from app.perception import model as llm
 from app.perception.contract import LOCAL_ZONE, normalize
@@ -26,10 +33,8 @@ _INTRO = {"task": "Ho accettato una cosa da fare proposta da ciò che il mio dis
           "question": "Ho accettato una domanda rimasta aperta in ciò che il mio dispositivo ha colto. Rispondimi."}
 
 
-class ProposalError(Exception):
-    def __init__(self, status: int, code: str, message: str):
-        super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+class ProposalError(ExecutorError):
+    """Un rifiuto con lo status HTTP e il `code`; `flow_denied` porta anche `can_override` e il resto del controllo."""
 
 
 def _expires_at(row: sqlite3.Row) -> Optional[str]:
@@ -40,19 +45,33 @@ def _expires_at(row: sqlite3.Row) -> Optional[str]:
     return store.stamp(datetime.fromisoformat(row["created_at"]) + timedelta(days=days))
 
 
-def _view(row: sqlite3.Row) -> Dict[str, Any]:
+def _project_of(conn: sqlite3.Connection, proposal_id: str) -> Dict[str, Any]:
+    """Ciò che una proposta di progetto ha in più."""
+    row = conn.execute("SELECT * FROM proposal_notes WHERE proposal_id = ?", (proposal_id,)).fetchone()
+    return {"note_ids": json.loads(row["note_ids_json"]), "slug": row["project_slug"], "title": row["project_title"],
+            "label": row["label"], "untrusted": bool(row["untrusted"])}
+
+
+def _view(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
     out = {key: row[key] for key in ("id", "type", "status", "title", "details", "quote", "date_said", "date", "reason",
                                      "source_id", "observed_at", "created_at", "decided_at", "merged")}
     out["interrupt"] = bool(row["interrupt"])
     out["expires_at"] = _expires_at(row)
     out["result"] = json.loads(row["result_json"]) if row["result_json"] else None
+    if row["type"] == "project":
+        project = _project_of(conn, row["id"])
+        # Gli appunti come sono adesso: quelli nel progetto di un'accettata, quelli ancora aperti delle altre
+        state = "used" if row["status"] == "accepted" else "open"
+        out["notes"] = [{"id": n["id"], "text": n["text"]} for n in notes_store.get_many(project["note_ids"])
+                        if n["status"] == state]
+        out["project"] = {"slug": project["slug"], "title": project["title"]} if project["slug"] else None
     return out
 
 
 def get(proposal_id: str) -> Optional[Dict[str, Any]]:
     with store.connect() as conn:
         row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
-    return _view(row) if row else None
+        return _view(conn, row) if row else None
 
 
 def list_proposals(status: Optional[str] = None, limit: int = 100, offset: int = 0) -> Tuple[List[Dict[str, Any]], int]:
@@ -62,11 +81,15 @@ def list_proposals(status: Optional[str] = None, limit: int = 100, offset: int =
         total = conn.execute(f"SELECT COUNT(*) FROM proposals{where}", params).fetchone()[0]
         rows = conn.execute(f"SELECT * FROM proposals{where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
                             (*params, limit, offset)).fetchall()
-    return [_view(r) for r in rows], total
+        return [_view(conn, r) for r in rows], total
 
 
 def pending() -> List[Dict[str, str]]:
-    return list_proposals("pending", limit=PENDING_IN_PROMPT)[0]
+    """Le proposte in attesa che l'estrazione vede: quelle di progetto non nascono da ciò che ascolta."""
+    with store.connect() as conn:
+        rows = conn.execute("SELECT id, type, title, date FROM proposals WHERE status = 'pending' AND type != 'project'"
+                            " ORDER BY created_at DESC, rowid DESC LIMIT ?", (PENDING_IN_PROMPT,)).fetchall()
+    return [dict(r) for r in rows]
 
 
 def purge(conn: sqlite3.Connection, now: datetime, retention_days: int) -> int:
@@ -76,6 +99,7 @@ def purge(conn: sqlite3.Connection, now: datetime, retention_days: int) -> int:
     deleted = conn.execute("DELETE FROM proposals WHERE (status = 'dismissed' AND created_at < ?)"
                            " OR (status = 'pending' AND created_at < ?)",
                            (kept_words, store.stamp(now - timedelta(days=PENDING_DAYS)))).rowcount
+    conn.execute("DELETE FROM proposal_notes WHERE proposal_id NOT IN (SELECT id FROM proposals)")
     conn.execute("UPDATE proposals SET quote = '' WHERE status = 'pending' AND quote != '' AND created_at < ?",
                  (kept_words,))
     return deleted
@@ -132,6 +156,88 @@ def record(conn: sqlite3.Connection, candidates: Sequence[Candidate], source_id:
         store.count(conn, "proposals_created")
 
 
+# --- Proposte di progetto ----------------------------------------------------------------------------
+
+def _pending_projects(conn: sqlite3.Connection) -> List[Tuple[str, Dict[str, Any]]]:
+    rows = conn.execute("SELECT id FROM proposals WHERE status = 'pending' AND type = 'project'"
+                        " ORDER BY created_at, rowid").fetchall()
+    return [(r["id"], _project_of(conn, r["id"])) for r in rows]
+
+
+def accepting_note_ids() -> List[str]:
+    """Gli appunti di una proposta che si sta accettando: la ricerca non li propone di nuovo."""
+    with store.connect() as conn:
+        rows = conn.execute("SELECT id FROM proposals WHERE status = 'accepting' AND type = 'project'").fetchall()
+        return [note_id for r in rows for note_id in _project_of(conn, r["id"])["note_ids"]]
+
+
+def _open_notes(note_ids: Sequence[str]) -> List[Dict[str, Any]]:
+    return [n for n in notes_store.get_many(note_ids) if n["status"] == "open"]
+
+
+def _drop(conn: sqlite3.Connection, proposal_id: str) -> None:
+    conn.execute("DELETE FROM proposals WHERE id = ?", (proposal_id,))
+    conn.execute("DELETE FROM proposal_notes WHERE proposal_id = ?", (proposal_id,))
+
+
+def _save_project(conn: sqlite3.Connection, proposal_id: Optional[str], found: Found, members: Sequence[Mapping[str, Any]],
+                  now: datetime) -> str:
+    """Scrive la proposta di `found` (nuova, o sopra `proposal_id`) con gli appunti `members`; il suo id."""
+    observed = store.stamp(max(datetime.fromisoformat(n["created_at"]) for n in members))
+    if proposal_id is None:
+        proposal_id = f"prp_{secrets.token_hex(8)}"
+        conn.execute(
+            "INSERT INTO proposals (id, type, status, title, details, quote, date_said, date, reason, source_id,"
+            " observed_at, created_at, updated_at) VALUES (?, 'project', 'pending', ?, ?, '', '', '', ?, 'notes', ?, ?, ?)",
+            (proposal_id, found.title, found.goal, found.reason, observed, store.stamp(now), store.stamp(now)))
+        store.count(conn, "proposals_created")
+    else:
+        conn.execute("UPDATE proposals SET title = ?, details = ?, reason = ?, observed_at = ?, updated_at = ?,"
+                     " merged = merged + 1 WHERE id = ?",
+                     (found.title, found.goal, found.reason, observed, store.stamp(now), proposal_id))
+        store.count(conn, "proposals_merged")
+    label = notes.label_of(members)
+    conn.execute("INSERT OR REPLACE INTO proposal_notes (proposal_id, note_ids_json, project_slug, project_title, label,"
+                 " untrusted) VALUES (?, ?, ?, ?, ?, ?)",
+                 (proposal_id, json.dumps([n["id"] for n in members]), found.project_slug, found.project_title,
+                  label.label.key, int(label.untrusted)))
+    return proposal_id
+
+
+def record_projects(found: Sequence[Found], now: datetime) -> None:
+    """Salva i gruppi trovati tra gli appunti. Una proposta in attesa che ha già alcuni di quegli appunti si aggiorna; le
+    altre li perdono, e spariscono se restano senza il minimo (due per un progetto nuovo, uno per un'aggiunta)."""
+    with notes_store.LOCK, store.LOCK, store.connect() as conn:
+        written = set()  # le proposte scritte in questo giro
+        for group in found:
+            members = _open_notes(group.note_ids)
+            if len(members) < (1 if group.project_slug else 2):
+                continue
+            ids = {n["id"] for n in members}
+            sharing = [(i, p) for i, p in _pending_projects(conn) if i not in written and ids & set(p["note_ids"])]
+            same, project = max(sharing, key=lambda item: len(ids & set(item[1]["note_ids"])), default=(None, None))
+            unchanged = (project is not None and project["slug"] == group.project_slug
+                         and ids == {n["id"] for n in _open_notes(project["note_ids"])})
+            written.add(same if unchanged else _save_project(conn, same, group, members, now))
+            for other, rest in sharing:
+                if other == same:
+                    continue
+                left = [n["id"] for n in _open_notes(rest["note_ids"]) if n["id"] not in ids]
+                if len(left) < (1 if rest["slug"] else 2):
+                    _drop(conn, other)
+                else:
+                    conn.execute("UPDATE proposal_notes SET note_ids_json = ? WHERE proposal_id = ?",
+                                 (json.dumps(left), other))
+
+
+def prune_project_proposals() -> None:
+    """Toglie le proposte di progetto in attesa rimaste senza appunti aperti."""
+    with store.LOCK, store.connect() as conn:
+        for proposal_id, project in _pending_projects(conn):
+            if not _open_notes(project["note_ids"]):
+                _drop(conn, proposal_id)
+
+
 # --- Le azioni ---------------------------------------------------------------------------------------
 
 def start_conversation(message: str, thread_id: str) -> None:
@@ -182,6 +288,23 @@ def _to_memory(proposal: Mapping[str, Any], rewritten: bool) -> Dict[str, Any]:
     return {"kind": "memory", "fact_id": fact_id, "created": created}
 
 
+def _to_note(proposal: Mapping[str, Any]) -> Dict[str, Any]:
+    """L'appunto resta `private` e non attendibile, anche con il testo corretto: nasce da ciò che si è ascoltato."""
+    from app.devices import registry as devices
+
+    device = devices.get(proposal["source_id"].split(":")[0])
+    note, created = notes.add(proposal["details"] or proposal["title"], origin="proposal", tag=llm.TAG,
+                              name=device.name if device else proposal["source_id"], proposal_id=proposal["id"])
+    return {"kind": "note", "note_id": note["id"], "created": created}
+
+
+def _to_project(proposal: Mapping[str, Any], project: Mapping[str, Any], allow_exit: bool) -> Dict[str, Any]:
+    slug = notes.accept_project(project["note_ids"], slug=project["slug"] or None, title=proposal["title"],
+                                goal=proposal["details"], allow_exit=allow_exit,
+                                floor=flows.tag_of(project["label"], "appunto", project["untrusted"]))
+    return {"kind": "project", "slug": slug}
+
+
 def _to_conversation(proposal: Mapping[str, Any], start: Callable[[str, str], None]) -> Dict[str, Any]:
     from app.memory import thread_store
 
@@ -191,8 +314,8 @@ def _to_conversation(proposal: Mapping[str, Any], start: Callable[[str, str], No
     return {"kind": "conversation", "thread_id": thread_id}
 
 
-def _edited(row: sqlite3.Row, edits: Mapping[str, Optional[str]]) -> Dict[str, Any]:
-    proposal = _view(row)
+def _edited(conn: sqlite3.Connection, row: sqlite3.Row, edits: Mapping[str, Optional[str]]) -> Dict[str, Any]:
+    proposal = _view(conn, row)
     title, details, when = edits.get("title"), edits.get("details"), edits.get("date")
     if title is not None:
         if not title.strip():
@@ -219,17 +342,20 @@ def recover() -> None:
 
 
 def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None,
-           start: Callable[[str, str], None] = start_conversation) -> Tuple[Dict[str, Any], bool]:
-    """(proposta, se era già accettata). `edits`: `title`, `details`, `date` corretti dall'utente."""
+           start: Callable[[str, str], None] = start_conversation,
+           allow_exit: bool = False) -> Tuple[Dict[str, Any], bool]:
+    """(proposta, se era già accettata). `edits`: `title`, `details`, `date` corretti dall'utente. `allow_exit`: l'utente
+    conferma che gli appunti di un progetto possono uscire (`flow_denied`)."""
     with store.LOCK, store.connect() as conn:
         row = conn.execute("SELECT * FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
         if row is None:
             raise ProposalError(404, "not_found", "La proposta non esiste.")
         if row["status"] in ("accepted", "accepting"):
-            return _view(row), True
+            return _view(conn, row), True
         if row["status"] == "dismissed":
             raise ProposalError(409, "dismissed", "La proposta è stata scartata.")
-        proposal = _edited(row, edits or {})
+        proposal = _edited(conn, row, edits or {})
+        project = _project_of(conn, proposal_id) if row["type"] == "project" else None
         rewritten = (proposal["details"] or proposal["title"]) != (row["details"] or row["title"])
         conn.execute("UPDATE proposals SET status = 'accepting' WHERE id = ?", (proposal_id,))
     try:
@@ -237,13 +363,18 @@ def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None
             result = _to_calendar(proposal)
         elif proposal["type"] == "memory":
             result = _to_memory(proposal, rewritten)
+        elif proposal["type"] == "note":
+            result = _to_note(proposal)
+        elif proposal["type"] == "project":
+            result = _to_project(proposal, project, allow_exit)
         elif proposal["type"] in _INTRO:
             result = _to_conversation(proposal, start)
         else:  # alert: se ne prende atto
             result = {"kind": "acknowledged"}
-    except ProposalError:
+    except ExecutorError as e:  # anche di un appunto, di un progetto o del runner: il motivo passa com'è
         _release(proposal_id)
-        raise
+        extra = {k: v for k, v in e.detail.items() if k not in ("code", "message")}
+        raise ProposalError(e.status, e.code, e.message, **extra) from None
     except Exception as e:
         _release(proposal_id)
         logger.error(f"Proposta '{proposal_id}': azione non riuscita ({type(e).__name__})")
@@ -260,7 +391,7 @@ def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None
 
 def dismiss(proposal_id: str) -> Dict[str, Any]:
     with store.LOCK, store.connect() as conn:
-        row = conn.execute("SELECT status FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
+        row = conn.execute("SELECT status, type FROM proposals WHERE id = ?", (proposal_id,)).fetchone()
         if row is None:
             raise ProposalError(404, "not_found", "La proposta non esiste.")
         if row["status"] in ("accepted", "accepting"):
@@ -270,4 +401,6 @@ def dismiss(proposal_id: str) -> Dict[str, Any]:
             conn.execute("UPDATE proposals SET status = 'dismissed', decided_at = ?, updated_at = ? WHERE id = ?",
                          (now, now, proposal_id))
             store.count(conn, "dismissed")
+            if row["type"] == "project":
+                notes_store.remember_dismissed(_project_of(conn, proposal_id)["note_ids"])
     return get(proposal_id)

@@ -124,6 +124,11 @@ def _lookup(slug: str) -> Dict[str, Any]:
     return row
 
 
+def get_summary(slug: str) -> Dict[str, Any]:
+    """Il `ProjectSummary`; una cartella del runner che il database non conosce si importa. 404 `project_not_found`."""
+    return summary(_lookup(slug))
+
+
 def known(slug: str) -> bool:
     """Il database conosce il progetto (per un task che lo indica)."""
     return store.get(slug) is not None
@@ -170,7 +175,7 @@ def slugify(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:SLUG_MAX_DERIVED].strip("-")
 
 
-def _slug_for(title: str, slug: Optional[str]) -> str:
+def slug_for(title: str, slug: Optional[str] = None) -> str:
     given = (slug or "").strip()
     slug = given or slugify(title)
     problem = names.slug_problem(slug)
@@ -195,15 +200,16 @@ def _check_repo(rc: client.RunnerClient, repo: str) -> None:
         raise ProjectError(422, "unknown_repo", f"Il repository '{repo}' non è fra quelli del runner.")
 
 
-def _exit_check(slug: str, text: str, allow_exit: bool) -> Optional[Dict[str, Any]]:
+def _exit_check(slug: str, text: str, allow_exit: bool, floor: Optional[flows.Tag] = None) -> Optional[Dict[str, Any]]:
     """Il controllo dell'uscita di una scrittura dalla Web UI (T4A_CONTRACT, punto 3): l'etichetta del testo, unita al
     rilevatore di segreti, verso `projects:files`. Come per un task esterno: un segreto è 409 `flow_denied` senza
     `can_override`, un'etichetta sopra `internal` è 409 con `can_override`, a meno di `allow_exit`: allora restituisce i dati
-    dell'evento `exit_confirmed`."""
+    dell'evento `exit_confirmed`. `floor`: l'etichetta di ciò da cui il testo nasce (per esempio degli appunti), che il
+    testo da solo non dice."""
     from app.api import agent_runner
 
     tag = agent_runner._input_tag(f"project:{slug}", text, None, None, False)
-    exit_tag = flows.join(tag, detectors.tag_for(text, "messaggio", kinds=("secret",)))
+    exit_tag = flows.join(tag, floor, detectors.tag_for(text, "messaggio", kinds=("secret",)))
     decision = flows.can_flow(exit_tag, flows.projects_destination())
     if decision.allowed:
         return None
@@ -216,17 +222,17 @@ def _exit_check(slug: str, text: str, allow_exit: bool) -> Optional[Dict[str, An
 
 def create(title: str, goal: str = "", slug: Optional[str] = None, code_repo: Optional[str] = None,
            code_branch: Optional[str] = None, allow_exit: bool = False, check_exit: bool = True,
-           by: str = "user") -> Dict[str, Any]:
+           by: str = "user", floor: Optional[flows.Tag] = None) -> Dict[str, Any]:
     """Un progetto nuovo: la cartella nel repository dei progetti (un commit) e la riga in `draft`. `check_exit`: il
-    controllo dell'uscita di 3 (la Web UI; i tool lo hanno già fatto nel registry)."""
+    controllo dell'uscita di 3 (la Web UI; i tool lo hanno già fatto nel registry); `floor`: vedi `_exit_check`."""
     rc = _client()
     title, goal = title.strip(), goal or ""
-    slug = _slug_for(title, slug)
+    slug = slug_for(title, slug)
     if store.get(slug):
         raise ProjectError(409, "project_exists", f"Il progetto '{slug}' esiste già.")
     if code_repo:
         _check_repo(rc, code_repo)
-    confirmed = _exit_check(slug, f"{title}\n{goal}", allow_exit) if check_exit else None
+    confirmed = _exit_check(slug, f"{title}\n{goal}", allow_exit, floor) if check_exit else None
     try:
         created = rc.create_project(slug, title, goal)
     except client.RunnerError as e:
@@ -342,6 +348,17 @@ def read_file(slug: str, path: str) -> Dict[str, Any]:
     return _run(lambda rc: rc.project_file(slug, path))
 
 
+def file_content(slug: str, path: str) -> Optional[str]:
+    """Il contenuto di un file chiesto direttamente al runner, anche di un progetto che il database non conosce ancora;
+    None se il file o il progetto non ci sono. Ogni altro errore (runner fermo) si propaga."""
+    try:
+        return _run(lambda rc: rc.project_file(slug, path)).get("content") or ""
+    except ProjectError as e:
+        if e.status == 404:
+            return None
+        raise
+
+
 def file_before(slug: str, path: str) -> Dict[str, Any]:
     """Il file com'è ora (per lo stato di prima di una scrittura): `{"exists", "content"}`. Un errore del runner si propaga."""
     try:
@@ -354,12 +371,13 @@ def file_before(slug: str, path: str) -> Dict[str, Any]:
 
 
 def write_file(slug: str, path: str, content: str, by: str = "user", etag: Any = client.NO_ETAG,
-               message: Optional[str] = None, allow_exit: bool = False, check_exit: bool = True) -> Dict[str, Any]:
+               message: Optional[str] = None, allow_exit: bool = False, check_exit: bool = True,
+               floor: Optional[flows.Tag] = None) -> Dict[str, Any]:
     """Scrive un file del progetto attraverso il runner (commit e push): `{"path", "etag", "commit", "created", "pushed",
-    "push_error"}`. Gli errori del runner passano con il loro status e `code`. `check_exit`: come in `create`."""
+    "push_error"}`. Gli errori del runner passano con il loro status e `code`. `check_exit` e `floor`: come in `create`."""
     _check_path(path)
     _lookup(slug)
-    confirmed = _exit_check(slug, content, allow_exit) if check_exit else None
+    confirmed = _exit_check(slug, content, allow_exit, floor) if check_exit else None
     result = _run(lambda rc: rc.write_project_file(slug, path, content, message, etag))
     if confirmed:
         store.add_event(slug, "exit_confirmed", {**confirmed, "path": path})

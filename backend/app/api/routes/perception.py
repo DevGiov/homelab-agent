@@ -61,13 +61,15 @@ class ProposalEdits(BaseModel):
     title: Optional[str] = Field(default=None, max_length=120)
     details: Optional[str] = Field(default=None, max_length=600)
     date: Optional[str] = Field(default=None, max_length=32)
+    # Solo per un progetto: gli appunti o il testo possono uscire verso il repository dei progetti (`flow_denied`)
+    allow_exit: bool = False
 
 
-def _call(fn, *args):
+def _call(fn, *args, **kwargs):
     try:
-        return fn(*args)
+        return fn(*args, **kwargs)
     except proposals.ProposalError as e:
-        raise _error(e.status, e.code, e.message) from e
+        raise HTTPException(status_code=e.status, detail=e.detail) from e
 
 
 @router.get("/v1/proposals")
@@ -81,7 +83,8 @@ def get_proposals(status: Optional[Literal["pending", "accepted", "dismissed"]] 
 @router.post("/v1/proposals/{proposal_id}/accept")
 def accept_proposal(proposal_id: str, edits: Optional[ProposalEdits] = None) -> Dict[str, Any]:
     """Fa l'azione (con i campi corretti, se ce ne sono). Già accettata: `already` vero, e non si rifà nulla."""
-    proposal, already = _call(proposals.accept, proposal_id, edits.model_dump(exclude_none=True) if edits else {})
+    fields = edits.model_dump(exclude_none=True, exclude={"allow_exit"}) if edits else {}
+    proposal, already = _call(proposals.accept, proposal_id, fields, allow_exit=bool(edits and edits.allow_exit))
     return {"proposal": proposal, "already": already}
 
 
