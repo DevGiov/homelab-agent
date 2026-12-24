@@ -67,11 +67,11 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
 
   return (
     <>
-      {(msg.mode?.toLowerCase() === 'plan' || Boolean(msg.plan_steps?.length)) && (
+      {(msg.mode?.toLowerCase() === 'plan' || Boolean(msg.plan_steps?.length || msg.plan_structure?.nodes?.length)) && (
         <PlanViewer
           planSteps={msg.plan_steps}
           planStructure={msg.plan_structure}
-          // I `nodes` con il loro stato ci sono solo per un piano in esecuzione: non si fa ripartire
+          // I `nodes` con il loro stato ci sono solo per un piano in esecuzione o eseguito: non si fa ripartire
           onExecutePlan={msg.plan_structure?.nodes ? undefined : onExecutePlan}
           isLoading={isLoading}
         />

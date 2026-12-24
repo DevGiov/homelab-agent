@@ -128,6 +128,12 @@ describe('AssistantDetails — piano (ISS-34)', () => {
     expect(screen.queryByRole('button', { name: /Avvia Esecuzione Piano/ })).toBeNull();
   });
 
+  it('un piano già eseguito resta con lo stato dei passi', () => {
+    renderDetails(message({ mode: 'act', plan_structure: { nodes: [{ id: '1', tool_name: 'allocate_ip', status: 'failed' }] } }));
+    expect(screen.getByText('Fallito')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Avvia Esecuzione Piano/ })).toBeNull();
+  });
+
   it('un piano solo proposto si può ancora eseguire', () => {
     renderDetails(message({ mode: 'plan', plan_steps: ['Riserva un IP'] }));
     expect(screen.getByRole('button', { name: /Avvia Esecuzione Piano/ })).toBeTruthy();

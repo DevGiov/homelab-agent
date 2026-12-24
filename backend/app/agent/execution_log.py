@@ -291,13 +291,16 @@ class _PlanRun:
             return "failed"
         return "success" if log.timestamp_end else "running"
 
+    def _nodes(self) -> List[Dict[str, Any]]:
+        """I passi con il loro stato, per chi guarda. Senza argomenti: non servono e possono contenere dati riservati."""
+        return [{"id": str(step.get("id", i + 1)), "tool_name": step.get("tool", ""),
+                 "description": step.get("description", ""),
+                 "depends_on": [] if step.get("depends_on") is None else [str(step["depends_on"])],
+                 "status": self._step_status(i)}
+                for i, step in enumerate(self.steps)]
+
     def _publish_plan(self) -> None:
-        """Senza argomenti: il piano mostrato non ne ha bisogno e possono contenere dati riservati."""
-        nodes = [{"id": str(step.get("id", i + 1)), "tool_name": step.get("tool", ""),
-                  "description": step.get("description", ""),
-                  "depends_on": [] if step.get("depends_on") is None else [str(step["depends_on"])],
-                  "status": self._step_status(i)}
-                 for i, step in enumerate(self.steps)]
+        nodes = self._nodes()
         emit_plan([node["description"] or node["tool_name"] for node in nodes], nodes)
 
     def _plan_text(self) -> str:
@@ -417,7 +420,7 @@ class _PlanRun:
         log_dicts[-1].update(approval)
         answer = "\n".join(self.exec_lines)
         return {"plan": {"mode": "act", "tool_needed": True, "direct_answer": answer, "execution_log": log_dicts},
-                "plan_structure": self.plan_struct, "execution_trace": log_dicts, "final_response": answer,
+                "plan_structure": {**self.plan_struct, "nodes": self._nodes()}, "execution_trace": log_dicts, "final_response": answer,
                 "tag": self.tag.to_dict(), **approval}
 
     def advance(self) -> Dict[str, Any]:
@@ -555,7 +558,8 @@ class _PlanRun:
 
         if self.stopped or (stopped and self.has_error):
             done = sum(1 for e in self.execution_log if not e.error)
-            self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** I {done} passi già eseguiti restano come sono.")
+            kept = "Il passo già eseguito resta com'è." if done == 1 else f"I {done} passi già eseguiti restano come sono." if done else ""
+            self.exec_lines.append(f"\n⏹️ **Piano interrotto dall'utente.** {kept}".rstrip())
         elif not self.has_error:
             self.exec_lines.append("\n🎉 **Tutti i passaggi del piano sono stati eseguiti con successo su Proxmox!**")
         self._record_notes()
@@ -565,7 +569,7 @@ class _PlanRun:
         ans = "\n".join(self.exec_lines)
         log_dicts = [log.to_dict() for log in self.execution_log]
         plan = {"mode": "act", "tool_needed": True, "direct_answer": ans, "execution_log": log_dicts}
-        return {"plan": plan, "plan_structure": self.plan_struct, "execution_trace": log_dicts, "final_response": ans,
+        return {"plan": plan, "plan_structure": {**self.plan_struct, "nodes": self._nodes()}, "execution_trace": log_dicts, "final_response": ans,
                 "tag": self.tag.to_dict()}
 
 

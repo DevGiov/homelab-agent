@@ -40,8 +40,11 @@ def test_the_snapshot_carries_the_plan_and_the_state_of_its_steps_as_they_progre
         seen.append(sess.get_snapshot())
         return RESULTS.get(tool, {"status": "ok"})
 
-    _run(sess, execute)
+    out = _run(sess, execute)
 
+    # La risposta finale, che si salva, mostra ancora i passi (e il piano com'era, per i turni dopo)
+    assert _statuses(out) == ["success", "success", "success"] and out["plan_structure"]["steps"] == PLAN["steps"]
+    assert "nodes" not in PLAN
     assert seen[0]["plan_steps"] == ["Riserva un IP", "Crea il container", "Aggiunge il DNS"]
     assert seen[0]["plan_structure"]["nodes"][1] == {
         "id": "2", "tool_name": "proxmox-mcp__create_lxc_from_template", "description": "Crea il container",

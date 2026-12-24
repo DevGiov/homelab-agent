@@ -317,7 +317,7 @@ def test_a_stopped_plan_neither_rolls_back_nor_asks_for_a_rollback_plan():
     assert executed == ["proxmox-mcp__allocate_ip", "proxmox-mcp__create_lxc_from_template"]
     assert not ask.called
     assert "Rollback" not in out["final_response"]
-    assert "I 1 passi già eseguiti restano" in out["final_response"]
+    assert "Il passo già eseguito resta com'è." in out["final_response"]
 
 
 def test_a_stopped_turn_does_not_stop_what_its_caller_does_next():
