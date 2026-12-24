@@ -1,7 +1,8 @@
 # Voce nella Web UI: dettatura, lettura, chiamata
 
-**Data:** 23/12/2026
-**Stato:** costruite dettatura, lettura (V1) e chiamata con i lavori in background (V2, V3). Resta la prova con un microfono e un altoparlante veri.
+**Data:** 24/12/2026
+**Stato:** costruite dettatura, lettura (V1) e chiamata con i lavori in background (V2, V3). Dalle prime chiamate vere vengono il controllo di ciò che si è sentito e il server di
+ascolto ([sezione 5](#5-ciò-che-si-è-sentito-24122026)). Resta da misurare l'ascolto sulla voce dell'utente.
 **Riferimenti:** [CHANNELS_DESIGN](CHANNELS_DESIGN.md) (note vocali di Telegram, voce con Home Assistant), [TASKS_DESIGN 5.8](../tasks/TASKS_DESIGN.md#58-canali-e-voce)
 
 ## 1. Obiettivo
@@ -15,10 +16,10 @@ continua: «a che punto è?», «fermalo», «nel frattempo dimmi...».
 | Pezzo | Dove |
 | :--- | :--- |
 | `GET /v1/voice` | se il server ha una voce; altrimenti i pulsanti non compaiono |
-| `POST /v1/voice/transcribe` | audio → testo; stessa strada delle note vocali ([voice.py](../../backend/app/channels/voice.py)) |
+| `POST /v1/voice/transcribe` | audio → testo; stessa strada delle note vocali ([voice.py](../../backend/app/channels/voice.py)), poi il controllo delle parole ([sezione 5](#5-ciò-che-si-è-sentito-24122026)) |
 | `POST /v1/voice/speak` | testo → PCM a 16 bit in streaming, una frase alla volta |
 | `POST /v1/voice/warm` | carica il modello mentre l'utente sta ancora parlando |
-| Cosa si legge | [speech.py](../../backend/app/channels/speech.py): senza Markdown, indirizzi ed emoji; codice, tabelle e grafici si annunciano («La tabella è nella chat.») |
+| Cosa si legge | [speech.py](../../backend/app/channels/speech.py): senza Markdown, indirizzi, emoji e parole di un altro alfabeto; codice, tabelle e grafici si annunciano («La tabella è nella chat.») |
 | Numeri | [numbers_it.py](../../backend/app/channels/numbers_it.py): in lettere, se `VOICE_LANGUAGE=it` |
 | Web UI | `useDictation` (microfono o file), `useSpeech` (una lettura alla volta), pulsante nel campo e «Ascolta» sotto la risposta |
 
@@ -30,12 +31,16 @@ continua: «a che punto è?», «fermalo», «nel frattempo dimmi...».
 - **Il microfono vuole HTTPS.** Su HTTP il pulsante apre la scelta di un file, che su un telefono può proporre il registratore.
 
 **Impostazioni** (scheda «Voce e modelli», sezioni `voice` e `models` di [RUNTIME_SETTINGS_DESIGN](../settings/RUNTIME_SETTINGS_DESIGN.md#10-le-sezioni-voice-e-models-23122026)): il
-modello che ascolta, chi legge (un modello del provider locale o un server di sintesi), la voce, la lingua, e il modello dei compiti di servizio, titoli compresi.
+chi ascolta e chi legge (un modello del provider locale o un server a parte), la voce, la lingua, il controllo delle parole e il vocabolario dell'utente, e il modello dei compiti di
+servizio, titoli compresi.
 «Ascolta una prova» usa ciò che è salvato.
 
 **Il server di sintesi** è il servizio facoltativo [`tts`](../../tts/server.py) del compose: Piper sulla sola CPU, con la stessa API di llama-server. Sta in un'immagine a
 parte perché Piper è GPL-3.0. Il suo indirizzo (`SPEECH_URL`) si imposta solo nel `.env`: riceve il testo delle risposte, che può essere privato. Un segreto non ci va. Il container
 sta su una rete interna senza uscita verso Internet, e la telemetria di onnxruntime (attiva all'import dalla libreria stessa) è spenta con `ORT_DISABLE_TELEMETRY`, qui e nel backend.
+
+**Il server di ascolto** è il servizio facoltativo [`stt`](../../stt/Dockerfile): llama-server con Cohere Transcribe 2.0 Nano (Apache-2.0), sulla sola CPU, isolato come `tts`. Modello e
+programma hanno versione e impronta fisse. Indirizzo: `LISTEN_URL`, solo nel `.env`. Occupa circa 630 MB di memoria.
 
 Tempi misurati (LFM3-Omni-2B sulla scheda piccola): trascrizione di 5 s di parlato in circa 2 s, con la conversione nel browser; prima parola della
 lettura in 0,8 s; la sintesi dura circa il 90% dell'audio, quindi le frasi si susseguono senza pause. **Se la scheda piccola ha caricato un altro
@@ -76,28 +81,41 @@ finisce), [`call_news.py`](../../backend/app/channels/call_news.py) (gli annunci
 
 - **Fine della frase:** Silero VAD 6.3 sul server, su CPU (3,3 ms per secondo di audio). La pausa che chiude una frase si sceglie nelle impostazioni (0,6 s).
   Se l'utente riprende a parlare mentre si trascrive, le due parti diventano un solo messaggio.
-- **Risposte parlate:** il canale `voice` con la sua istruzione: una o due frasi, al massimo 40 parole, numeri in cifre. Il resto lo chiede l'utente.
+- **Risposte parlate:** il canale `voice` con la sua istruzione: lunghezza secondo la richiesta (tabella sotto), numeri in cifre, niente offerte finali.
 - **La prima frase si sintetizza appena è completa**, mentre il modello scrive le altre.
 - **Se il modello tarda** più di 4 s, una frase già sintetizzata («Vediamo.») riempie il silenzio; a 10 s un'altra.
-- **Interruzione:** appena l'utente parla la voce si sospende. Se erano parole la risposta si annulla, se era un rumore riprende. L'eco dell'altoparlante lo toglie il browser.
+- **Interruzione:** appena l'utente parla la voce si sospende. Poi si guarda che cosa ha detto ([sezione 5](#5-ciò-che-si-è-sentito-24122026)): una richiesta annulla la risposta, «stop» la
+  annulla e basta, un rumore o un «ok» la fanno riprendere da dov'era. L'eco dell'altoparlante lo toglie il browser.
 - **Ricerca sul web:** in una chiamata il router la sceglie solo per ciò che cambia nel tempo o se l'utente la chiede. Prima «in che anno è uscito il primo iPhone» impiegava 20 s.
 - **La conversazione è una normale**: si vede scritta e si continua con la tastiera. Chiudere non ferma il turno in corso.
 - **Una chiamata alla volta**: una nuova chiude la precedente; dieci minuti senza parole la chiudono. In incognito non c'è.
 - **Accesso:** la chiave API sta nel primo messaggio (un browser non può metterla in un'intestazione) e il collegamento da un altro sito è rifiutato.
 
-**Tempi misurati il 23/12/2026** (Qwen4-35B-A3B su NInfer, trascrizione con LFM3-Omni sulla scheda piccola, voce Piper; frasi sintetiche):
+**Tempi misurati** (Qwen4-35B-A3B su NInfer, voce Piper; frasi sintetiche; 23/12 con LFM3-Omni, 24/12 con il server di ascolto e il controllo):
 
 | Dalla fine della frase | Tempo |
 | :--- | :--- |
 | Il server considera finita la frase | 0,5 s |
-| Parole trascritte | 1,1-1,5 s |
-| Prima parola della risposta, senza strumenti | 2,8-3,8 s; la prima domanda dopo un riavvio del backend più di 4 s |
+| Parole trascritte | 23/12: 1,1-1,5 s. 24/12, già controllate: 1,0-1,3 s; 1,7-2,5 s se nel frattempo si sintetizza la voce, che usa la stessa CPU |
+| Prima parola della risposta, senza strumenti | 2,8-3,8 s; oltre 4 s la prima domanda, quando il modello non ha in memoria le istruzioni |
 | «Ci penso io», per un lavoro mandato in background | 2,9-4,7 s |
 | Risposta con uno strumento, una ricerca o un task che usa lo stesso modello | riempitivo a 4,5 s, poi la risposta; con il meteo dal web circa 15 s |
 | La voce si ferma quando l'utente parla sopra | 0,3 s |
 
 **Istruzione di stile.** «Spoken aloud… like a person talking» faceva scrivere le cifre in lettere al modello compresso, e sbagliarle («due mila settantadue»). «Un messaggio breve
 che verrà letto», con tre esempi in cifre, le scrive giuste: 5 domande su 5 sul prompt intero.
+
+**Lunghezza.** Le prime chiamate vere davano risposte troppo brevi. Non era il livello di ragionamento: era il tetto di 40 parole nell'istruzione. Parole per risposta, media di più prove:
+
+| Domanda | Tetto di 40 parole: `low` / `medium` / `high` | Lunghezza secondo la richiesta: `low` / `medium` / `high` |
+| :--- | :--- | :--- |
+| «Parlami di…» | 29 / 34 / 38 | 110 / 126 / 134 |
+| «Approfondisci» | 31 / 37 / 32 | 210 / 177 / 207 |
+| «Che ore sono» | 8 | 8 |
+
+**Parole straniere.** Nelle risposte lunghe il modello compresso a 2 bit mette circa una parola inglese o cinese ogni 200-250. Non dipende dal campionamento né dall'istruzione: 140 risposte con
+`presence_penalty` 1,5 e 0, `min_p`, temperatura 0,3 e istruzioni in italiano danno lo stesso risultato. Le parole di un altro alfabeto non si leggono (la voce diceva «cinese lettera»); per le altre
+serve un modello meno compresso.
 
 ## 4. Lavori lunghi durante la chiamata (V3)
 
@@ -124,13 +142,86 @@ segreti si dice solo che c'è una novità.
 **Le approvazioni a voce no**: l'annuncio dice che serve una conferma, che si dà dalla chat. Nelle prove «a cosa serve lo swap» è stato capito «a questa serve lo swap», ed è partito un lavoro che voleva
 cambiare la memoria di un container: la conferma lo ha fermato.
 
-## 5. Decisioni
+## 5. Ciò che si è sentito (24/12/2026)
+
+Nelle prime cinque chiamate vere, circa 45 frasi, una decina non le aveva dette nessuno («Grazie.», «una volta», «e come»). Una ha annullato una risposta attesa da 17 secondi, un'altra ha avviato
+un lavoro. Molte parole tecniche erano sbagliate («QN4», «in Kling 2»), e una frase con una pausa in mezzo partiva a metà. Le parole fantasma si riproducono: vengono da rumori di casa, che il
+rilevatore di voce lascia passare e il modello trascrive comunque.
+
+### 5.1 Chi ascolta
+
+Rumori: 360 suoni di ESC-50 (tosse, risate, stoviglie, cani…), da vicino e piano; 57 passano dal rilevatore. Parlato: 28 minuti di FLEURS in italiano. Frasi tecniche: 34 frasi delle chiamate lette da
+quattro voci sintetiche, con l'acustica di un telefono.
+
+| Modello | Rumori scritti come parole, su 57 | Parole sbagliate, FLEURS | Parole sbagliate, frasi tecniche | Termini tecnici giusti |
+| :--- | :--- | :--- | :--- | :--- |
+| LFM3-Omni-2B (prima) | 41, metà delle volte «Grazie.» | 4,12% | 12,45% | 61% |
+| Parakeet TDT 0.6B v3 | 40 | 2,27% | 11,2% | 59% |
+| Qwen3-ASR 1.7B | 55, a volte senza fine | 2,68% | 15,1% (9,2% con il vocabolario nel prompt) | 54% (88%) |
+| **Cohere Transcribe 2.0 Nano** | **15** | **1,65%** | **6,6%** | **76%** |
+| Cohere Transcribe 2.0 (2B) | 5 | 0,95% | 5,6% | 80% |
+
+Scelto il Nano: con il controllo qui sotto il 2B non dà di più, e il Nano gira sulla CPU (0,4 s per 3 s di audio, 4 thread) senza occupare una scheda.
+
+### 5.2 Il controllo
+
+[`hearing.py`](../../backend/app/channels/hearing.py): prima di usare le parole, una chiamata breve al modello della conversazione. Vede gli ultimi messaggi, che cosa sta facendo l'assistente (fermo, prepara una
+risposta, sta dicendo «…») e il vocabolario dell'utente. Restituisce le parole corrette e che cosa farne:
+
+| Esito | Esempi | Nella chiamata |
+| :--- | :--- | :--- |
+| `request` | una domanda, un comando, «sì» a un'offerta | un turno, con le parole corrette |
+| `aside` | un rumore, «ok» mentre l'assistente parla, la sua stessa voce | si mostra «Ignorato: …», la voce riprende |
+| `stop` | «stop», «basta così» | la voce si ferma, senza un'altra risposta |
+| `unfinished` | «Scusa, intendevo…» | si aspetta il resto; dopo 4 s senza altro si risponde a quello che c'è |
+
+- **È un aiuto, non un passaggio obbligato.** Spento, oltre 3 s, o senza risposta: valgono le parole com'erano, come richiesta.
+- **Riservatezza:** vede gli stessi dati del router, con la stessa etichetta e lo stesso provider. Le parole non vanno nei log.
+- **Dettatura e note vocali di Telegram:** si usa solo il testo corretto. Oltre 2000 caratteri il testo resta com'è.
+- **Il vocabolario si scrive come si pronuncia:** con «IQ2_S» correggeva «la IQ2», detta giusta.
+
+Risultati, attraverso il codice vero (Qwen4-35B-A3B, 0,25-0,45 s a frase):
+
+| Prova | Prima | Dopo |
+| :--- | :--- | :--- |
+| Rumori che fanno agire la chiamata, su 57 | 41 | 1-2 |
+| Parole sbagliate nelle frasi tecniche (Nano) | 6,64% | 3,18% |
+| Termini tecnici giusti | 103 su 136 | 128 su 136 |
+| Parole sbagliate nell'italiano comune (60 frasi) | 2,02% | 2,09% |
+| Esito giusto, 115 frasi usate per mettere a punto l'istruzione | | 112 |
+| Esito giusto, 48 frasi nuove | | 45 |
+
+Gli errori rimasti trattano quasi sempre come richiesta una frase spezzata o un rumore, cioè come prima del controllo. Nessuna richiesta di fermare un lavoro è diventata un semplice «stop».
+
+### 5.3 Quanta voce serve per interrompere
+
+Il rilevatore decide a pezzi di 32 ms. «Stop» letto da quattro voci, in otto allineamenti:
+
+| Voce di fila | «Stop» persi, su 32 | Rumori che sospendono la voce, su 360 |
+| :--- | :--- | :--- |
+| 384 ms (prima) | 21 | 12 |
+| 288 ms | 11 | 16 |
+| **256 ms** | **0** | 20 |
+| 192 ms | 0 | 29 |
+
+Un rumore in più ora costa solo una pausa di 1-2 secondi: poi la voce riprende.
+
+### 5.4 Provato e scartato
+
+- **Smart Turn 3.2**, un modello che dice se la frase è finita: trova la fine nel 99% dei casi, ma prende per fine anche il 61% delle pause interne.
+- **Lasciare tutto al modello che ascolta**, con il vocabolario nel prompt: Qwen3-ASR lo usa bene, ma scrive parole per quasi ogni rumore.
+
+### 5.5 Limiti
+
+L'audio non si salva, quindi il confronto usa registrazioni pubbliche e voci sintetiche: sulla voce dell'utente, con il suo microfono, l'ascolto non è misurato.
+
+## 6. Decisioni
 
 Deciso dall'utente il 23/12/2026 e fatto: i titoli al modello della conversazione; HTTPS per la Web UI, solo in rete locale e VPN; il confronto delle voci.
 
 La voce della chiamata, scelta dall'utente il 23/12/2026: Piper `paola-medium`.
 
-## 6. Ordine
+## 7. Ordine
 
 | Fase | Contenuto | Finita quando |
 | :--- | :--- | :--- |
@@ -138,4 +229,5 @@ La voce della chiamata, scelta dall'utente il 23/12/2026: Piper `paola-medium`.
 | V2a ✅ | I tool per i propri task | «a che punto è?» riceve una risposta giusta in chat: provato con il modello locale |
 | V2b ✅ | La chiamata senza lavori lunghi | sotto i 4 s dalla fine della frase alla voce: 2,8-3,8 s senza strumenti |
 | V3 ✅ | Delega e annunci nella chiamata | un controllo dei container e una ricerca lunga avviati, interrogati e annunciati parlando |
-| Dopo | Microfono e altoparlante veri: eco, rumore di casa, telefono con lo schermo spento | provata dall'utente |
+| Ascolto ✅ | Controllo delle parole, server di ascolto, lunghezza secondo la richiesta | dalle chiamate vere del 24/12: [sezione 5](#5-ciò-che-si-è-sentito-24122026) |
+| Dopo | L'ascolto misurato sulla voce dell'utente; eco e telefono con lo schermo spento | provata dall'utente |

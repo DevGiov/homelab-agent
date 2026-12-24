@@ -178,7 +178,8 @@ Verifica: 50 test nuovi in `tests/test_telegram.py`, con la Bot API finta (`http
 - **Non provato**: una nota vocale vera mandata da Telegram. La catena decodifica, divisione e trascrizione è stata provata nel backend in produzione (4,8 s di OGG in 2,1 s, testo giusto).
 - **Limiti**: solo il campo `voice`; un file audio (`audio`, `document`) o un video riceve l'avviso. Il testo trascritto vale come un messaggio scritto: se il turno usa un provider cloud, il testo ci va (l'audio no).
 
-La stessa trascrizione serve alla dettatura della Web UI, e la voce legge le risposte: [VOICE_DESIGN](VOICE_DESIGN.md) (23/12/2026), con il progetto della chiamata.
+La stessa trascrizione serve alla dettatura della Web UI, e la voce legge le risposte: [VOICE_DESIGN](VOICE_DESIGN.md) (23/12/2026), con il progetto della chiamata. Dal 24/12/2026 le
+parole di una nota vocale passano da un controllo che corregge quelle sentite male ([sezione 5.2](VOICE_DESIGN.md#52-il-controllo)).
 
 ## 9. Da costruire
 

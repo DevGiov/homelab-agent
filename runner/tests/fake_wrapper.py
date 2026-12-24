@@ -1,10 +1,10 @@
 """A stand-in for the workspace wrappers (claude-delegate, agy-call, grok-delegate). Never calls a real CLI.
 
-It logs every start and end to the JSONL file in FAKE_LOG and follows directives found in the prompt,
-one per line:
+It logs every start and end to the JSONL file in FAKE_LOG (SIGINT ends it with 130, logged as "sigint") and follows
+directives found in the prompt, one per line:
 
     EDIT:<path>=<content>   write a file inside --dir
-    SLEEP:<seconds>         sleep (SIGINT ends the process with 130, logged as "sigint")
+    SLEEP:<seconds>         sleep
     IGNORE_SIGINT           ignore SIGINT from now on (SIGTERM is logged as "sigterm" and ends with 143)
     SPAWN_CHILD             start `sleep 60` in the same process group, log its pid
     STDERR:<text>           print a line on stderr
@@ -41,9 +41,17 @@ def on_sigterm(name):
 
 
 def main():
-    argv = sys.argv[1:]
     name = Path(sys.argv[0]).name
     signal.signal(signal.SIGTERM, on_sigterm(name))
+    signal.signal(signal.SIGINT, signal.default_int_handler)  # a suite started with `&` in a shell inherits it ignored
+    try:
+        return run(name, sys.argv[1:])
+    except KeyboardInterrupt:  # also right after "start", before the sleep: a test sends it as soon as it reads the log
+        log({"event": "sigint", "cli": name, "pid": os.getpid()})
+        return 130
+
+
+def run(name, argv):
     prompt = sys.stdin.read() if argv[-1:] == ["-"] else ""
     workdir = Path(opt(argv, "--dir"))
     log({"event": "start", "cli": name, "argv": argv, "prompt": prompt, "cwd": os.getcwd(),
@@ -58,11 +66,7 @@ def main():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(content + "\n", encoding="utf-8")
         elif line.startswith("SLEEP:"):
-            try:
-                time.sleep(float(line[6:]))
-            except KeyboardInterrupt:
-                log({"event": "sigint", "cli": name, "pid": os.getpid()})
-                return 130
+            time.sleep(float(line[6:]))
         elif line == "IGNORE_SIGINT":
             signal.signal(signal.SIGINT, signal.SIG_IGN)
         elif line == "SPAWN_CHILD":
