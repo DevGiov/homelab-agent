@@ -1,7 +1,7 @@
 # Impostazioni modificabili dalla Web UI: design
 
 **Data:** 27 novembre 2026
-**Stato:** principio deciso dal maintainer il 27/11/2026; R1 (canali e Telegram): backend costruito il 27/11/2026 sul ramo `feat/r1-settings-backend` ([sezione 8](#8-r1-come-è-stato-costruito)), interfaccia in costruzione; non ancora provato dal vivo.
+**Stato:** principio deciso dal maintainer il 27/11/2026; R1 (canali e Telegram): backend costruito il 27/11/2026 sul ramo `feat/r1-settings-backend` ([sezione 8](#8-r1-come-è-stato-costruito)), interfaccia in costruzione; non ancora provato dal vivo. R2 (ricerca web, agente, metriche, scheduler): costruito il 24/12/2026 sul ramo `feat/r2-settings` ([sezione 11](#11-r2-come-è-stato-costruito-24122026)), non ancora provato dal vivo.
 **Contesto:** oggi il backend legge 39 impostazioni dal `.env` all'avvio. Solo i provider di modelli si gestiscono dalla Web UI ([PROVIDERS_DESIGN.md, 5.8](../providers/PROVIDERS_DESIGN.md#58-provider-gestiti-dalla-web-ui-pu)). Cambiare il resto vuol dire entrare nel container, scrivere il file e ricreare il backend.
 
 ---
@@ -26,13 +26,13 @@ Decisione del maintainer del 27/11/2026:
 | `API_SECRET_KEY`, `ALLOW_INSECURE`, `CORS_ORIGINS`, `RATE_LIMIT`, `DATA_DIR` e percorsi derivati | Solo `.env` | — |
 | Provider: `LLAMA_CPP_URL`, `OLLAMA_URL`, `DEFAULT_MODEL`, `*_CLEARANCE`, Bedrock e AWS | UI, subito | ✅ PU |
 | Canali: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_CLEARANCE`, `WEB_UI_URL`, `CHANNEL_REPLY_TIMEOUT_SECONDS` | UI, subito (il canale si riavvia da solo) | **R1** |
-| Ricerca web: `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | UI, subito | R2 |
+| Ricerca web: `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` (sezione `search`, scheda "Ricerca web") | UI, subito | ✅ R2 ([11](#11-r2-come-è-stato-costruito-24122026)) |
 | Brave Search API: `BRAVE_SEARCH_API_KEY` (credenziale), con interruttore, budget mensile, prezzo per 1.000 richieste e richieste al secondo (sezione `search`, scheda "Ricerca web"; consumo del mese in `mcp.db`, tabella `search_usage`) | UI, subito | W11 ([09-ROUND3](../status/09-ROUND3-2026-12-07.md)) |
-| Agente: `AGENT_OBSERVATION_LIMIT`, `TRUNCATION_LIMIT`, `AGENT_INTERLEAVED_THINKING` | UI, subito | R2 |
-| Servizi: `WATCHDOG_URL` | UI, subito | R2 |
+| Agente: `AGENT_OBSERVATION_LIMIT`, `TRUNCATION_LIMIT`, `AGENT_INTERLEAVED_THINKING` (sezione `agent`, scheda "Agente") | UI, subito (il loop li legge quando parte) | ✅ R2 |
+| Servizi: `WATCHDOG_URL` (sezione `agent`) | UI, subito | ✅ R2 |
 | Sandbox: `FIRECRACKER_API_URL`, `FIRECRACKER_LOG_URL`, `FIRECRACKER_KERNEL_PATH`, `FIRECRACKER_ROOTFS_PATH` | Solo `.env`: la sandbox può ricevere dati `private`, e l'indirizzo decide dove vanno (come `LISTEN_URL` e `SPEECH_URL`) | — |
 | Audio delle chiamate: `CALL_AUDIO_DIR` | Solo `.env` (un percorso di dati); l'interruttore `keep_call_audio` è nella sezione `voice` | [VOICE_DESIGN 5.6](../channels/VOICE_DESIGN.md#56-laudio-delle-chiamate-per-un-giorno) |
-| Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` | UI; il campionatore e lo scheduler si riavviano da soli, se non si può: "dal prossimo riavvio" | R2 |
+| Metriche e automazioni: `METRICS_SAMPLE_INTERVAL_S`, `METRICS_RETENTION_DAYS`, `ENABLE_AUTOMATION_SCHEDULER` (sezione `system`, scheda "Agente") | UI, subito: il campionatore e lo scheduler si riavviano da soli | ✅ R2 |
 | MetaMCP: `METAMCP_URL`, `METAMCP_API_KEY` | UI, con riconnessione del client MCP | R3 |
 | Contesto della conversazione: `MEMORY_AUTOCOMPACT` (acceso), `MEMORY_AUTOCOMPACT_THRESHOLD` (0,8; da 0,5 a 0,95) (sezione `memory`, scheda "Memoria") | UI, subito (vale dal turno successivo) | W23 ([11-USAGE](../status/11-USAGE-2026-12-15.md#w23-as-built-an-explicit-visible-context)) |
 | Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
@@ -142,28 +142,31 @@ Una scheda sola, «Voce e modelli», con due riquadri. Stesse route delle altre 
 - **`models`** ([`agent/role_config.py`](../../backend/app/agent/role_config.py)): un campo per ruolo di servizio, base `ROLE_MODELS`; vuoto = il modello della conversazione, anche se il `.env` ne indica
   uno. Il revisore della modalità auto non c'è, perché usa sempre il modello del turno.
 
-## 11. R2: contratto (24/12/2026)
+## 11. R2: come è stato costruito (24/12/2026)
 
-Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/{sezione}`). Tutto vale subito: nessun campo vuole un riavvio.
+Le impostazioni rimaste nel solo `.env`, con lo stesso modulo e le stesse route delle altre sezioni (`GET`, `PATCH`, `POST .../reset` su `/v1/settings/{sezione}`). Tutto vale subito: nessun campo vuole un riavvio. Non provato su un'istanza vera.
 
 | Sezione | Campo | Base (`.env`) | Valori | Conferma (`confirm: true`) |
 | :--- | :--- | :--- | :--- | :--- |
-| `search` (esiste) | `searxng_url` | `SEARXNG_URL` | URL http/https o vuoto (= spento); perde la barra finale | sì, quando cambia verso un indirizzo non vuoto diverso da quello di prima: riceve il testo delle ricerche |
+| `search` | `searxng_url` | `SEARXNG_URL` | URL http/https o vuoto (= spento); perde la barra finale | quando cambia verso un indirizzo non vuoto diverso: riceve il testo delle ricerche |
 | | `searxng_engines` | `SEARXNG_ENGINES` | lista di nomi `[a-z0-9 _.-]`, al massimo 20 | |
-| | `primary_lang`, `fallback_lang` | `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | codice come `it` o `en` | |
-| `agent` (nuova) | `observation_limit` | `AGENT_OBSERVATION_LIMIT` | intero 500-50.000 | |
+| | `primary_lang`, `fallback_lang` | `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` | codice come `it`, `en`, `it-IT`; il ripiego può essere vuoto | |
+| `agent` | `observation_limit` | `AGENT_OBSERVATION_LIMIT` | intero 500-50.000 | |
 | | `truncation_limit` | `TRUNCATION_LIMIT` | intero 5.000-400.000, non sotto `observation_limit` | |
 | | `interleaved_thinking` | `AGENT_INTERLEAVED_THINKING` | `auto`, `on`, `off` | |
 | | `watchdog_url` | `WATCHDOG_URL` | URL http/https o vuoto (= spento) | |
-| `system` (nuova) | `metrics_sample_interval_s` | `METRICS_SAMPLE_INTERVAL_S` | 0 (= spento) o 10-3.600 | |
-| | `metrics_retention_days` | `METRICS_RETENTION_DAYS` | intero 1-365 | sì, quando si abbassa: la pulizia cancella le metriche più vecchie |
+| `system` | `metrics_sample_interval_s` | `METRICS_SAMPLE_INTERVAL_S` | 0 (= spento) o 10-3.600 | |
+| | `metrics_retention_days` | `METRICS_RETENTION_DAYS` | intero 1-365 | quando si abbassa: la pulizia cancella le metriche più vecchie |
 | | `automation_scheduler` | `ENABLE_AUTOMATION_SCHEDULER` | bool | |
 
-- **Un valore del `.env` fuori intervallo** vale il predefinito, con il motivo in `env_errors`, come nella sezione `memory`.
-- **`apply` di `system`:** il campionatore e lo scheduler delle automazioni si fermano e ripartono da soli. Spegnere lo scheduler non tocca le run in corso; riaccenderlo rilegge le automazioni. Prima che il servizio sia
-  avviato (`startup.start`) `apply` non avvia nulla.
-- **Stato:** `search` aggiunge se SearXNG risponde; `agent` se il watchdog risponde; `system` se il campionatore e lo scheduler girano davvero.
-- **Le valutazioni** (`app.evals --interleaved`) forzano ancora il pensiero tra i passi per la loro esecuzione, anche se la UI ne ha impostato un altro.
-- **UI:** i campi di SearXNG nella scheda "Ricerca web"; una scheda nuova "Agente" con due riquadri: "Limiti e modelli" (`agent`) e "Metriche e automazioni" (`system`). Con lo scheduler spento la scheda dice che le automazioni
-  programmate non partono.
-- **R3 (MetaMCP):** il server predefinito è già una riga del registro dei server MCP, che si modifica dalla scheda "MCP". Da verificare se manca altro prima di costruire.
+- **Lettura:** `runtime_settings.effective(sezione)` dà tutti i campi, con i predefiniti dichiarati se la lettura fallisce; le funzioni di ogni modulo (`searxng_config`, `agent_limits`, `system_settings`, ...) passano da lì. L'agent loop legge i limiti una volta, quando parte o riprende.
+- **Un valore del `.env` fuori intervallo** vale il predefinito, con il motivo in `env_errors`.
+- **Vincolo tra campi** (`Section.check`): una modifica che tocca `observation_limit` o `truncation_limit` e li lascia in conflitto è un 422; se il conflitto viene dal `.env`, il tetto vale il più grande tra il predefinito e `observation_limit`.
+- **`apply`:** `search` svuota la cache delle ricerche e i motori sospesi; `agent` svuota la cache del watchdog; `system` chiama `startup.apply_system_settings`: il campionatore riparte sempre (così una conservazione più corta pulisce subito), lo scheduler si ferma o parte solo se cambia. I job girano sul loop del servizio, che `startup.start` ricorda anche a scheduler spento. Prima di `startup.start` e dopo `stop` non parte nulla.
+- **Stato:** `search.status.searxng_reachable` e `agent.status.watchdog_reachable` (`null` se spenti; una richiesta con 2 s di attesa a ogni lettura della sezione); `system.status.sampler_running` e `scheduler_running`.
+- **Le valutazioni** (`app.evals --interleaved`, anche il predefinito `auto`) forzano il pensiero tra i passi per la sola loro esecuzione con `reasoning.forced_interleaved`, sopra UI e `.env`.
+- **UI:** i campi di SearXNG nella scheda "Ricerca web" (il ripristino della scheda vale per Brave e SearXNG insieme); la scheda nuova "Agente" con i riquadri "Limiti e modelli" e "Metriche e automazioni".
+
+Differenze dal contratto: il ripiego della lingua può essere vuoto (= non si riprova, come prima con `SEARCH_FALLBACK_LANG=`); nel `.env` i nomi dei motori si accettano anche in maiuscolo (si salvano in minuscolo); il vincolo dal `.env` qui sopra.
+
+**R3 (MetaMCP), verificato il 24/12/2026:** non si cambia ancora dalla UI. Il server predefinito compare nella scheda "MCP" ma viene dal `.env` (`store.builtin_server`), è di sola lettura (le API rispondono 400 e la scheda non mostra la modifica) e `/v1/status` legge `METAMCP_URL` direttamente.
