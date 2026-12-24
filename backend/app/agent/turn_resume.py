@@ -4,7 +4,7 @@ from typing import Any, Dict
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var
 from app.agent.turn_reasoning import TurnReasoning
-from app.security import flows
+from app.security import flows, provider_grant
 
 
 def clean_sources(state: AgentState) -> Dict[str, Any]:
@@ -40,6 +40,8 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         # Scelta dell'utente e difficoltà del router: il livello di ragionamento delle fasi, anche dopo una ripresa
         "reasoning": TurnReasoning.from_state(state).to_dict(),
         "incognito": bool(state.get("incognito")),
+        # Il consenso vale per la risposta, anche se in mezzo c'è un'approvazione (app.security.provider_grant)
+        "provider_grant": provider_grant.reasons(),
         "security_mode": state.get("security_mode") or "auto",
         # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
         "request_forwarded": flows.is_forwarded(state.get("request_tag")),

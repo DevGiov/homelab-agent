@@ -17,13 +17,13 @@ export const AutoReviewNote: React.FC<AutoReviewNoteProps> = ({ review, compact 
   if (!review) return null;
   const decision = normalizeAutoDecision(review.decision);
   if (!decision) return null;
-  const shadow = review.phase === AUTO_PHASE_SHADOW;
-  const stopped = !shadow && decision === 'deny';
+  const observing = review.phase === AUTO_PHASE_SHADOW;
+  const stopped = !observing && decision === 'deny';
   const reason = (review.reason ?? '').trim();
-  const lead = shadow ? `Il revisore avrebbe: ${DECISION_PARTICIPLE[decision]}` : stopped ? "Il revisore l'ha fermata" : 'Il revisore chiede a te';
+  const lead = observing ? `Il revisore avrebbe: ${DECISION_PARTICIPLE[decision]}` : stopped ? "Il revisore l'ha fermata" : 'Il revisore chiede a te';
   // Il caso da guardare: in ombra il revisore avrebbe lasciato passare ciò che ora chiede conferma
   const tone =
-    shadow && decision === 'approve'
+    observing && decision === 'approve'
       ? 'border-sky-500/30 bg-sky-500/10 text-sky-200'
       : decision === 'deny'
         ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
@@ -36,8 +36,8 @@ export const AutoReviewNote: React.FC<AutoReviewNoteProps> = ({ review, compact 
       <Bot size={compact ? 12 : 15} className="shrink-0 mt-0.5" aria-hidden="true" />
       <span className="min-w-0 break-words">
         <strong>{lead}</strong>
-        {reason ? `${shadow ? ' —' : ':'} ${reason}` : ''}
-        {shadow && !compact && <span className="block text-fg-muted mt-0.5">Fase ombra: la decisione resta tua.</span>}
+        {reason ? `${observing ? ' —' : ':'} ${reason}` : ''}
+        {observing && !compact && <span className="block text-fg-muted mt-0.5">Fase ombra: la decisione resta tua.</span>}
         {stopped && !compact && <span className="block text-fg-muted mt-0.5">Puoi approvarla comunque.</span>}
       </span>
     </div>

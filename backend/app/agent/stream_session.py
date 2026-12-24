@@ -19,6 +19,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional
 from app.agent import background_gate
 from app.agent.context_usage import ContextUsage
 from app.agent.reasoning_record import ReasoningRecord
+from app.security.provider_grant import ProviderGrant
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +74,8 @@ class StreamSession:
         self.approval: Optional[Dict[str, Any]] = None
         self.stop_note_id = ""  # il messaggio con la nota dello stop, che riceve il testo già scritto
         self.incognito = False
+        # L'utente ha chiesto questa risposta al provider scelto, oltre il suo livello o il tetto (app.security.provider_grant)
+        self.provider_grant: Optional[ProviderGrant] = None
         self.deleted = False  # la conversazione è stata eliminata mentre il turno lavorava
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None

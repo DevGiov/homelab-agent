@@ -144,7 +144,7 @@ Dopo il turno intero su un provider (5.5) e solo se i numeri lo giustificano: un
 Sostituita dalla [sezione 5.8.7](#587-interfaccia). Restavano da qui, costruite il 26/11/2026:
 
 - **Metriche:** riquadro "Costo" con il numero di ripieghi e i motivi, colonne Provider e Costo nella tabella dei modelli (raggruppati per la coppia provider e modello), tabella "Ruoli" (chiamate, errori, token, p50, costo, ripieghi), grafico del costo per intervallo. Il riepilogo ha `fallbacks` (motivo → chiamate) nel blocco `llm` e in ogni ruolo.
-- **Turno:** l'evento `provider_fallback` diventa un avviso sul messaggio, uno per (da, a, motivo): "Tetto di spesa raggiunto: risposta da <a> invece di <da>." oppure "Dati non ammessi su <da>: questo passo è andato a <a>." Gli avvisi si salvano con il messaggio (`thread_messages.fallbacks_json`) e tornano con la conversazione; un client che si ricollega li riceve nello snapshot.
+- **Turno:** l'evento `provider_fallback` diventa un avviso sul messaggio, uno per (da, a, motivo): "Tetto di spesa raggiunto: risposta da <a> invece di <da>." oppure "Dati non ammessi su <da>: questo passo è andato a <a>." Gli avvisi si salvano con il messaggio (`thread_messages.fallbacks_json`) e tornano con la conversazione; un client che si ricollega li riceve nello snapshot. Dal 24/12/2026, sotto l'ultima risposta, "Rifai con <da>" la rifà una volta con il provider scelto, dopo una conferma ([SENSITIVITY_DESIGN 9.10](../sensitivity/SENSITIVITY_DESIGN.md#910-rifare-una-risposta-con-il-provider-scelto)).
 
 ### 5.8 Provider gestiti dalla Web UI (PU)
 

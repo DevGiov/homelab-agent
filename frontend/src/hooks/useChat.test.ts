@@ -137,6 +137,22 @@ describe('useChat — versioni', () => {
     expect(saved?.body.versions).toHaveLength(2);
   });
 
+  it('rifatta con il provider scelto, la richiesta porta il consenso e il messaggio lo ricorda', async () => {
+    const { requests } = setupBackend();
+    const { result } = await renderChat();
+    await act(() => result.current.handleSendMessage('domanda', { execute: true, provider: 'llamacpp', model: 'locale' }));
+    const assistantId = result.current.currentMessages[1].id;
+
+    await act(() => result.current.handleRegenerateMessage(assistantId, undefined, { provider: 'openrouter', model: 'nuvola', grant: ['label'] }));
+    expect(streamRequests(requests)[1].body).toMatchObject({ input: 'domanda', provider: 'openrouter', model: 'nuvola', provider_grant: ['label'] });
+    expect(result.current.currentMessages[1].provider_grant).toEqual(['label']);
+
+    // Una rigenerazione normale non lo eredita: il consenso valeva per quella risposta
+    await act(() => result.current.handleRegenerateMessage(assistantId));
+    expect(streamRequests(requests)[2].body.provider_grant).toBeUndefined();
+    expect(result.current.currentMessages[1].provider_grant).toBeUndefined();
+  });
+
   it('la modifica del prompt rigenera la risposta con il testo nuovo', async () => {
     const { requests } = setupBackend();
     const { result } = await renderChat();

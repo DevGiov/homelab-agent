@@ -24,6 +24,7 @@ from app.llm.providers import (
     get_provider,
 )
 from app.llm.reasoning import Level, interleaved_for, resolve
+from app.security import provider_grant
 from app.security.flows import Destination, Label, Tag, can_flow
 
 logger = logging.getLogger("graph")
@@ -112,7 +113,8 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
     2. altrimenti, la spesa del mese ha raggiunto il tetto del provider o quello totale: motivo `budget`.
 
     Se il provider del turno è già quello di ripiego non cambia nulla: l'etichetta troppo alta per lui resta un
-    `FlowDenied` di `LLMProvider.chat`, l'ultima guardia. Lo stesso se il ripiego non si può usare: per l'etichetta la
+    `FlowDenied` di `LLMProvider.chat`, l'ultima guardia. Nessuno dei due motivi vale se l'utente ha chiesto proprio
+    questa risposta al provider scelto (app.security.provider_grant). Lo stesso se il ripiego non si può usare: per l'etichetta la
     chiamata resta sul suo provider e `chat` la nega; per il tetto è un LLMUnavailableError.
 
     `provider`: il provider già scelto da chi chiama direttamente `LLMProvider.chat` (router, titolo, ispezione delle
@@ -132,9 +134,9 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
     if not isinstance(provider, LLMProvider) or provider.name == fallback_name:
         return ProviderChoice(provider, model)
     reason = None
-    if not can_flow(tag, provider.destination()).allowed:
+    if not can_flow(tag, provider_grant.call_destination(provider.name, provider.destination(), tag)).allowed:
         reason = FALLBACK_LABEL
-    else:
+    elif not provider_grant.granted(provider.name, FALLBACK_BUDGET):
         try:
             if costs.ceiling_reached(provider.name):
                 reason = FALLBACK_BUDGET

@@ -3,6 +3,7 @@ import type {
   ApprovalRequest,
   ChatResponse,
   ExecutionTraceItem,
+  FallbackReason,
   FormattedMessage,
   MessageVersion,
   PlanStructure,
@@ -114,6 +115,34 @@ export function fallbackNotice(note: ProviderFallback): string {
   return note.reason === 'budget'
     ? `Tetto di spesa raggiunto: risposta da ${note.to} invece di ${note.from}.`
     : `Dati non ammessi su ${note.from}: questo passo è andato a ${note.to}.`;
+}
+
+/** Rifare una risposta con il provider scelto: quello da cui il turno ha ripiegato, e cosa l'utente gli concede. */
+export interface ProviderRedo {
+  provider: string;
+  model?: string;
+  grant: FallbackReason[];
+}
+
+/**
+ * La risposta è passata in tutto o in parte al modello locale: come rifarla con il provider scelto. I motivi già concessi restano,
+ * altrimenti una risposta fermata prima dal livello e poi dal tetto rimbalzerebbe tra i due.
+ */
+export function providerRedo(msg: FormattedMessage): ProviderRedo | null {
+  const provider = msg.fallbacks?.[0]?.from;
+  if (!provider) return null;
+  const reasons = msg.fallbacks!.filter((f) => f.from === provider).map((f) => f.reason);
+  return { provider, model: msg.provider === provider ? msg.model : undefined, grant: [...new Set([...(msg.provider_grant ?? []), ...reasons])] };
+}
+
+/** Cosa succede rifacendo la risposta con quel provider: la conferma prima di farlo. */
+export function redoWarning({ provider, grant }: ProviderRedo): string {
+  const effects = [
+    grant.includes('label') &&
+      `${provider} riceverà anche i dati privati della conversazione e quelli che l'agente legge per rispondere, come calendario e posta. I ricordi che ${provider} non può ricevere e i segreti riconosciuti restano esclusi.`,
+    grant.includes('budget') && `La risposta può superare il tetto di spesa.`,
+  ].filter(Boolean);
+  return `${effects.join(' ')} Vale solo per questa risposta.`;
 }
 
 /** Copia contenuto e reasoning nella versione `index`, così il carosello mostra la rigenerazione in corso. */

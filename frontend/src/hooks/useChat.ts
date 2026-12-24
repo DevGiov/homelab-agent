@@ -9,6 +9,7 @@ import {
   type AgentMode,
   type ChatResponse,
   type ExecutionTraceItem,
+  type FallbackReason,
   type FormattedMessage,
   type MessageVersion,
   type ReasoningEffort,
@@ -651,7 +652,7 @@ export function useChat(
 
   /** Rigenera la risposta; `editedPrompt` è il prompt appena modificato, non ancora visibile nello stato. */
   const handleRegenerateMessage = useCallback(
-    async (assistantMsgId: string, editedPrompt?: FormattedMessage, override?: { provider: string }) => {
+    async (assistantMsgId: string, editedPrompt?: FormattedMessage, override?: { provider: string; model?: string; grant?: FallbackReason[] }) => {
       if (!currentThreadId || isLoadingChat || queuedMessages.length > 0) return;
       const threadId = currentThreadId;
       const msgs = threadMessagesMap[threadId] || [];
@@ -678,6 +679,7 @@ export function useChat(
         metrics: undefined,
         fallbacks: undefined,
         memory_withheld: undefined,
+        provider_grant: override?.grant,
         isError: false,
         versionIndex,
         versions,
@@ -697,9 +699,11 @@ export function useChat(
               force_mode: (userMsg.mode as AgentMode) || undefined,
               execute: true,
               reasoning_effort: userMsg.reasoningEffort,
-              // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito
+              // "Rispondi in locale" (SENSITIVITY_DESIGN 9.7): il provider di ripiego con il suo modello predefinito.
+              // "Rifai con ..." (9.10): il provider scelto con il suo modello, e il consenso per questa risposta
               provider: override ? override.provider : userMsg.provider,
-              model: override ? undefined : userMsg.model,
+              model: override ? override.model : userMsg.model,
+              provider_grant: override?.grant,
               images: userMsg.images,
               security_mode: userMsg.security_mode,
             },

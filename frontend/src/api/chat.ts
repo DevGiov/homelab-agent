@@ -55,6 +55,8 @@ export interface ChatRequest {
   delegation?: DelegationMode;
   /** Livello minimo della conversazione: vale per questo messaggio e i successivi del thread. */
   sensitivity?: SensitivityLevel;
+  /** «Rifai con il provider scelto»: per questa sola risposta `provider` va oltre il suo livello (`label`) o il tetto di spesa (`budget`). */
+  provider_grant?: FallbackReason[];
 }
 
 export interface ExecutionTraceItem {
@@ -136,11 +138,13 @@ export interface StreamMetrics {
   reasoning?: ReasoningUsed;
 }
 
+export type FallbackReason = 'label' | 'budget';
+
 /** Una chiamata del turno è andata al modello locale invece che al provider scelto (`budget`: tetto di spesa, `label`: dati non ammessi). */
 export interface ProviderFallback {
   from: string;
   to: string;
-  reason: 'label' | 'budget';
+  reason: FallbackReason;
 }
 
 export interface ChatResponse {
@@ -225,6 +229,8 @@ export interface FormattedMessage extends MessageVersion {
   sender: 'user' | 'assistant';
   versions?: MessageVersion[];
   versionIndex?: number;
+  /** Cosa l'utente ha concesso rifacendo questa risposta con il provider scelto. */
+  provider_grant?: FallbackReason[];
   /** Solo mentre il turno è in corso: il passo di un tool che sta girando (evento `step`). */
   liveStep?: { tool?: string; summary?: string };
   /** Solo mentre il turno è in corso: l'ultima nota di avanzamento del modello (evento `progress`). */
