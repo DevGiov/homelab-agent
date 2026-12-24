@@ -65,6 +65,16 @@ def summarize(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def _splits(cases: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Le stesse misure per gruppo, quando dei casi hanno uno `split` (per esempio i tenuti da parte); gli altri sono
+    `dev`. Senza, niente."""
+    names = [c.get("split", "dev") for c in cases]
+    if set(names) <= {"dev"}:
+        return {}
+    return {"splits": {name: summarize([c for c, n in zip(cases, names, strict=True) if n == name])
+                       for name in dict.fromkeys(names)}}
+
+
 def _mean_metrics(runs: List[Dict[str, Any]]) -> Dict[str, float]:
     """Media di ogni misura sulle esecuzioni che la riportano."""
     means = {}
@@ -97,10 +107,10 @@ def evaluate_model(
                 if case_ids and case["id"] not in case_ids:
                     continue
                 runs = [run_case(SUITES[suite], case, model, f"eval:{run_id}:{suite}:{case['id']}") for _ in range(repeat)]
-                cases.append({"id": case["id"], "runs": runs})
+                cases.append({"id": case["id"], "runs": runs, **({"split": case["split"]} if case.get("split") else {})})
                 mark = "–" if runs[0]["skipped"] else f"{sum(r['passed'] for r in runs)}/{repeat}"
                 progress(f"[{name}] {suite}/{case['id']}: {mark} {runs[-1]['detail']}")
-            report["suites"][suite] = {**summarize(cases), "results": cases}
+            report["suites"][suite] = {**summarize(cases), **_splits(cases), "results": cases}
     report["duration_s"] = round((datetime.now(timezone.utc) - started).total_seconds(), 1)
     return report
 
@@ -135,6 +145,10 @@ def _cell(summary: Optional[Dict[str, Any]]) -> str:
     return f"{summary['accuracy']:.0f}% ({summary['passed']}/{summary['runs']}) · {seconds:.1f} s"
 
 
+def _values(summary: Dict[str, Any]) -> str:
+    return ", ".join(f"{k} {v:g}" for k, v in summary["metrics"].items())
+
+
 def _labels(reports: List[Dict[str, Any]]) -> List[str]:
     """Il nome di ogni report nella tabella: il modello, con `@ provider` quando i report vengono da più provider."""
     mixed = len({r.get("provider") for r in reports}) > 1
@@ -161,8 +175,9 @@ def compare_markdown(reports: List[Dict[str, Any]]) -> str:
             lines.append(f"Misure medie di `{suite}`, per esecuzione:")
             for model, summary in measured:
                 tokens = round(summary["completion_tokens"] / max(1, summary["runs"]))
-                values = ", ".join(f"{k} {v:g}" for k, v in summary["metrics"].items())
-                lines.append(f"- {model}: {values}, token generati {tokens}")
+                lines.append(f"- {model}: {_values(summary)}, token generati {tokens}")
+                for name, part in summary.get("splits", {}).items():
+                    lines.append(f"- {model} [{name}]: {part['passed']}/{part['runs']} superati, {_values(part)}")
     for label, r in zip(labels, reports, strict=True):
         failures = [
             f"- `{suite}/{c['id']}`: {next(run['detail'] for run in c['runs'] if not run['passed'] and not run['skipped'])}"

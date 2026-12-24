@@ -39,7 +39,8 @@ def llm_rows():
 
 def test_role_names_cover_the_design_table():
     assert roles.VALID_ROLES == {"route", "plan", "select_tool", "rewrite_exit", "answer", "prefetch", "summarize",
-                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review", "brief", "hearing"}
+                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review", "brief", "hearing",
+                                 "gate", "extract"}
     assert all(roles.ROLE_DESCRIPTIONS[r].strip() for r in roles.VALID_ROLES)
 
 
@@ -162,6 +163,8 @@ EXPECTED_ROLES = {
     "memory/recall_relevance.py": {"roles.PREFETCH"},
     "registry/search_relevance.py": {"roles.PREFETCH"},
     "registry/vision.py": {"roles.VISION"},
+    # Filtro ed estrazione della percezione: il ruolo (`gate`, `extract`, `eval`) lo passa chi chiama
+    "perception/model.py": {"role"},
     # La verifica dei ricordi che non escono (design della sensibilità 9.8) è una decisione su un'uscita
     "security/memory_disclosure.py": {"roles.REWRITE_EXIT"},
     # Il revisore della modalità auto (W15)

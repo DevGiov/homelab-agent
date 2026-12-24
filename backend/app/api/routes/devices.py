@@ -3,12 +3,11 @@ chiamata e il messaggio di testo, con la chiave del dispositivo. Un dispositivo 
 smette subito."""
 from typing import List, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security, WebSocket
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.api.agent_runner import turn_selection
-from app.api.deps import rate_limited, verify_api_key
+from app.api.deps import calling_device, rate_limited, verify_api_key
 from app.api.routes.voice import Prepared, take_call, unable
 from app.channels import call
 from app.channels.call import CallOptions
@@ -124,7 +123,6 @@ async def device_call(ws: WebSocket):
     await take_call(ws, DeviceStart, _prepare)
 
 
-_bearer = HTTPBearer(auto_error=False)
 MAX_MESSAGE_CHARS = 20_000
 MAX_IMAGES = 4
 MAX_IMAGE_CHARS = 15_000_000  # circa 11 MB di immagine in base64
@@ -152,17 +150,9 @@ class DeviceMessage(BaseModel):
         return self
 
 
-def _calling_device(credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer)) -> Device:
-    device = auth.device_from_key(credentials.credentials if credentials else "")
-    if device is None:
-        raise HTTPException(status_code=401, detail={"code": "unknown_device_key", "message": auth.UNKNOWN_KEY},
-                            headers={"WWW-Authenticate": "Bearer"})
-    return device
-
-
 @device_router.post("/v1/devices/message")
 @rate_limited
-def device_message(req: DeviceMessage, request: Request, device: Device = Depends(_calling_device)):
+def device_message(req: DeviceMessage, request: Request, device: Device = Depends(calling_device)):
     try:
         require_provider(turn_selection(conversation.current(device), None, None)[0])
         text, thread_id = message.answer(device, req.text, req.images)

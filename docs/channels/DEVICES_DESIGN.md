@@ -76,7 +76,7 @@ Intestazione `Authorization: Bearer <chiave del dispositivo>`. Corpo: `{"text": 
 
 ### La chiave
 
-Apre solo `/v1/devices/call` e `/v1/devices/message` (e poi `/v1/observations`). Anche mandata come `X-API-Key` non apre altro. La chiave dell'API non apre questi due.
+Apre solo `/v1/devices/call`, `/v1/devices/message` e `/v1/observations`, dove il dispositivo parla solo per sé. Anche mandata come `X-API-Key` non apre altro. La chiave dell'API non apre i primi due.
 
 `app.devices.auth.device_from_key(key)` dà il dispositivo acceso con quella chiave, o `None`.
 
