@@ -24,6 +24,7 @@ from app.projects import names, plan, service
 from app.projects.service import ProjectError
 from app.registry.base import BaseToolRegistry
 from app.security import flows
+from app.tasks import store as task_store
 
 logger = logging.getLogger("registry.projects")
 
@@ -41,6 +42,18 @@ def _error(e: ProjectError) -> Dict[str, Any]:
 
 def _arg(args: Dict[str, Any], key: str) -> str:
     return str(args.get(key) or "").strip()
+
+
+def _job_of(path: str) -> str:
+    """Il task di cui `path` è un file (`tasks/<id>/brief.md`, `report.md`), o ""."""
+    parts = path.split("/")
+    return parts[1] if len(parts) > 1 and parts[0] == "tasks" else ""
+
+
+def _readable(task_id: str) -> bool:
+    """Brief e rapporto di un lavoro nato in un'isolata, o chiesti da una chat pulita, non si leggono da qui."""
+    task = task_store.get(task_id) if task_id else None
+    return task is None or chat_modes.visible(task["thread_id"])
 
 
 class ProjectsRegistry(BaseToolRegistry):
@@ -172,6 +185,8 @@ class ProjectsRegistry(BaseToolRegistry):
         if not slug:
             return {"error": "Parametro 'slug' obbligatorio", "code": "bad_request"}
         if path:
+            if not _readable(_job_of(path)):
+                return {"error": "file inesistente", "code": "file_not_found"}
             data = service.read_file(slug, path)
             content = data.get("content") or ""
             return {"slug": slug, "path": data.get("path", path), "content": content[:READ_MAX_CHARS],
@@ -181,11 +196,14 @@ class ProjectsRegistry(BaseToolRegistry):
         tasks = [t for t in state["tasks"] if chat_modes.visible(t["thread_id"])]
         hidden = {t["task_id"] for t in state["tasks"]} - {t["task_id"] for t in tasks}
         items = [{**i, "reason": None} if i["task_id"] in hidden else i for i in map(plan.view, state["items"])]
+        files = state["files"] and [f for f in state["files"] if _readable(_job_of(f["path"]))]
+        events = [e for e in state["events"]
+                  if _readable(e["data"].get("task_id") or _job_of(e["data"].get("path") or ""))]
         return {**{k: state[k] for k in ("slug", "title", "phase", "code_repo", "code_branch", "created_at", "updated_at")},
-                "files": state["files"], "files_error": state["files_error"], "items": items,
+                "files": files, "files_error": state["files_error"], "items": items,
                 "tasks": [{k: t.get(k) for k in ("task_id", "request", "status", "executor", "repo", "created_at")}
                           for t in tasks],
-                "events": state["events"][-service.EVENTS_FOR_TOOL:]}
+                "events": events[-service.EVENTS_FOR_TOOL:]}
 
     @staticmethod
     def _create(args: Dict[str, Any]) -> Dict[str, Any]:

@@ -34,6 +34,7 @@ from app.agent.stream_session import (
     remove_session,
 )
 from app.agent.turn_resume import meta_of, resume_checkpoint
+from app.api.deps import refuse_incognito
 from app.api.schemas import (
     ChatResponse,
 )
@@ -112,6 +113,7 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         fallbacks=list(sess.fallbacks) or None,
         memory_withheld=final_state.get("memory_withheld"),
         task=final_state.get("delegated_task"),
+        incognito_lost=sess.incognito_lost or None,
     )
 
 
@@ -140,12 +142,14 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
     return flows.join(floor, found, image_tag)
 
 
-def _incognito_message(thread_id: str, task: str, tag: Tag, sensitivity: Optional[str], keep: Optional[int]) -> None:
-    """Il messaggio dell'utente di un turno in incognito, in memoria, dopo i `keep` che restano (`incognito_keep`)."""
-    incognito_store.truncate(thread_id, keep)
+def _incognito_message(thread_id: str, task: str, tag: Tag, sensitivity: Optional[str], keep: Optional[int]) -> bool:
+    """Il messaggio dell'utente di un turno in incognito, in memoria, dopo i `keep` che restano (`incognito_keep`). True se
+    il server ne ha meno di `keep` (`incognito_lost` della risposta)."""
+    lost = incognito_store.truncate(thread_id, keep)
     incognito_store.add(thread_id, "user", task, tag=tag.to_dict())
     if sensitivity:
         incognito_store.set_level(thread_id, sensitivity)
+    return lost
 
 
 def _incognito_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> None:
@@ -250,6 +254,9 @@ def _finish_turn(thread_id: str, sess: StreamSession) -> None:
             del _running[thread_id]
             if sess.deleted and not sess.incognito:  # il grafo può aver scritto il suo stato anche dopo
                 get_checkpointer().delete_thread(thread_id)
+        # Di un incognito eliminato o scaduto non resta la sessione, che ha domanda e risposta
+        if sess.incognito and get_session(thread_id) is sess and not incognito_store.has(thread_id):
+            remove_session(thread_id)
         if thread_id in _running:
             return
         pending = _queues.get(thread_id)
@@ -339,7 +346,7 @@ def clear_queue(thread_id: Optional[str] = None) -> int:
 
 def discard_incognito(thread_id: str) -> None:
     """Elimina subito una conversazione in incognito: via i suoi messaggi in coda, il turno in corso si ferma senza
-    scrivere, e con i messaggi vanno richieste e permessi. Se non c'è, non fa nulla."""
+    scrivere, e con i messaggi vanno richieste, permessi e la sessione del turno. Se non c'è, non fa nulla."""
     with _thread_lock(thread_id):
         for item in [q for q in _queues.get(thread_id, []) if q.options.get("incognito")]:
             remove_queued(thread_id, item.queue_id)
@@ -348,6 +355,9 @@ def discard_incognito(thread_id: str) -> None:
             sess.deleted = True
             if sess.is_active():
                 sess.stop()
+        last = get_session(thread_id)
+        if last is not None and last.incognito:  # anche finita, resterebbe per chi si riaggancia
+            remove_session(thread_id)
         incognito_store.delete(thread_id)
 
 
@@ -359,6 +369,8 @@ def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submiss
     options = dict(_START_TURN_SIGNATURE.bind(task, effective_thread_id, *args, **kwargs).arguments)
     options.pop("task"), options.pop("thread_id")
     with _thread_lock(effective_thread_id):
+        if not options.get("incognito"):
+            refuse_incognito(effective_thread_id)  # prima di accodare
         pending = _queues.get(effective_thread_id)
         if pending or _turn_in_progress(effective_thread_id):
             pending = _queues.setdefault(effective_thread_id, [])
@@ -428,6 +440,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
         if _turn_in_progress(effective_thread_id) or _queues.get(effective_thread_id):
             raise HTTPException(status_code=409, detail={"code": "thread_busy"})
         if not incognito:
+            refuse_incognito(effective_thread_id)
             chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
         sess = create_session(effective_thread_id, task=task, mode=force_mode)
         _begin_turn(effective_thread_id, sess, incognito)
@@ -480,7 +493,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     title_prompt = (task or "").strip()
     needs_title_generation = False
     if incognito:
-        _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
+        sess.incognito_lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
     else:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
@@ -565,6 +578,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
         token = chat_modes.incognito_var.set(incognito)
         try:
             if not incognito:
+                refuse_incognito(effective_thread_id)
                 chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
             return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                                       web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
@@ -648,8 +662,9 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     # Il titolo generato nasce dal testo dell'utente: un messaggio di sole immagini tiene quello provvisorio
     title_prompt = (task or "").strip()
     needs_title_generation = False
+    lost = False
     if incognito:
-        _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
+        lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
     else:
         thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
@@ -660,6 +675,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
 
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
     sess.provider_grant = provider_grant.grant(provider, grant)
+    sess.incognito_lost = lost
     _begin_turn(effective_thread_id, sess, incognito)
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     if not incognito:

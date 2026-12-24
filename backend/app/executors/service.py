@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 from app.core import runtime_settings
 from app.executors import client
 from app.executors.config import CLI_NAMES, CLIS, ready
+from app.memory import chat_modes, incognito_store
 from app.registry.base import current_thread_var
 from app.security import detectors, flows
 from app.tasks import store
@@ -99,14 +100,20 @@ def create(thread_id: str, cli: str, repo: str, request: str, tag: flows.Tag, al
 
 
 def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, allow_exit: bool,
-                   project: Optional[str] = None) -> Dict[str, Any]:
-    """`POST /v1/tasks/external`: il `TaskSummary` del task nato, con il messaggio dell'utente nella conversazione."""
+                   project: Optional[str] = None, isolated: Optional[bool] = None,
+                   clean: Optional[bool] = None) -> Dict[str, Any]:
+    """`POST /v1/tasks/external`: il `TaskSummary` del task nato, con il messaggio dell'utente nella conversazione.
+    `isolated`, `clean`: le modalità della conversazione, salvate prima di tutto; None le lascia. Il lavoro chiesto da
+    un'isolata è un atto dell'utente: non chiede un'altra conferma. In incognito 409 `incognito`."""
     from app.api import agent_runner
     from app.memory import thread_store
     from app.tasks import manager
 
+    if incognito_store.has(thread_id):
+        raise ExecutorError(409, "incognito", "Una conversazione in incognito non salva lavori né risposte.")
     new_thread = not thread_id
     thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    chat_modes.set_modes(thread_id, isolated=isolated, clean=clean)
     tag = agent_runner._input_tag(thread_id, request, None, None, False)
     # La richiesta che l'utente scrive passa per un messaggio come gli altri (un segreto resta `private`), ma uscire
     # verso un esecutore esterno un segreto non può mai

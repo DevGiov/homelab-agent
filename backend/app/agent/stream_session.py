@@ -78,6 +78,7 @@ class StreamSession:
         self.approval: Optional[Dict[str, Any]] = None
         self.stop_note_id = ""  # il messaggio con la nota dello stop, che riceve il testo già scritto
         self.incognito = False
+        self.incognito_lost = False  # il client ha più messaggi di quelli che il server tiene (`incognito_keep`)
         # L'utente ha chiesto questa risposta al provider scelto, oltre il suo livello o il tetto (app.security.provider_grant)
         self.provider_grant: Optional[ProviderGrant] = None
         self.deleted = False  # la conversazione è stata eliminata mentre il turno lavorava

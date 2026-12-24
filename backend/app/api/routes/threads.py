@@ -11,7 +11,7 @@ from app.agent.stream_session import (
     get_session,
 )
 from app.api import agent_runner
-from app.api.deps import verify_api_key
+from app.api.deps import refuse_incognito, verify_api_key
 from app.api.schemas import (
     SaveVersionsDataRequest,
     SetThreadTitleRequest,
@@ -28,6 +28,8 @@ from app.tasks.manager import is_task_key
 logger = logging.getLogger("api")
 
 router = APIRouter(tags=["threads"])
+# Le route che scrivono qualcosa di una conversazione
+_SAVES = [Depends(verify_api_key), Depends(refuse_incognito)]
 
 # Anteprima dell'ultimo messaggio nell'elenco: la lista non deve portare i messaggi interi (ISS-52)
 LAST_MESSAGE_PREVIEW_CHARS = 200
@@ -206,13 +208,13 @@ async def remove_queued_message(thread_id: str, queue_id: str):
     return Response(status_code=204)
 
 
-@router.patch("/v1/threads/{thread_id}/title", dependencies=[Depends(verify_api_key)])
+@router.patch("/v1/threads/{thread_id}/title", dependencies=_SAVES)
 async def update_thread_title(thread_id: str, req: SetThreadTitleRequest):
     thread_store.set_thread_title(thread_id, req.title)
     return {"status": "ok", "thread_id": thread_id, "title": req.title}
 
 
-@router.post("/v1/threads/{thread_id}/title/generate", dependencies=[Depends(verify_api_key)])
+@router.post("/v1/threads/{thread_id}/title/generate", dependencies=_SAVES)
 def force_generate_thread_title(thread_id: str, model: Optional[str] = None, provider: Optional[str] = None):
     """Rigenera il titolo con il provider e il modello indicati, altrimenti con quelli della conversazione."""
     last_msg = thread_store.get_last_message(thread_id) or "Nuova chat"
@@ -226,13 +228,13 @@ def force_generate_thread_title(thread_id: str, model: Optional[str] = None, pro
     return {"status": "ok", "thread_id": thread_id, "title": title}
 
 
-@router.post("/v1/threads/{thread_id}/messages/{message_id}/version", dependencies=[Depends(verify_api_key)])
+@router.post("/v1/threads/{thread_id}/messages/{message_id}/version", dependencies=_SAVES)
 async def switch_message_version(thread_id: str, message_id: str, req: SwitchVersionRequest):
     thread_store.update_message_version(thread_id, message_id, req.version_index)
     return {"status": "ok", "thread_id": thread_id, "message_id": message_id, "version_index": req.version_index}
 
 
-@router.post("/v1/threads/{thread_id}/messages/{message_id}/versions_data", dependencies=[Depends(verify_api_key)])
+@router.post("/v1/threads/{thread_id}/messages/{message_id}/versions_data", dependencies=_SAVES)
 async def update_message_versions(thread_id: str, message_id: str, req: SaveVersionsDataRequest):
     thread_store.update_message_versions_data(thread_id, message_id, req.versions, req.version_index)
     return {"status": "ok", "thread_id": thread_id, "message_id": message_id}
@@ -321,7 +323,7 @@ class SensitivityLevelRequest(BaseModel):
     level: Literal["public", "internal", "private"]
 
 
-@router.put("/v1/threads/{thread_id}/sensitivity", dependencies=[Depends(verify_api_key)])
+@router.put("/v1/threads/{thread_id}/sensitivity", dependencies=_SAVES)
 async def set_thread_sensitivity(thread_id: str, req: SensitivityLevelRequest):
     """Livello minimo della conversazione: vale per i messaggi successivi. Abbassarlo è una scelta dell'utente che la UI
     conferma prima di chiamare: resta nell'audit."""
@@ -350,7 +352,7 @@ def get_thread_modes(thread_id: str):
     return _modes_view(thread_id)
 
 
-@router.patch("/v1/threads/{thread_id}/modes", dependencies=[Depends(verify_api_key)])
+@router.patch("/v1/threads/{thread_id}/modes", dependencies=_SAVES)
 def set_thread_modes(thread_id: str, req: ModesRequest):
     """Cambia le modalità (docs/memory/CHAT_MODES_DESIGN.md, 2). Isolando con `forget` la memoria dimentica ciò che viene
     solo da qui."""

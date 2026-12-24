@@ -1,14 +1,24 @@
 """Ciò che la memoria ha preso da una sola conversazione, e come toglierlo quando la si isola dopo
 (docs/memory/CHAT_MODES_DESIGN.md, 2).
 
-Sono i fatti, gli episodi e le procedure ancora proposte nati lì. Un fatto detto anche altrove (o riscritto a mano) resta, e
-resta ciò che l'utente ha già approvato. I fatti che quella conversazione aveva superato o smentito tornano validi.
+Sono i fatti, gli episodi e le procedure ancora proposte nati lì. Un fatto (o una proposta) detto anche in una
+conversazione non isolata, o riscritto a mano, resta, e resta ciò che l'utente ha già approvato. I fatti che quella
+conversazione aveva superato o smentito tornano validi.
 """
 import logging
+from collections import Counter
 
 from app.memory import episodes, facts, procedures, thread_store, vector_store
 
 logger = logging.getLogger("memory")
+
+# Quante volte è stato chiesto di dimenticare ogni conversazione da quando il processo gira: il consolidamento che stava
+# scrivendo se ne accorge e toglie anche ciò che ha scritto dopo (app.agent.memory_consolidation)
+_asked: Counter = Counter()
+
+
+def times_asked(thread_id: str) -> int:
+    return _asked[thread_id]
 
 
 def remembered(thread_id: str) -> int:
@@ -17,6 +27,7 @@ def remembered(thread_id: str) -> int:
 
 def forget(thread_id: str) -> int:
     """Toglie ciò che `remembered` conta, indici compresi; restituisce quanti elementi."""
+    _asked[thread_id] += 1  # prima di leggere: ciò che si scrive da qui in poi non sfugge
     fact_ids = facts.thread_facts(thread_id)
     # Prima di cancellare: chi li ha sostituiti si riconosce dall'id
     for fact_id in facts.superseded_from(thread_id, fact_ids):

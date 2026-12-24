@@ -42,7 +42,7 @@ from app.agent.background_gate import run_when_idle
 from app.agent.fact_extraction import ENTITY_GUIDE, ExtractedEntity, entity_refs
 from app.llm import roles
 from app.llm.providers import LLMUnavailableError, get_provider, resolve_model, use_provider
-from app.memory import chat_modes, facts, thread_store, vector_store
+from app.memory import chat_modes, facts, forget, thread_store, vector_store
 from app.security import detectors, flows
 
 logger = logging.getLogger("consolidation")
@@ -371,6 +371,16 @@ def _labels_by_trust(ops: List[FactOperation], messages: List[Dict[str, Any]], r
     return [content_labels([text], model)[0] for text in texts]
 
 
+class _Isolated(Exception):
+    """La conversazione è diventata isolata mentre la si leggeva: non si scrive più niente e il segno non avanza."""
+
+
+def _stop_if_isolated(thread_id: str) -> None:
+    """Si chiede a ogni scrittura: l'utente può isolare la conversazione in qualunque momento."""
+    if chat_modes.of_thread(thread_id).isolated:
+        raise _Isolated
+
+
 def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], related: List[Dict[str, Any]],
            thread_id: str, model: Optional[str] = None) -> Tuple[Dict[str, int], List[int]]:
     """Applica le operazioni proposte leggendo `messages` e `related`; restituisce i conteggi e i fatti scritti. Le
@@ -378,8 +388,6 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
     counts = {"added": 0, "updated": 0, "invalidated": 0}
     written: List[int] = []
     known = {f["id"] for f in related}
-    if chat_modes.of_thread(thread_id).isolated:  # isolata mentre il modello leggeva: non si scrive niente
-        return counts, written
     try:
         person_names = [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
     except Exception as e:
@@ -394,6 +402,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
                 continue
             op.op, op.replaces = "add", None
         if op.op == "invalidate":
+            _stop_if_isolated(thread_id)
             date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
             counts["invalidated"] += facts.supersede_fact(op.replaces, at=date, thread_id=thread_id)
             continue
@@ -403,8 +412,6 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
         proposed: List[Optional[flows.Label]] = [None] * len(to_write)
     else:
         proposed = _labels_by_trust(to_write, messages, related, model)
-    if chat_modes.of_thread(thread_id).isolated:  # anche le etichette si chiedono a un modello
-        return counts, written
     for op, content in zip(to_write, proposed, strict=True):
         date = messages[min(max(op.message, 1), len(messages)) - 1].get("created_at")
         label = fact_label(op, messages, related, person_names or [], content)
@@ -414,6 +421,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             logger.warning(f"Fatto dal thread '{thread_id}': {removed} segreti rimossi prima del salvataggio")
         # Un aggiornamento esplicito non passa dal controllo dei quasi-duplicati: il fatto nuovo somiglia per forza
         # a quello che sostituisce
+        _stop_if_isolated(thread_id)
         fact_id, created = facts.add_fact(op.fact, thread_id=thread_id, entities=entity_refs(op.entities), source="conversation",
                                           entities_checked=True, created_at=date, dedupe=op.op != "update",
                                           sensitivity=label.label.key, untrusted=label.untrusted,
@@ -422,6 +430,7 @@ def _apply(operations: List[FactOperation], messages: List[Dict[str, Any]], rela
             continue
         written.append(fact_id)
         if op.op == "update" and fact_id != op.replaces:
+            _stop_if_isolated(thread_id)
             counts["updated"] += facts.supersede_fact(op.replaces, by=fact_id, at=date, thread_id=thread_id)
         else:
             counts["added"] += created
@@ -485,11 +494,39 @@ def _consolidate_block(chunk: List[Dict[str, Any]], thread_id: str, model: Optio
     return counts
 
 
+def _read_block(chunk: List[Dict[str, Any]], thread_id: str, position: int, model: Optional[str],
+                forgets: int) -> Optional[Dict[str, int]]:
+    """Un blocco con il suo segno. None: i blocchi dopo del thread aspettano il prossimo giro (risposta non valida,
+    conversazione isolata o dimenticata da quando se n'è letta la cronologia, `forgets`)."""
+    def forgotten() -> bool:
+        return forget.times_asked(thread_id) != forgets
+
+    try:
+        _stop_if_isolated(thread_id)
+        counts = _consolidate_block(chunk, thread_id, model)
+        if counts is None:
+            logger.warning(f"Consolidamento del thread '{thread_id}' fermo: risposta del modello non valida")
+            return None
+        _stop_if_isolated(thread_id)  # isolata mentre il modello leggeva: il segno resta dov'è
+        if forgotten():  # e il segno è quello messo da chi ha dimenticato
+            return None
+        thread_store.save_consolidated(thread_id, position)
+        return counts
+    except _Isolated:
+        return None
+    finally:
+        # Dimenticata mentre il blocco scriveva: va via anche ciò che è arrivato dopo, errori compresi
+        if forgotten() and chat_modes.of_thread(thread_id).isolated:
+            forget.forget(thread_id)
+
+
 def consolidate_messages(model: Optional[str] = None) -> Dict[str, int]:
     """Consolida i messaggi nuovi di tutti i thread, a blocchi per thread in ordine cronologico globale: un fatto
     detto dopo, anche in un altro thread, supera quello detto prima."""
     blocks = []
+    forgets: Dict[str, int] = {}
     for thread_id in _consolidable_threads():
+        forgets[thread_id] = forget.times_asked(thread_id)
         history = thread_store.get_history(thread_id)
         covered = min(thread_store.get_consolidated(thread_id), len(history))
         position = covered
@@ -501,17 +538,15 @@ def consolidate_messages(model: Optional[str] = None) -> Dict[str, int]:
     totals = {"messages": 0, "added": 0, "updated": 0, "invalidated": 0}
     stalled = set()
     for _, thread_id, chunk, position in blocks:
-        if thread_id in stalled:  # un blocco fallito: i successivi dello stesso thread aspettano il prossimo giro
+        if thread_id in stalled:  # un blocco fermo: i successivi dello stesso thread aspettano il prossimo giro
             continue
-        counts = _consolidate_block(chunk, thread_id, model)
+        counts = _read_block(chunk, thread_id, position, model, forgets[thread_id])
         if counts is None:
-            logger.warning(f"Consolidamento del thread '{thread_id}' fermo: risposta del modello non valida")
             stalled.add(thread_id)
             continue
         for key, value in counts.items():
             totals[key] += value
         totals["messages"] += len(chunk)
-        thread_store.save_consolidated(thread_id, position)
     return totals
 
 
