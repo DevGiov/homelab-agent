@@ -11,6 +11,7 @@ describe('formatRoute e parseRoute', () => {
     [{ view: 'calendar', eventUid: 'evt-42@esempio.invalid' }, '/calendario?evento=evt-42%40esempio.invalid'],
     [{ view: 'projects', slug: null }, '/progetti'],
     [{ view: 'projects', slug: 'casa-nuova' }, '/progetti/casa-nuova'],
+    [{ view: 'proposals' }, '/proposte'],
     [{ view: 'memory' }, '/memoria'],
     [{ view: 'metrics' }, '/metriche'],
     [{ view: 'task', taskId: 'tsk_a1b2c3' }, '/attivita/tsk_a1b2c3'],

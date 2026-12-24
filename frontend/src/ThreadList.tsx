@@ -16,9 +16,10 @@ import {
   Activity,
   Brain,
   FolderKanban,
+  Inbox,
 } from 'lucide-react';
 import { LazyBoundary } from './components/LazyBoundary';
-import { STATUS_BUTTON } from './theme/statusFill';
+import { STATUS_BUTTON, STATUS_FILL } from './theme/statusFill';
 import { activeModes, MODE_ICONS, MODE_NAMES } from './components/chat/memoryModes';
 import { formatRoute, isPlainClick, VIEW_LABELS, viewRoute, type AppView } from './utils/route';
 
@@ -27,6 +28,7 @@ const VIEWS: Array<{ id: AppView; title: string; icon: typeof MessageSquare }> =
   { id: 'automations', title: 'Automazioni e Task Periodici', icon: Workflow },
   { id: 'projects', title: 'Progetti: obiettivo, contesto e piano di un lavoro lungo', icon: FolderKanban },
   { id: 'calendar', title: 'Calendario ed Eventi', icon: Calendar },
+  { id: 'proposals', title: "Proposte: ciò che l'ascolto suggerisce, da accettare o scartare", icon: Inbox },
   { id: 'memory', title: "Memoria a lungo termine: fatti ed entità", icon: Brain },
   { id: 'metrics', title: 'Metriche di esecuzione e salute dei servizi', icon: Activity },
 ];
@@ -57,6 +59,8 @@ interface ThreadListProps {
   onViewChange?: (view: AppView) => void;
   /** URL di ogni vista, per aprirla anche in un'altra scheda; senza, l'ingresso della vista. */
   viewHref?: (view: AppView) => string;
+  /** Proposte in attesa di una decisione, per il numero sulla loro voce. */
+  pendingProposals?: number;
 }
 
 export const ThreadList: React.FC<ThreadListProps> = ({
@@ -73,6 +77,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
   currentView = 'chat',
   onViewChange,
   viewHref = (view) => formatRoute(viewRoute(view)),
+  pendingProposals = 0,
 }) => {
   const appName = useAssistantName();
   const [searchTerm, setSearchTerm] = useState('');
@@ -165,13 +170,19 @@ export const ThreadList: React.FC<ThreadListProps> = ({
               href={viewHref(id)}
               onClick={onPlainClick(() => onViewChange(id))}
               aria-current={currentView === id ? 'page' : undefined}
-              className={`py-1.5 px-1 rounded-lg font-medium flex items-center justify-center gap-1 transition cursor-pointer ${
+              className={`relative py-1.5 px-1 rounded-lg font-medium flex items-center justify-center gap-1 transition cursor-pointer ${
                 currentView === id ? 'bg-accent text-accent-contrast shadow-xs' : 'text-fg-muted hover:text-fg hover:bg-panel'
               }`}
               title={title}
             >
               <Icon size={13} />
               <span className="truncate">{VIEW_LABELS[id]}</span>
+              {id === 'proposals' && pendingProposals > 0 && (
+                <span className={`absolute -top-1 right-0 px-1.5 rounded-full text-[11px] leading-4 tabular-nums ${STATUS_FILL.danger}`}>
+                  {pendingProposals > 99 ? '99+' : pendingProposals}
+                  <span className="sr-only"> in attesa</span>
+                </span>
+              )}
             </a>
           ))}
         </nav>

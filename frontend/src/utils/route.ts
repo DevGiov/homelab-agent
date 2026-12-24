@@ -1,6 +1,6 @@
 // Percorsi dell'app: una URL per ogni vista e per ogni conversazione. Funzioni pure, la History API sta in useRoute.
 
-export type AppView = 'chat' | 'automations' | 'projects' | 'calendar' | 'memory' | 'metrics';
+export type AppView = 'chat' | 'automations' | 'projects' | 'calendar' | 'proposals' | 'memory' | 'metrics';
 
 export type Route =
   /** `threadId` null: una conversazione nuova, che riceve il suo id al primo messaggio. */
@@ -13,7 +13,7 @@ export type Route =
   | { view: 'task'; taskId: string }
   /** `artifactId`: l'artefatto aperto nell'archivio da un link (la scheda di una chat, W24). */
   | { view: 'automations'; artifactId?: string }
-  | { view: 'memory' | 'metrics' };
+  | { view: 'proposals' | 'memory' | 'metrics' };
 
 /** Come si chiama l'assistente quando l'utente non gli ha dato un nome. */
 export const APP_TITLE = 'Assistente';
@@ -23,6 +23,7 @@ export const VIEW_LABELS: Record<AppView, string> = {
   automations: 'Automazioni',
   projects: 'Progetti',
   calendar: 'Calendario',
+  proposals: 'Proposte',
   memory: 'Memoria',
   metrics: 'Metriche',
 };
@@ -32,6 +33,7 @@ const VIEW_SLUGS = {
   automations: 'automazioni',
   projects: 'progetti',
   calendar: 'calendario',
+  proposals: 'proposte',
   memory: 'memoria',
   metrics: 'metriche',
 } as const satisfies Record<Exclude<AppView, 'chat'>, string>;
