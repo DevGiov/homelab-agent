@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional
 
 import httpx
 
-from app.channels import render, voice
+from app.channels import hearing, render, threads, voice
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
 from app.channels.hub import GONE, ChannelHub
 from app.core import runtime_settings
@@ -479,6 +479,7 @@ class TelegramChannel(Channel):
                 raise voice.VoiceError(f"L'audio è troppo lungo: al massimo {voice.MAX_SECONDS // 60} minuti.")
             text = voice.transcribe(self._download(note.get("file_id"), MAX_VOICE_BYTES),
                                     tag_of(Label.PRIVATE, "nota vocale", untrusted=message.forwarded))
+            text = hearing.corrected(text, thread_id=threads.current_thread(self.id, message.chat_id))
         except voice.VoiceError as e:
             self._reply(message.chat_id, str(e))
             return None

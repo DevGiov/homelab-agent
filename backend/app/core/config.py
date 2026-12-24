@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # Un server di sintesi a parte con la stessa API (`<url>/audio/speech`), per esempio il servizio `tts` del compose. Riceve
     # il testo delle risposte, anche privato: deve essere tuo. Vuoto = legge solo il modello del provider locale
     speech_url: str = Field(default="", alias="SPEECH_URL")
+    # Un server di trascrizione a parte (`<url>/audio/transcriptions`), per esempio il servizio `stt` del compose. Riceve l'audio
+    # del microfono: deve essere tuo. Vuoto = ascolta solo il modello del provider locale
+    listen_url: str = Field(default="", alias="LISTEN_URL")
     # Telegram (app.channels.telegram, long polling). Token vuoto = canale spento. Con il token servono gli id numerici
     # degli utenti ammessi, separati da virgola: senza, il canale non parte. Il token non va mai in log, errori o risposte
     telegram_bot_token: str = Field(default="", alias="TELEGRAM_BOT_TOKEN", repr=False)

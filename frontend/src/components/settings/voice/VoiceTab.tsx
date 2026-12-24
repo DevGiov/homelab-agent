@@ -1,6 +1,6 @@
 import React, { useId } from 'react';
 import { Loader2, Save, Square, Undo2, Volume2 } from 'lucide-react';
-import type { RoleModelSettings, SpeechEngine, VoiceSettings } from '../../../api/settings';
+import type { RoleModelSettings, VoiceEngine, VoiceSettings } from '../../../api/settings';
 import { useFeedback, type Notify } from '../../../hooks/useFeedback';
 import { useModelCatalog } from '../../../hooks/useModelCatalog';
 import { useSettingsSection } from '../../../hooks/useSettingsSection';
@@ -52,6 +52,41 @@ const Loading = () => (
 
 type ModelsOf = (provider: string) => string[];
 
+/** Chi fa un lavoro della voce: un modello del provider locale (sulla scheda video) o un server a parte (sulla CPU). */
+const EnginePicker: React.FC<{ section: Section; field: string; label: string; server: string; env: string; configured: boolean; reachable: boolean }> = ({
+  section, field, label, server, env, configured, reachable,
+}) => {
+  const id = useId();
+  const engine = section.valueOf(field) as VoiceEngine;
+  const options: Array<{ value: VoiceEngine; label: string; hint: string; disabled?: boolean }> = [
+    { value: 'model', label: 'Un modello', hint: 'Del provider locale: usa la scheda video.' },
+    {
+      value: 'server',
+      label: server,
+      hint: !configured ? `Non configurato: imposta ${env} nel .env.` : reachable ? 'Usa solo la CPU.' : 'Configurato, ma ora non risponde.',
+      disabled: !configured,
+    },
+  ];
+  return (
+    <Row section={section} field={field} label={label}>
+      <div role="radiogroup" aria-label={label} className="grid gap-2 sm:grid-cols-2">
+        {options.map((e) => (
+          <label
+            key={e.value}
+            className={`flex items-start gap-2 rounded-lg border p-2.5 ${engine === e.value ? 'border-accent bg-accent/10' : 'border-border'} ${e.disabled ? 'opacity-60' : 'cursor-pointer'}`}
+          >
+            <input type="radio" name={id} checked={engine === e.value} onChange={() => section.change(field, e.value)} disabled={section.busy || e.disabled} aria-describedby={`${id}-${e.value}`} aria-label={e.label} className="mt-0.5" />
+            <span className="min-w-0 text-xs">
+              <span className="block font-medium text-fg">{e.label}</span>
+              <span id={`${id}-${e.value}`} className="block text-fg-muted">{e.hint}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+    </Row>
+  );
+};
+
 const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, modelsOf }) => {
   const id = useId();
   const section = useSettingsSection<VoiceSettings>('voice', notify);
@@ -61,17 +96,8 @@ const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, m
 
   const { status } = settings;
   const models = modelsOf(status.provider);
-  const engine = valueOf('speech_engine') as SpeechEngine;
+  const engine = valueOf('speech_engine') as VoiceEngine;
   const canSpeak = engine === 'server' ? status.server_configured : valueOf('speech_model') !== '' || valueOf('listen_model') !== '';
-  const engines: Array<{ value: SpeechEngine; label: string; hint: string; disabled?: boolean }> = [
-    { value: 'model', label: 'Un modello', hint: 'Del provider locale: usa la scheda video.' },
-    {
-      value: 'server',
-      label: 'Server di sintesi',
-      hint: !status.server_configured ? 'Non configurato: imposta SPEECH_URL nel .env.' : status.server_reachable ? 'Usa solo la CPU.' : 'Configurato, ma ora non risponde.',
-      disabled: !status.server_configured,
-    },
-  ];
   const language = valueOf('language');
   const serverVoice = valueOf('server_voice');
 
@@ -79,26 +105,28 @@ const VoiceCard: React.FC<{ notify: Notify; modelsOf: ModelsOf }> = ({ notify, m
     <section className={cardClass} aria-labelledby={`${id}-heading`} data-testid="voice-card">
       <h3 id={`${id}-heading`} className="text-xs font-semibold text-fg">Voce</h3>
 
-      <Row section={section} field="listen_model" label="Modello che ascolta" htmlFor={`${id}-listen`} hint="Trascrive il microfono della chat e le note vocali di Telegram.">
-        <ModelField id={`${id}-listen`} value={valueOf('listen_model')} onChange={(v) => change('listen_model', v)} options={models} disabled={busy} emptyLabel="Nessuno: niente microfono e note vocali" />
+      <EnginePicker section={section} field="listen_engine" label="Chi ascolta" server="Server di trascrizione" env="LISTEN_URL" configured={status.listen_server_configured} reachable={status.listen_server_reachable} />
+
+      {valueOf('listen_engine') === 'model' && (
+        <Row section={section} field="listen_model" label="Modello che ascolta" htmlFor={`${id}-listen`} hint="Trascrive il microfono della chat e le note vocali di Telegram.">
+          <ModelField id={`${id}-listen`} value={valueOf('listen_model')} onChange={(v) => change('listen_model', v)} options={models} disabled={busy} emptyLabel="Nessuno: niente microfono e note vocali" />
+        </Row>
+      )}
+
+      <Row section={section} field="check_heard" label="Controllo di ciò che ha sentito" hint="Il modello della conversazione corregge le parole sentite male e scarta i rumori diventati parole. Aggiunge circa 0,3 secondi.">
+        <label className="flex items-center gap-2 text-xs text-fg cursor-pointer">
+          <input type="checkbox" checked={valueOf('check_heard') === 'on'} onChange={(e) => change('check_heard', e.target.checked ? 'on' : 'off')} disabled={busy} />
+          Controlla le parole prima di usarle
+        </label>
       </Row>
 
-      <Row section={section} field="speech_engine" label="Chi legge le risposte">
-        <div role="radiogroup" aria-label="Chi legge le risposte" className="grid gap-2 sm:grid-cols-2">
-          {engines.map((e) => (
-            <label
-              key={e.value}
-              className={`flex items-start gap-2 rounded-lg border p-2.5 ${engine === e.value ? 'border-accent bg-accent/10' : 'border-border'} ${e.disabled ? 'opacity-60' : 'cursor-pointer'}`}
-            >
-              <input type="radio" name={`${id}-engine`} checked={engine === e.value} onChange={() => change('speech_engine', e.value)} disabled={busy || e.disabled} aria-describedby={`${id}-${e.value}`} aria-label={e.label} className="mt-0.5" />
-              <span className="min-w-0 text-xs">
-                <span className="block font-medium text-fg">{e.label}</span>
-                <span id={`${id}-${e.value}`} className="block text-fg-muted">{e.hint}</span>
-              </span>
-            </label>
-          ))}
-        </div>
-      </Row>
+      {valueOf('check_heard') === 'on' && (
+        <Row section={section} field="vocabulary" label="Parole che uso spesso" htmlFor={`${id}-vocabulary`} hint="Nomi e termini che vengono sentiti male, separati da virgole: il controllo li riconosce dal suono.">
+          <textarea id={`${id}-vocabulary`} rows={3} value={valueOf('vocabulary')} onChange={(e) => change('vocabulary', e.target.value)} placeholder="homelab, Proxmox, Qwen4, V100" disabled={busy} spellCheck={false} maxLength={2000} className={`${inputClass} resize-y`} />
+        </Row>
+      )}
+
+      <EnginePicker section={section} field="speech_engine" label="Chi legge le risposte" server="Server di sintesi" env="SPEECH_URL" configured={status.server_configured} reachable={status.server_reachable} />
 
       {engine === 'model' ? (
         <div className="grid gap-3 sm:grid-cols-2">

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import soundfile
 
-from app.channels import telegram, voice
+from app.channels import hearing, telegram, voice
 from app.core.config import settings
 from app.llm import providers
 from app.llm.providers import LLMUnavailableError, OpenAICompatProvider
@@ -84,6 +84,15 @@ def test_a_voice_note_becomes_the_text_of_the_turn(bot, local):
     assert "accendi la luce" in str(bot.graph.states[0])
     call = local.calls[0]
     assert (call["model"], call["language"]) == ("modello-voce", "it") and call["tag"].label == Label.PRIVATE
+
+
+def test_a_note_is_corrected_with_the_conversation_of_its_chat(bot, local, monkeypatch):
+    asked = []
+    monkeypatch.setattr(hearing, "corrected", lambda text, thread_id: asked.append((text, thread_id)) or "accendi la lampada")
+    bot.take(note(11, bot.alice))
+    assert bot.api.texts()[0] == "🎤 accendi la lampada"
+    [state] = bot.graph.states
+    assert "accendi la lampada" in str(state) and asked == [("accendi la luce", state["thread_id"])]
 
 
 def test_a_user_who_is_not_allowed_is_never_downloaded(bot, local):

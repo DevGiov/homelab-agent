@@ -15,7 +15,7 @@ from app.agent.stream_session import StreamSession
 from app.api import agent_runner
 from app.api.main import api
 from app.api.routes import voice as voice_routes
-from app.channels import call, call_news, turn_taking, voice
+from app.channels import call, call_news, hearing, turn_taking, voice
 from app.channels.base import VOICE
 from app.channels.speech import SpokenStream
 from app.channels.turn_taking import FRAME, FRAME_MS, Endpointer
@@ -56,7 +56,7 @@ def test_a_cough_is_not_a_phrase_and_interrupting_takes_longer():
     assert Endpointer(600, by_volume).feed(pcm(LOUD, 120) + pcm(SILENT, 800)) == []
     assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 260))) == 1
     assert Endpointer(600, by_volume).feed(pcm(LOUD, 260), interrupting=True) == []
-    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 420), interrupting=True)) == 1
+    assert len(Endpointer(600, by_volume).feed(pcm(LOUD, 350), interrupting=True)) == 1  # uno «stop»
 
 
 def test_pieces_of_any_length_give_the_same_phrase():
@@ -108,6 +108,12 @@ class World:
         self.speech_seconds = 0.01
         self.listening = threading.Event()  # la trascrizione aspetta qui
         self.listening.set()
+        self.verdicts, self.situations = {}, []  # parole sentite -> (che cosa farne, parole corrette)
+
+    def check(self, text, situation, **options):
+        self.situations.append(situation)
+        kind, right = self.verdicts.get(text, (hearing.REQUEST, text))
+        return hearing.Heard(kind=kind, text=right)
 
     def transcribe(self, samples, rate, tag):
         if not np.any(samples):  # il riscaldamento
@@ -143,6 +149,8 @@ def phone(monkeypatch):
     monkeypatch.setattr(settings, "voice_model", "modello-voce")
     monkeypatch.setattr(voice, "transcribe_samples", fake.transcribe)
     monkeypatch.setattr(voice, "speak", fake.speak)
+    monkeypatch.setattr(hearing, "check", fake.check)
+    monkeypatch.setattr(hearing, "warm", lambda *a: None)
     monkeypatch.setattr(turn_taking, "VoiceDetector", lambda: by_volume)
     monkeypatch.setattr(agent_runner, "submit_turn", fake.submit)
     monkeypatch.setattr(agent_runner, "stop_turn", fake.stop)
@@ -246,6 +254,72 @@ def test_words_over_the_voice_stop_it_and_the_turn(phone, line):
     final(phone.turns[1][1], "Va bene.")
     line.until("audio")
     assert "Un re. " not in phone.texts()
+
+
+def test_an_ok_over_the_voice_does_not_stop_it(phone, line):
+    phone.words, phone.speech_seconds = ["racconta", "occhei"], 3
+    phone.verdicts["occhei"] = (hearing.ASIDE, "ok")
+    line.say()
+    line.until("turn")
+    final(phone.turns[0][1], "Una storia lunga.")
+    line.until("audio")
+    line.say()
+    line.until("hold")
+    assert line.until("ignored")["text"] == "ok"
+    line.until("resume")
+    assert "clear" not in line.kinds()[line.kinds().index("hold"):] and len(phone.turns) == 1
+    assert phone.situations == [hearing.WAITING, "saying: «Una storia lunga.»"]
+
+
+def test_stop_silences_the_voice_without_an_answer(phone, line):
+    phone.words, phone.speech_seconds = ["racconta", "stop", "stop"], 3
+    phone.verdicts["stop"] = (hearing.STOP, "Stop.")
+    line.say()
+    line.until("turn")
+    phone.turns[0][1].put({"type": "content", "delta": "C'era una volta. "})
+    line.until("audio")
+    line.say()
+    line.until("clear")
+    line.until("state", state="listening")
+    assert phone.stopped == ["t-voce"] and len(phone.turns) == 1
+    line.say()  # a voce ferma non c'è niente da zittire: è una richiesta, per esempio di fermare un lavoro
+    line.until("turn")
+    assert phone.turns[1][0] == "Stop."
+
+
+def test_a_broken_off_phrase_waits_for_the_rest(phone, line):
+    phone.words = ["scusa intendevo", "la cucina"]
+    phone.verdicts["scusa intendevo"] = (hearing.UNFINISHED, "Scusa, intendevo")
+    line.say()
+    line.until("state", state="thinking")
+    line.until("state", state="listening")
+    assert phone.turns == []
+    line.say()
+    assert line.until("heard")["text"] == "Scusa, intendevo la cucina"
+    line.until("turn")
+    assert len(phone.turns) == 1
+
+
+def test_a_broken_off_phrase_without_the_rest_is_answered(phone, line, monkeypatch):
+    monkeypatch.setattr(call, "UNFINISHED_SECONDS", 0.2)
+    phone.words = ["vorrei sapere se"]
+    phone.verdicts["vorrei sapere se"] = (hearing.UNFINISHED, "Vorrei sapere se")
+    line.say()
+    assert line.until("turn")
+    assert phone.turns[0][0] == "Vorrei sapere se"  # le parole corrette, non quelle sentite
+
+
+def test_the_turn_gets_the_corrected_words(phone, line):
+    phone.words = ["parlami di QN4"]
+    phone.verdicts["parlami di QN4"] = (hearing.REQUEST, "Parlami di Qwen4.")
+    line.say()
+    assert line.until("heard")["text"] == "Parlami di Qwen4."
+    line.until("turn")
+    assert phone.turns[0][0] == "Parlami di Qwen4."
+    phone.words = ["aspetta"]
+    line.say()
+    line.until("clear")
+    assert phone.situations[-1] == "preparing the answer to: «Parlami di Qwen4.»"
 
 
 def test_a_pause_in_the_middle_of_a_phrase_makes_one_turn(phone, line):

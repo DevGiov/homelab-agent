@@ -8,8 +8,9 @@ export type CallState = 'connecting' | 'preparing' | 'listening' | 'hearing' | '
 
 export interface ActiveCall {
   state: CallState;
-  /** Le ultime parole capite. */
+  /** Le ultime parole capite, o sentite e lasciate cadere (`ignored`). */
   heard: string;
+  ignored: boolean;
   muted: boolean;
   startedAt: number;
 }
@@ -63,7 +64,7 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
         hangUp();
         callbacks.current.onError(message);
       };
-      setCall({ state: 'connecting', heard: '', muted: false, startedAt: Date.now() });
+      setCall({ state: 'connecting', heard: '', ignored: false, muted: false, startedAt: Date.now() });
 
       let microphone: Microphone;
       try {
@@ -87,7 +88,9 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
             return change({ state: event.state });
           case 'heard':
             words = event.text;
-            return change({ heard: event.text });
+            return change({ heard: event.text, ignored: false });
+          case 'ignored':
+            return change({ heard: event.text, ignored: true });
           case 'turn':
             run.threadId = event.thread_id;
             return callbacks.current.onTurn(event.thread_id, words);

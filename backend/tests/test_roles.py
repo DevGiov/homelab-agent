@@ -39,7 +39,7 @@ def llm_rows():
 
 def test_role_names_cover_the_design_table():
     assert roles.VALID_ROLES == {"route", "plan", "select_tool", "rewrite_exit", "answer", "prefetch", "summarize",
-                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review", "brief"}
+                                 "consolidate", "title", "vision", "rollback", "eval", "auto_review", "brief", "hearing"}
     assert all(roles.ROLE_DESCRIPTIONS[r].strip() for r in roles.VALID_ROLES)
 
 
@@ -155,6 +155,8 @@ EXPECTED_ROLES = {
     "api/approval_resolution.py": {"roles.ANSWER"},
     # Il riassunto a voce di un task finito durante una chiamata
     "channels/call_news.py": {"roles.SUMMARIZE"},
+    # Ciò che si è sentito a voce, prima di usarlo
+    "channels/hearing.py": {"roles.HEARING"},
     "evals/suites.py": {"roles.EVAL"},
     "memory/thread_store.py": {"roles.TITLE"},
     "memory/recall_relevance.py": {"roles.PREFETCH"},

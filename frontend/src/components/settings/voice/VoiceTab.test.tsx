@@ -5,6 +5,7 @@ import { jsonResponse, mockBackend, type RecordedRequest } from '../../../test/b
 import { VoiceTab } from './VoiceTab';
 
 const voice: VoiceSettings = {
+  listen_engine: { value: 'model', source: 'default' },
   listen_model: { value: 'omni', source: 'env' },
   speech_engine: { value: 'model', source: 'default' },
   speech_model: { value: '', source: 'default' },
@@ -12,7 +13,9 @@ const voice: VoiceSettings = {
   server_voice: { value: '', source: 'default' },
   language: { value: 'it', source: 'env' },
   call_pause_ms: { value: 600, source: 'default' },
-  status: { provider: 'llamacpp', server_configured: true, server_reachable: true, server_voices: ['paola', 'riccardo'] },
+  vocabulary: { value: 'homelab', source: 'ui' },
+  check_heard: { value: 'on', source: 'default' },
+  status: { provider: 'llamacpp', server_configured: true, server_reachable: true, server_voices: ['paola', 'riccardo'], listen_server_configured: true, listen_server_reachable: true },
 };
 const models = {
   title: { value: 'piccolo', source: 'env' },
@@ -47,6 +50,23 @@ describe('scheda Voce e modelli', () => {
     fireEvent.change(card().getByLabelText('Pausa di fine frase nella chiamata'), { target: { value: '1000' } });
     fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
     await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/voice', { fields: { call_pause_ms: 1000 } }]]));
+  });
+
+  it('passa l\'ascolto al server di trascrizione e gli dice le parole dell\'utente', async () => {
+    const { requests } = await setup();
+    fireEvent.click(card().getByRole('radio', { name: 'Server di trascrizione' }));
+    expect(card().queryByLabelText('Modello che ascolta')).toBeNull();
+    fireEvent.change(card().getByLabelText('Parole che uso spesso'), { target: { value: 'homelab, Qwen4' } });
+    fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
+    await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/voice', { fields: { listen_engine: 'server', vocabulary: 'homelab, Qwen4' } }]]));
+  });
+
+  it('il controllo di ciò che ha sentito si spegne, e il vocabolario con lui', async () => {
+    const { requests } = await setup();
+    fireEvent.click(card().getByRole('checkbox', { name: 'Controlla le parole prima di usarle' }));
+    expect(card().queryByLabelText('Parole che uso spesso')).toBeNull();
+    fireEvent.click(card().getByRole('button', { name: 'Salva la voce' }));
+    await waitFor(() => expect(patches(requests)).toEqual([['/v1/settings/voice', { fields: { check_heard: 'off' } }]]));
   });
 
   it('passa la lettura al server di sintesi con la voce scelta, in una sola modifica', async () => {

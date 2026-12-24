@@ -26,7 +26,7 @@ interface ChatComposerProps {
   /** Riscrive il testo in una richiesta completa; null = non riuscita (lo dice la chat) e il testo resta com'era. */
   onImprove?: (text: string) => Promise<Brief | null>;
   /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
-  dictation?: { maxSeconds: number; onError: (message: string) => void; onStart?: () => void };
+  dictation?: { maxSeconds: number; threadId?: string | null; onError: (message: string) => void; onStart?: () => void };
   /** Comincia una chiamata. Assente = non si può (manca la voce, o ce n'è già una). */
   onCall?: () => void;
 }
@@ -79,7 +79,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setInput((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text));
     textareaRef.current?.focus();
   }, []);
-  const voice = useDictation({ maxSeconds: dictation?.maxSeconds ?? 0, onText: addDictated, onError: dictation?.onError ?? noop });
+  const voice = useDictation({ maxSeconds: dictation?.maxSeconds ?? 0, threadId: dictation?.threadId, onText: addDictated, onError: dictation?.onError ?? noop });
   const isRecording = voice.state === 'recording';
 
   const toggleMic = () => {

@@ -9,13 +9,23 @@ import logging
 from typing import Literal, Optional
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from app.api.agent_runner import turn_selection
 from app.api.deps import valid_api_key, verify_api_key
-from app.channels import voice
+from app.channels import hearing, voice
 from app.channels.call import Call, CallOptions
 from app.core.config import settings
 from app.llm.providers import ProviderUnavailableError, require_provider
@@ -51,7 +61,7 @@ def _failed(e: Exception) -> HTTPException:
 
 def _require_listening() -> None:
     if not voice.can_listen():
-        raise _error(409, "voice_disabled", "Nessun modello per ascoltare: sceglilo nelle impostazioni, in «Voce e modelli».")
+        raise _error(409, "voice_disabled", "Nessuno che ascolti: scegli un modello o il server di trascrizione nelle impostazioni, in «Voce e modelli».")
 
 
 def _require_speech() -> None:
@@ -72,14 +82,16 @@ def warm_voice(background: BackgroundTasks):
 
 
 @router.post("/v1/voice/transcribe", dependencies=[Depends(_require_listening)])
-def transcribe_audio(file: UploadFile = File(...)):
+def transcribe_audio(file: UploadFile = File(...), thread_id: Optional[str] = Form(None)):
+    """`thread_id`: la conversazione in cui il testo finirà, per correggere le parole sentite male da ciò di cui si parla."""
     data = file.file.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
         raise _error(413, "audio_too_large", f"L'audio è troppo lungo: al massimo {voice.MAX_SECONDS // 60} minuti.")
     try:
-        return {"text": voice.transcribe(data, tag_of(Label.PRIVATE, "audio della Web UI"))}
+        text = voice.transcribe(data, tag_of(Label.PRIVATE, "audio della Web UI"))
     except (voice.VoiceError, FlowDenied) as e:
         raise _failed(e) from None
+    return {"text": hearing.corrected(text, thread_id=thread_id)}
 
 
 @router.post("/v1/voice/speak", dependencies=[Depends(_require_speech)])
@@ -120,7 +132,7 @@ def _refusal(start: CallStart) -> Optional[str]:
     if not valid_api_key(start.api_key):
         return "Chiave API mancante o non valida."
     if not voice.can_listen() or not voice.can_speak():
-        return "Per una chiamata servono un modello che ascolta e una voce: sceglili nelle impostazioni, in «Voce e modelli»."
+        return "Per una chiamata servono chi ascolta e una voce: sceglili nelle impostazioni, in «Voce e modelli»."
     try:
         require_provider(turn_selection(start.thread_id, start.provider, start.model)[0])
     except ProviderUnavailableError as e:

@@ -179,20 +179,32 @@ export interface MemorySettingsPatch {
   fields?: { autocompact?: boolean | null; autocompact_threshold?: number | null };
 }
 
-/** Chi legge le risposte: un modello del provider locale, o il server di sintesi (`SPEECH_URL` nel `.env`). */
-export type SpeechEngine = 'model' | 'server';
+/** Chi ascolta o chi legge: un modello del provider locale, o un server a parte (`LISTEN_URL` e `SPEECH_URL` nel `.env`). */
+export type VoiceEngine = 'model' | 'server';
 
 /** La sezione `voice`: chi ascolta, chi legge e in che lingua. Un testo vuoto vale "predefinito". */
 export interface VoiceSettings {
+  listen_engine: SettingField<VoiceEngine>;
   listen_model: SettingField<string>;
-  speech_engine: SettingField<SpeechEngine>;
+  speech_engine: SettingField<VoiceEngine>;
   speech_model: SettingField<string>;
   voice_name: SettingField<string>;
   server_voice: SettingField<string>;
   language: SettingField<string>;
   /** Nella chiamata: millisecondi di silenzio dopo i quali la frase è finita. */
   call_pause_ms: SettingField<number>;
-  status: { provider: string; server_configured: boolean; server_reachable: boolean; server_voices: string[] };
+  /** Le parole che un riconoscitore sbaglia, separate da virgole. */
+  vocabulary: SettingField<string>;
+  /** Il modello controlla ciò che si è sentito prima di usarlo. */
+  check_heard: SettingField<'on' | 'off'>;
+  status: {
+    provider: string;
+    server_configured: boolean;
+    server_reachable: boolean;
+    server_voices: string[];
+    listen_server_configured: boolean;
+    listen_server_reachable: boolean;
+  };
 }
 
 /** La sezione `models`: il modello di ogni compito di servizio (un campo per ruolo); vuoto = quello della conversazione. */

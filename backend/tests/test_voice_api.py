@@ -9,7 +9,7 @@ import soundfile
 from fastapi.testclient import TestClient
 
 from app.api.main import api
-from app.channels import speech, voice
+from app.channels import hearing, speech, voice
 from app.core import runtime_settings as rs
 from app.core.config import settings
 from app.llm import providers
@@ -178,16 +178,52 @@ def test_a_secret_does_not_reach_the_speech_server(client, saved, speech_server)
 
 def test_the_section_shows_the_voices_of_the_server(client, saved, speech_server, monkeypatch):
     assert client.get("/v1/settings/voice").json()["status"] == {
-        "provider": "llamacpp", "server_configured": True, "server_reachable": True, "server_voices": ["paola"]}
+        "provider": "llamacpp", "server_configured": True, "server_reachable": True, "server_voices": ["paola"],
+        "listen_server_configured": False, "listen_server_reachable": False}
     monkeypatch.setattr(settings, "speech_url", "")
     assert client.get("/v1/settings/voice").json()["status"] == {
-        "provider": "llamacpp", "server_configured": False, "server_reachable": False, "server_voices": []}
+        "provider": "llamacpp", "server_configured": False, "server_reachable": False, "server_voices": [],
+        "listen_server_configured": False, "listen_server_reachable": False}
 
 
-@pytest.mark.parametrize("fields", [{"speech_engine": "server"}, {"speech_engine": "altro"}, {"language": "italiano"},
+def test_the_listening_server_replaces_the_model(client, local, saved, monkeypatch):
+    seen = []
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": []})
+        seen.append((str(request.url), b'name="language"\r\n\r\nit' in request.content))
+        return httpx.Response(200, json={"text": "Accendi la luce."})
+
+    plain = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: plain(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(httpx, "get", lambda url, timeout: httpx.Client().get(url))
+    monkeypatch.setattr(settings, "listen_url", "http://stt.test/v1/")
+    monkeypatch.setattr(hearing, "corrected", lambda text, **k: text)
+    monkeypatch.setattr(settings, "voice_model", "")
+    assert client.get("/v1/voice").json()["listen"] is False
+    saved(listen_engine="server", language="it")
+    assert client.get("/v1/voice").json()["listen"] is True
+    assert client.get("/v1/settings/voice").json()["status"]["listen_server_reachable"] is True
+    res = client.post("/v1/voice/transcribe", files={"file": ("a.wav", wav(), "audio/wav")})
+    assert res.json() == {"text": "Accendi la luce."}
+    assert seen == [("http://stt.test/v1/audio/transcriptions", True)]
+    assert client.post("/v1/voice/warm").status_code == 202 and local.heard == []
+
+
+def test_dictated_words_are_corrected_from_the_conversation(client, local, monkeypatch):
+    asked = []
+    monkeypatch.setattr(hearing, "corrected", lambda text, **k: asked.append((text, k)) or "Accendi la luce.")
+    res = client.post("/v1/voice/transcribe", files={"file": ("a.wav", wav(), "audio/wav")}, data={"thread_id": "t1"})
+    assert res.json() == {"text": "Accendi la luce."} and asked == [("accendi la luce", {"thread_id": "t1"})]
+
+
+@pytest.mark.parametrize("fields", [{"listen_engine": "server"}, {"check_heard": "forse"}, {"vocabulary": "x" * 2001}, {"vocabulary": 3},
+                                    {"speech_engine": "server"}, {"speech_engine": "altro"}, {"language": "italiano"},
                                     {"listen_model": "x" * 201}, {"voice_name": 3}, {"speech_url": "http://altrove.test"}])
 def test_values_that_cannot_work_are_refused(client, saved, fields, monkeypatch):
     monkeypatch.setattr(settings, "speech_url", "")
+    monkeypatch.setattr(settings, "listen_url", "")
     assert client.patch("/v1/settings/voice", json={"fields": fields}).status_code == 422
 
 

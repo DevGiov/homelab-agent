@@ -92,7 +92,10 @@ describe('Chat: la chiamata', () => {
 
     await event({ type: 'state', state: 'listening' });
     expect(screen.getByText('Ti ascolto')).toBeTruthy();
+    await event({ type: 'ignored', text: 'Grazie.' });
+    expect(screen.getByText(/Ignorato: «Grazie\.»/)).toBeTruthy();
     await event({ type: 'heard', text: 'che ore sono' });
+    expect(screen.queryByText(/Ignorato/)).toBeNull();
     await event({ type: 'turn', thread_id: 't1' });
     expect(onCallTurn).toHaveBeenCalledWith('t1', 'che ore sono');
     await event({ type: 'audio', rate: 22050 });

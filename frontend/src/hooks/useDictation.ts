@@ -6,6 +6,7 @@ export type DictationState = 'idle' | 'recording' | 'transcribing';
 
 interface DictationOptions {
   maxSeconds: number;
+  threadId?: string | null;
   onText: (text: string) => void;
   onError: (message: string) => void;
 }
@@ -21,7 +22,7 @@ export const micError = (err: unknown) => {
 };
 
 /** Dettatura: registra dal microfono (o prende un file audio) e restituisce il testo. L'audio non resta da nessuna parte. */
-export function useDictation({ maxSeconds, onText, onError }: DictationOptions) {
+export function useDictation({ maxSeconds, threadId, onText, onError }: DictationOptions) {
   const [state, setState] = useState<DictationState>('idle');
   const [seconds, setSeconds] = useState(0);
   const recorder = useRef<MediaRecorder | null>(null);
@@ -33,7 +34,7 @@ export function useDictation({ maxSeconds, onText, onError }: DictationOptions) 
     async (audio: Blob) => {
       setState('transcribing');
       try {
-        const text = await transcribe(await toSpeechWav(audio, maxSeconds));
+        const text = await transcribe(await toSpeechWav(audio, maxSeconds), threadId);
         if (alive.current) onText(text);
       } catch (err) {
         if (alive.current) onError(err instanceof Error ? err.message : 'Trascrizione non riuscita.');
@@ -42,7 +43,7 @@ export function useDictation({ maxSeconds, onText, onError }: DictationOptions) 
         if (alive.current) setState('idle');
       }
     },
-    [maxSeconds, onText, onError],
+    [maxSeconds, threadId, onText, onError],
   );
 
   const start = useCallback(async () => {

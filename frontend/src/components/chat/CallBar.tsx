@@ -41,7 +41,11 @@ export const CallBar: React.FC<{ call: ActiveCall; onToggleMute: () => void; onH
             {clock(Math.max(0, Math.floor((now - call.startedAt) / 1000)))}
           </span>
         </p>
-        {call.heard && <p className="text-xs text-fg-muted truncate" title={call.heard}>«{call.heard}»</p>}
+        {call.heard && (
+          <p className="text-xs text-fg-muted truncate" title={call.heard}>
+            {call.ignored && 'Ignorato: '}«{call.heard}»
+          </p>
+        )}
       </div>
       <button
         type="button"

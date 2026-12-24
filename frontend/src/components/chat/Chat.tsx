@@ -336,7 +336,7 @@ export const Chat: React.FC<ChatProps> = ({
           onOpenImage={setLightboxUrl}
           onCommand={runCommand}
           onImprove={improve}
-          dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, onError: voiceError, onStart: stopSpeaking } : undefined}
+          dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, threadId: options.incognito ? null : currentThreadId, onError: voiceError, onStart: stopSpeaking } : undefined}
           // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare
           onCall={voice?.listen && voice.speak && !call && !options.incognito && onCallTurn ? () => void beginCall() : undefined}
         />

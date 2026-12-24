@@ -15,9 +15,11 @@ export const getVoiceStatus = (): Promise<VoiceStatus> => http.get('/voice');
 /** Fa caricare il modello della voce mentre l'utente parla; se non riesce, la trascrizione lo carica da sola. */
 export const warmVoice = (): Promise<unknown> => http.post('/voice/warm').catch(() => undefined);
 
-export async function transcribe(wav: Blob): Promise<string> {
+/** `threadId`: la conversazione in cui il testo finirà, per correggere le parole sentite male da ciò di cui si parla. */
+export async function transcribe(wav: Blob, threadId?: string | null): Promise<string> {
   const form = new FormData();
   form.append('file', wav, 'audio.wav');
+  if (threadId) form.append('thread_id', threadId);
   return (await http.post<{ text: string }>('/voice/transcribe', form)).text;
 }
 
@@ -40,6 +42,8 @@ export interface CallRequest {
 export type CallEvent =
   | { type: 'state'; state: 'preparing' | 'listening' | 'hearing' | 'thinking' | 'speaking' }
   | { type: 'heard'; text: string }
+  /** Un rumore, un «ok», parole non rivolte all'agente: non interrompono e non diventano un messaggio. */
+  | { type: 'ignored'; text: string }
   | { type: 'turn'; thread_id: string }
   | { type: 'audio'; rate: number }
   /** L'utente parla sopra: la voce si sospende, poi riprende (`resume`) o si butta (`clear`). */

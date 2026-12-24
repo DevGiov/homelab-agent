@@ -3,7 +3,7 @@
 I canali mandano OGG/Opus, che i server di trascrizione non sempre leggono (llama-server no): qui si decodifica e si
 manda WAV. Una nota lunga si divide in pezzi di circa `CHUNK_SECONDS` nel punto più silenzioso, così l'audio sta nel
 contesto di un modello piccolo. La Web UI manda WAV e passa dalla stessa strada. L'audio va solo al provider di ripiego,
-quello locale, e non si salva da nessuna parte."""
+quello locale, o al server di trascrizione dell'installazione, e non si salva da nessuna parte."""
 from __future__ import annotations
 
 import io
@@ -84,6 +84,15 @@ def _local_provider():
     return get_provider(fallback_provider_name())
 
 
+def _own_server(url: str, name: str):
+    """Un server vocale dell'installazione (`LISTEN_URL`, `SPEECH_URL`): riceve ciò che riceve il provider locale, tutto tranne i segreti."""
+    from app.llm.providers import OpenAICompatProvider
+
+    server = OpenAICompatProvider(url, "", name=name, llama_cpp=False)
+    server.clearance = Label.PRIVATE
+    return server
+
+
 def transcribe(data: bytes, tag: Tag) -> str:
     """Il testo della nota vocale. VoiceError, con una frase per l'utente, se non si può."""
     return transcribe_samples(*_decode(data), tag)
@@ -96,9 +105,12 @@ def transcribe_samples(samples, rate: int, tag: Tag) -> str:
     config = voice_config.current()
     texts = []
     try:
-        provider = _local_provider()
+        if config.listen_engine == voice_config.SERVER:
+            provider, model = _own_server(voice_config.listen_url(), "listen"), ""
+        else:
+            provider, model = _local_provider(), config.listen_model
         for piece in _split(samples, rate):
-            texts.append(provider.transcribe(_wav(piece, rate), model=config.listen_model, tag=tag,
+            texts.append(provider.transcribe(_wav(piece, rate), model=model, tag=tag,
                                              language=config.language or None))
     except LLMUnavailableError as e:
         logger.warning(f"Trascrizione non riuscita: {e}")
@@ -113,18 +125,9 @@ def warm() -> None:
     """Carica il modello che ascolta se il server li tiene in memoria uno alla volta. Non aspetta e non fallisce."""
     from app.llm.providers import OpenAICompatProvider
 
-    provider = _local_provider()
-    if isinstance(provider, OpenAICompatProvider):
-        provider.load_model(voice_config.current().listen_model)
-
-
-def _speech_server():
-    """Il server di sintesi (`SPEECH_URL`) riceve ciò che riceve il provider locale: tutto tranne i segreti."""
-    from app.llm.providers import OpenAICompatProvider
-
-    server = OpenAICompatProvider(voice_config.speech_url(), "", name="speech", llama_cpp=False)
-    server.clearance = Label.PRIVATE
-    return server
+    config, provider = voice_config.current(), _local_provider()
+    if config.listen_engine == voice_config.MODEL and isinstance(provider, OpenAICompatProvider):
+        provider.load_model(config.listen_model)
 
 
 def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
@@ -140,7 +143,7 @@ def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
     if not pieces:
         raise VoiceError("Qui non c'è testo da leggere.")
     if config.speech_engine == voice_config.SERVER:
-        provider, model, name = _speech_server(), "", config.server_voice
+        provider, model, name = _own_server(voice_config.speech_url(), "speech"), "", config.server_voice
     else:
         provider, model, name = _local_provider(), config.speech_model, config.voice_name
     for piece in pieces:

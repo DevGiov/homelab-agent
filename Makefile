@@ -16,7 +16,7 @@ BACKEND_VENV   := backend/.venv
 # il default di fastembed è una cartella in /tmp, che si svuota al riavvio e fa andare la suite in timeout
 export FASTEMBED_CACHE_PATH ?= $(HOME)/.cache/fastembed
 
-.PHONY: help setup venv embed-model test lint test-container eval eval-compare deploy deploy-backend deploy-frontend deploy-tts dev down logs rotate-key clean
+.PHONY: help setup venv embed-model test lint test-container eval eval-compare deploy deploy-backend deploy-frontend deploy-tts deploy-stt dev down logs rotate-key clean
 
 # ── Default ──────────────────────────────────────────────────────────────────
 
@@ -87,6 +87,9 @@ deploy-frontend: $(BACKEND_ENV) ## Build e avvia solo il frontend (prod)
 
 deploy-tts: ## Build e avvia la sintesi vocale sulla CPU (poi SPEECH_URL in backend/.env)
 	$(COMPOSE_PROD) --profile tts up -d --build tts
+
+deploy-stt: ## Build e avvia la trascrizione sulla CPU (poi LISTEN_URL in backend/.env)
+	$(COMPOSE_PROD) --profile stt up -d --build stt
 
 # ── Sviluppo ─────────────────────────────────────────────────────────────────
 

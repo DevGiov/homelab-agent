@@ -42,6 +42,22 @@ services:
     mem_limit: 1g
     restart: always
 
+  # Trascrizione con Cohere Transcribe sulla CPU, facoltativa: `make deploy-stt` e LISTEN_URL=http://stt:8093/v1 in backend/.env.
+  # Isolata come `tts`: riceve l'audio del microfono
+  stt:
+    profiles: ["stt"]
+    build:
+      context: ./stt
+    container_name: agent-stt
+    networks: [speech]
+    environment:
+      LLAMA_ARG_THREADS: ${STT_THREADS:-4}  # oltre i core veri rallenta
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1200m
+    restart: always
+
   # Suite di test sul codice corrente, isolata dai dati di produzione (nessun volume agent_data).
   # Uso: docker compose -f docker-compose.prod.yml run --rm backend-test [args pytest]
   backend-test:
