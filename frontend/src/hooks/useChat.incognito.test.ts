@@ -211,7 +211,7 @@ describe('useChat in incognito: cosa il backend deve tenere', () => {
     expect(texts(hook)).toEqual(['user: corretta', 'assistant: ok']);
   });
 
-  it('gli avvisi di errore non si contano; modificando una domanda senza risposta resta solo quella nuova', async () => {
+  it('gli avvisi di errore non si contano', async () => {
     let posts = 0;
     const { requests } = mockBackend({
       'POST /v1/invoke_stream': () => (++posts === 2 ? jsonResponse({ detail: 'rotto' }, 500) : sseResponse([final('ok'), '[DONE]'])),

@@ -153,8 +153,6 @@ export interface SendOptions {
   provider?: string;
   model?: string;
   incognito?: boolean;
-  /** Solo per la modifica in incognito (ChatRequest.incognito_keep). */
-  incognitoKeep?: number;
   isolated?: boolean;
   clean?: boolean;
   webSearch?: WebSearchMode;
@@ -892,9 +890,6 @@ export function useChat(
       if (nextMsg?.sender === 'assistant') {
         await handleRegenerateMessage(nextMsg.id, editedMsg);
       } else {
-        const keep = userMsg.incognito ? msgs.slice(0, userIndex).filter((m) => !m.isError).length : undefined;
-        // In incognito il messaggio vecchio esce dal ricordo del backend: resta solo quello nuovo, aggiunto dall'invio
-        if (userMsg.incognito) updateThread(currentThreadId, (all) => all.slice(0, userIndex));
         await handleSendMessage(content, {
           mode,
           execute: true,
@@ -903,12 +898,10 @@ export function useChat(
           model,
           images: userMsg.images,
           securityMode: userMsg.security_mode,
-          incognito: userMsg.incognito,
-          incognitoKeep: keep,
         });
       }
     },
-    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, updateThread, messageUpdater, handleRegenerateMessage, handleSendMessage]
+    [currentThreadId, isLoadingChat, queuedMessages.length, threadMessagesMap, messageUpdater, handleRegenerateMessage, handleSendMessage]
   );
 
   /** Una richiesta di approvazione è stata decisa: dalla scheda nel messaggio o dal pannello laterale. */
