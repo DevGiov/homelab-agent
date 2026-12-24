@@ -186,4 +186,5 @@ La sezione `metamcp` ([`mcp/config.py`](../../backend/app/mcp/config.py)), con l
 - Un turno già in corso al momento del cambio tiene la classificazione letta quando è partito, e una conferma già in attesa, se approvata dopo, esegue sul server nuovo.
 - Un cambio di `METAMCP_URL` nel `.env` (con un riavvio) non azzera le scelte: l'azzeramento segue i cambi fatti dalla UI.
 - Il server nuovo che esponga tool con il prefisso di un server aggiunto dalla UI prende il nome di quei tool, e con esso la loro classificazione (succedeva già cambiando il `.env`).
+- La fiducia nel nome resta: i tool `proxmox-mcp__*` del server predefinito contano come tool di questo codice (`BUILTIN_NAMESPACES`), quindi quelli di sola lettura non chiedono conferma nemmeno sul server nuovo. Uno step di un'automazione che chiama un tool MCP chiama quello con lo stesso nome.
 - Con `METAMCP_API_KEY` impostata, per un server nuovo senza autenticazione va scritta comunque una chiave: quella del `.env` non si può "togliere", come per i provider.
