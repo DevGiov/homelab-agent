@@ -24,6 +24,7 @@ class _Chat:
     pending: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # richiesta di approvazione -> turno fermo
     level: Optional[str] = None
     used_at: float = field(default_factory=time.monotonic)
+    dropped: int = 0  # messaggi usciti per il tetto, in testa
 
 
 _lock = threading.RLock()
@@ -67,10 +68,10 @@ def _chat(thread_id: str) -> Optional[_Chat]:
     return _chats.get(thread_id)
 
 
-def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], message_id: Optional[str] = None,
-        mode: Optional[str] = None, tool_used: Optional[str] = None) -> None:
+def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: Optional[str] = None,
+        tool_used: Optional[str] = None) -> None:
     """Un messaggio in fondo alla conversazione (che nasce con il primo). `tag`: l'etichetta decisa dal server.
-    `message_id`: quello che il client dà al suo messaggio, per rifarlo (`drop_from`)."""
+    Si tiene anche se vuoto, perché il client conta i messaggi (`truncate`); la cronologia lo salta."""
     with _lock:
         chat = _chat(thread_id)
         if chat is None:
@@ -79,37 +80,38 @@ def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], message
             chat = _chats[thread_id] = _Chat()
         chat.used_at = time.monotonic()
         _schedule()
-        text = (content or "").strip()
-        if not text:
-            return
         chat.messages.append({
-            "id": message_id, "role": role, "content": text, "mode": mode, "tool_used": tool_used,
+            "role": role, "content": (content or "").strip(), "mode": mode, "tool_used": tool_used,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "sensitivity": tag.get("label"),
             "untrusted": bool(tag.get("untrusted")), "tag": dict(tag),
         })
-        del chat.messages[:-MAX_MESSAGES]
+        overflow = len(chat.messages) - MAX_MESSAGES
+        if overflow > 0:
+            del chat.messages[:overflow]
+            chat.dropped += overflow
 
 
 def history(thread_id: Optional[str]) -> List[Dict[str, Any]]:
     """La conversazione nella forma di `thread_store.get_history`."""
     with _lock:
         chat = _chat(thread_id)
-        return [{k: v for k, v in m.items() if k != "id"} for m in chat.messages] if chat else []
+        return [dict(m) for m in chat.messages if m["content"]] if chat else []
 
 
-def drop_from(thread_id: str, message_id: Optional[str]) -> None:
-    """Il client rifà un messaggio (rigenerazione o modifica): quello e i successivi si dimenticano."""
+def truncate(thread_id: str, keep: Optional[int]) -> None:
+    """Il client rifà un messaggio (rigenerazione o modifica) e dice quanti messaggi vengono prima: quelli restano, gli
+    altri si dimenticano. None, o più di quanti ce ne sono: non cambia nulla."""
     with _lock:
         chat = _chat(thread_id)
-        if chat is None or not message_id:
+        if chat is None or keep is None:
             return
-        for position, message in enumerate(chat.messages):
-            if message["id"] == message_id:
-                del chat.messages[position:]
-                # Un turno fermo di quei messaggi non riprende: via anche le sue richieste di approvazione
-                chat.pending.clear()
-                approvals.discard_thread(thread_id)
-                return
+        position = max(keep - chat.dropped, 0)
+        if position >= len(chat.messages):
+            return
+        del chat.messages[position:]
+        # Un turno fermo di quei messaggi non riprende: via anche le sue richieste di approvazione
+        chat.pending.clear()
+        approvals.discard_thread(thread_id)
 
 
 def level(thread_id: str) -> Optional[str]:

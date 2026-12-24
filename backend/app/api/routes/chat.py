@@ -41,7 +41,7 @@ def _run(req: ChatRequest, force_mode: Optional[str]) -> ChatResponse:
                           reasoning_effort=req.reasoning_effort, model=model, incognito=req.incognito,
                           web_search=req.web_search, images=req.images, security_mode=req.security_mode or "auto",
                           sensitivity=req.sensitivity, provider=provider, isolated=req.isolated, clean=req.clean,
-                          message_id=req.message_id)
+                          incognito_keep=req.incognito_keep)
 
 
 @router.post("/v1/chat", response_model=ChatResponse, dependencies=[Depends(verify_api_key)])
@@ -91,7 +91,7 @@ async def invoke_stream_endpoint(req: ChatRequest, request: Request = None):
         grant=req.provider_grant,
         isolated=req.isolated,
         clean=req.clean,
-        message_id=req.message_id,
+        incognito_keep=req.incognito_keep,
     )
 
 @router.get("/v1/threads/{thread_id}/stream", dependencies=[Depends(verify_api_key)])

@@ -139,8 +139,11 @@ async def get_thread(thread_id: str):
         is_paused = sess.is_paused() if sess else False
         active_snapshot = sess.get_snapshot() if is_active else None
 
-        # Se la sessione è attiva, sintetizza lo stato in tempo reale nei messaggi
-        if is_active:
+        # Di una conversazione in incognito non si restituiscono i messaggi, nemmeno quelli in corso: il client li ha già, e
+        # si riaggancia allo stream
+        if is_active and sess.incognito:
+            active_snapshot = None
+        elif is_active:
             if not stored_messages and sess.task:
                 stored_messages.append({
                     "id": f"user_live_{thread_id}",
