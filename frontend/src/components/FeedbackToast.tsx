@@ -1,8 +1,24 @@
 import React from 'react';
 import { AlertCircle, Check } from 'lucide-react';
-import type { FeedbackType } from '../hooks/useFeedback';
+import type { Feedback } from '../hooks/useFeedback';
+import { navigate } from '../hooks/useRoute';
+import { formatRoute, isPlainClick } from '../utils/route';
 
-export const FeedbackToast: React.FC<{ feedback: { type: FeedbackType; text: string } | null }> = ({ feedback }) =>
+const ToastLink: React.FC<{ link: NonNullable<Feedback['link']> }> = ({ link }) => (
+  <a
+    href={formatRoute(link.route)}
+    onClick={(e) => {
+      if (!isPlainClick(e)) return;
+      e.preventDefault();
+      navigate(link.route);
+    }}
+    className="shrink-0 inline-flex items-center min-h-10 -my-1 font-semibold underline underline-offset-2"
+  >
+    {link.label}
+  </a>
+);
+
+export const FeedbackToast: React.FC<{ feedback: Feedback | null }> = ({ feedback }) =>
   feedback && (
     // Gli errori si annunciano subito, le conferme quando il lettore di schermo ha finito
     <div
@@ -13,7 +29,9 @@ export const FeedbackToast: React.FC<{ feedback: { type: FeedbackType; text: str
           : 'bg-rose-950/90 text-rose-300 border border-rose-800'
       }`}
     >
-      {feedback.type === 'success' ? <Check size={14} /> : <AlertCircle size={14} />}
-      <span className="truncate">{feedback.text}</span>
+      {feedback.type === 'success' ? <Check size={14} className="shrink-0" /> : <AlertCircle size={14} className="shrink-0" />}
+      {/* Va a capo: l'aiuto dei comandi e un avviso lungo si devono leggere interi */}
+      <span className="min-w-0 [overflow-wrap:anywhere]">{feedback.text}</span>
+      {feedback.link && <ToastLink link={feedback.link} />}
     </div>
   );

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { findSlashCommand, helpText, runSlashCommand, SLASH_COMMANDS, type SlashCommand } from './slashCommands';
 
-const ctx = () => ({ compact: vi.fn(), say: vi.fn() });
+const ctx = () => ({ compact: vi.fn(), say: vi.fn(), note: vi.fn().mockResolvedValue(true) });
 
 describe('comandi con la barra', () => {
   it('i nomi sono in inglese e senza la barra: /compact è registrato, /compatta no', () => {
@@ -40,5 +40,34 @@ describe('comandi con la barra', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(runSlashCommand('/model', ctx())).toBe(false); // il registro di default non lo conosce
     expect(helpText(registry)).toContain('/model cambia modello');
+  });
+
+  it('/note prende il resto della riga, anche su più righe', async () => {
+    const c = ctx();
+    await expect(runSlashCommand('/note   comprare le viti ', c)).resolves.toBe(true);
+    expect(c.note).toHaveBeenLastCalledWith('comprare le viti');
+    await runSlashCommand('/NOTE\nprima riga\n/etc/hosts', c);
+    expect(c.note).toHaveBeenLastCalledWith('prima riga\n/etc/hosts');
+    await runSlashCommand('/note', c);
+    expect(c.note).toHaveBeenLastCalledWith('');
+  });
+
+  it('/note dice se il testo va tenuto: non riuscito o eccezione = false', async () => {
+    const c = ctx();
+    c.note.mockResolvedValueOnce(false);
+    await expect(runSlashCommand('/note x', c)).resolves.toBe(false);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    c.note.mockRejectedValueOnce(new Error('giù'));
+    await expect(runSlashCommand('/note x', c)).resolves.toBe(false);
+  });
+
+  it.each(['/notex', '/note/viti', '/notes comprare', '/etc/note viti', 'scrivi /note viti'])('"%s" è un messaggio', (text) => {
+    const c = ctx();
+    expect(runSlashCommand(text, c)).toBe(false);
+    expect(c.note).not.toHaveBeenCalled();
+  });
+
+  it('/help elenca anche /note con il suo argomento', () => {
+    expect(helpText()).toContain('/note <testo> salva');
   });
 });

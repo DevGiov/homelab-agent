@@ -24,8 +24,11 @@ interface ChatComposerProps {
   onPause?: () => void;
   onResume?: () => void;
   onOpenImage: (url: string) => void;
-  /** Un comando con la barra scritto da solo (`/compact`): `true` se l'ha eseguito, e allora il testo non è un messaggio. */
-  onCommand?: (text: string) => boolean;
+  /**
+   * Un comando con la barra (`/compact`, `/note …`): `false` se il testo è un messaggio. Con `true` il campo si svuota;
+   * con una promessa si svuota quando risolve `true`.
+   */
+  onCommand?: (text: string) => boolean | Promise<boolean>;
   /** Riscrive il testo in una richiesta completa; null = non riuscita (lo dice la chat) e il testo resta com'era. */
   onImprove?: (text: string) => Promise<Brief | null>;
   /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
@@ -65,6 +68,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const pendingRef = useRef(false);
+  /** I comandi partiti e non ancora finiti: un secondo Invio non li ripete. */
+  const runningRef = useRef(new Set<string>());
   const audioInputRef = useRef<HTMLInputElement>(null);
   const { images, isProcessing } = attachments;
   const canSend = input.trim() !== '' || images.length > 0;
@@ -127,14 +132,24 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     // Il campo si svuota alla partenza dell'invio, non prima: se chi manda dice di no, chi scrive non perde il testo.
     // Un secondo invio mentre il primo aspetta una conferma non parte.
     if (pendingRef.current) return;
+    const text = input.trim();
+    if (runningRef.current.has(text)) return;
     // Un comando (`/compact`) lo esegue la chat: non diventa un messaggio, e il campo si svuota
-    if (images.length === 0 && onCommand?.(input.trim())) {
+    const command = images.length === 0 ? (onCommand?.(text) ?? false) : false;
+    if (command !== false) {
+      if (command !== true) {
+        runningRef.current.add(text);
+        const done = await command;
+        runningRef.current.delete(text);
+        // Non riuscito, o nel frattempo si è scritto altro: ciò che c'è nel campo resta
+        if (!done || inputRef.current.trim() !== text) return;
+      }
       setInput('');
+      setImproved(null);
       if (textareaRef.current) textareaRef.current.style.height = 'auto';
       return;
     }
     pendingRef.current = true;
-    const text = input.trim();
     try {
       const sent = onSend(text);
       // Un invio sincrono svuota subito il campo (come prima); uno che aspetta una conferma lo svuota dopo
