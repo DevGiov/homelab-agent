@@ -50,7 +50,7 @@ describe('formatRoute e parseRoute', () => {
       expect(parseRoute(formatRoute({ view: 'task', taskId }))).toEqual({ view: 'task', taskId });
     }
     expect(parseRoute('/attivita/tsk_a/')).toEqual({ view: 'task', taskId: 'tsk_a' });
-    expect(documentTitle({ view: 'task', taskId: 'tsk_a' })).toBe('Attività · Main-Agent UI');
+    expect(documentTitle({ view: 'task', taskId: 'tsk_a' })).toBe('Attività · Assistente');
   });
 
   it('tollera una barra finale e ignora query e frammento dove non servono', () => {
@@ -86,15 +86,15 @@ describe('formatRoute e parseRoute', () => {
 
 describe('documentTitle', () => {
   it('nomina il posto prima dell’app', () => {
-    expect(documentTitle({ view: 'chat', threadId: 'thr-1' }, 'Volo Giappone 2027')).toBe('Volo Giappone 2027 · Main-Agent UI');
-    expect(documentTitle({ view: 'chat', threadId: 'thr-1' })).toBe('Conversazione · Main-Agent UI');
-    expect(documentTitle(HOME, 'titolo vecchio')).toBe('Nuova conversazione · Main-Agent UI');
-    expect(documentTitle({ view: 'memory' })).toBe('Memoria · Main-Agent UI');
-    expect(documentTitle({ view: 'calendar', eventUid: 'x' })).toBe('Calendario · Main-Agent UI');
-    expect(documentTitle({ view: 'automations' })).toBe('Automazioni · Main-Agent UI');
-    expect(documentTitle({ view: 'metrics' })).toBe('Metriche · Main-Agent UI');
-    expect(documentTitle({ view: 'projects', slug: null })).toBe('Progetti · Main-Agent UI');
-    expect(documentTitle({ view: 'projects', slug: 'casa-nuova' })).toBe('casa-nuova · Progetti · Main-Agent UI');
+    expect(documentTitle({ view: 'chat', threadId: 'thr-1' }, 'Volo Giappone 2027')).toBe('Volo Giappone 2027 · Assistente');
+    expect(documentTitle({ view: 'chat', threadId: 'thr-1' })).toBe('Conversazione · Assistente');
+    expect(documentTitle(HOME, 'titolo vecchio')).toBe('Nuova conversazione · Assistente');
+    expect(documentTitle({ view: 'memory' })).toBe('Memoria · Assistente');
+    expect(documentTitle({ view: 'calendar', eventUid: 'x' })).toBe('Calendario · Assistente');
+    expect(documentTitle({ view: 'automations' })).toBe('Automazioni · Assistente');
+    expect(documentTitle({ view: 'metrics' })).toBe('Metriche · Assistente');
+    expect(documentTitle({ view: 'projects', slug: null })).toBe('Progetti · Assistente');
+    expect(documentTitle({ view: 'projects', slug: 'casa-nuova' })).toBe('casa-nuova · Progetti · Assistente');
   });
 });
 

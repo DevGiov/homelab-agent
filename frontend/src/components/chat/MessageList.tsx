@@ -16,6 +16,7 @@ import { pendingApproval } from '../../utils/approvalCard';
 import { groupTaskMessages } from '../../utils/taskBlocks';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 import { placeCompactions } from '../../utils/compactionPlacement';
+import { useAssistantName } from '../../hooks/useAssistantName';
 
 interface MessageListProps {
   messages: FormattedMessage[];
@@ -36,21 +37,24 @@ interface MessageListProps {
   compactions?: Note[];
 }
 
-const EmptyState = () => (
-  <div className="h-full flex flex-col items-center justify-center text-center p-6 text-fg-muted stack-y-4">
-    <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl glass-card border border-border flex items-center justify-center text-accent-text shadow-lg shadow-accent/10">
-      <Sparkles size={24} />
+const EmptyState = () => {
+  const appName = useAssistantName();
+  return (
+    <div className="h-full flex flex-col items-center justify-center text-center p-6 text-fg-muted stack-y-4">
+      <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl glass-card border border-border flex items-center justify-center text-accent-text shadow-lg shadow-accent/10">
+        <Sparkles size={24} />
+      </div>
+      <div className="max-w-md stack-y-1">
+        <h3 className="text-fg font-semibold text-sm">{appName}</h3>
+        <p className="text-xs text-fg-muted leading-relaxed">
+          Scrivi un prompt per parlare con l'agente. Le modalità sono <span className="text-accent-text font-mono">chat</span>,{' '}
+          <span className="text-accent-text font-mono">ask</span>, <span className="text-accent-text font-mono">act</span> e{' '}
+          <span className="text-accent-text font-mono">plan</span>.
+        </p>
+      </div>
     </div>
-    <div className="max-w-md stack-y-1">
-      <h3 className="text-fg font-semibold text-sm">L'agente è pronto</h3>
-      <p className="text-xs text-fg-muted leading-relaxed">
-        Scrivi un prompt per parlare con l'agente. Le modalità sono <span className="text-accent-text font-mono">chat</span>,{' '}
-        <span className="text-accent-text font-mono">ask</span>, <span className="text-accent-text font-mono">act</span> e{' '}
-        <span className="text-accent-text font-mono">plan</span>.
-      </p>
-    </div>
-  </div>
-);
+  );
+};
 
 export const MessageList: React.FC<MessageListProps> = ({
   messages,

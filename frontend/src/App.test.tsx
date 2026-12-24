@@ -35,7 +35,7 @@ describe('App: landmark della pagina', () => {
   it('dà un titolo alla vista corrente sotto quello dell’app', async () => {
     render(<App />);
     await screen.findByRole('navigation', { name: 'Viste' });
-    expect(screen.getByRole('heading', { level: 1, name: 'Main-Agent UI' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Assistente' })).toBeTruthy();
     expect(screen.getAllByRole('heading', { level: 2 }).length).toBeGreaterThan(0);
   });
 });
@@ -88,7 +88,7 @@ describe('App: cassetti laterali su schermi piccoli', () => {
     expect(toolLog.hasAttribute('inert')).toBe(true);
     expect(container.querySelector('main')!.closest('[inert]')).toBeNull();
     // Il titolo dell'app resta raggiungibile anche con la barra laterale chiusa, dentro un landmark
-    const h1 = screen.getByRole('heading', { level: 1, name: 'Main-Agent UI' });
+    const h1 = screen.getByRole('heading', { level: 1, name: 'Assistente' });
     expect(h1.closest('[inert]')).toBeNull();
     expect(h1.closest('main')).toBeTruthy();
   });

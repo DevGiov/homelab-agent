@@ -244,7 +244,17 @@ export type RoleModelSettings = Record<string, SettingField<string>> & {
   status: { provider: string; roles: Array<{ role: string; description: string }> };
 };
 
-export type SettingsSectionName = 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models' | 'agent' | 'system' | 'metamcp';
+/** La sezione `assistant`: come si chiama l'assistente e che carattere ha. Entrano in ogni prompt, anche verso il cloud. */
+export interface AssistantSettings {
+  /** Vuoto = nessun nome. */
+  name: SettingField<string>;
+  persona: SettingField<string>;
+}
+
+export const ASSISTANT_NAME_MAX = 40;
+export const ASSISTANT_PERSONA_MAX = 600;
+
+export type SettingsSectionName = 'assistant' | 'tasks' | 'executors' | 'search' | 'auto_mode' | 'memory' | 'voice' | 'models' | 'agent' | 'system' | 'metamcp';
 
 export const getSection = <T>(section: SettingsSectionName): Promise<T> => http.get(`/settings/${section}`);
 export const patchSection = <T>(section: SettingsSectionName, patch: object): Promise<T> => http.patch(`/settings/${section}`, patch);

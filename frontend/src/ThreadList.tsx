@@ -1,4 +1,5 @@
 import React, { lazy, useState } from 'react';
+import { useAssistantName } from './hooks/useAssistantName';
 import type { ThreadItem } from './api/threads';
 import {
   MessageSquare,
@@ -73,6 +74,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
   onViewChange,
   viewHref = (view) => formatRoute(viewRoute(view)),
 }) => {
+  const appName = useAssistantName();
   const [searchTerm, setSearchTerm] = useState('');
   const [showConfirmClearAll, setShowConfirmClearAll] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -107,7 +109,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
             <Cpu size={18} />
           </div>
           <div>
-            <p className="font-semibold text-sm text-fg leading-tight">Main-Agent UI</p>
+            <p className="font-semibold text-sm text-fg leading-tight truncate">{appName}</p>
             <div className="flex items-center gap-1.5 mt-0.5">
               <span className={`w-2 h-2 rounded-full ${isBackendHealthy === true ? 'bg-emerald-400 animate-pulse' : isBackendHealthy === false ? 'bg-rose-500' : 'bg-amber-400'}`}></span>
               <span role="status" className="text-xs text-fg-muted">
@@ -314,8 +316,7 @@ export const ThreadList: React.FC<ThreadListProps> = ({
 
       {/* Footer info */}
       <div className="p-3 border-t border-border text-xs text-fg-muted flex items-center justify-between">
-        <span>Main-Agent UI</span>
-        <span className="font-mono text-xs">homelab-dev</span>
+        <span className="truncate">{appName}</span>
       </div>
 
       {/* Settings Modal */}

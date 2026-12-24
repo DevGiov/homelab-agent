@@ -54,7 +54,7 @@ export function useThreads() {
       setHasLoadedThreads(true);
     } catch (err: any) {
       console.error('Failed to load threads:', err);
-      if (!silent) setError("Impossibile raggiungere l'API di Main Agent: controlla che il backend sia in esecuzione.");
+      if (!silent) setError("Impossibile raggiungere l'API dell'assistente: controlla che il backend sia in esecuzione.");
     } finally {
       if (!silent) setIsLoadingThreads(false);
     }
