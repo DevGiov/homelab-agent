@@ -7,10 +7,10 @@ A. Consolidamento ──► B. Refactor ──► C. Frontend ──► D. Funzi
        ✅                 🟡             ✅             ✅ (D5 solo se serve)   ✅            ✅                    🟡 (G1 ✅)
 
 H. Interfaccia ──► P. Provider ──► R. Impostazioni ──► C. Canali ──► T. Task e progetti ──► W. Uso reale e modalità auto
-       ✅              🟡 (P3–P5 aperti)   🟡 (R3 aperta)      🟡 (C4, C5 aperti)   🟡 (T4c, T6 aperti)      ✅ in corso (sempre aperta)
+       ✅              🟡 (P3–P5 aperti)   ✅                  🟡 (C4, C5 aperti)   🟡 (T4c, T6 aperti)      ✅ in corso (sempre aperta)
 ```
 
-Stato al 2026-12-15: le fasi A, C (Frontend), D (senza D5), E, F e H sono chiuse. B e G restano parziali: G2 (matrice dei modelli) va rifatta sui modelli in uso, G3 ha ancora 17 funzioni sopra le 100 righe. P, R, Canali e T sono costruite fino a dove dicono le loro tabelle. Il lavoro nato dall'uso reale (W7–W25, modalità auto) è nella [fase W](#fase-w--uso-reale-e-modalità-auto). Ultimo deploy: `dev` @ `aa51cd4` il 2026-12-15.
+Stato al 2026-12-24: le fasi A, C (Frontend), D (senza D5), E, F e H sono chiuse. B e G restano parziali: G2 (matrice dei modelli) va rifatta sui modelli in uso, G3 ha ancora 17 funzioni sopra le 100 righe. R è finita il 24/12/2026. P, Canali e T sono costruite fino a dove dicono le loro tabelle. Il lavoro nato dall'uso reale (W7–W25, modalità auto) è nella [fase W](#fase-w--uso-reale-e-modalità-auto). Ultimo deploy: `dev` @ `541f717` il 2026-12-24.
 
 Stato al 2026-11-02 (storico): fuori dalla roadmap sono stati fatti anche la correzione di [ISS-28](02-ISSUES.md#iss-28), la selezione del modello caricato nelle chat, la scelta del modello nelle automazioni (default, caricato al momento, preciso) e la programmazione del consolidamento dalla UI (orario e modello). Le attività su host e CT 100 stanno nel backlog infrastrutturale delle docs dell'homelab (`docs/infrastructure-backlog.md`).
 
