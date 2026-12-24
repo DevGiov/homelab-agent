@@ -17,10 +17,13 @@ class TestCalendarDB(unittest.TestCase):
 
     def test_init_and_default_calendars(self):
         cals = calendar_db.list_calendars(self.db_path)
-        self.assertGreaterEqual(len(cals), 2)
-        names = [c["name"] for c in cals]
-        self.assertIn("Personale", names)
-        self.assertIn("Homelab", names)
+        self.assertEqual([c["name"] for c in cals], ["Personale"])
+
+    def test_the_old_homelab_category_becomes_home(self):
+        event = {"summary": "Cambio filtro", "dtstart": "2026-12-01T21:00:00", "category": "homelab"}
+        event_id = calendar_db.save_event(event, db_path=self.db_path)["id"]
+        calendar_db.init_calendar_db(self.db_path)
+        self.assertEqual(calendar_db.get_event(event_id, db_path=self.db_path)["category"], "home")
 
     def test_calendar_crud(self):
         new_cal = calendar_db.save_calendar({

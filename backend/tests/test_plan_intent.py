@@ -8,7 +8,7 @@ from app.agent.nodes import chat as chat_node
 from app.agent.nodes import plan as plan_node
 from app.security.flows import PUBLIC_TAG
 
-_AUTOMATION_MARKER = "AUTOMATION PROPOSAL"
+_AUTOMATION_MARKER = "mode: PLAN, automation proposal"
 
 
 def _router_provider(payload: dict) -> MagicMock:
@@ -43,15 +43,15 @@ def _run_plan_node(monkeypatch, state: dict, classify=None):
 # --- chat: "chi sei" non ha più la risposta fissa ---
 
 def test_chat_who_are_you_goes_to_the_model(monkeypatch):
-    call = MagicMock(return_value={"content": "Sono il tuo agente per l'homelab.", "reasoning_content": ""})
+    call = MagicMock(return_value={"content": "Sono il tuo assistente personale.", "reasoning_content": ""})
     monkeypatch.setattr(chat_node.llm_calls, "call_llm", call)
 
     for task in ("Chi sei?", "Presentati", "chi sei tu"):
         call.reset_mock()
         res = chat_node.chat_graph_node({"task": task})
         call.assert_called_once()
-        assert res["final_response"] == "Sono il tuo agente per l'homelab."
-        assert "Identity:" in call.call_args.kwargs["system_prompt"]
+        assert res["final_response"] == "Sono il tuo assistente personale."
+        assert "If asked who you are" in call.call_args.kwargs["system_prompt"]
         assert task in call.call_args.args[0]
 
 

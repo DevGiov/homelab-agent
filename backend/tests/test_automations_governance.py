@@ -38,19 +38,19 @@ class TestAutomationsGovernanceAndSecurity(unittest.TestCase):
             "enabled": True,
             "triggers": [{"id": "trg_manual", "type": "manual"}],
             "workflow": {
-                "initial_step_id": "step_fetch",
+                "initial_step_id": "step_draft",
                 "steps": [
                     {
-                        "step_id": "step_fetch",
-                        "name": "Fetch Emails",
+                        "step_id": "step_draft",
+                        "name": "Bozza",
                         "type": "deterministic_action",
-                        "action_or_tool": "email_fetch_unread",
-                        "parameters": {"max_emails": 2},
+                        "action_or_tool": "email_create_draft",
+                        "parameters": {"to": "a@example.com", "subject": "Prova", "body": "Testo"},
                     }
                 ],
             },
             "permission_policy": {
-                "allowed_tools": ["email_fetch_unread"],
+                "allowed_tools": ["email_create_draft"],
                 "allowed_registries": ["email"],
             },
         }
@@ -66,10 +66,10 @@ class TestAutomationsGovernanceAndSecurity(unittest.TestCase):
         self.assertGreater(len(recent_logs), 0)
 
         corr_entry = recent_logs[0]
-        self.assertEqual(corr_entry["tool_name"], "email_fetch_unread")
+        self.assertEqual(corr_entry["tool_name"], "email_create_draft")
         self.assertEqual(corr_entry["automation_id"], "auto_audit_corr_test")
         self.assertEqual(corr_entry["run_id"], run.run_id)
-        self.assertEqual(corr_entry["step_run_id"], f"sr_{run.run_id}_step_fetch")
+        self.assertEqual(corr_entry["step_run_id"], f"sr_{run.run_id}_step_draft")
 
     def test_circuit_breaker_trips_on_consecutive_failures(self):
         """Verifica che 3 fallimenti consecutivi facciano scattare il Circuit Breaker a OPEN."""
