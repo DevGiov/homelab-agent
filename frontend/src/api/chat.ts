@@ -1,5 +1,5 @@
 import type { AutoApproved, AutoDenied, AutoReview } from './security';
-import { apiUrl, authHeaders, errorFromResponse, http } from './http';
+import { apiUrl, errorFromResponse, fetchWithKey, http } from './http';
 import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
 import type { TaskRef } from './tasks';
@@ -372,9 +372,9 @@ export const isAbort = (err: unknown) => err instanceof DOMException && err.name
  */
 export async function sendStreamMessage(req: ChatRequest, handlers: StreamHandlers, signal?: AbortSignal): Promise<void> {
   try {
-    const response = await fetch(apiUrl('/invoke_stream'), {
+    const response = await fetchWithKey(apiUrl('/invoke_stream'), {
       method: 'POST',
-      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
       signal,
     });
@@ -387,10 +387,7 @@ export async function sendStreamMessage(req: ChatRequest, handlers: StreamHandle
 /** Si riaggancia allo stream di un turno ancora in corso (es. dopo un reload della pagina); stesso contratto di `sendStreamMessage`. */
 export async function attachToThreadStream(threadId: string, handlers: StreamHandlers, signal?: AbortSignal): Promise<void> {
   try {
-    const response = await fetch(apiUrl(`/threads/${encodeURIComponent(threadId)}/stream`), {
-      headers: authHeaders(),
-      signal,
-    });
+    const response = await fetchWithKey(apiUrl(`/threads/${encodeURIComponent(threadId)}/stream`), { signal });
     await consumeStream(response, handlers);
   } catch (err) {
     if (!isAbort(err)) throw err;

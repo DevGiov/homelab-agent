@@ -1,4 +1,4 @@
-import { apiUrl, ApiError, authHeaders, errorFromResponse, http } from './http';
+import { apiUrl, ApiError, errorFromResponse, fetchWithKey, http } from './http';
 import { readSseEvents } from './sse';
 
 export type TaskStatus = 'submitted' | 'working' | 'paused' | 'input_required' | 'completed' | 'failed' | 'canceled';
@@ -121,7 +121,7 @@ export function getTask(taskId: string): Promise<TaskDetails> {
 /** Segue lo stream SSE del task; la promise si chiude quando lo stream finisce o `signal` lo interrompe. */
 export async function streamTask(taskId: string, onEvent: (event: TaskStreamEvent) => void, signal?: AbortSignal): Promise<void> {
   try {
-    const response = await fetch(apiUrl(`${taskPath(taskId)}/stream`), { headers: authHeaders(), signal });
+    const response = await fetchWithKey(apiUrl(`${taskPath(taskId)}/stream`), { signal });
     if (!response.ok) throw await errorFromResponse(response);
     if (!response.body) throw new Error('ReadableStream non supportato da questo browser.');
     for await (const event of readSseEvents(response.body)) onEvent(event);

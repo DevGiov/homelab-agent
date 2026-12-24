@@ -52,6 +52,66 @@ describe('config.json non blocca il resto', () => {
   });
 });
 
+describe('la chiave arriva tardi o cambia', () => {
+  const protectedBackend = (key: string, config: () => Response | Promise<Response>) =>
+    mockBackend({ 'GET /config.json': config }, [
+      [/^\/v1\//, (req) => (req.headers.get('X-API-Key') === key ? jsonResponse({ ok: req.body ?? true }) : jsonResponse({ detail: 'Chiave mancante' }, 401))],
+    ]);
+
+  it('la rete del telefono riprende dopo 3 s: le richieste partite senza chiave si ripetono con la chiave, e /config.json si rilegge una volta sola', async () => {
+    vi.useFakeTimers();
+    let online = false;
+    const { requests } = mockBackend(
+      {
+        'GET /config.json': ((_: unknown, init?: RequestInit) =>
+          online
+            ? jsonResponse({ apiKey: 'tardiva' })
+            : new Promise<Response>((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new DOMException('', 'AbortError'))))) as never,
+      },
+      [[/^\/v1\//, (req) => (req.headers.get('X-API-Key') === 'tardiva' ? jsonResponse(req.path) : jsonResponse({ detail: 'no' }, 401))]],
+    );
+    void initApiConfig();
+    const calls = Promise.all([http.get('/threads'), http.get('/voice'), http.post('/invoke', { task: 'ciao' })]);
+    await vi.advanceTimersByTimeAsync(2900);
+    online = true;
+    await vi.advanceTimersByTimeAsync(200);
+    await expect(calls).resolves.toEqual(['/v1/threads', '/v1/voice', '/v1/invoke']);
+    expect(requests.filter((r) => r.path === '/config.json')).toHaveLength(2);
+    expect(requests.filter((r) => r.path === '/v1/invoke').map((r) => r.body)).toEqual([{ task: 'ciao' }, { task: 'ciao' }]);
+  });
+
+  it('una chiave ruotata si rilegge senza ricaricare la pagina', async () => {
+    let current = 'vecchia';
+    mockBackend({ 'GET /config.json': () => jsonResponse({ apiKey: current }) }, [
+      [/^\/v1\//, (req) => (req.headers.get('X-API-Key') === 'nuova' ? jsonResponse({ ok: true }) : jsonResponse({ detail: 'no' }, 401))],
+    ]);
+    await initApiConfig();
+    current = 'nuova';
+    await expect(http.get('/health')).resolves.toEqual({ ok: true });
+  });
+
+  it('una chiave sbagliata scritta dall\'utente resta un 401, senza ripetere la richiesta', async () => {
+    setApiKey('sbagliata');
+    const { requests } = protectedBackend('giusta', () => jsonResponse({ apiKey: 'giusta' }));
+    await expect(http.get('/threads')).rejects.toMatchObject({ status: 401 });
+    expect(requests.filter((r) => r.path === '/v1/threads')).toHaveLength(1);
+  });
+
+  it('anche gli stream e il WebSocket della chiamata usano la chiave riletta', async () => {
+    let config = () => jsonResponse({ apiKey: '' });
+    mockBackend({ 'GET /config.json': () => config() }, [
+      [/^\/v1\//, (req) => (req.headers.get('X-API-Key') === 'riletta' ? jsonResponse({}) : jsonResponse({ detail: 'no' }, 401))],
+    ]);
+    vi.resetModules();
+    const fresh = await import('./http');
+    await fresh.initApiConfig();
+    config = () => jsonResponse({ apiKey: 'riletta' });
+    vi.stubGlobal('WebSocket', class {});
+    expect((await fresh.openSocket('/voice/call')).apiKey).toBe('riletta');
+    expect((await fresh.postStream('/voice/speak', {}, new AbortController().signal)).status).toBe(200);
+  });
+});
+
 describe('http', () => {
   it('serializza il body JSON e restituisce i dati decodificati', async () => {
     const { requests } = mockBackend({ 'POST /v1/memory': (req) => jsonResponse({ id: 1, ...req.body }, 201) });

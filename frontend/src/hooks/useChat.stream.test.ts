@@ -312,7 +312,8 @@ describe('useChat — stream fermo e pagina in background', () => {
     act(() => {
       sending = result.current.handleSendMessage('domanda', { execute: true });
     });
-    await waitFor(() => expect(stream).toBeDefined());
+    // Ogni 5 ms: con i 50 di base il primo ping arriverebbe oltre `stallMs`
+    await waitFor(() => expect(stream).toBeDefined(), { interval: 5 });
 
     for (let i = 0; i < 5; i++) {
       await act(() => new Promise((r) => setTimeout(r, 40)));

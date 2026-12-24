@@ -8,11 +8,12 @@ const API_KEY_STORAGE = 'main_agent_api_key';
 // Chiave iniettata a runtime da /config.json (generato dall'entrypoint Docker)
 let configApiKey = '';
 
-/** Oltre questo tempo il caricamento di /config.json si lascia perdere: le chiamate partono senza la chiave iniettata. */
+/** Oltre questo tempo le chiamate non aspettano più /config.json: se il backend le rifiuta, `fetchWithKey` lo rilegge. */
 export const CONFIG_TIMEOUT_MS = 3000;
 
 // Le chiamate API aspettano la configurazione; il render no
 let configReady: Promise<void> = Promise.resolve();
+let rereading: Promise<void> | null = null;
 
 async function loadApiConfig(): Promise<void> {
   const controller = new AbortController();
@@ -40,6 +41,14 @@ export function initApiConfig(): Promise<void> {
   return configReady;
 }
 
+/** Una lettura sola anche se più richieste insieme hanno trovato la porta chiusa. */
+function rereadApiConfig(): Promise<void> {
+  rereading ??= loadApiConfig().finally(() => {
+    rereading = null;
+  });
+  return rereading;
+}
+
 export function getApiKey(): string {
   return localStorage.getItem(API_KEY_STORAGE) || configApiKey;
 }
@@ -48,9 +57,21 @@ export function setApiKey(key: string): void {
   localStorage.setItem(API_KEY_STORAGE, key.trim());
 }
 
-export function authHeaders(headers: Record<string, string> = {}): Record<string, string> {
+type KeyedInit = Omit<RequestInit, 'headers'> & { headers?: Record<string, string> };
+
+/**
+ * `fetch` verso il backend, con la chiave. Un 401 fa rileggere /config.json e, se la chiave è cambiata, ripete la richiesta
+ * una volta (il backend non l'ha eseguita). Un telefono appena risvegliato può metterci più di `CONFIG_TIMEOUT_MS` a
+ * ritrovare la rete: senza, la pagina resterebbe senza chiave fino alla ricarica.
+ */
+export async function fetchWithKey(url: string, { headers, ...init }: KeyedInit = {}): Promise<Response> {
+  await configReady;
+  const send = (key: string) => fetch(url, { ...init, headers: key ? { ...headers, 'X-API-Key': key } : { ...headers } });
   const key = getApiKey();
-  return key ? { ...headers, 'X-API-Key': key } : { ...headers };
+  const res = await send(key);
+  if (res.status !== 401) return res;
+  if (getApiKey() === key) await rereadApiConfig();
+  return getApiKey() === key ? res : send(getApiKey());
 }
 
 /** Errore del backend: `message` è già il dettaglio leggibile (FastAPI `detail`, compresi i 422 di Pydantic). */
@@ -123,18 +144,16 @@ export function apiUrl(path: string, params?: QueryParams): string {
 
 /** GET di un file (un'immagine, per esempio) con la chiave: l'errore del backend come ApiError. */
 export async function getBlob(path: string, params?: QueryParams): Promise<Blob> {
-  await configReady;
-  const res = await fetch(apiUrl(path, params), { headers: authHeaders() });
+  const res = await fetchWithKey(apiUrl(path, params));
   if (!res.ok) throw await errorFromResponse(res);
   return res.blob();
 }
 
 /** POST con la risposta in streaming: senza tempo massimo, la chiude chi chiama con `signal`. */
 export async function postStream(path: string, body: unknown, signal: AbortSignal): Promise<Response> {
-  await configReady;
-  const res = await fetch(apiUrl(path), {
+  const res = await fetchWithKey(apiUrl(path), {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
     signal,
   });
@@ -145,14 +164,14 @@ export async function postStream(path: string, body: unknown, signal: AbortSigna
 /** Un WebSocket del backend, con la chiave da mettere nel primo messaggio: il browser non può mandarla in un'intestazione. */
 export async function openSocket(path: string): Promise<{ socket: WebSocket; apiKey: string }> {
   await configReady;
+  if (!getApiKey()) await rereadApiConfig();
   const url = new URL(apiUrl(path), window.location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return { socket: new WebSocket(url), apiKey: getApiKey() };
 }
 
 async function request<T>(method: string, path: string, body?: unknown, params?: QueryParams): Promise<T> {
-  await configReady;
-  const headers = authHeaders();
+  const headers: Record<string, string> = {};
   let payload: BodyInit | undefined;
   if (body instanceof FormData) {
     payload = body;
@@ -163,7 +182,7 @@ async function request<T>(method: string, path: string, body?: unknown, params?:
 
   let res: Response;
   try {
-    res = await fetch(apiUrl(path, params), {
+    res = await fetchWithKey(apiUrl(path, params), {
       method,
       headers,
       body: payload,
