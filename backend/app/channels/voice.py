@@ -3,12 +3,13 @@
 I canali mandano OGG/Opus, che i server di trascrizione non sempre leggono (llama-server no): qui si decodifica e si
 manda WAV. Una nota lunga si divide in pezzi di circa `CHUNK_SECONDS` nel punto più silenzioso, così l'audio sta nel
 contesto di un modello piccolo. La Web UI manda WAV e passa dalla stessa strada. L'audio va solo al provider di ripiego,
-quello locale, o al server di trascrizione dell'installazione, e non si salva da nessuna parte."""
+quello locale, o al server di trascrizione dell'installazione, e non si salva da nessuna parte. Nell'altro verso, `speak`
+legge un testo e `ogg` ne fa il messaggio vocale di un canale."""
 from __future__ import annotations
 
 import io
 import logging
-from typing import Iterator, List, Tuple
+from typing import Iterable, Iterator, List, Tuple
 
 from app.channels import voice_config
 from app.security.flows import Label, Tag
@@ -18,6 +19,8 @@ logger = logging.getLogger("channels.voice")
 MAX_SECONDS = 300  # la durata massima di un audio da trascrivere
 CHUNK_SECONDS = 30
 SILENCE_WINDOW_SECONDS = 0.2
+MAX_REPLY_CHARS = 1000  # da leggere in un messaggio vocale: oltre, la risposta di un canale resta solo testo
+OPUS_RATE = 24000  # Opus accetta solo 8, 12, 16, 24 e 48 kHz, e la voce locale ne ha 22,05
 
 
 class VoiceError(Exception):
@@ -154,3 +157,28 @@ def speak(text: str, tag: Tag) -> Iterator[Tuple[bytes, int]]:
             logger.warning(f"Lettura non riuscita: {e}")
             raise VoiceUnavailable("Ora non riesco a leggere ad alta voce: riprova tra poco.") from None
         yield samples[:, 0].tobytes(), rate
+
+
+def _resample(samples, rate: int, target: int):
+    """Via FFT: lo spettro si tronca o si allunga con zeri, quindi senza aliasing e senza scartare campioni."""
+    import numpy
+
+    if rate == target:
+        return samples
+    size = round(len(samples) * target / rate)
+    return numpy.fft.irfft(numpy.fft.rfft(samples), size) * (size / len(samples))
+
+
+def ogg(pieces: Iterable[Tuple[bytes, int]]) -> Tuple[bytes, int]:
+    """I pezzi di `speak` in un solo OGG/Opus, il formato di un messaggio vocale, e la sua durata in secondi."""
+    import numpy
+    import soundfile
+
+    audio = [_resample(numpy.frombuffer(pcm, dtype=numpy.int16) / 32768, rate, OPUS_RATE) for pcm, rate in pieces]
+    samples = numpy.clip(numpy.concatenate(audio), -1.0, 1.0).astype(numpy.float32)
+    out = io.BytesIO()
+    with soundfile.SoundFile(out, "w", samplerate=OPUS_RATE, channels=1, format="OGG", subtype="OPUS") as f:
+        # Un array lungo scritto in un colpo può far cadere il processo dentro libsndfile (OGG): al più un secondo per volta
+        for start in range(0, len(samples), OPUS_RATE):
+            f.write(samples[start:start + OPUS_RATE])
+    return out.getvalue(), max(1, round(len(samples) / OPUS_RATE))

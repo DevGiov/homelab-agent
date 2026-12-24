@@ -13,6 +13,7 @@ const base: ChannelSettings = {
     enabled: { value: true, source: 'default' },
     allowed_users: { value: [111, 222], source: 'env' },
     clearance: { value: 'public', source: 'default' },
+    voice_replies: { value: true, source: 'default' },
     secrets: { bot_token: { set: true, source: 'env' } },
     status: { running: true, last_error: null, ignored: {} },
   },
@@ -147,6 +148,37 @@ describe('scheda Canali: stato di Telegram', () => {
     fireEvent.click(screen.getByRole('checkbox', { name: 'Telegram attivo' }));
     await waitFor(() => expect(patches(requests)).toHaveLength(1));
     expect(patches(requests)[0].body).toEqual({ telegram: { fields: { enabled: false } } });
+  });
+});
+
+describe('scheda Canali: risposte vocali', () => {
+  const voice = () => screen.getByRole('checkbox', { name: 'Rispondi a voce alle note vocali' }) as HTMLInputElement;
+
+  it('mostra l\'interruttore con la sua origine e l\'aiuto', async () => {
+    setup();
+    await ready();
+    expect(voice().checked).toBe(true);
+    expect(screen.getByTestId('origin-voice_replies').textContent).toBe('(predefinito)');
+    expect(screen.queryByRole('button', { name: /Riporta «Rispondi a voce/ })).toBeNull();
+    expect(telegram().getByText(/passa dai server di Telegram come il testo; le risposte lunghe restano solo scritte/)).toBeTruthy();
+  });
+
+  it('salva subito e manda solo voice_replies', async () => {
+    const { requests } = setup();
+    await ready();
+    fireEvent.click(voice());
+    await waitFor(() => expect(patches(requests)).toHaveLength(1));
+    expect(patches(requests)[0].body).toEqual({ telegram: { fields: { voice_replies: false } } });
+    expect(await screen.findByText('Risposte vocali disattivate.')).toBeTruthy();
+  });
+
+  it('un valore della UI si toglie mandando null', async () => {
+    const { requests } = setup({ settings: variant({ telegram: { voice_replies: { value: false, source: 'ui' } } }) });
+    await ready();
+    expect(voice().checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Riporta «Rispondi a voce alle note vocali» al .env' }));
+    await waitFor(() => expect(patches(requests)).toHaveLength(1));
+    expect(patches(requests)[0].body).toEqual({ telegram: { fields: { voice_replies: null } } });
   });
 });
 

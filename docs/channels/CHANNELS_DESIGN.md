@@ -1,7 +1,7 @@
 # Canali di interazione: design
 
 **Data:** 15 novembre 2026
-**Stato:** decisioni del maintainer prese il 14/11/2026 ([sezione 3](#3-decisioni)). C0 (interfaccia) costruita il 15/11/2026 ([sezione 7](#7-c0-come-è-stata-costruita)); C1 (Telegram, testo) costruita il 27/11/2026, non ancora provata con un bot vero ([sezione 8](#8-c1-come-è-stata-costruita)); di C4 le note vocali il 22/12/2026 ([8.1](#81-note-vocali-prima-parte-di-c4-22122026)) e le foto il 24/12/2026 ([8.2](#82-foto-seconda-parte-di-c4-24122026)).
+**Stato:** decisioni del maintainer prese il 14/11/2026 ([sezione 3](#3-decisioni)). C0 (interfaccia) costruita il 15/11/2026 ([sezione 7](#7-c0-come-è-stata-costruita)); C1 (Telegram, testo) costruita il 27/11/2026, non ancora provata con un bot vero ([sezione 8](#8-c1-come-è-stata-costruita)); di C4 le note vocali il 22/12/2026 ([8.1](#81-note-vocali-prima-parte-di-c4-22122026)), le foto ([8.2](#82-foto-seconda-parte-di-c4-24122026)) e le risposte vocali ([8.3](#83-risposte-vocali-terza-parte-di-c4-24122026)) il 24/12/2026.
 **Contesto:** oggi l'agente si raggiunge solo dalla Web UI e risponde solo quando gli si scrive. L'obiettivo è un'interfaccia unica per i canali (Telegram per primo, poi notifiche, voce, schermi, occhiali), con la regola di sensibilità applicata a tutto ciò che esce verso un canale ([SENSITIVITY_DESIGN.md](../sensitivity/SENSITIVITY_DESIGN.md)).
 
 ---
@@ -47,7 +47,7 @@ Un pacchetto `app/channels/`:
 
 | Pezzo | Cosa fa |
 | :--- | :--- |
-| `Channel` (classe base) | `id` (`"telegram"`), `capabilities`, `destination()` (la `Destination` con il suo livello), `start()`/`stop()` (il ciclo che riceve), `deliver(chat, message)`, `ask_approval(chat, request)`, `notify(chat, notification)` |
+| `Channel` (classe base) | `id` (`"telegram"`), `capabilities`, `destination()` (la `Destination` con il suo livello), `start()`/`stop()` (il ciclo che riceve), `deliver(chat, message)`, `ask_approval(chat, request)`, `notify(chat, notification)`; con la capacità `voice`, `deliver_voice(chat, audio, secondi)` |
 | `Capabilities` | Lunghezza massima di un messaggio, formattazione (Markdown, HTML, testo), pulsanti sì/no, input accettati (testo, foto, voce), stile della risposta da chiedere al modello (per esempio "breve, niente tabelle"), livello ammesso |
 | `ChannelHub` | Registra i canali configurati e li avvia con l'applicazione (lifespan di FastAPI); un canale senza credenziali non parte |
 | `start_turn(...)` (in `api/agent_runner.py`) | L'avvio del turno senza la parte HTTP, estratto da `run_agent_flow_stream`: lo usano la Web UI e i canali. Restituisce la `StreamSession` |
@@ -114,7 +114,7 @@ Il backend deve raggiungere `api.telegram.org` in uscita. Il client HTTP è codi
 | **C1. Telegram, testo** | Long polling, utenti ammessi, risposta con il controllo e il pulsante per `private`, `/nuova`, `/stop`, `/link` | Per la prova vera: il token e il proprio id utente |
 | **C2. Approvazioni** | Pulsanti, risoluzione, ripresa del turno, scadenza del canale | Come C1 |
 | **C3. Notifiche** | `NotificationPolicy` letta dal runner, notifiche di fine run e di approvazione in attesa | Come C1 |
-| **C4. Foto e voce** | Note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1); foto come immagini della richiesta (fatte il 24/12/2026, sezione 8.2); risposte vocali (da decidere, sezione 9.2) | `VOICE_MODEL` nel `.env` |
+| **C4. Foto e voce** | Note vocali trascritte dal provider locale (fatte il 22/12/2026, sezione 8.1); foto come immagini della richiesta (fatte il 24/12/2026, sezione 8.2); risposte vocali (fatte il 24/12/2026, sezione 8.3) | `VOICE_MODEL` nel `.env` |
 | **C5. Altri canali** | Push self-hosted, endpoint OpenAI-compatibile per Home Assistant, voce (sezione 9.3) | Dopo una misura dei tempi della voce (brief 05) |
 
 ## 6. Punti aperti
@@ -192,37 +192,21 @@ parole di una nota vocale passano da un controllo che corregge quelle sentite ma
 - **Non provato**: una foto e un album veri dal telefono; un modello locale senza visione (lo dice al modello `llm_calls`, come per la Web UI).
 - **Limiti**: un messaggio di testo mandato mentre una foto si sta ancora scaricando (o un album si sta raccogliendo) può partire prima di lei.
 
+### 8.3 Risposte vocali (terza parte di C4, 24/12/2026)
+
+- **Quando**: solo in risposta a una nota vocale (`InboundMessage.spoken`, che resta anche se il turno aspetta in coda), con l'impostazione `voice_replies` della sezione `telegram` (accesa di suo, letta quando la risposta parte; in Impostazioni > Canali) e un modello o un server che legge (`voice.can_speak`).
+- **Prima il testo**, sempre e per intero; poi il vocale, in risposta a quel messaggio, con la sua durata. Il vocale segue la stessa decisione del testo: parte solo se il testo è uscito direttamente (`allow`, o `memory_not_disclosed`). Una risposta trattenuta per "Mostra qui" o negata non si legge, nemmeno dopo il tocco; una richiesta di approvazione, un avviso e una risposta vuota nemmeno. La voce legge il testo consegnato, con l'etichetta della risposta, ed è una seconda riga nell'audit ("risposta vocale").
+- **Solo risposte brevi**: oltre `voice.MAX_REPLY_CHARS` (1000 caratteri di ciò che si leggerebbe, dopo la pulizia di `speech.spoken_text`: senza codice, tabelle e indirizzi), o se il testo è arrivato solo in parte, c'è solo il testo, senza avvisi.
+- **Formato** ([voice.py](../../backend/app/channels/voice.py), `ogg`): il server produce WAV a 22,05 kHz e `sendVoice` vuole OGG/Opus, che accetta solo 8, 12, 16, 24 e 48 kHz: si ricampiona a 24 kHz via FFT (solo numpy) e si scrive con `soundfile` un secondo per volta, perché un array lungo scritto in un colpo può far cadere libsndfile.
+- **Canale**: capacità `voice` e `Channel.deliver_voice`; Telegram manda `sendVoice` in multipart, con la stessa redazione del token e gli stessi nuovi tentativi su 429 degli altri invii.
+- **Errori**: sintesi, codifica o invio falliti finiscono nel log (senza il testo) e per l'utente non cambia nulla: il testo c'è già.
+- **Limiti**: la risposta di un turno ripreso dopo un'approvazione e l'esito di un task arrivano solo come testo. La sintesi va circa in tempo reale (una frase breve in 2,1 s, più circa 8 s se il modello va caricato): una risposta di 1000 caratteri arriva a voce dopo circa un minuto.
+- **Verifica**: test in `tests/test_telegram_voice_replies.py`, con la Bot API e il modello finti.
+- **Non provato**: un vocale vero ascoltato dal telefono e il tempo dalla nota al vocale. Se trascrizione, titoli e voce usano modelli diversi sulla stessa scheda piccola, un turno vocale può scambiarli più volte (8–11 s per cambio): da misurare, e se il titolo della conversazione cade tra ascolto e risposta, da rimandare.
+
 ## 9. Da costruire
 
-Due lavori separati, ognuno per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
-
-### 9.2 Risposte vocali su Telegram
-
-Il bot risponde con un vocale oltre che con il testo.
-
-**Già pronto:** il server locale espone `POST /v1/audio/speech` (`model`, `input`, `voice`) se il modello ha una voce; `render.strip_markdown` toglie la formattazione; il controllo di sensibilità della risposta è in `_deliver_answer`.
-
-**Vincoli misurati (llama-server con LFM3-Omni-2B, 22/12/2026):**
-
-- Il server produce solo `wav` e `pcm`: `opus` e `mp3` ricevono 400. `sendVoice` vuole OGG/Opus, quindi la conversione sta a noi. `soundfile`, già dipendenza, scrive OGG/Opus (provato, con libsndfile 1.2.2).
-- La sintesi va circa in tempo reale: una frase breve in 2,1 s, più circa 8 s se il modello va caricato. Una risposta lunga richiederebbe minuti.
-- Un modello può accettare solo certe voci (`female` e `male`; `alloy` dà 400).
-
-**Da scrivere:**
-
-1. ~~`LLMProvider.speak`, gemello di `transcribe`~~ ✅ 23/12/2026, con `voice.speak` (un pezzo alla volta).
-2. Un invio multipart in `telegram.py`: `_api_call` manda solo JSON, `sendVoice` vuole il file. Vanno mantenute la redazione del token e la gestione del 429.
-3. Un'uscita audio in `OutgoingMessage` e una capacità del canale (oggi c'è solo testo, azioni e link).
-4. ~~Un adattamento del testo al parlato: niente codice, tabelle, URL~~ ✅ 23/12/2026 (`speech.py`, con i numeri in lettere).
-
-**Regole proposte:**
-
-- Il testo arriva sempre e per primo; il vocale segue. Se la sintesi fallisce non si perde nulla.
-- Il vocale segue la stessa decisione del testo: una risposta trattenuta per "Mostra qui" non esce nemmeno come audio, e l'audio passa dai server di Telegram come il testo.
-- Quando: solo in risposta a una nota vocale, con un'impostazione (mai, a voce, sempre). Lunghezza massima, per esempio 500 caratteri; oltre, solo testo.
-- **Conteso:** se trascrizione, titoli e voce usano modelli diversi sulla stessa scheda piccola, un turno vocale può scambiarli più volte (8–11 s per cambio). Il titolo della conversazione può cadere proprio tra ascolto e risposta: misurarlo e, se succede, rimandare il titolo.
-
-**Finito quando:** test sul formato inviato, sul rifiuto per sensibilità e sul ripiego a solo testo; prova vera dal telefono; tempo dalla nota al vocale misurato.
+Un lavoro, per una sessione dedicata. Qui c'è ciò che è già pronto nel codice, cosa manca e cosa va deciso, verificato sul codice il 22/12/2026. Le scelte indicate come "proposta" non sono decise.
 
 ### 9.3 Voce con Home Assistant (C5 e T6)
 

@@ -25,7 +25,7 @@ Decisione del maintainer del 27/11/2026:
 | :--- | :--- | :--- |
 | `API_SECRET_KEY`, `ALLOW_INSECURE`, `CORS_ORIGINS`, `RATE_LIMIT`, `DATA_DIR` e percorsi derivati | Solo `.env` | — |
 | Provider: `LLAMA_CPP_URL`, `OLLAMA_URL`, `DEFAULT_MODEL`, `*_CLEARANCE`, Bedrock e AWS | UI, subito | ✅ PU |
-| Canali: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_CLEARANCE`, `WEB_UI_URL`, `CHANNEL_REPLY_TIMEOUT_SECONDS` | UI, subito (il canale si riavvia da solo) | **R1** |
+| Canali: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_ALLOWED_USERS`, `TELEGRAM_CLEARANCE`, `WEB_UI_URL`, `CHANNEL_REPLY_TIMEOUT_SECONDS`; e `voice_replies`, solo dalla UI (predefinito acceso, senza variabile) | UI, subito (il canale si riavvia da solo) | **R1**; `voice_replies`: [CHANNELS_DESIGN 8.3](../channels/CHANNELS_DESIGN.md#83-risposte-vocali-terza-parte-di-c4-24122026) |
 | Ricerca web: `SEARXNG_URL`, `SEARXNG_ENGINES`, `SEARCH_PRIMARY_LANG`, `SEARCH_FALLBACK_LANG` (sezione `search`, scheda "Ricerca web") | UI, subito | ✅ R2 ([11](#11-r2-come-è-stato-costruito-24122026)) |
 | Brave Search API: `BRAVE_SEARCH_API_KEY` (credenziale), con interruttore, budget mensile, prezzo per 1.000 richieste e richieste al secondo (sezione `search`, scheda "Ricerca web"; consumo del mese in `mcp.db`, tabella `search_usage`) | UI, subito | W11 ([09-ROUND3](../status/09-ROUND3-2026-12-07.md)) |
 | Agente: `AGENT_OBSERVATION_LIMIT`, `TRUNCATION_LIMIT`, `AGENT_INTERLEAVED_THINKING` (sezione `agent`, scheda "Agente") | UI, subito (il loop li legge quando parte) | ✅ R2 |
@@ -51,7 +51,7 @@ Un modulo generico, `app/core/runtime_settings.py`, che R2 e R3 riusano. I provi
 ## 4. Canali (R1)
 
 - **Campi della sezione `channels`:** `web_ui_url` (URL http/https o vuoto), `reply_timeout_seconds` (intero 30-3600).
-- **Campi della sezione `telegram`:** `enabled` (bool, default vero se c'è il token), `allowed_users` (lista di id interi positivi), `clearance` (`public` o `internal`; `private` non si concede mai: decisione 2 di [CHANNELS_DESIGN.md](../channels/CHANNELS_DESIGN.md)); credenziale `bot_token`.
+- **Campi della sezione `telegram`:** `enabled` (bool, default vero se c'è il token), `allowed_users` (lista di id interi positivi), `clearance` (`public` o `internal`; `private` non si concede mai: decisione 2 di [CHANNELS_DESIGN.md](../channels/CHANNELS_DESIGN.md)), `voice_replies` (bool, predefinito vero, senza variabile del `.env` e senza conferma: a una nota vocale la risposta arriva anche a voce); credenziale `bot_token`.
 - **Applicare:** dopo un salvataggio della sezione `telegram` il hub ferma il canale Telegram se c'è, lo toglie, ne costruisce uno nuovo dai valori effettivi e lo avvia. Senza token, spento o senza utenti ammessi: resta fermo, e lo stato lo dice. Il hub guadagna `unregister(channel_id)` e `replace(channel)`.
 - **Conferme:** alzare `clearance` da `public` a `internal`, e aggiungere un id ad `allowed_users`, vogliono `confirm: true` (409 `confirm_required` senza): chi è ammesso comanda l'agente. Togliere un utente o abbassare il livello no.
 - **Prova:** "Prova il bot" chiama `getMe` con il token salvato o con quello della bozza e restituisce solo `{ok, bot_username, error}`. Il token non torna mai indietro, nemmeno nell'errore (la redazione di [telegram.py](../../backend/app/channels/telegram.py)).
@@ -65,14 +65,15 @@ Tutte con la chiave dell'API. Errori come i provider: `{"detail": {"code", "mess
 GET  /v1/settings/channels
   -> {"web_ui_url": {"value", "source"}, "reply_timeout_seconds": {"value", "source"},
       "telegram": {"enabled": {"value", "source"}, "allowed_users": {"value": [int], "source"},
-                   "clearance": {"value", "source"}, "secrets": {"bot_token": {"set": bool, "source": "env"|"ui"|null}},
+                   "clearance": {"value", "source"}, "voice_replies": {"value": bool, "source"}, "secrets": {"bot_token": {"set": bool, "source": "env"|"ui"|null}},
                    "status": {"running": bool, "last_error": str|null, "ignored": {kind: int}}},
       "can_store_secrets": bool}
      # source: "env" | "ui" | "default"
 
 PATCH /v1/settings/channels
   {"fields"?: {"web_ui_url"?: str|null, "reply_timeout_seconds"?: int|null},
-   "telegram"?: {"fields"?: {"enabled"?: bool|null, "allowed_users"?: [int]|null, "clearance"?: str|null},
+   "telegram"?: {"fields"?: {"enabled"?: bool|null, "allowed_users"?: [int]|null, "clearance"?: str|null,
+                             "voice_replies"?: bool|null},
                  "secrets"?: {"bot_token"?: str|null}},
    "confirm"?: bool}
   -> come GET          # null = togli il valore della UI (torna al .env)
@@ -87,7 +88,7 @@ POST /v1/settings/channels/telegram/test   corpo facoltativo {"secrets": {"bot_t
 
 Una scheda "Canali" nelle impostazioni:
 
-- **Telegram:** stato (attivo, fermo con il motivo, ultimo errore), interruttore, token in sola scrittura con "Prova il bot" (mostra `@nome_del_bot`), utenti ammessi (lista di id, aggiungi e togli; aggiungere chiede conferma: "L'utente <id> potrà dare comandi all'agente"), livello senza conferma (`public` o `internal`, alzarlo chiede conferma), "Ripristina il .env". Un aiuto breve: come creare il bot con BotFather e come trovare il proprio id (per esempio scrivendo a un bot come @userinfobot).
+- **Telegram:** stato (attivo, fermo con il motivo, ultimo errore), interruttore, token in sola scrittura con "Prova il bot" (mostra `@nome_del_bot`), risposte a voce alle note vocali (interruttore), utenti ammessi (lista di id, aggiungi e togli; aggiungere chiede conferma: "L'utente <id> potrà dare comandi all'agente"), livello senza conferma (`public` o `internal`, alzarlo chiede conferma), "Ripristina il .env". Un aiuto breve: come creare il bot con BotFather e come trovare il proprio id (per esempio scrivendo a un bot come @userinfobot).
 - **Generale:** indirizzo della Web UI per i link, attesa massima della risposta.
 - Ogni campo dice da dove viene il valore (`.env`, UI, default), come nella scheda Provider.
 

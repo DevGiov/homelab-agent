@@ -8,6 +8,8 @@
 - **Foto** (o immagini mandate come file): si scaricano e si convertono nel thread del messaggio, come quelle di
   `POST /v1/upload`. Un album arriva come un update per foto: si raccoglie finché per `ALBUM_WAIT_SECONDS` non ne arrivano
   altre, poi è un solo turno. Didascalie, nomi e contenuto dei file non vanno nei log.
+- **Voce**: a una nota vocale la risposta, dopo il testo, arriva anche come messaggio vocale (`sendVoice`), se
+  l'impostazione `voice_replies` lo vuole; lo decide il hub.
 - **Uscita**: il hub decide cosa può partire (regola di sensibilità); qui si manda l'HTML di Telegram, con "sta
   scrivendo" mentre il turno gira e i pulsanti "Mostra qui" e quelli dei task e delle approvazioni (callback, i cui dati
   li sceglie il hub) e "Apri nell'app" (link alla Web UI). Un messaggio che risponde a un altro porta il suo id al hub.
@@ -17,6 +19,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import socket
@@ -235,11 +238,14 @@ def _make_bot_client(token: str, transport: Optional[httpx.BaseTransport] = None
 
 
 def _api_call(client: httpx.Client, token: str, method: str, params: Dict[str, Any],
-              read_timeout: Optional[float] = None, extensions: Optional[Dict[str, Any]] = None) -> Any:
-    """Una chiamata alla Bot API: il risultato, o TelegramError con il messaggio già ripulito dal token."""
+              read_timeout: Optional[float] = None, extensions: Optional[Dict[str, Any]] = None,
+              files: Optional[Dict[str, Any]] = None) -> Any:
+    """Una chiamata alla Bot API: il risultato, o TelegramError con il messaggio già ripulito dal token. Con `files`
+    la richiesta è multipart e ogni parametro è un testo o un numero; altrimenti è JSON."""
     timeout = httpx.Timeout(15.0, read=read_timeout) if read_timeout else httpx.USE_CLIENT_DEFAULT
+    body: Dict[str, Any] = {"data": params, "files": files} if files else {"json": params}
     try:
-        response = client.post(f"/{method}", json=params, timeout=timeout, extensions=extensions)
+        response = client.post(f"/{method}", timeout=timeout, extensions=extensions, **body)
     except httpx.HTTPError as e:
         raise TelegramError(redact(f"{method}: {type(e).__name__}: {e}", token)) from None
     try:
@@ -284,6 +290,7 @@ class TelegramChannel(Channel):
         self._caps = Capabilities(
             max_message_length=MAX_MESSAGE_LENGTH, text_format="html", buttons=True,
             accepted_inputs=("text", "photo", "voice"),  # la voce solo con un modello che ascolta
+            voice=True,
             style_hint=STYLE_HINT, clearance=clearance, confirm_up_to=Label.PRIVATE, max_messages=MAX_MESSAGES)
         self._client: Optional[httpx.Client] = None
         self._thread: Optional[threading.Thread] = None
@@ -363,28 +370,43 @@ class TelegramChannel(Channel):
                 ids.append(sent)
         return ids
 
+    def voice_replies(self) -> bool:
+        return runtime_settings.get("telegram", "voice_replies")
+
+    def deliver_voice(self, chat_id: str, audio: bytes, seconds: int, reply_to: Optional[str] = None) -> Optional[str]:
+        params: Dict[str, Any] = {"chat_id": _chat(chat_id), "duration": seconds}
+        if reply_to:
+            # In una richiesta multipart gli oggetti vanno scritti in JSON
+            params["reply_parameters"] = json.dumps({"message_id": int(reply_to), "allow_sending_without_reply": True})
+        try:
+            return _message_id(self._call_sending("sendVoice", params, files={"voice": ("risposta.ogg", audio, "audio/ogg")}))
+        except TelegramError as e:
+            logger.warning(f"sendVoice non riuscita: {e}")
+            raise
+
     # --- chiamate alla Bot API -------------------------------------------------------------------
 
     def _call(self, method: str, params: Dict[str, Any], read_timeout: Optional[float] = None,
-              client: Optional[httpx.Client] = None, extensions: Optional[Dict[str, Any]] = None) -> Any:
+              client: Optional[httpx.Client] = None, extensions: Optional[Dict[str, Any]] = None,
+              files: Optional[Dict[str, Any]] = None) -> Any:
         client = client or self._client
         if client is None:
             raise TelegramError(f"{method}: canale fermo")
         try:
-            return _api_call(client, self._token, method, params, read_timeout, extensions)
+            return _api_call(client, self._token, method, params, read_timeout, extensions, files)
         except TelegramError as e:
             self.last_error = str(e)
             raise
 
-    def _call_sending(self, method: str, params: Dict[str, Any]) -> Any:
+    def _call_sending(self, method: str, params: Dict[str, Any], files: Optional[Dict[str, Any]] = None) -> Any:
         """Un invio: con un 429 si aspetta quanto chiede Telegram (se è poco) e si ritenta una volta."""
         try:
-            return self._call(method, params)
+            return self._call(method, params, files=files)
         except TelegramError as e:
             if e.code != 429 or e.retry_after is None or e.retry_after > RETRY_AFTER_LIMIT_SECONDS:
                 raise
             self._sleep(float(e.retry_after))
-            return self._call(method, params)
+            return self._call(method, params, files=files)
 
     def _send_message(self, chat_id: str, text: str, markup: Optional[Dict[str, Any]], link: Optional[str]) -> Optional[str]:
         """Manda un messaggio; restituisce il suo id (None se Telegram non lo dice)."""
@@ -634,7 +656,7 @@ class TelegramChannel(Channel):
             return None
         shown = text if len(text) <= VOICE_HEARD_LIMIT else text[:VOICE_HEARD_LIMIT].rstrip() + "…"
         self._reply(message.chat_id, VOICE_HEARD.format(text=shown))
-        return replace(message, text=text)
+        return replace(message, text=text, spoken=True)
 
     def _fetch_image(self, image: Dict[str, Any]) -> str:
         """L'immagine scaricata e convertita come un caricamento dalla Web UI, come data URL."""

@@ -49,7 +49,7 @@ interface Props {
   disabled: boolean;
 }
 
-/** Il canale Telegram: stato, interruttore, token in sola scrittura con prova, utenti ammessi e livello dei dati. */
+/** Il canale Telegram: stato, interruttore, token in sola scrittura con prova, utenti ammessi, livello dei dati e voce. */
 export const TelegramCard: React.FC<Props> = ({ settings, apply, reset, disabled }) => {
   const id = useId();
   const t = settings.telegram;
@@ -104,7 +104,7 @@ export const TelegramCard: React.FC<Props> = ({ settings, apply, reset, disabled
     if (ok) clearDrafts();
   };
 
-  const resetField = async (key: 'enabled' | 'allowed_users' | 'clearance') => {
+  const resetField = async (key: 'enabled' | 'allowed_users' | 'clearance' | 'voice_replies') => {
     if (await apply({ telegram: { fields: { [key]: null } } }, 'Il campo è tornato al valore del .env.')) {
       if (key === 'allowed_users') setUsers(null);
       if (key === 'clearance') setLevel(null);
@@ -330,6 +330,31 @@ export const TelegramCard: React.FC<Props> = ({ settings, apply, reset, disabled
         </select>
         <p className="text-xs text-fg-muted">
           {LABEL_HINTS[shownLevel]}. «Privati» non si concede a un canale. Alzare il livello chiede conferma.
+        </p>
+      </div>
+
+      <div className="stack-y-1">
+        <FieldHead
+          label="Rispondi a voce alle note vocali"
+          testKey="voice_replies"
+          source={t.voice_replies.source}
+          onReset={() => resetField('voice_replies')}
+          disabled={disabled}
+        />
+        <div className="flex items-center gap-2">
+          <Toggle
+            checked={t.voice_replies.value}
+            onChange={(voice_replies) =>
+              apply({ telegram: { fields: { voice_replies } } }, voice_replies ? 'Risposte vocali attivate.' : 'Risposte vocali disattivate.')
+            }
+            disabled={disabled}
+            label="Rispondi a voce alle note vocali"
+            size="sm"
+          />
+          <span className="text-xs font-medium text-fg-muted">{t.voice_replies.value ? 'Acceso' : 'Spento'}</span>
+        </div>
+        <p className="text-xs text-fg-muted">
+          Dopo il testo arriva anche un vocale, che passa dai server di Telegram come il testo; le risposte lunghe restano solo scritte.
         </p>
       </div>
 

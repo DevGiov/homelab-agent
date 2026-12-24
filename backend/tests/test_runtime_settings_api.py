@@ -179,11 +179,22 @@ def test_the_shape_with_nothing_set_is_all_defaults(client):
             "enabled": {"value": False, "source": "default"},
             "allowed_users": {"value": [], "source": "default"},
             "clearance": {"value": "internal", "source": "default"},
+            "voice_replies": {"value": True, "source": "default"},
             "secrets": {"bot_token": {"set": False, "source": None}},
             "status": {"running": False, "last_error": None, "ignored": {}},
         },
         "can_store_secrets": False,
     }
+
+
+def test_the_voice_replies_are_a_switch_without_confirmation(client, env):
+    res = _patch(client, telegram=_tg({"voice_replies": False}))
+    assert res.status_code == 200 and res.json()["telegram"]["voice_replies"] == {"value": False, "source": "ui"}
+    assert runtime_settings.get("telegram", "voice_replies") is False
+    res = _patch(client, telegram=_tg({"voice_replies": "no"}))
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "invalid"
+    res = _patch(client, telegram=_tg({"voice_replies": None}))
+    assert res.json()["telegram"]["voice_replies"] == {"value": True, "source": "default"}
 
 
 def test_the_env_values_are_the_base_with_their_source(client, env):

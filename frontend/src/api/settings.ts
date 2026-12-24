@@ -32,6 +32,8 @@ export interface TelegramSettings {
   enabled: SettingField<boolean>;
   allowed_users: SettingField<number[]>;
   clearance: SettingField<ChannelClearance>;
+  /** A una nota vocale la risposta arriva anche a voce. */
+  voice_replies: SettingField<boolean>;
   secrets: { bot_token: SecretStatus };
   status: TelegramStatus;
 }
@@ -48,7 +50,7 @@ export interface ChannelSettings {
 export interface ChannelSettingsPatch {
   fields?: { web_ui_url?: string | null; reply_timeout_seconds?: number | null };
   telegram?: {
-    fields?: { enabled?: boolean | null; allowed_users?: number[] | null; clearance?: ChannelClearance | null };
+    fields?: { enabled?: boolean | null; allowed_users?: number[] | null; clearance?: ChannelClearance | null; voice_replies?: boolean | null };
     secrets?: { bot_token?: string | null };
   };
   /** Per alzare il livello o aggiungere un utente: senza, il backend risponde 409 `confirm_required`. */

@@ -22,7 +22,8 @@ class Capabilities:
 
     `clearance`: l'etichetta più alta consegnata senza chiedere. `confirm_up_to`: la più alta consegnata dopo che
     l'utente ha confermato (richiede `buttons`), None se oltre `clearance` non si consegna mai. `secret` non esce comunque.
-    `max_messages`: quanti messaggi al massimo per una risposta; oltre, l'inizio e il link all'app (None = nessun limite)."""
+    `max_messages`: quanti messaggi al massimo per una risposta; oltre, l'inizio e il link all'app (None = nessun limite).
+    `voice`: sa mandare un messaggio vocale (`Channel.deliver_voice`)."""
     max_message_length: int
     text_format: str = "plain"
     buttons: bool = False
@@ -31,6 +32,7 @@ class Capabilities:
     clearance: Label = Label.INTERNAL
     confirm_up_to: Optional[Label] = None
     max_messages: Optional[int] = None
+    voice: bool = False
 
     def __post_init__(self):
         if self.max_message_length < 1:
@@ -48,7 +50,8 @@ class Capabilities:
 @dataclass(frozen=True)
 class InboundMessage:
     """Un messaggio dell'utente, come lo consegna il canale. `forwarded`: testo scritto da altri (messaggio inoltrato).
-    `reply_to`: l'id del messaggio della chat a cui risponde (una risposta a un messaggio di un task è una nota)."""
+    `reply_to`: l'id del messaggio della chat a cui risponde (una risposta a un messaggio di un task è una nota).
+    `spoken`: il testo è la trascrizione di una nota vocale, e la risposta può arrivare anche a voce."""
     channel: str
     chat_id: str
     user_id: str
@@ -56,6 +59,7 @@ class InboundMessage:
     images: Tuple[str, ...] = ()
     forwarded: bool = False
     reply_to: Optional[str] = None
+    spoken: bool = False
 
 
 @dataclass(frozen=True)
@@ -108,6 +112,15 @@ class Channel(ABC):
     def deliver(self, chat_id: str, message: OutgoingMessage) -> Optional[List[str]]:
         """Manda il messaggio alla chat e restituisce gli id dei messaggi mandati (se il canale li ha). Un errore di
         consegna si solleva: il hub lo registra."""
+
+    def voice_replies(self) -> bool:
+        """L'utente vuole anche a voce le risposte alle note vocali (conta solo con la capacità `voice`)."""
+        return True
+
+    def deliver_voice(self, chat_id: str, audio: bytes, seconds: int, reply_to: Optional[str] = None) -> Optional[str]:
+        """Manda un messaggio vocale (OGG/Opus), in risposta al messaggio `reply_to` se dato, e restituisce il suo id.
+        Serve solo con la capacità `voice`. Un errore di consegna si solleva."""
+        raise NotImplementedError
 
     def owner_chat(self) -> Optional[str]:
         """La chat dove l'agente scrive per primo (notifiche e approvazioni delle automazioni), o None se il canale non

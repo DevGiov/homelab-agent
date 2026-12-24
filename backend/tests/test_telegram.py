@@ -1,6 +1,8 @@
 """Fase C1 dei canali: Telegram, testo. Nessuna rete: la Bot API è un httpx.MockTransport (`BotApi`).
 
 Il hub e il turno sono quelli veri (come in test_channels), con il grafo sostituito da `FakeGraph`."""
+import email.parser
+import email.policy
 import json
 import logging
 import queue
@@ -40,6 +42,21 @@ def api_error(code, description, **parameters):
     return httpx.Response(code, json=body)
 
 
+def params_of(request: httpx.Request):
+    """I parametri di una chiamata, JSON o multipart (un file: nome, tipo e contenuto)."""
+    content_type = request.headers.get("content-type", "")
+    if not content_type.startswith("multipart/"):
+        return json.loads(request.content) if request.content else {}
+    form = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+        f"Content-Type: {content_type}\r\n\r\n".encode() + request.content)
+    params = {}
+    for part in form.iter_parts():
+        data = part.get_payload(decode=True)
+        name = part.get_param("name", header="content-disposition")
+        params[name] = (part.get_filename(), part.get_content_type(), data) if part.get_filename() else data.decode()
+    return params
+
+
 class BotApi:
     """La Bot API finta: registra ogni chiamata, dà gli update messi in `batches`, e per un metodo può rispondere con
     gli errori messi in `failures[metodo]` (uno per chiamata)."""
@@ -56,7 +73,7 @@ class BotApi:
         prefix = f"/bot{TOKEN}/"
         assert path.startswith(prefix), path
         method = path[len(prefix):]
-        params = json.loads(request.content) if request.content else {}
+        params = params_of(request)
         with self.lock:
             self.paths.append(path)
             self.calls.append((method, params))
@@ -72,7 +89,7 @@ class BotApi:
                 except queue.Empty:
                     pass
             return ok(batch)
-        if method == "sendMessage":
+        if method in ("sendMessage", "sendVoice"):
             return ok({"message_id": len(self.calls)})
         return ok(True)
 

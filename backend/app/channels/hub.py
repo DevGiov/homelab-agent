@@ -10,6 +10,9 @@ Il hub è l'unico posto che conosce i canali: i task (`notify`, `ask_approval`) 
 `task:revert` e `task:revert_yes`, T3_CONTRACT punto 3). Un pulsante vale solo
 nella chat a cui il hub l'ha mandato: il task deve essere nato lì, la richiesta deve essere stata mandata lì
 (`channels.messages`). Ogni testo del bot è fisso (`render.literal`) o è contenuto passato dal controllo.
+
+A una nota vocale la risposta consegnata come testo segue anche a voce (`_say`), se il canale lo sa fare: stessa
+decisione, stessa etichetta, una seconda riga nell'audit. Ciò che è trattenuto o negato non si legge mai.
 """
 import json
 import logging
@@ -25,7 +28,7 @@ from fastapi import HTTPException
 
 from app.agent.stream_session import StreamSession, get_session
 from app.api import agent_runner
-from app.channels import messages, render, threads
+from app.channels import messages, render, speech, threads, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.core import runtime_settings
 from app.security import audit_log, detectors, flows
@@ -242,13 +245,13 @@ class ChannelHub:
                     self._notice(channel, chat_id, "Il turno in corso richiede più tempo: il messaggio resta in coda, "
                                  "la risposta la troverai nell'app.", thread_id)
                 return
-        self._answer(channel.id, chat_id, thread_id, sess, request=text)
+        self._answer(channel.id, chat_id, thread_id, sess, request=text, spoken=message.spoken)
 
     def _answer(self, channel_id: str, chat_id: str, thread_id: str, sess: StreamSession,
-                request: Optional[str] = None) -> None:
+                request: Optional[str] = None, spoken: bool = False) -> None:
         """Aspetta la fine del turno e consegna la risposta (anche quella di un turno ripreso dopo un'approvazione).
         `request`: il messaggio dell'utente, per la verifica della risposta (ciò che l'utente ha scritto non conta come
-        rivelato)."""
+        rivelato). `spoken`: il turno nasce da una nota vocale."""
         outcome, payload = _wait(sess, runtime_settings.get("channels", "reply_timeout_seconds"))
         # Le impostazioni possono aver sostituito il canale mentre il turno girava: si risponde con quello di adesso,
         # e con il suo livello; se il canale non c'è più, la risposta resta nell'app
@@ -257,7 +260,7 @@ class ChannelHub:
             logger.info(f"Canale '{channel_id}' tolto durante il turno: la risposta resta nell'app")
             return
         if outcome == "final":
-            self._deliver_answer(channel, chat_id, thread_id, payload, request=request)
+            self._deliver_answer(channel, chat_id, thread_id, payload, request=request, spoken=spoken)
         elif outcome == "timeout":
             self._notice(channel, chat_id, "La risposta richiede più tempo: la troverai nell'app.", thread_id)
         elif outcome == "error":
@@ -307,7 +310,7 @@ class ChannelHub:
     # --- consegna: il controllo di sensibilità --------------------------------------------------
 
     def _deliver_answer(self, channel: Channel, chat_id: str, thread_id: str, final: Dict[str, Any],
-                        request: Optional[str] = None) -> None:
+                        request: Optional[str] = None, spoken: bool = False) -> None:
         """La risposta del turno, se il livello del canale la lascia passare. Una risposta vuota non porta nulla fuori:
         arriva l'avviso con il link, mai un rifiuto. Una risposta fermata solo da parti verificabili esce se il modello
         locale dice che non le rivela (`_not_disclosed`, design 9.9); altrimenti "Mostra qui" se l'utente può
@@ -334,6 +337,10 @@ class ChannelHub:
                 ids = self._send_text(channel, chat_id, thread_id, text, actions)
             if task:
                 messages.remember(channel.id, chat_id, ids, task["task_id"])
+            if spoken and not empty:
+                said = self._say(channel, chat_id, thread_id, text, tag, outcome, reply_to=ids[0] if ids else None)
+                if task and said:
+                    messages.remember(channel.id, chat_id, [said], task["task_id"])
         elif self._confirmable(channel, tag.label):
             token = self._hold(channel.id, chat_id, thread_id, text, tag.label)
             link = self.thread_link(thread_id)
@@ -347,6 +354,26 @@ class ChannelHub:
             self._record(channel, thread_id, tag.label, DENY, text)
             what = "un segreto" if tag.label == Label.SECRET else f"dati {_PLURAL.get(tag.label, tag.label.key)}"
             self._notice(channel, chat_id, f"La risposta contiene {what}: la trovi nell'app.", thread_id)
+
+    def _say(self, channel: Channel, chat_id: str, thread_id: str, text: str, tag: Tag, outcome: str,
+             reply_to: Optional[str]) -> Optional[str]:
+        """La risposta appena consegnata come testo, anche a voce; restituisce l'id del messaggio vocale. È in più: se
+        non si può o non riesce non si dice nulla all'utente, perché il testo c'è già, e non solleva mai."""
+        try:
+            caps = channel.capabilities
+            if not (caps.voice and channel.voice_replies() and voice.can_speak()):
+                return None
+            if not 0 < len(speech.spoken_text(text)) <= voice.MAX_REPLY_CHARS:
+                return None
+            # Un testo arrivato solo in parte («La risposta continua nell'app») non si legge per intero
+            if caps.max_messages is not None and len(render.render_chunks(text, caps)) > caps.max_messages:
+                return None
+            audio, seconds = voice.ogg(voice.speak(text, tag))
+            self._record(channel, thread_id, tag.label, outcome, text, what="risposta vocale")
+            return channel.deliver_voice(chat_id, audio, seconds, reply_to)
+        except Exception as e:
+            logger.warning(f"Risposta a voce sul canale '{channel.id}' non riuscita: {type(e).__name__}")
+            return None
 
     def _not_disclosed(self, channel: Channel, tag: Tag, text: str, request: Optional[str]) -> bool:
         """Il testo che uscirebbe verso il canale è fermato solo da parti riservate di cui si conosce il testo, e il
@@ -653,10 +680,11 @@ class ChannelHub:
     def _web_ui(self) -> str:
         return (runtime_settings.get("channels", "web_ui_url") or "").strip().rstrip("/")
 
-    def _record(self, channel: Channel, thread_id: Optional[str], label: Label, outcome: str, text: str) -> None:
+    def _record(self, channel: Channel, thread_id: Optional[str], label: Label, outcome: str, text: str,
+                what: str = "risposta") -> None:
         """Ogni consegna è un'uscita di dati: destinazione, etichetta ed esito nell'audit (mai il testo della risposta)."""
         audit_log.log_tool_call(
-            EXIT_TOOL_NAME, {"summary": f"risposta sul canale {channel.id} ({len(text)} caratteri)"},
+            EXIT_TOOL_NAME, {"summary": f"{what} sul canale {channel.id} ({len(text)} caratteri)"},
             thread_id=thread_id, registry="channel", result={"outcome": outcome},
             flow={"label": label.key, "destination": channel.destination().id, "flow": outcome})
 

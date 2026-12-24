@@ -8,7 +8,7 @@ decisione 2).
 Questo modulo dichiara e legge; le modifiche passano solo dalle API dell'utente (app.core.runtime_settings).
 """
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from app.core import runtime_settings as rs
 from app.core.config import CHANNEL_CLEARANCES
@@ -39,10 +39,12 @@ def _timeout(value: Any) -> int:
     return value
 
 
-def _enabled(value: Any) -> bool:
-    if not isinstance(value, bool):
-        raise rs.invalid("'enabled' vuole sì o no.")
-    return value
+def _yes_no(key: str) -> Callable[[Any], bool]:
+    def clean(value: Any) -> bool:
+        if not isinstance(value, bool):
+            raise rs.invalid(f"'{key}' vuole sì o no.")
+        return value
+    return clean
 
 
 def _allowed_users(value: Any) -> List[int]:
@@ -126,9 +128,11 @@ CHANNELS = rs.Section(
 
 TELEGRAM = rs.Section(
     id="telegram",
-    fields=(rs.Field("enabled", _enabled, default=lambda is_set: is_set["bot_token"]),
+    fields=(rs.Field("enabled", _yes_no("enabled"), default=lambda is_set: is_set["bot_token"]),
             rs.Field("allowed_users", _allowed_users, attr="telegram_allowed_users", from_env=_env_users, default=[]),
-            rs.Field("clearance", _clearance, attr="telegram_clearance", from_env=_env_clearance, default="internal")),
+            rs.Field("clearance", _clearance, attr="telegram_clearance", from_env=_env_clearance, default="internal"),
+            # A una nota vocale la risposta arriva anche a voce (hub._say)
+            rs.Field("voice_replies", _yes_no("voice_replies"), default=True)),
     secrets={"bot_token": "telegram_bot_token"},
     secret_validators={"bot_token": _bot_token},
     confirm=_confirm_telegram,
