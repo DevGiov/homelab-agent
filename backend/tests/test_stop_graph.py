@@ -6,13 +6,16 @@ from unittest.mock import patch
 import pytest
 
 from app.agent import llm_calls, mode_router
+from app.agent.agent_loop import AgentLoop
 from app.agent.graph import build_graph
+from app.agent.nodes import web_prefetch
 from app.agent.stream_session import StreamSession, create_session, current_session_var, remove_session, turn_stopped
+from app.agent.tool_schemas import ToolSelection
 from app.api import agent_runner
 from app.llm import roles
 from app.memory import thread_store
 from app.registry.manager import get_registry_manager
-from app.security.flows import PUBLIC_TAG
+from app.security.flows import PUBLIC_TAG, Label, tag_of
 
 NOTE = "[Esecuzione interrotta dall'utente]"
 PLAN_JSON = json.dumps({"steps": [{"id": 1, "tool": "proxmox-mcp__list_containers", "args": {}, "description": "Elenco",
@@ -21,11 +24,11 @@ PLAN_JSON = json.dumps({"steps": [{"id": 1, "tool": "proxmox-mcp__list_container
 
 class Turn:
     """Un turno sul grafo vero con modello, router e tool finti. `stop_at`: la chiamata durante cui l'utente ferma
-    (`route`, `search`, `tool`, o il numero d'ordine della chiamata al modello). `after`: le chiamate fatte dopo."""
+    (`route`, `intent`, `search`, `tool`, o il numero d'ordine della chiamata al modello). `after`: le chiamate fatte dopo."""
 
-    def __init__(self, monkeypatch, mode, stop_at, *, web=False, replies=()):
+    def __init__(self, monkeypatch, mode, stop_at, *, web=False, replies=(), intent="plan"):
         self.sess = StreamSession(f"t-stop-{time.time_ns()}")
-        self.mode, self.stop_at, self.web = mode, stop_at, web
+        self.mode, self.stop_at, self.web, self.intent = mode, stop_at, web, intent
         self.replies = list(replies)
         self.calls, self.after = [], []
         monkeypatch.setattr(llm_calls, "call_llm", self.call_llm)
@@ -40,9 +43,10 @@ class Turn:
             self.sess.stop()
 
     def ask_router(self, system_prompt, user_prompt, model, tag):
-        self._record("route", self.stop_at == "route")
+        second = "route" in self.calls  # la seconda è quella che classifica l'intento del piano
+        self._record("route", self.stop_at == ("intent" if second else "route"))
         return {"mode": self.mode, "web_search_needed": self.web, "web_search_query": "query" if self.web else None,
-                "intent": "plan"}
+                "intent": self.intent}
 
     def call_llm(self, prompt, **kw):
         number = 1 + sum(1 for c in self.calls if c.startswith("llm"))
@@ -103,6 +107,43 @@ def test_a_stop_while_the_plan_is_drafted_writes_no_structured_plan(monkeypatch)
     assert out["final_response"] == "1. Elencare i container"
 
 
+def test_a_stop_while_the_plan_intent_is_classified_drafts_nothing(monkeypatch):
+    turn = Turn(monkeypatch, "plan", "intent", intent=None)
+    out = turn.run(execute=True)
+
+    assert turn.after == []
+    assert out["final_response"] == NOTE
+
+
+@pytest.mark.parametrize("during", ["grounding", "disclosure"])
+def test_a_stop_while_the_prefetch_query_is_prepared_searches_nothing(monkeypatch, during):
+    sess = StreamSession("t-stop-prefetch")
+    after = []
+
+    def grounding(*args, **kw):
+        if during == "grounding":
+            sess.stop()
+        return "query"
+
+    def disclosure(*args):
+        if sess.is_stopped():
+            after.append("disclosure")
+        sess.stop()
+        return True
+
+    monkeypatch.setattr(web_prefetch, "formulate_visual_search_query", grounding)
+    monkeypatch.setattr(web_prefetch, "_memory_only_and_not_disclosed", disclosure)
+    monkeypatch.setattr(get_registry_manager(), "execute_tool", lambda *a, **k: after.append("search") or {})
+    state = {"task": "che cos'è?", "images": ["data:image/png;base64,AA=="], "web_search": "auto",
+             "route_decision": {"web_search_needed": True}, "tag": tag_of(Label.PRIVATE, "prova").to_dict()}
+    token = current_session_var.set(sess)
+    try:
+        assert web_prefetch.web_prefetch_node(state) == {}
+    finally:
+        current_session_var.reset(token)
+    assert after == []
+
+
 def test_a_stop_while_the_plan_is_structured_executes_nothing(monkeypatch):
     turn = Turn(monkeypatch, "plan", 2, replies=[{"content": "1. Elencare i container"}, {"content": PLAN_JSON}])
     out = turn.run(execute=True)
@@ -120,6 +161,46 @@ def test_a_stop_during_a_tool_ends_the_loop_without_a_synthesis(monkeypatch):
     assert turn.calls == ["route", f"llm:{roles.ANSWER}", "tool:web_search"]
     assert [step["tool_name"] for step in out["execution_trace"]] == ["web_search"]
     assert out["final_response"] == NOTE
+
+
+def test_a_stop_while_the_model_has_written_nothing_leaves_the_note(monkeypatch):
+    turn = Turn(monkeypatch, "ask", 1, replies=[{"content": ""}])
+    out = turn.run()
+
+    assert turn.after == []
+    assert out["final_response"] == NOTE
+
+
+def test_a_stop_while_the_arguments_are_rewritten_runs_no_tool(monkeypatch):
+    call = {"content": "", "tool_calls": [{"id": "c1", "name": "web_search", "arguments": '{"query": "x"}'}]}
+    turn = Turn(monkeypatch, "ask", None, replies=[call])
+    monkeypatch.setattr(AgentLoop, "_clean_call", lambda self, tool, arguments: turn.sess.stop())
+    out = turn.run()
+
+    assert [c for c in turn.calls if c.startswith("tool")] == []
+    assert turn.after == []
+    assert out["final_response"] == NOTE
+
+
+def test_a_stop_during_a_structured_selection_asks_for_no_answer():
+    # Il provider senza tool calling nativo: la scelta è una chiamata strutturata
+    sess = StreamSession("t-stop-selection")
+    answers = []
+
+    def select(**kw):
+        sess.stop()
+        return ToolSelection(tool_needed=False, tool_name=None, arguments={}, reasoning="")
+
+    loop = AgentLoop("fai la cosa", "ask", None, lambda *a, **k: answers.append(a) or {"content": "no"}, select,
+                     sess.thread_id, None, None, "auto")
+    token = current_session_var.set(sess)
+    try:
+        out = loop.run()
+    finally:
+        current_session_var.reset(token)
+
+    assert answers == []
+    assert out["final_response"] == ""
 
 
 def test_a_stopped_turn_learns_no_procedure(monkeypatch):
@@ -169,6 +250,14 @@ def test_a_stop_during_a_compaction_saves_no_cut_summary_and_asks_nothing_else(m
 
     assert len(turn.calls) == 1
     assert thread_store.get_summary(thread_id) == ("", 0)
+
+    # Già fermato: nessun riassunto nemmeno da cominciare
+    token = current_session_var.set(turn.sess)
+    try:
+        compact_thread(thread_id, None, keep=2, window=100)
+    finally:
+        current_session_var.reset(token)
+    assert len(turn.calls) == 1
 
 
 def test_the_recall_judge_is_not_asked_after_a_stop():
@@ -254,3 +343,4 @@ def test_a_stopped_synchronous_turn_keeps_a_single_note():
 
     notes = [m for m in thread_store.get_thread_messages(thread) if m.get("sender") == "assistant"]
     assert len(notes) == 1
+    assert not turn_stopped()  # il turno sincrono non lascia la sua sessione a chi l'ha chiamato
