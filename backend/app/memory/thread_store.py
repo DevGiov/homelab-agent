@@ -298,14 +298,15 @@ def save_user_message(
     images: Optional[List[str]] = None,
     sensitivity: Optional[str] = None,
     task_id: Optional[str] = None,
-    forwarded: bool = False,
+    tag: Optional[Any] = None,
 ) -> str:
     """Salva o aggiorna il messaggio dell'utente in SQLite con supporto a versioni multiple e immagini.
 
     `sensitivity`: etichetta del messaggio (livello della conversazione e rilevatori). `task_id`: il task a cui il
-    messaggio è rivolto (una nota, T2_CONTRACT punto 1). `forwarded`: un messaggio inoltrato in un canale, scritto da
-    altri: resta segnato non attendibile (`get_history` -> `untrusted`), e il revisore della modalità auto non lo
-    tratta come un messaggio dell'utente."""
+    messaggio è rivolto (una nota, T2_CONTRACT punto 1). `tag`: l'etichetta con i suoi motivi (`flows.Tag`), da cui si sa
+    perché il messaggio è riservato (un'immagine mandata da un canale, un IBAN, il livello della conversazione). Resta
+    segnato non attendibile solo un messaggio inoltrato, scritto da altri (`get_history` -> `untrusted`): il revisore
+    della modalità auto non lo tratta come un messaggio dell'utente."""
     if not thread_id:
         return ""
     if not user_input and not images:
@@ -318,10 +319,10 @@ def save_user_message(
     versions_json = json.dumps(versions, ensure_ascii=False) if versions else None
     images_json = json.dumps(images, ensure_ascii=False) if images else None
     detail_json = None
-    if forwarded:
-        from app.security.flows import FORWARDED_REASON
-        detail_json = json.dumps({"label": sensitivity or "public", "untrusted": True,
-                                  "reasons": [f"untrusted:{FORWARDED_REASON}"]})
+    if tag is not None and tag.reasons:
+        from app.security.flows import is_forwarded
+        detail_json = json.dumps({"label": sensitivity or "public", "untrusted": is_forwarded(tag),
+                                  "reasons": list(tag.reasons)}, ensure_ascii=False)
     try:
         cursor.execute("""
             INSERT OR REPLACE INTO thread_messages

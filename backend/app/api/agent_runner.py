@@ -423,7 +423,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     title_prompt = (task or "").strip()
     needs_title_generation = False
     if not incognito:
-        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key)
+        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
@@ -575,8 +575,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     title_prompt = (task or "").strip()
     needs_title_generation = False
     if not incognito:
-        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key,
-                                       forwarded=flows.is_forwarded(extra_tag))
+        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")

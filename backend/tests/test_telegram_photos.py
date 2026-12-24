@@ -5,17 +5,19 @@ import io
 import json
 import logging
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
 from PIL import Image
 
-from app.channels import render, telegram
+from app.agent.nodes.retrieve_memory import _messages_tag
+from app.channels import hub, render, telegram
 from app.channels.hub import IMAGE_REASON
 from app.core.config import settings
 from app.llm import providers
 from app.memory import thread_store
-from app.security import flows
+from app.security import audit_log, flows
 from app.security.flows import Label, Tag
 from tests.test_telegram import TOKEN, FakeGraph, callback, message, tg  # noqa: F401  (tg è una fixture)
 
@@ -148,11 +150,103 @@ def test_a_photo_is_private_and_untrusted(bot):
     assert not flows.is_forwarded(tag)
     [saved] = [m for m in thread_store.get_thread_messages(bot.thread()) if m["sender"] == "user"]
     assert saved["sensitivity"]["label"] == "private"
-    # Con dati private la risposta resta sul server finché non si tocca «Mostra qui»
-    [held] = bot.api.of("sendMessage")
-    assert held["text"] == "La risposta contiene dati privati."
-    bot.take(callback(2, bot.alice, bot.reveal_token()))
-    assert bot.api.texts()[-1] == "Risposta del grafo"
+    assert saved["sensitivity"]["reasons"] and not saved["sensitivity"]["untrusted"]
+
+
+# --- «Mostra qui» non serve per una foto mandata in quella stessa chat ----------------------------------------------
+
+HELD = "La risposta contiene dati privati."
+IBAN = "IT60X0542811101000000123456"
+
+
+class ThreadGraph(FakeGraph):
+    """L'etichetta del turno come la calcola il grafo vero: la richiesta, i messaggi di prima e ciò che il turno legge."""
+
+    def __init__(self, reads=None):
+        super().__init__()
+        self.reads = reads
+
+    def invoke(self, state, config=None):
+        before = thread_store.get_history(state["thread_id"])
+        if before and before[-1]["role"] == "user" and before[-1]["content"] == state["task"]:
+            before = before[:-1]
+        tag = flows.join(Tag.from_dict(state["tag"]), _messages_tag(before), self.reads)
+        return {**super().invoke(state, config), "tag": tag.to_dict()}
+
+
+def outcomes(bot):
+    return [r["flow"] for r in reversed(audit_log.get_recent(thread_id=bot.thread())) if r["registry"] == "channel"]
+
+
+def test_the_answer_about_a_photo_of_this_chat_needs_no_tap_and_neither_do_the_next_ones(bot):
+    bot.graph = ThreadGraph()
+    bot.take(photo(1, bot.alice, "a", 10, bot, caption="che cos'è?"))
+    bot.take(message(2, bot.alice, "e di che colore è?"))
+    bot.take(message(3, bot.alice, "grazie"))
+    assert bot.api.texts() == ["Risposta del grafo"] * 3
+    # Restano private per tutto il resto: il provider, il web, un'altra chat
+    assert [m["sensitivity"] for m in thread_store.get_history(bot.thread())][-1] == "private"
+    assert outcomes(bot) == ["permitted"] * 3
+
+
+@pytest.mark.parametrize("reads", [flows.tag_of(Label.PRIVATE, "tool:calendar_list_events"), flows.tag_of(Label.PRIVATE, "memoria:fatto"),
+                                   flows.tag_of(Label.PRIVATE, "messaggio:riassunto")])
+def test_any_other_private_data_still_asks_now_and_in_the_next_turns(bot, reads):
+    bot.graph = ThreadGraph(reads)
+    bot.take(photo(1, bot.alice, "a", 10, bot, caption="è libero quel giorno?"))
+    bot.graph.reads = None
+    bot.take(message(2, bot.alice, "e il giorno dopo?"))
+    assert bot.api.texts() == [HELD, HELD] and outcomes(bot) == ["ask", "ask"]
+
+
+@pytest.mark.parametrize("first, second", [(f"bonifico a {IBAN}", None), ("ciao", f"bonifico a {IBAN}")])
+def test_private_text_of_the_user_still_asks_before_or_after_the_photo(bot, first, second):
+    bot.graph = ThreadGraph()
+    bot.take(message(1, bot.alice, first))
+    bot.take(photo(2, bot.alice, "a", 10, bot, caption=second or "guarda"))
+    bot.take(message(3, bot.alice, "e quindi?"))
+    assert bot.api.texts()[1:] == [HELD, HELD]
+
+
+def test_a_private_conversation_and_messages_without_a_reason_still_ask(bot):
+    bot.graph = ThreadGraph()
+    thread_store.save_assistant_message(bot.thread(), {"response": "una risposta di prima delle etichette"})
+    bot.take(photo(1, bot.alice, "a", 10, bot, caption="guarda"))
+    thread_store.set_thread_sensitivity(bot.thread(), "private")
+    bot.take(photo(2, bot.alice, "b", 10, bot))
+    assert bot.api.texts() == [HELD, HELD]
+
+
+def test_too_many_reasons_and_a_public_channel_still_ask(bot, monkeypatch):
+    many = Tag(Label.PRIVATE, False, (IMAGE_REASON,) * flows.MAX_REASONS)
+    channel = bot.channel
+    own = Tag(Label.PRIVATE, True, (IMAGE_REASON, f"untrusted:{IMAGE_REASON}"))
+    assert hub._only_own_images(channel, bot.thread(), own) and not hub._only_own_images(channel, bot.thread(), many)
+    assert not hub._only_own_images(channel, bot.thread(), Tag(Label.SECRET, False, (IMAGE_REASON,)))
+    # Sotto `private` può esserci dell'interno, e un canale pubblico non lo riceve
+    monkeypatch.setattr(channel, "_caps", replace(channel._caps, clearance=Label.PUBLIC))
+    assert not hub._only_own_images(channel, bot.thread(), own)
+
+
+def test_a_conversation_that_cannot_be_read_still_asks(bot, monkeypatch):
+    bot.graph = ThreadGraph()
+    bot.take(photo(1, bot.alice, "a", 10, bot, caption="guarda"))
+    history = Tag(Label.PRIVATE, False, ("messaggio:user",))
+    assert hub._only_own_images(bot.channel, bot.thread(), history)
+    monkeypatch.setattr(hub.thread_store, "get_history", lambda thread: 1 / 0)
+    assert not hub._only_own_images(bot.channel, bot.thread(), history)
+
+
+def test_the_result_of_a_task_and_an_approval_follow_the_same_rule_but_a_run_does_not(bot):
+    own = Tag(Label.PRIVATE, True, (IMAGE_REASON,)).to_dict()
+    chat = str(bot.alice)
+    details = {"tool_name": "stop_container", "arguments": {"vmid": 101}}
+    bot.hub.notify("telegram", chat, "Il volantino dice 24 dicembre", own, thread_id=bot.thread(), task_id="t1")
+    bot.hub.ask_approval("telegram", chat, "apr_1", own, thread_id=bot.thread(), details=details)
+    assert bot.api.texts()[0] == "Il volantino dice 24 dicembre" and "stop_container" in bot.api.texts()[1]
+    bot.hub.notify("telegram", None, "esito", own, run_id="r1", withheld="Finita.")
+    bot.hub.ask_approval("telegram", None, "apr_2", own, run_id="r1", details=details)
+    assert bot.api.texts()[2].startswith("Finita.") and bot.api.texts()[3].startswith(hub.APPROVAL_WITHHELD)
 
 
 def test_a_forwarded_photo_stays_forwarded(bot):

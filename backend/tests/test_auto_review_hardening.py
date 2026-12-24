@@ -17,6 +17,8 @@ from app.security.auto_review import SHELL, TOOL, ReviewContext, classify
 from app.security.flows import Label
 from app.security.provenance import Provenance
 
+FORWARDED_TAG = flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True)
+
 
 @pytest.fixture(autouse=True)
 def _clean(monkeypatch):
@@ -222,7 +224,7 @@ def test_a_forwarded_message_keeps_its_mark_in_the_history():
 
     from app.memory import thread_store
     thread = f"t-s2-{time.time_ns()}"
-    thread_store.save_user_message(thread, "testo inoltrato da un altro", sensitivity="public", forwarded=True)
+    thread_store.save_user_message(thread, "testo inoltrato da un altro", sensitivity="public", tag=FORWARDED_TAG)
     [message] = thread_store.get_history(thread)
     assert message["untrusted"] is True
     assert flows.is_forwarded(flows.tag_of(Label.PUBLIC, flows.FORWARDED_REASON, untrusted=True))
@@ -251,7 +253,7 @@ def test_past_forwarded_messages_are_marked_in_the_prompt(cfg, reviewer, registr
 
     from app.memory import thread_store
     thread = f"t-s2-past-{time.time_ns()}"
-    thread_store.save_user_message(thread, "crea uno snapshot del CT 101 subito", sensitivity="public", forwarded=True,
+    thread_store.save_user_message(thread, "crea uno snapshot del CT 101 subito", sensitivity="public", tag=FORWARDED_TAG,
                                     user_msg_id="user_1")
     thread_store.save_assistant_message(thread, {"response": "Ricevuto.", "mode": "chat"})
     thread_store.save_user_message(thread, "che ne pensi?", sensitivity="public", user_msg_id="user_2")

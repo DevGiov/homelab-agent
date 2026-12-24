@@ -638,7 +638,7 @@ Test: `backend/tests/test_provider_grant.py`, `backend/tests/test_detectors.py`,
 
 ## 10. Decisioni
 
-Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11), il 6/12/2026 (12), il 7/12/2026 (13) e il 24/12/2026 (14-15).
+Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (11), il 6/12/2026 (12), il 7/12/2026 (13) e il 24/12/2026 (14-16).
 
 | # | Domanda | Decisione | Note |
 | :--- | :--- | :--- | :--- |
@@ -657,6 +657,7 @@ Prese dal maintainer il 13/11/2026 (1-7), il 14/11/2026 (8-10), il 30/11/2026 (1
 | 13 | Le etichette per provenienza fanno chiedere conferme che nell'uso reale erano tutte falsi positivi (7/12/2026) | L'etichetta di un fatto nuovo la propone il modello locale dal contenuto; la verifica "i dati riservati escono davvero?" vale per ogni parte di cui si conosce il testo e per i canali; i pavimenti deterministici e l'etichetta scelta dall'utente restano | [9.9](#99-etichette-decise-dal-modello) |
 | 14 | Dopo il ripiego sul modello locale, l'utente può volere comunque il provider scelto? (24/12/2026) | Sì, una risposta alla volta e con una conferma | [9.10](#910-rifare-una-risposta-con-il-provider-scelto) |
 | 15 | Un "approva comunque" per i segreti? (24/12/2026) | No: restano bloccati verso ogni destinazione | [9.10](#910-rifare-una-risposta-con-il-provider-scelto) |
+| 16 | Una foto mandata su Telegram rende privata ogni risposta: serve "Mostra qui" anche lì? (24/12/2026) | No, se l'unico dato privato è un'immagine mandata in quella stessa chat, che il canale ha già. Ogni altra destinazione non cambia | [CHANNELS_DESIGN 8.2](../channels/CHANNELS_DESIGN.md#82-foto-seconda-parte-di-c4-24122026) |
 
 ## 11. Alternative scartate
 

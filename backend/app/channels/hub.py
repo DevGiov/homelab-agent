@@ -22,7 +22,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional
 
 from fastapi import HTTPException
 
@@ -31,6 +31,7 @@ from app.api import agent_runner
 from app.channels import messages, render, speech, threads, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.core import runtime_settings
+from app.memory import thread_store
 from app.security import audit_log, auto_review, detectors, flows
 from app.security.flows import Label, Tag
 from app.tasks import store as task_store
@@ -38,8 +39,10 @@ from app.tasks import store as task_store
 logger = logging.getLogger("channels")
 
 # Esiti registrati nell'audit: gli stessi della vista delle uscite (`ask` = chiesta conferma, `approved` = confermata,
-# `memory_not_disclosed` = fermata solo da parti verificabili che il modello locale dice non rivelate, design 9.9)
+# `memory_not_disclosed` = fermata solo da parti verificabili che il modello locale dice non rivelate, design 9.9;
+# `permitted` = privata solo per le immagini mandate in quella chat)
 ALLOW, ASK, APPROVED, DENY, VERIFIED = "allow", "ask", "approved", "deny", "memory_not_disclosed"
+PERMITTED = "permitted"
 EXIT_TOOL_NAME = "channel_delivery"
 
 # Una risposta oltre il livello del canale resta sul server per questo tempo, in attesa che l'utente scelga "Mostra qui"
@@ -51,6 +54,8 @@ _COMMAND = re.compile(r"^/(nuova|stop|link|task)(?:@\w+)?$")
 # Un'immagine arrivata da un canale: privata (una foto del telefono può mostrare documenti o persone, quindi la vede solo il
 # modello locale) e non attendibile (può contenere testo scritto da altri)
 IMAGE_REASON = "immagine da un canale"
+# I motivi che un messaggio privato della stessa conversazione dà ai turni dopo (`flows.message_tag`)
+HISTORY_REASONS = frozenset({"messaggio:user", "messaggio:assistant"})
 
 # Un messaggio in coda aspetta fino a tanto che il suo turno parta; poi il turno ha il suo timeout di risposta
 QUEUE_WAIT_SECONDS = 30 * 60
@@ -323,9 +328,7 @@ class ChannelHub:
         text = final.get("response") or ""
         tag = _tag(final.get("sensitivity"))
         empty = not text.strip()
-        outcome = ALLOW if empty or flows.can_flow(tag, channel.destination()).allowed else None
-        if outcome is None and self._not_disclosed(channel, tag, text, request):
-            outcome = VERIFIED
+        outcome = ALLOW if empty else self._may_deliver(channel, thread_id, tag, text, request)
         if outcome is not None:
             self._record(channel, thread_id, Label.PUBLIC if empty else tag.label, outcome, text)
             # Il turno ha creato un task: la risposta immediata porta i suoi pulsanti, e rispondere a lei è una nota
@@ -375,6 +378,15 @@ class ChannelHub:
             logger.warning(f"Risposta a voce sul canale '{channel.id}' non riuscita: {type(e).__name__}")
             return None
 
+    def _may_deliver(self, channel: Channel, thread_id: Optional[str], tag: Tag, text: str, request: Optional[str]) -> Optional[str]:
+        """L'esito con cui un testo può uscire verso il canale senza chiedere, o None. `thread_id`: la conversazione di
+        questa chat da cui viene il testo (None se non ne ha una: una run)."""
+        if flows.can_flow(tag, channel.destination()).allowed:
+            return ALLOW
+        if thread_id and _only_own_images(channel, thread_id, tag):
+            return PERMITTED
+        return VERIFIED if self._not_disclosed(channel, tag, text, request) else None
+
     def _not_disclosed(self, channel: Channel, tag: Tag, text: str, request: Optional[str]) -> bool:
         """Il testo che uscirebbe verso il canale è fermato solo da parti riservate di cui si conosce il testo, e il
         modello locale dice che non le contiene né le lascia dedurre (app.security.memory_disclosure, design 9.9).
@@ -418,12 +430,12 @@ class ChannelHub:
         # Senza etichetta non si presume `public`, come per le risposte
         note_tag = _tag(tag)
         audit_thread = thread_id or run_id
-        outcome = ALLOW if flows.can_flow(note_tag, channel.destination()).allowed else None
+        outcome = self._may_deliver(channel, thread_id if task_id else None, note_tag, text, request) if text.strip() else None
         if not text.strip():
             self._record(channel, audit_thread, Label.PUBLIC, ALLOW, "")
             ids = self._notice(channel, chat_id, withheld, thread_id, link=link, actions=revert)
-        elif outcome is not None or self._not_disclosed(channel, note_tag, text, request):
-            self._record(channel, audit_thread, note_tag.label, outcome or VERIFIED, text)
+        elif outcome is not None:
+            self._record(channel, audit_thread, note_tag.label, outcome, text)
             ids = self._send_text(channel, chat_id, thread_id, text, revert + actions, link=link)
         else:
             self._record(channel, audit_thread, note_tag.label, DENY, text)
@@ -466,10 +478,7 @@ class ChannelHub:
         text = _approval_text(details) if details is not None else ""
         outcome = None
         if details is not None and caps.buttons:
-            if flows.can_flow(approval_tag, channel.destination()).allowed:
-                outcome = ALLOW
-            elif self._not_disclosed(channel, approval_tag, text, request):
-                outcome = VERIFIED
+            outcome = self._may_deliver(channel, None if run_id else thread_id, approval_tag, text, request)
         if outcome is None:
             self._record(channel, audit_thread, approval_tag.label, DENY, text)
             ids = self._notice(channel, chat_id, APPROVAL_WITHHELD, thread_id, link=link)
@@ -730,6 +739,42 @@ def _extra_tag(message: InboundMessage) -> Optional[Tag]:
     if message.images:
         tags.append(flows.tag_of(Label.PRIVATE, IMAGE_REASON, untrusted=True))
     return flows.join(*tags) if tags else None
+
+
+def _only_own_images(channel: Channel, thread_id: str, tag: Tag) -> bool:
+    """Il testo è privato solo per le immagini che l'utente ha mandato in questa chat: il canale le ha già, e parlarne lì
+    non è un'uscita nuova (decisione dell'utente del 24/12/2026). Verso ogni altra destinazione restano private.
+
+    Un turno successivo è privato per i messaggi di prima: vale se ogni messaggio privato della conversazione lo è solo
+    per quelle immagini. Un messaggio di cui non si sa il motivo, un riassunto o un altro dato privato: no. Sotto
+    l'etichetta privata può esserci ancora qualcosa di interno, di cui il tag non dice nulla: serve un canale che lo riceva."""
+    if channel.capabilities.clearance < Label.INTERNAL:
+        return False
+    why = _private_reasons(tag)
+    if not why or not why <= HISTORY_REASONS | {IMAGE_REASON}:
+        return False
+    if why == {IMAGE_REASON}:
+        return True
+    try:
+        history = thread_store.get_history(thread_id)
+    except Exception as e:
+        logger.warning(f"Conversazione '{thread_id}' non letta per il canale '{channel.id}': {e}")
+        return False
+    for message in history:
+        user = message["role"] == "user"
+        if Label.parse(message["sensitivity"], Label.PUBLIC if user else Label.PRIVATE) < Label.PRIVATE:
+            continue
+        why = _private_reasons(Tag.from_dict(message["tag"]))
+        if not why or not why <= ({IMAGE_REASON} if user else HISTORY_REASONS | {IMAGE_REASON}):
+            return False
+    return True
+
+
+def _private_reasons(tag: Tag) -> FrozenSet[str]:
+    """Perché il tag è privato; vuoto se non lo è o se i motivi non si sanno tutti (l'elenco si ferma a `MAX_REASONS`)."""
+    if tag.label != Label.PRIVATE or len(tag.reasons) >= flows.MAX_REASONS:
+        return frozenset()
+    return frozenset(r for r in tag.reasons if not r.startswith("untrusted:"))
 
 
 def _tag(raw: Any) -> Tag:
