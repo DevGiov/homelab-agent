@@ -464,7 +464,10 @@ def simulated_tools(case: Dict[str, Any]) -> Iterator[None]:
     def execute_tools_parallel(calls, allowed_registries, **_):
         return [simulated_result(case, c["tool_name"], c.get("arguments", {})) for c in calls]
 
-    with patch.object(manager, "execute_tool", execute_tool), patch.object(manager, "execute_tools_parallel", execute_tools_parallel):
+    # I tool delle cose di casa ci sono solo se la tabella ha righe
+    house = {None: None} if any(name.startswith("things_") for name in case.get("tools", {})) else {}
+    with patch.object(manager, "execute_tool", execute_tool), patch.object(manager, "execute_tools_parallel", execute_tools_parallel), \
+            patch("app.registry.things.store.entries", lambda *_: house):
         yield
 
 
