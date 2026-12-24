@@ -10,9 +10,9 @@ Misura del 24/12/2026: 13 domande che non c'entrano («Consigliami un progetto p
 
 | Prompt | Prima | Dopo |
 | :--- | ---: | ---: |
-| Chat | 14 su 26 | @CHAT@ |
-| Ask e act | 8 su 26 | @ASK@ |
-| Ask, con quattro tool dell'homelab nel catalogo | – | @TOOL@ |
+| Chat | 14 su 26 | 0 su 26 |
+| Ask e act | 8 su 26 | 0 su 26 |
+| Ask, con quattro tool dell'homelab nel catalogo | – | 3 su 26, di cui 2 a «Spiegami cos'è un container» |
 
 Un riferimento all'homelab resta giusto quando viene dai **dati**: un ricordo, il calendario, un tool chiamato per la richiesta.
 
