@@ -18,7 +18,7 @@ from app.channels import hub as hub_module
 from app.channels.base import VOICE
 from app.core import runtime_settings
 from app.core.config import settings
-from app.devices import conversation, registry
+from app.devices import conversation, profile, registry
 from app.devices import phone as to_phone
 from app.memory import thread_store
 from app.security import flows
@@ -405,6 +405,15 @@ def test_a_device_revoked_while_its_call_was_starting_gets_nothing(phone, house,
         line = Line(ws)
         assert line.until("ended")["reason"] == "Dispositivo disattivato."
     assert not {"ready", "state", "audio"} & set(line.kinds())
+
+
+def test_a_device_that_is_gone_hears_only_public_things():
+    """Fra l'eliminazione e il taglio della chiamata una frase può ancora essere in sintesi."""
+    device, _ = make(kind="wearable")
+    limit = profile.call_profile(device).clearance
+    assert limit() == flows.Label.PRIVATE
+    registry.delete(device.id)
+    assert limit() == flows.Label.PUBLIC
 
 
 def test_nothing_leaves_a_call_that_was_cut():
