@@ -22,19 +22,21 @@ import { FeedbackLine } from '../FeedbackLine';
 import { touchButtonClass, touchFieldClass, touchPrimaryClass, touchToggleClass } from '../touchStyles';
 import { HoursFields } from './HoursFields';
 import { HALF_HOURS_MESSAGE, joinHours, splitHours, type Hours } from './hours';
+import { MailSection } from './MailSection';
 import { SourceCard } from './SourceCard';
 import { StatusSummary } from './StatusSummary';
 
 const NUMBERS = [
   ['retention_days', 'Giorni per cui resta il testo', 'Da 1 a 90.', 1, 90],
   ['alerts_per_day', 'Avvisi al giorno che possono interrompere', 'Da 0 a 20.', 0, 20],
+  ['mail_minutes', 'Ogni quanti minuti guardare la posta', 'Da 5 a 240.', 5, 240],
 ] as const;
 
 type NumberKey = (typeof NUMBERS)[number][0];
 type FieldKey = NumberKey | 'quiet_hours';
 
-/** «Ascolto e sensori»: se la percezione è accesa, per quanto tiene il testo, le fonti e cosa sta facendo. */
-export const PerceptionTab: React.FC = () => {
+/** «Ascolto e sensori»: se la percezione è accesa, per quanto tiene il testo, le fonti, la posta e cosa sta facendo. */
+export const PerceptionTab: React.FC<{ onOpenAutomations: () => void }> = ({ onOpenAutomations }) => {
   const id = useId();
   const [settings, setSettings] = useState<PerceptionSettings | null>(null);
   const [sources, setSources] = useState<PerceptionSource[] | null>(null);
@@ -136,6 +138,9 @@ export const PerceptionTab: React.FC = () => {
     setBusy(false);
   };
 
+  // Le caselle di posta hanno la loro sezione
+  const listening = sources?.filter((s) => !s.source_id.startsWith('mail:'));
+
   const replaceSource = (next: PerceptionSource) =>
     setSources((current) => current?.map((s) => (s.source_id === next.source_id ? next : s)) ?? null);
 
@@ -217,16 +222,16 @@ export const PerceptionTab: React.FC = () => {
         </section>
       )}
 
-      {sources && (
+      {listening && (
         <section className="stack-y-2" aria-labelledby={`${id}-sources`}>
           <h3 id={`${id}-sources`} className="text-xs font-semibold text-fg">Da dove ascolta</h3>
-          {sources.length === 0 ? (
+          {listening.length === 0 ? (
             <p className="text-xs text-fg-muted">
               Ancora nessuna fonte: un dispositivo o un sensore compare qui dopo il primo invio.
             </p>
           ) : (
             <ul className="stack-y-2">
-              {sources.map((source) => (
+              {listening.map((source) => (
                 <SourceCard
                   key={source.source_id}
                   source={source}
@@ -239,6 +244,8 @@ export const PerceptionTab: React.FC = () => {
           )}
         </section>
       )}
+
+      {settings && <MailSection listening={settings.enabled.value} onOpenAutomations={onOpenAutomations} />}
 
       {status && (
         <section className="stack-y-2" aria-labelledby={`${id}-status`}>

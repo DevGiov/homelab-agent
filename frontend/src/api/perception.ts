@@ -37,6 +37,8 @@ export interface Proposal {
   /** Solo per `project`: gli appunti da cui nasce e il progetto a cui si aggiungono (null o assente: uno nuovo). */
   notes?: Array<{ id: string; text: string }>;
   project?: { slug: string; title: string } | null;
+  /** Solo per una proposta nata da un'email; dopo i giorni di conservazione i due campi sono vuoti. */
+  mail?: { from: string; subject: string };
 }
 
 export interface ProposalEdits {
@@ -132,6 +134,7 @@ export interface PerceptionSettings {
   retention_days: SettingField<number>;
   alerts_per_day: SettingField<number>;
   quiet_hours: SettingField<string>;
+  mail_minutes: SettingField<number>;
 }
 
 export type PerceptionField = keyof PerceptionSettings;
@@ -142,4 +145,36 @@ export function getPerceptionSettings(): Promise<PerceptionSettings> {
 
 export function patchPerceptionSettings(fields: Partial<Record<PerceptionField, boolean | number | string>>): Promise<PerceptionSettings> {
   return http.patch('/settings/perception', { fields });
+}
+
+/** Una casella di posta come la legge la percezione (docs/perception/MAIL_CONTRACT.md): una per integrazione `email`. */
+export interface Mailbox {
+  integration_id: string;
+  name: string;
+  enabled: boolean;
+  folder: string;
+  /** Legge anche newsletter e invii massivi. */
+  include_bulk: boolean;
+  checked_at: string | null;
+  /** Perché l'ultima lettura non è riuscita; vuoto se è andata bene. */
+  error: string;
+  counts: { read: number; bulk: number; proposals: number };
+}
+
+export type MailboxChanges = Partial<Pick<Mailbox, 'enabled' | 'folder' | 'include_bulk'>>;
+
+const mailbox = (id: string) => `/perception/mail/${encodeURIComponent(id)}`;
+
+export async function listMailboxes(): Promise<Mailbox[]> {
+  return (await http.get<{ mailboxes: Mailbox[] }>('/perception/mail')).mailboxes;
+}
+
+/** Accendendo, il backend prima prova a collegarsi: 409 `mail_unreachable` con il motivo. */
+export function changeMailbox(id: string, changes: MailboxChanges): Promise<Mailbox> {
+  return http.patch(mailbox(id), changes);
+}
+
+/** Legge subito la casella: torna quando il giro è finito. */
+export function checkMailbox(id: string): Promise<Mailbox> {
+  return http.post(`${mailbox(id)}/check`);
 }

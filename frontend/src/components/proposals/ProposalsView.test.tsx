@@ -359,6 +359,24 @@ describe('la scheda', () => {
     expect(scope.queryByText(/Si cancella/)).toBeNull();
   });
 
+  it("un'email dice da chi viene e con quale oggetto, e cita le parole dell'email", async () => {
+    setup({
+      list: [proposal({ source_id: 'mail:email_primary', mail: { from: 'Persona Finta <finta@example.com>', subject: 'Riunione' } })],
+    });
+    const scope = await card();
+    expect(scope.getByText("Da un'email di Persona Finta <finta@example.com>: Riunione")).toBeTruthy();
+    expect(scope.getByText("Parole dell'email")).toBeTruthy();
+    expect(scope.queryByText('Parole ascoltate')).toBeNull();
+    expect(scope.queryByText(/mail:email_primary/)).toBeNull();
+  });
+
+  it("un'email di cui non restano mittente e oggetto si dice lo stesso", async () => {
+    setup({ list: [proposal({ source_id: 'mail:email_primary', quote: '', mail: { from: '', subject: '' } })] });
+    const scope = await card();
+    expect(scope.getByText("Da un'email")).toBeTruthy();
+    expect(scope.queryByText(/mail:email_primary/)).toBeNull();
+  });
+
   it('la data detta si vede solo se la data manca', async () => {
     setup({ list: [proposal({ date: '2026-12-31', date_said: 'giovedì prossimo' })] });
     const scope = await card();

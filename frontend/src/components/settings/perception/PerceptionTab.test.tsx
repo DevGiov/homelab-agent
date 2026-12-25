@@ -1,7 +1,7 @@
-// «Ascolto e sensori»: spenta finché non si conferma, «Sempre» si conferma, gli orari con due campi.
+// «Ascolto e sensori»: spenta finché non si conferma, «Sempre» si conferma, gli orari con due campi, le caselle di posta.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
-import type { PerceptionSource } from '../../../api/perception';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Mailbox, PerceptionSource } from '../../../api/perception';
 import { jsonResponse, mockBackend, type RecordedRequest } from '../../../test/backend';
 import { sourceName } from '../../../utils/sourceName';
 import { PerceptionTab } from './PerceptionTab';
@@ -18,15 +18,29 @@ const SOURCE: PerceptionSource = {
   last_seen: null,
 };
 
+const MAILBOX: Mailbox = {
+  integration_id: 'email_primary',
+  name: 'Email (utente@example.com)',
+  enabled: false,
+  folder: 'INBOX',
+  include_bulk: false,
+  checked_at: null,
+  error: '',
+  counts: { read: 0, bulk: 0, proposals: 0 },
+};
+
 interface Options {
   enabled?: boolean;
   sources?: PerceptionSource[];
+  mailboxes?: Mailbox[];
   patch?: (req: RecordedRequest) => Response | undefined;
   status?: object;
 }
 
-function setup({ enabled = false, sources = [SOURCE], patch, status }: Options = {}) {
-  const values: Record<string, unknown> = { enabled, retention_days: 7, alerts_per_day: 3, quiet_hours: '' };
+function setup({ enabled = false, sources = [SOURCE], mailboxes = [], patch, status }: Options = {}) {
+  const values: Record<string, unknown> = { enabled, retention_days: 7, alerts_per_day: 3, quiet_hours: '', mail_minutes: 15 };
+  const boxes = new Map(mailboxes.map((m) => [m.integration_id, m]));
+  const boxOf = (path: string) => boxes.get(decodeURIComponent(path.split('/')[4]))!;
   const settings = () => jsonResponse(Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { value, source: 'default' }])));
   const backend = mockBackend(
     {
@@ -40,12 +54,27 @@ function setup({ enabled = false, sources = [SOURCE], patch, status }: Options =
       'GET /v1/perception/sources': () => jsonResponse({ sources }),
       'GET /v1/perception/status': () => jsonResponse({ enabled, counts: {}, today: {}, waiting: {}, last_error: null, ...status }),
       'GET /v1/devices': () => jsonResponse([{ id: 'dev_1', name: 'Altoparlante finto', room: 'Cucina' }]),
+      'GET /v1/perception/mail': () => jsonResponse({ minutes: 15, mailboxes }),
     },
-    [[/^\/v1\/perception\/sources\//, (req) => patch?.(req) ?? jsonResponse({ ...sources.find((s) => req.path.endsWith(encodeURIComponent(s.source_id))), ...req.body })]],
+    [
+      [/^\/v1\/perception\/sources\//, (req) => patch?.(req) ?? jsonResponse({ ...sources.find((s) => req.path.endsWith(encodeURIComponent(s.source_id))), ...req.body })],
+      [
+        /^\/v1\/perception\/mail\//,
+        (req) => {
+          const refused = patch?.(req);
+          if (refused) return refused;
+          const box = boxOf(req.path);
+          const next = req.method === 'POST' ? { ...box, checked_at: new Date().toISOString(), counts: { ...box.counts, read: 2 } } : { ...box, ...req.body };
+          boxes.set(box.integration_id, next);
+          return jsonResponse(next);
+        },
+      ],
+    ],
   );
-  render(<PerceptionTab />);
+  const onOpenAutomations = vi.fn();
+  render(<PerceptionTab onOpenAutomations={onOpenAutomations} />);
   const patches = () => backend.requests.filter((r) => r.method === 'PATCH');
-  return { ...backend, patches };
+  return { ...backend, patches, onOpenAutomations };
 }
 
 const master = async () => (await screen.findByRole('checkbox', { name: 'Ascolto acceso' })) as HTMLInputElement;
@@ -254,5 +283,85 @@ describe('stato', () => {
     const table = await screen.findByRole('table');
     const row = within(table).getByRole('row', { name: /ora sbagliata/ });
     expect([...row.children].map((c) => c.textContent)).toEqual(['Con un’ora sbagliata', '0', '3']);
+  });
+});
+
+describe('posta', () => {
+  const card = async (id = 'email_primary') => within(await screen.findByTestId(`mailbox-${id}`));
+  const read = async () => (await card()).getByRole('checkbox', { name: 'Leggi: Email (utente@example.com)' }) as HTMLInputElement;
+  const mailPatches = (patches: () => RecordedRequest[]) => patches().filter((r) => r.path.startsWith('/v1/perception/mail/'));
+
+  it('senza caselle porta ad aggiungerne una', async () => {
+    const { onOpenAutomations } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Apri Automazioni' }));
+    expect(onOpenAutomations).toHaveBeenCalledOnce();
+  });
+
+  it('una casella parte spenta, senza «Controlla adesso», e si accende', async () => {
+    const { patches } = setup({ enabled: true, mailboxes: [MAILBOX] });
+    const toggle = await read();
+    expect(toggle.checked).toBe(false);
+    expect((await card()).getByText('Non è ancora stata letta')).toBeTruthy();
+    expect((await card()).queryByRole('button', { name: 'Controlla adesso' })).toBeNull();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(mailPatches(patches).map((r) => r.body)).toEqual([{ enabled: true }]));
+    await waitFor(async () => expect((await read()).checked).toBe(true));
+  });
+
+  it('se non si collega resta spenta e dice perché', async () => {
+    setup({
+      enabled: true,
+      mailboxes: [MAILBOX],
+      patch: (req) =>
+        req.path.startsWith('/v1/perception/mail/')
+          ? jsonResponse({ detail: { code: 'mail_unreachable', message: 'Accesso finto rifiutato.' } }, 409)
+          : undefined,
+    });
+    fireEvent.click(await read());
+    expect((await (await card()).findByRole('alert')).textContent).toBe('Accesso finto rifiutato.');
+    expect((await read()).checked).toBe(false);
+  });
+
+  it('salva la cartella e l’invio massivo, ciascuno da solo', async () => {
+    const { patches } = setup({ enabled: true, mailboxes: [MAILBOX] });
+    const scope = await card();
+    expect(scope.queryByRole('button', { name: 'Salva la cartella' })).toBeNull();
+    write(scope.getByLabelText('Cartella'), 'Lavoro');
+    fireEvent.click(scope.getByRole('button', { name: 'Salva la cartella' }));
+    await waitFor(() => expect(scope.queryByRole('button', { name: 'Salva la cartella' })).toBeNull());
+    fireEvent.click(scope.getByRole('checkbox', { name: 'Leggi anche newsletter e invii massivi' }));
+    await waitFor(() => expect(mailPatches(patches).map((r) => r.body)).toEqual([{ folder: 'Lavoro' }, { include_bulk: true }]));
+    expect((scope.getByLabelText('Cartella') as HTMLInputElement).value).toBe('Lavoro');
+  });
+
+  it('«Controlla adesso» legge la casella e aggiorna i conteggi', async () => {
+    const { requests } = setup({ enabled: true, mailboxes: [{ ...MAILBOX, enabled: true }] });
+    const scope = await card();
+    fireEvent.click(scope.getByRole('button', { name: 'Controlla adesso' }));
+    expect(await scope.findByText('Messaggi letti: 2 · invii massivi saltati: 0 · proposte: 0')).toBeTruthy();
+    expect(scope.getByText('Ultima lettura adesso')).toBeTruthy();
+    expect(requests.filter((r) => r.method === 'POST').map((r) => r.path)).toEqual(['/v1/perception/mail/email_primary/check']);
+  });
+
+  it('a percezione spenta non si controlla, e l’errore dell’ultima lettura si vede', async () => {
+    setup({ mailboxes: [{ ...MAILBOX, enabled: true, error: 'La cartella finta non esiste.' }] });
+    const scope = await card();
+    expect((scope.getByRole('button', { name: 'Controlla adesso' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(scope.getByRole('alert').textContent).toBe('Ultima lettura non riuscita: La cartella finta non esiste.');
+    expect(screen.getByText(/Con l’ascolto spento non si legge niente/)).toBeTruthy();
+  });
+
+  it('le caselle non compaiono fra le fonti che ascoltano', async () => {
+    setup({ sources: [SOURCE, { ...SOURCE, source_id: 'mail:email_primary' }], mailboxes: [MAILBOX] });
+    await source();
+    expect(screen.queryByTestId('source-mail:email_primary')).toBeNull();
+  });
+
+  it('ogni quanti minuti si guarda la posta si cambia con le altre impostazioni', async () => {
+    const { patches } = setup();
+    write(await screen.findByLabelText('Ogni quanti minuti guardare la posta'), '30');
+    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+    await waitFor(() => expect(patches().map((r) => r.body)).toEqual([{ fields: { mail_minutes: 30 } }]));
   });
 });
