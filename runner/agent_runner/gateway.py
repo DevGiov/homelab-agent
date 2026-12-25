@@ -23,8 +23,11 @@ from .sandbox_config import ModelConfig
 log = logging.getLogger("agent_runner")
 
 HEAD_CAP = 64 * 1024
-BODY_CAP = 32 * 1024 * 1024
+BODY_CAP = 8 * 1024 * 1024
+MESSAGES_CAP = 5000
 HEAD_TIMEOUT = 30.0
+BODY_TIMEOUT = 60.0
+CONNECTIONS = 16  # at once, on each socket: more would take the file descriptors of the runner
 CONNECT_TIMEOUT = 15.0
 # The first answer waits for the model to load; between two pieces of an answer the model may think for a while
 MODEL_TIMEOUT = httpx.Timeout(900.0, connect=10.0)
@@ -36,6 +39,10 @@ CHAT_FIELDS = frozenset((
     "min_p", "max_tokens", "max_completion_tokens", "stop", "seed", "presence_penalty", "frequency_penalty",
     "response_format", "reasoning_effort", "chat_template_kwargs",
 ))
+
+# The IPv6 addresses given out so far, without those that carry an IPv4 one inside (6to4, Teredo): it could be of the home
+ROUTED = ipaddress.ip_network("2000::/3")
+CARRY_IPV4 = (ipaddress.ip_network("2002::/16"), ipaddress.ip_network("2001::/32"))
 
 MODEL_SOCKET, PACKAGES_SOCKET = "model.sock", "packages.sock"
 
@@ -114,6 +121,8 @@ def chat_request(raw: bytes, model: str) -> dict:
         raise Refused(400, "il corpo non è JSON") from None
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         raise Refused(400, "il corpo non è una richiesta di chat")
+    if len(body["messages"]) > MESSAGES_CAP:
+        raise Refused(413, "troppi messaggi")
     for message in body["messages"]:
         content = message.get("content") if isinstance(message, dict) else 0
         if content is None or isinstance(content, str):
@@ -152,8 +161,11 @@ def server_name(hello: bytes) -> str | None:
 
 def is_public(address: str) -> bool:
     ip = ipaddress.ip_address(address.split("%")[0])
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        elif ip not in ROUTED or any(ip in network for network in CARRY_IPV4):
+            return False
     return ip.is_global and not ip.is_multicast
 
 
@@ -197,18 +209,26 @@ class Gateway:
             await self.http.aclose()
 
     async def _serve(self, name: str, answer: Callable) -> None:
+        places = 0
+
         async def connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            nonlocal places
+            if places >= CONNECTIONS:
+                writer.close()
+                return
             task = asyncio.current_task()
             assert task
+            places += 1
             self.connections.add(task)
             try:
                 await answer(reader, writer)
             except Refused as err:
                 self.tell(f"[area protetta] rifiutato: {err}")
                 _respond(writer, err.status, {"error": {"message": str(err)}})
-            except (OSError, EOFError, ValueError, TimeoutError, httpx.HTTPError) as err:
+            except (OSError, EOFError, ValueError, asyncio.LimitOverrunError, httpx.HTTPError) as err:
                 log.info("%s: %s", name, type(err).__name__)
             finally:
+                places -= 1
                 self.connections.discard(task)
                 with contextlib.suppress(OSError):
                     writer.close()
@@ -225,9 +245,9 @@ class Gateway:
             return
         if (method, target) != ("POST", "/v1/chat/completions"):
             raise Refused(403, f"il modello accetta solo le richieste di chat, non {method[:10]} {target[:100]}")
-        body = chat_request(await _body(reader, headers), self.model.name)
-        async with self.one_at_a_time:
-            await self._forward(body, writer)
+        async with self.one_at_a_time:  # the body too: only one is in memory
+            raw = await asyncio.wait_for(_body(reader, headers), BODY_TIMEOUT)
+            await self._forward(await asyncio.to_thread(chat_request, raw, self.model.name), writer)
 
     async def _forward(self, body: dict, writer: asyncio.StreamWriter) -> None:
         assert self.model and self.http

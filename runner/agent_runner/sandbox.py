@@ -1,19 +1,22 @@
-"""The protected area where a job runs commands (docs/tasks/T7_4_CONTRACT.md): bubblewrap without privileges, in a systemd
-scope with a cap on memory and processes. Nothing of the machine is in it but what `Area` lists, and there is no network:
-the ways out are the sockets of `gateway`, reached through `relay`.
+"""The protected area where a job runs commands (docs/tasks/T7_4_CONTRACT.md): bubblewrap without privileges, a system call
+filter, and a systemd scope with a cap on memory and processes. Nothing of the machine is in it but what `Area` lists, and
+there is no network: the ways out are the sockets of `gateway`, reached through `relay`.
 
-The code that runs inside is treated as hostile, and so is what it leaves in the worktree: `clean` and `git_env` are for
-the git commands the runner gives there afterwards.
+The code that runs inside is treated as hostile, and so is what it leaves in the worktree: the runner reads it only
+through another area (`harvest`).
 """
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import stat
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import seccomp
 from .gateway import MODEL_SOCKET, PACKAGES_SOCKET
 from .sandbox_config import SandboxConfig
 
@@ -26,7 +29,23 @@ PATH = "/usr/local/bin:/usr/bin:/bin"
 # What programs need of /etc: certificates, the linker, the alternatives. No users, hosts or settings of the machine
 ETC = ("/etc/ssl/certs", "/etc/ssl/openssl.cnf", "/etc/ca-certificates", "/etc/pki/tls/certs", "/etc/pki/ca-trust",
        "/etc/alternatives", "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime", "/etc/mime.types")
-RELAY = Path(__file__).with_name("relay.py")
+# What git needs of a repository's `.git` to read it. No configuration, hooks, submodules or other worktrees
+GIT_PARTS = ("HEAD", "objects", "refs", "packed-refs", "reftable", "shallow", "info")
+PROGRAMS = {name: Path(__file__).with_name(name) for name in ("relay.py", "collect.py")}
+
+# Before bubblewrap, in the scope. The process moves one group below the one with the caps: the files of its own group
+# belong to the user, and a program could write there. The caps must be real: a machine may not delegate them.
+# SIGINT reaches the whole process group: here it is ignored, or bubblewrap would die and take everybody with it before
+# the command could save. SIGTERM ends it. bubblewrap stays in the area as process 1, with its environment: an empty one
+LAUNCH = """
+group=/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)
+if [ "$(cat "$group/memory.max" 2>/dev/null)" != "$1" ] || ! mkdir "$group/in" || ! echo $$ > "$group/in/cgroup.procs"; then
+    echo "Error: il tetto di memoria dell'area protetta non funziona su questa macchina" >&2; exit 125
+fi
+trap '' INT
+exec 9< "$2"; shift 2
+exec env -i "$@"
+"""
 
 
 class SandboxError(RuntimeError):
@@ -40,26 +59,45 @@ def check() -> str | None:
     for program in ("bwrap", "systemd-run"):
         if shutil.which(program) is None:
             return f"manca il comando {program}"
-    argv = _scope(SandboxConfig(), None) + ["bwrap", *_system(), "--", "/usr/bin/true"]
-    done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+    code = seccomp.program()
+    if code is None:
+        return "architettura non prevista dal filtro delle chiamate di sistema"
+    with tempfile.NamedTemporaryFile() as filter_file:
+        filter_file.write(code)
+        filter_file.flush()
+        argv = [*_launch(SandboxConfig(), None, Path(filter_file.name)), *_system(), "--", "/usr/bin/true"]
+        done = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
     return None if done.returncode == 0 else (done.stderr.strip() or f"uscita {done.returncode}")[-300:]
 
 
-def _scope(config: SandboxConfig, unit: str | None) -> list[str]:
-    """The cap on memory and processes. The command keeps its process group: whoever starts it can stop it as before."""
-    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", *(["--unit", unit] if unit else []),
+@functools.cache
+def _literal() -> list[str]:
+    """Newer versions of systemd-run replace `$` in the arguments, the older ones do not know the option that stops it."""
+    option = "--expand-environment=no"
+    known = subprocess.run(["systemd-run", option, "--version"], capture_output=True, check=False).returncode == 0
+    return [option] if known else []
+
+
+def scope(config: SandboxConfig, unit: str | None) -> list[str]:
+    """A cap on memory and processes. The command keeps its process group: whoever starts it can stop it as before."""
+    return ["systemd-run", "--user", "--scope", "--quiet", "--collect", *_literal(), *(["--unit", unit] if unit else []),
             "-p", f"MemoryMax={config.memory_mib}M", "-p", "MemorySwapMax=0", "-p", f"TasksMax={config.max_processes}",
             "-p", "KillSignal=SIGKILL", "--"]
 
 
 def stop_scope(unit: str) -> None:
-    """Come back when no process of the area is left. bubblewrap ends them all when it ends, but a moment later: what
-    follows (git, the tests of another command) must not find somebody still writing."""
+    """Come back when no process of the scope is left. bubblewrap ends them all when it ends, but a moment later: what
+    follows must not find somebody still writing."""
     subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=30, check=False)  # gone: not an error
 
 
+def _launch(config: SandboxConfig, unit: str | None, filter_file: Path) -> list[str]:
+    return [*scope(config, unit), "/usr/bin/bash", "-c", LAUNCH, "area", str(config.memory_mib * 2**20), str(filter_file),
+            shutil.which("bwrap") or "bwrap", "--seccomp", "9"]
+
+
 def _system() -> list[str]:
-    args = ["--unshare-all", "--die-with-parent", "--clearenv", "--hostname", "agent", "--ro-bind", "/usr", "/usr"]
+    args = ["--unshare-all", "--die-with-parent", "--hostname", "agent", "--ro-bind", "/usr", "/usr"]
     for name in ("bin", "sbin", "lib", "lib32", "lib64"):
         path = Path("/", name)
         if path.is_symlink():
@@ -78,7 +116,7 @@ class Area:
     config: SandboxConfig
     folder: Path
     worktree: Path
-    git_dir: Path  # the `.git` of the repository the worktree comes from
+    git_file: str  # the `.git` of the worktree as the runner made it
     cache: Path | None = None  # kept between the jobs of a repository; None: thrown away with the job
     programs: tuple[Path, ...] = ()  # folders of programs, read only: they go in the PATH too
     read_only: tuple[Path, ...] = ()
@@ -97,15 +135,18 @@ class Area:
             path.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.cache:
             self.cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-        shutil.copyfile(RELAY, self.run / "relay.py")
-        (self.run / "gitconfig").write_text(repository_format(self.git_dir), encoding="utf-8")
+        for name, source in PROGRAMS.items():
+            shutil.copyfile(source, self.run / name)
+        code = seccomp.program()
+        if code is None:
+            raise SandboxError("architettura non prevista dal filtro delle chiamate di sistema")
+        (self.run / "seccomp").write_bytes(code)
         ids = f"{os.getuid()}:{os.getgid()}"
-        (self.run / "passwd").write_text(f"agent:x:{ids}::{HOME}:/bin/bash\n", encoding="utf-8")
-        (self.run / "group").write_text(f"agent:x:{os.getgid()}:\n", encoding="utf-8")
-        (self.run / "hosts").write_text("127.0.0.1 localhost agent\n", encoding="utf-8")
-
-    def remove(self) -> None:
-        remove_tree(self.folder)
+        for name, text in {
+            "gitconfig": repository_format(repository_of(self.git_file)), "passwd": f"agent:x:{ids}::{HOME}:/bin/bash\n",
+            "group": f"agent:x:{os.getgid()}:\n", "hosts": "127.0.0.1 localhost agent\n",
+        }.items():
+            (self.run / name).write_text(text, encoding="utf-8")
 
     def path(self) -> str:
         """The PATH: the folders of programs (each one, or its `bin`), then those of the system."""
@@ -113,7 +154,8 @@ class Area:
 
     def argv(self, command: list[str], unit: str | None = None) -> list[str]:
         """The command as it starts outside. It keeps stdin, stdout, stderr and the exit code."""
-        args = _scope(self.config, unit) + ["bwrap", *_system()]
+        check_git_file(self.worktree, self.git_file)
+        args = [*_launch(self.config, unit, self.run / "seccomp"), *_system()]
         for name in ("passwd", "group", "hosts"):
             args += ["--ro-bind", str(self.run / name), f"/etc/{name}"]
         args += ["--ro-bind", str(self.run), RUN, "--bind", str(self.home), HOME]
@@ -121,10 +163,10 @@ class Area:
             args += ["--bind", str(self.cache), f"{HOME}/.cache"]
         for path in (*self.programs, *self.read_only):
             args += ["--ro-bind", str(path), str(path)]
-        args += ["--ro-bind", str(self.git_dir), str(self.git_dir),
-                 "--ro-bind", str(self.run / "gitconfig"), str(self.git_dir / "config")]
-        if (self.git_dir / "modules").is_dir():  # the submodules have configurations of their own
-            args += ["--tmpfs", str(self.git_dir / "modules")]
+        repository, admin = repository_of(self.git_file), admin_of(self.git_file)
+        for path in (*(repository / name for name in GIT_PARTS), admin):
+            args += ["--ro-bind-try", str(path), str(path)]
+        args += ["--ro-bind", str(self.run / "gitconfig"), str(repository / "config")]
         # Last, so nothing covers it. Its `.git` is a mount of its own: it cannot be written, moved or replaced
         args += ["--bind", str(self.worktree), str(self.worktree),
                  "--ro-bind", str(self.worktree / ".git"), str(self.worktree / ".git"), "--chdir", str(self.worktree)]
@@ -144,11 +186,36 @@ class Area:
         return [*args, "--", PYTHON, f"{RUN}/relay.py", *routes, "--", *command]
 
 
-# ── git, after a job ──────────────────────────────────────────────────────────
+# ── the worktree and its repository ───────────────────────────────────────────
 
-def repository_format(git_dir: Path) -> str:
+def read_git_file(worktree: Path) -> str:
+    """The `.git` of a new worktree, read before anybody else can write there."""
+    return (worktree / ".git").read_text(encoding="utf-8")
+
+
+def check_git_file(worktree: Path, expected: str) -> None:
+    """In the area nobody can touch it; a CLI that runs outside could."""
+    path = worktree / ".git"
+    try:
+        same = stat.S_ISREG(path.lstat().st_mode) and path.read_text(encoding="utf-8") == expected
+    except (OSError, UnicodeDecodeError):
+        same = False
+    if not same:
+        raise SandboxError("il file .git della copia di lavoro è stato cambiato")
+
+
+def admin_of(git_file: str) -> Path:
+    """The folder of the worktree inside the repository's `.git`."""
+    return Path(git_file.removeprefix("gitdir:").strip())
+
+
+def repository_of(git_file: str) -> Path:
+    return admin_of(git_file).parents[1]
+
+
+def repository_format(repository: Path) -> str:
     """The configuration of a repository without what is private or runs commands: only how its files are written."""
-    done = subprocess.run(["git", "config", "--file", str(git_dir / "config"), "--list", "-z"],
+    done = subprocess.run(["git", "config", "--file", str(repository / "config"), "--list", "-z"],
                           capture_output=True, text=True, check=False)
     lines = ["[core]", "\tbare = false"]
     for entry in done.stdout.split("\0"):
@@ -159,47 +226,11 @@ def repository_format(git_dir: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def worktree_git_dir(worktree: Path) -> Path:
-    """The folder of the worktree inside the repository's `.git`, read before anybody else can write there."""
-    return Path((worktree / ".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip())
-
-
-def git_env(worktree: Path, git_dir: Path) -> dict[str, str]:
-    """For the runner's git commands in a worktree a job has filled: they never look for a repository there, and never run
-    a program a configuration names."""
-    return {"GIT_DIR": str(git_dir), "GIT_WORK_TREE": str(worktree), "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": "core.fsmonitor", "GIT_CONFIG_VALUE_0": "false",
-            "GIT_CONFIG_KEY_1": "core.hooksPath", "GIT_CONFIG_VALUE_1": "/dev/null"}
-
-
-def clean(worktree: Path) -> list[str]:
-    """Remove the repositories a job left inside its worktree: git would enter them, with their configuration. Returns
-    their paths."""
-    found = []
-    for folder, names, files in os.walk(worktree, followlinks=False):
-        here = Path(folder)
-        for name in [n for n in (*names, *files) if n.lower() == ".git" and (here != worktree or n != ".git")]:
-            path = here / name
-            found.append(str(path.relative_to(worktree)))
-            if path.is_dir() and not path.is_symlink():
-                remove_tree(path)
-            else:
-                path.unlink()
-        names[:] = [n for n in names if n.lower() != ".git"]
-    return found
-
-
 def remove_tree(path: Path) -> None:
-    """`rmtree` also for folders without the permission to be read or emptied. It never follows a link."""
-    def retry(function, name, _) -> None:
-        for target in (os.path.dirname(name), name):
-            if not os.path.islink(target) and os.path.isdir(target):
-                os.chmod(target, stat.S_IRWXU)
-        if function in (os.open, os.scandir, os.lstat):
-            shutil.rmtree(name, ignore_errors=True)
-        else:
-            function(name)
-
-    if path.is_symlink() or not path.exists():
+    """Remove a tree a job has filled: closed folders, very deep ones, strange names. It never follows a link."""
+    if not os.path.lexists(path):
         return
-    shutil.rmtree(path, onerror=retry)
+    if path.is_dir() and not path.is_symlink():
+        subprocess.run(["find", str(path), "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"],
+                       capture_output=True, timeout=300, check=False)
+    subprocess.run(["rm", "-rf", "--", str(path)], capture_output=True, timeout=300, check=False)

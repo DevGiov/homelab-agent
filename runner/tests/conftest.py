@@ -16,8 +16,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_runner import harvest
 from agent_runner.api import create_app
 from agent_runner.config import parse
+from agent_runner.sandbox import PROGRAMS
 from agent_runner.workplace import Workplace
 
 TOKEN = "test-token-0123456789abcdef"
@@ -90,13 +92,16 @@ def fakes(tmp_path: Path) -> dict[str, Path]:
 class OpenWorkplace(Workplace):
     """The commands run on this machine as they are: for the tests about everything else but the protected area."""
 
-    def __init__(self, config, job, worktree, git_dir, tell) -> None:
-        self.area = self.unit = None
+    async def open(self) -> None:
+        pass
 
     def wrapper(self, command: list[str]) -> list[str]:
         return command
 
     tests = wrapper
+
+    def collect(self, base_sha: str, message: str) -> list[str]:
+        return [sys.executable, str(PROGRAMS["collect.py"]), self._request(str(self.folder / "git"), base_sha, message)]
 
 
 def cli_tables(fakes: dict[str, Path]) -> dict[str, dict]:
@@ -107,7 +112,8 @@ def cli_tables(fakes: dict[str, Path]) -> dict[str, dict]:
 
 
 @pytest.fixture
-def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callable[..., TestClient]:
+def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path],
+             monkeypatch: pytest.MonkeyPatch) -> Callable[..., TestClient]:
     token_file = tmp_path / "token"
     token_file.write_text(TOKEN + "\n")
     token_file.chmod(0o600)
@@ -126,6 +132,8 @@ def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callabl
             "test_commands": test_commands or {},
             **(extra or {}),
         })
+        if workplace is OpenWorkplace:  # these tests run also where systemd is not there
+            monkeypatch.setattr(harvest, "scope", lambda *_: [])
         client = TestClient(create_app(config, workplace))
         client.headers["X-Runner-Token"] = TOKEN
         return client

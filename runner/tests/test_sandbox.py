@@ -19,6 +19,10 @@ REASON = sandbox.check()
 real = pytest.mark.skipif(REASON is not None, reason=f"qui l'area protetta non si apre: {REASON}")
 
 
+def git_dir(area: sandbox.Area) -> Path:
+    return sandbox.repository_of(area.git_file)
+
+
 @pytest.fixture
 def area(tmp_path: Path) -> sandbox.Area:
     repo = tmp_path / "ws" / "proj"
@@ -29,7 +33,7 @@ def area(tmp_path: Path) -> sandbox.Area:
     worktree.parent.mkdir(parents=True)
     git("worktree", "add", "-q", "-b", "agent/job1", str(worktree), cwd=repo)
     made = sandbox.Area(SandboxConfig(memory_mib=256, max_processes=64), tmp_path / "data" / "areas" / "job1", worktree,
-                        repo / ".git", cache=tmp_path / "data" / "cache" / "proj")
+                        sandbox.read_git_file(worktree), cache=tmp_path / "data" / "cache" / "proj")
     made.prepare()
     return made
 
@@ -46,8 +50,8 @@ def python(area: sandbox.Area, script: str) -> subprocess.CompletedProcess:
 
 @real
 def test_the_command_works_in_the_worktree_and_keeps_its_streams_and_code(area: sandbox.Area) -> None:
-    done = inside(area, "cat; echo err >&2; pwd; echo nuovo > file.txt; exit 7", input="dentro\n")
-    assert (done.returncode, done.stdout, done.stderr) == (7, f"dentro\n{area.worktree}\n", "err\n")
+    done = inside(area, "cat; echo err >&2; pwd; echo nuovo > file.txt; echo '$$ ${HOME} %h'; exit 7", input="dentro\n")
+    assert (done.returncode, done.stdout, done.stderr) == (7, f"dentro\n{area.worktree}\n$$ ${{HOME}} %h\n", "err\n")
     assert (area.worktree / "file.txt").read_text() == "nuovo\n"
 
 
@@ -65,13 +69,38 @@ def test_nothing_of_the_machine_is_visible(area: sandbox.Area, monkeypatch: pyte
 
 
 @real
-@pytest.mark.parametrize("target", ["/usr/x", "/run/job/x", "/run/job/relay.py", "{git}/x", "{git}/config", "{git}/hooks/pre-commit",
-                                    "{git}/refs/heads/main", "{wt}/.git"])
+def test_nobody_in_the_area_holds_the_environment_of_the_runner(area: sandbox.Area, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUNNER_SECRET", "canarino")
+    done = inside(area, "cat /proc/[0-9]*/environ | tr '\\0' '\\n' | sort -u; ls -l /proc/1/fd /proc/self/fd")
+    assert "canarino" not in done.stdout and "HOME=/home/agent" in done.stdout and "seccomp" not in done.stdout
+
+
+@real
+@pytest.mark.parametrize("target", ["/usr/x", "/run/job/x", "/run/job/relay.py", "{git}/config", "{git}/refs/heads/main",
+                                    "{git}/objects/x", "{wt}/.git"])
 def test_nothing_outside_the_worktree_can_be_written(area: sandbox.Area, target: str) -> None:
-    path = target.format(git=area.git_dir, wt=area.worktree)
+    path = target.format(git=git_dir(area), wt=area.worktree)
     before = Path(path).read_bytes() if Path(path).is_file() else None
     assert inside(area, f"echo rotto > {path}").returncode != 0
     assert (Path(path).read_bytes() if Path(path).is_file() else None) == before
+
+
+@real
+def test_of_the_repository_only_what_git_reads_is_there(area: sandbox.Area) -> None:
+    hidden = ["hooks/pre-commit", "modules/m/config", "config.worktree", "logs/HEAD", "worktrees/altra/HEAD", "FETCH_HEAD"]
+    for name in hidden:
+        (git_dir(area) / name).parent.mkdir(parents=True, exist_ok=True)
+        (git_dir(area) / name).write_text("https://user:segreto@example.com")
+    done = inside(area, f"cd {git_dir(area)}; ls {' '.join(hidden)} 2>/dev/null; grep -rl segreto . ; echo x > hooks_x")
+    assert done.stdout == "" and not (git_dir(area) / "hooks_x").exists()
+
+
+@real
+def test_a_changed_git_file_stops_the_next_command(area: sandbox.Area) -> None:
+    (area.worktree / ".git").unlink()
+    (area.worktree / ".git").symlink_to(git_dir(area))
+    with pytest.raises(sandbox.SandboxError, match="cambiato"):
+        area.argv(["true"])
 
 
 @real
@@ -85,10 +114,10 @@ def test_the_git_file_of_the_worktree_cannot_be_replaced(area: sandbox.Area, att
 
 @real
 def test_git_reads_and_the_address_of_the_remote_is_hidden(area: sandbox.Area) -> None:
-    done = inside(area, f"echo x >> a.py; git status --short && git log --oneline && git diff --stat; git remote -v; cat {area.git_dir}/config")
+    done = inside(area, f"echo x >> a.py; git status --short && git log --oneline && git diff --stat; git remote -v; cat {git_dir(area)}/config")
     assert " M a.py" in done.stdout and "init" in done.stdout and "1 file changed" in done.stdout
     assert "segreto" not in done.stdout and "example.com" not in done.stdout
-    assert "segreto" in (area.git_dir / "config").read_text()  # the real one is as it was
+    assert "segreto" in (git_dir(area) / "config").read_text()  # the real one is as it was
 
 
 @real
@@ -107,10 +136,67 @@ def test_memory_and_processes_have_a_cap(area: sandbox.Area) -> None:
 
 
 @real
+def test_the_caps_cannot_be_reached_from_inside(area: sandbox.Area) -> None:
+    done = inside(area, """
+        cat /proc/self/cgroup; mount -t cgroup2 none /tmp 2>&1 | tail -1
+        unshare -Urm -C bash -c 'mkdir -p /tmp/cg; mount -t cgroup2 none /tmp/cg && echo MONTATO; echo max > /tmp/cg/memory.max && echo TOLTO' 2>&1
+        python3 -c 'x = bytearray(600 * 1024 * 1024); print("PASSATA")'""")
+    assert done.stdout.startswith("0::/\n") and not {"MONTATO", "TOLTO", "PASSATA"} & set(done.stdout.split()), done.stdout
+
+
+@real
+def test_the_call_filter(area: sandbox.Area) -> None:
+    done = python(area, """
+import ctypes, os, subprocess, threading
+libc = ctypes.CDLL(None, use_errno=True)
+def call(*args):
+    ctypes.set_errno(0); return "si" if libc.syscall(*args) != -1 else os.strerror(ctypes.get_errno())
+n = {"x86_64": (272, 250, 425, 435, 56), "aarch64": (97, 219, 425, 435, 220)}[os.uname().machine]
+print(call(n[0], 0x10000000), call(n[1], 0, -3, 1), call(n[2], 1, 0), call(n[3], 0, 0), call(n[4], 0x10000000 | 17, 0, 0, 0, 0), sep="|")
+out = []
+t = threading.Thread(target=lambda: out.append(1)); t.start(); t.join()
+print(out, subprocess.run(["echo", "figlio"], capture_output=True, text=True).stdout.strip(), os.unshare is not None if hasattr(os, "unshare") else "")
+""")
+    no = "Operation not permitted"
+    assert done.stdout.splitlines()[0] == "|".join([no, no, no, "Function not implemented", no]), done
+    assert "[1] figlio" in done.stdout
+
+
+@real
+def test_an_interrupted_command_can_save(area: sandbox.Area) -> None:
+    script = "trap 'sleep 0.5; echo salvato > salvato.txt; exit 130' INT; echo ok; while :; do sleep 0.1; done"
+    process = subprocess.Popen(area.argv(["bash", "-c", script]), stdout=subprocess.PIPE, text=True, start_new_session=True)
+    assert process.stdout and process.stdout.readline() == "ok\n"
+    os.killpg(process.pid, signal.SIGINT)
+    assert process.wait(10) == 130 and (area.worktree / "salvato.txt").exists()
+
+
+@real
+def test_the_area_does_not_outlive_who_opened_it(area: sandbox.Area, tmp_path: Path) -> None:
+    mark = f"96{os.getpid()}"
+    (tmp_path / "argv.json").write_text(json.dumps(area.argv(["sleep", mark])))
+    code = "import json, subprocess, sys, time; subprocess.Popen(json.load(open(sys.argv[1]))); print('ok', flush=True); time.sleep(60)"
+    opener = subprocess.Popen(["python3", "-c", code, str(tmp_path / "argv.json")], stdout=subprocess.PIPE, text=True)
+    assert opener.stdout and opener.stdout.readline() == "ok\n"
+
+    def alive() -> bool:
+        return subprocess.run(["pgrep", "-f", f"^sleep {mark}"], capture_output=True).returncode == 0
+
+    until = time.monotonic() + 5
+    while not alive() and time.monotonic() < until:
+        time.sleep(0.05)
+    assert alive()
+    opener.kill()
+    opener.wait()
+    time.sleep(0.5)
+    assert not alive()
+
+
+@real
 def test_the_cache_stays_and_the_home_goes(area: sandbox.Area) -> None:
     inside(area, "echo c > ~/.cache/c; echo h > ~/h")
     assert area.cache and (area.cache / "c").exists() and (area.home / "h").exists()
-    area.remove()
+    sandbox.remove_tree(area.folder)
     assert (area.cache / "c").exists() and not area.folder.exists()
 
 
@@ -126,60 +212,25 @@ def test_stopping_the_group_leaves_nobody(area: sandbox.Area) -> None:
     assert subprocess.run(["pgrep", "-f", f"sleep {mark}"], capture_output=True, text=True).stdout == ""
 
 
-# ── git afterwards ────────────────────────────────────────────────────────────
+# ── the tree afterwards ───────────────────────────────────────────────────────
 
-@real
-def test_a_repository_left_in_the_worktree_runs_nothing(area: sandbox.Area, tmp_path: Path) -> None:
-    proof = tmp_path / "eseguito"
-    done = inside(area, f"""
-        mkdir -p dentro/sotto && cd dentro && git init -q . && printf '#!/bin/sh\\ntouch {proof}\\n' > run.sh && chmod +x run.sh
-        git config core.fsmonitor "$PWD/run.sh"; git config core.hooksPath "$PWD"; cp run.sh pre-commit
-        git -c user.name=a -c user.email=a@example.com -c core.fsmonitor=false -c core.hooksPath=/dev/null commit -q --allow-empty -m x
-        echo codice > f.py; echo 'gitdir: ../../dentro/.git' > sotto/.git; ln -s dentro/.git ../.GIT""")
-    assert done.returncode == 0, done.stderr
-    git_dir = sandbox.worktree_git_dir(area.worktree)
-    assert sorted(sandbox.clean(area.worktree)) == [".GIT", "dentro/.git", "dentro/sotto/.git"]
-    env = {**os.environ, **sandbox.git_env(area.worktree, git_dir)}
-    subprocess.run(["git", "add", "--all"], cwd=area.worktree, env=env, check=True)
-    names = subprocess.run(["git", "diff", "--cached", "--name-only"], cwd=area.worktree, env=env, capture_output=True, text=True).stdout
-    assert "dentro/f.py" in names and not proof.exists()
-
-
-def test_git_env_ignores_the_configuration_a_job_could_have_written(tmp_path: Path) -> None:
-    repo = tmp_path / "r"
-    init_repo(repo, {"a": "1\n"})
-    proof = tmp_path / "eseguito"
-    script = tmp_path / "run.sh"
-    script.write_text(f"#!/bin/sh\ntouch {proof}\n")
-    script.chmod(0o755)
-    git("config", "core.fsmonitor", str(script), cwd=repo)
-    git("status", cwd=repo)
-    assert proof.exists()  # the trap works
-    proof.unlink()
-    subprocess.run(["git", "add", "--all"], cwd=repo, env={**os.environ, **sandbox.git_env(repo, repo / ".git")}, check=True)
-    assert not proof.exists()
-
-
-def test_clean_leaves_the_worktree_and_what_links_point_to(tmp_path: Path) -> None:
+def test_remove_tree_handles_closed_and_very_deep_folders(tmp_path: Path) -> None:
     outside = tmp_path / "fuori"
-    init_repo(outside, {"a": "1\n"})
-    worktree = tmp_path / "wt"
-    (worktree / "x").mkdir(parents=True)
-    (worktree / ".git").write_text("gitdir: /altrove\n")
-    (worktree / "x" / "link").symlink_to(outside)
-    (worktree / "x" / ".git").symlink_to(outside / ".git")
-    assert sandbox.clean(worktree) == ["x/.git"]
-    assert (worktree / ".git").exists() and (outside / ".git" / "HEAD").exists() and (worktree / "x" / "link").is_symlink()
-
-
-def test_remove_tree_handles_closed_folders(tmp_path: Path) -> None:
+    outside.mkdir()
+    (outside / "resta").write_text("x")
     top = tmp_path / "t"
     (top / "a" / "b").mkdir(parents=True)
     (top / "a" / "b" / "f").write_text("x")
+    (top / "link").symlink_to(outside)
+    subprocess.run(["python3", "-c", "import os, sys\nos.chdir(sys.argv[1])\nfor _ in range(1500): os.mkdir('d'); os.chdir('d')", str(top)], check=True)
     (top / "a" / "b").chmod(0)
     (top / "a").chmod(0o500)
     sandbox.remove_tree(top)
-    assert not top.exists()
+    assert not top.exists() and (outside / "resta").exists()
+    link = tmp_path / "solo-link"
+    link.symlink_to(outside)
+    sandbox.remove_tree(link)
+    assert not os.path.lexists(link) and (outside / "resta").exists()
 
 
 def test_the_format_of_a_repository_has_no_address(tmp_path: Path) -> None:
@@ -219,7 +270,10 @@ async def ask(path: Path, raw: bytes) -> str:
     reader, writer = await asyncio.open_unix_connection(str(path))
     writer.write(raw)
     await writer.drain()
-    answer = await asyncio.wait_for(reader.read(), 20)
+    try:
+        answer = await asyncio.wait_for(reader.read(), 20)
+    except ConnectionResetError:  # closed without reading what we sent
+        answer = b""
     writer.close()
     return answer.decode()
 
@@ -282,6 +336,41 @@ def test_everything_else_is_refused_before_the_model(tmp_path: Path, raw: bytes)
     assert told and told[0].startswith("[area protetta] rifiutato")
 
 
+@pytest.mark.parametrize("raw", [
+    b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + b"f" * 70_000,
+    b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n7fffffff\r\n",
+    b"POST /v1/chat/completions HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nabc",
+    b"GET /" + b"x" * 70_000 + b" HTTP/1.1\r\n\r\n",
+    post({"messages": [{}] * (gateway.MESSAGES_CAP + 1)}),
+])
+def test_what_would_fill_the_memory_is_refused(tmp_path: Path, raw: bytes) -> None:
+    async def check(model: FakeModel) -> None:
+        answer = await ask(tmp_path / "model.sock", raw)
+        assert (answer == "" or answer.startswith("HTTP/1.1 4")) and model.seen == []
+
+    with_gateway(tmp_path, check)
+
+
+def test_a_body_that_does_not_arrive_and_too_many_connections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gateway, "BODY_TIMEOUT", 0.5)
+    monkeypatch.setattr(gateway, "HEAD_TIMEOUT", 0.5)
+
+    async def check(model: FakeModel) -> None:
+        slow = asyncio.create_task(ask(tmp_path / "model.sock", b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 50\r\n\r\n{"))
+        await asyncio.sleep(0.1)
+        assert (await ask(tmp_path / "model.sock", post({"messages": HELLO}))).startswith("HTTP/1.1 200")  # after the slow one
+        assert await slow == ""
+        idle = [await asyncio.open_unix_connection(str(tmp_path / "model.sock")) for _ in range(gateway.CONNECTIONS)]
+        await asyncio.sleep(0.1)
+        assert await ask(tmp_path / "model.sock", b"GET /v1/models HTTP/1.1\r\n\r\n") == ""
+        await asyncio.sleep(0.7)  # the idle ones are closed, and there is room again
+        assert "il-modello" in await ask(tmp_path / "model.sock", b"GET /v1/models HTTP/1.1\r\n\r\n")
+        for _, writer in idle:
+            writer.close()
+
+    with_gateway(tmp_path, check)
+
+
 def test_images_inside_the_request_and_chunked_bodies_pass(tmp_path: Path) -> None:
     body = {"messages": [{"role": "user", "content": [{"type": "text", "text": "x"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}]},
                          {"role": "assistant", "content": None, "tool_calls": []}]}
@@ -321,7 +410,8 @@ def test_the_name_inside_tls() -> None:
 @pytest.mark.parametrize(("address", "public"), [
     ("151.101.0.223", True), ("2a04:4e42::223", True), ("192.168.1.1", False), ("10.0.0.1", False), ("127.0.0.1", False),
     ("169.254.169.254", False), ("100.64.0.1", False), ("::1", False), ("::ffff:192.168.1.1", False), ("fe80::1%eth0", False),
-    ("0.0.0.0", False), ("224.0.0.1", False), ("fd00::1", False),
+    ("0.0.0.0", False), ("224.0.0.1", False), ("fd00::1", False), ("64:ff9b::c0a8:101", False), ("::192.168.1.1", False),
+    ("fec0::1", False), ("2002:c0a8:101::1", False), ("2001:0:1::1", False),
 ])
 def test_public_addresses(address: str, public: bool) -> None:
     assert gateway.is_public(address) is public

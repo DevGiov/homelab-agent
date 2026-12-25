@@ -136,6 +136,12 @@ def main():
             pass
         session, result, error = follow(process.stdout, lambda found: sessions.write(session=found))
         code = process.wait()
+    except KeyboardInterrupt:  # OpenCode has received it too, and closes its session
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        return 130
     finally:
         timer.cancel()
     if late.is_set():

@@ -55,8 +55,9 @@ def main(argv):
         port, path = route.split("=", 1)
         listener = socket.create_server(("127.0.0.1", int(port)), backlog=64)
         threading.Thread(target=serve, args=(listener, path), daemon=True).start()
+    signal.signal(signal.SIGINT, signal.SIG_DFL)  # it is ignored around the area: here the command receives it, and may save
     command = subprocess.Popen(argv[split + 1:])
-    signal.signal(signal.SIGINT, signal.SIG_IGN)  # the whole group receives it: the command decides, we report its code
+    signal.signal(signal.SIGINT, signal.SIG_IGN)  # we report the code of the command, whatever it decides
     code = command.wait()
     return code if code >= 0 else 128 - code
 

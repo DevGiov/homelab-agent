@@ -77,6 +77,15 @@ def today() -> str:
     return datetime.now().astimezone().date().isoformat()
 
 
+def valid(text: str) -> str:
+    """Without the halves of characters that JSON lets in: they cannot be written as UTF-8, and break whoever reads them."""
+    return text.encode("utf-8", "replace").decode()
+
+
+def _dump(value: Any) -> str:
+    return valid(json.dumps(value, ensure_ascii=False))
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -121,7 +130,8 @@ class Store:
 
     def update(self, job_id: str, **fields: Any) -> None:
         if "result" in fields and fields["result"] is not None:
-            fields["result"] = json.dumps(fields["result"])
+            fields["result"] = _dump(fields["result"])
+        fields = {key: valid(value) if isinstance(value, str) else value for key, value in fields.items()}
         sets = ", ".join(f"{key} = :{key}" for key in fields)
         self.db.execute(f"UPDATE jobs SET {sets} WHERE id = :_id", {**fields, "_id": job_id})
 
@@ -131,7 +141,7 @@ class Store:
         event = {"job_id": job_id, "ts": now(), "kind": kind, "data": data or {}}
         cur = self.db.execute(
             "INSERT INTO events (job_id, ts, kind, data) VALUES (?, ?, ?, ?)",
-            (job_id, event["ts"], kind, json.dumps(event["data"])),
+            (job_id, event["ts"], kind, _dump(event["data"])),
         )
         event["id"] = cur.lastrowid
         for listener in list(self.listeners):
