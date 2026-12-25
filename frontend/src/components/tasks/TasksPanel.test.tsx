@@ -21,9 +21,9 @@ const task = (id: string, status: string, extra: Record<string, unknown> = {}): 
 const info = (extra: Partial<ExecutorsInfo> = {}): ExecutorsInfo => ({
   ready: true,
   clis: [
-    { id: 'claude', name: 'Claude Code', enabled: true, available: true, running: 0, today: 1 },
-    { id: 'agy', name: 'agy (Gemini)', enabled: false, available: true, running: 0, today: 0 },
-    { id: 'grok', name: 'Grok', enabled: true, available: false, running: 0, today: 0 },
+    { id: 'claude', name: 'Claude Code', enabled: true, available: true, running: 0, today: 1, commands: false, local: false, resume: false },
+    { id: 'agy', name: 'agy (Gemini)', enabled: false, available: true, running: 0, today: 0, commands: false, local: false, resume: false },
+    { id: 'grok', name: 'Grok', enabled: true, available: false, running: 0, today: 0, commands: false, local: false, resume: false },
   ],
   limits: {},
   runner: { reachable: true, error: null },
@@ -79,6 +79,18 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   localStorage.clear();
+});
+
+describe('TasksPanel: i nomi degli agenti', () => {
+  it('vengono dall\'elenco del runner, con una richiesta sola; un agente che non c\'è più resta con il suo id', async () => {
+    const { requests } = setup({
+      info: info({ clis: [{ id: 'alfa', name: 'Alfa Code', enabled: true, available: true, running: 0, today: 0, commands: true, local: true, resume: false }] }),
+      tasks: [task('a', 'completed', { executor: 'alfa', repo: 'hackathon/demo' }), task('b', 'completed', { executor: 'vecchio' })],
+    });
+    await waitFor(() => expect(screen.getAllByTestId('external-label')[0].textContent).toBe('Alfa Code · hackathon/demo'));
+    expect(screen.getAllByTestId('external-label')[1].textContent).toBe('vecchio');
+    expect(requests.filter((r) => r.path === '/v1/executors')).toHaveLength(1);
+  });
 });
 
 describe('TasksPanel: nuovo lavoro esterno', () => {

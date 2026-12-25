@@ -44,7 +44,8 @@ export function nextPhase(phase: ProjectPhase): ProjectPhase | null {
 export const phaseLabel = (phase: string): string => (PHASE_LABELS as Record<string, string>)[phase] ?? phase;
 
 export type ItemStatus = 'planned' | 'running' | 'done' | 'failed' | 'canceled' | 'skipped';
-export type ItemExecutor = 'local' | 'claude' | 'agy' | 'grok';
+/** `local` (il nostro agente) o l'id di una CLI del runner. */
+export type ItemExecutor = string;
 
 /** Un lavoro del piano (T4b, punto 1): le righe complete di `GET /v1/projects/{slug}`. */
 export interface ProjectItem {

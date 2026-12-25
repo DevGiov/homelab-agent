@@ -39,7 +39,7 @@ const detail = (extra: Partial<ProjectDetail> = {}): ProjectDetail => ({
 
 const INFO: ExecutorsInfo = {
   ready: true,
-  clis: [{ id: 'claude', name: 'Claude Code', enabled: true, available: true, running: 0, today: 0 }],
+  clis: [{ id: 'claude', name: 'Claude Code', enabled: true, available: true, running: 0, today: 0, commands: false, local: false, resume: false }],
   limits: {},
   runner: { reachable: true, error: null },
 };

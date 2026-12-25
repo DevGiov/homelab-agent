@@ -1,7 +1,6 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Loader2, Send } from 'lucide-react';
 import {
-  CLI_NAMES,
   EXTERNAL_REQUEST_MAX,
   createExternalTask,
   externalErrorMessage,
@@ -133,7 +132,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
         <select id={`${id}-cli`} value={cli} onChange={(e) => setCli(e.target.value)} disabled={busy} className={`${inputClass} cursor-pointer`}>
           {clis.map((c) => (
             <option key={c.id} value={c.id} className="bg-panel text-fg">
-              {CLI_NAMES[c.id] ?? c.name}
+              {c.name}
             </option>
           ))}
         </select>

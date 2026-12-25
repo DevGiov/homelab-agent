@@ -1,24 +1,21 @@
 // Esecutore esterno (T5a): lo stato del runner, i repository e la creazione di un task esterno.
 import { ApiError, errorCode, http } from './http';
-import type { ExecutorCli, ExecutorLimits } from './settings';
+import type { ExecutorLimits } from './settings';
 import type { TaskSummary } from './tasks';
 
-/** Nomi per l'utente delle CLI (stessa costante del backend). */
-export const CLI_NAMES: Record<ExecutorCli, string> = {
-  claude: 'Claude Code',
-  agy: 'agy (Gemini)',
-  grok: 'Grok',
-};
-
-export const cliName = (cli: string | null | undefined): string => (cli ? (CLI_NAMES as Record<string, string>)[cli] ?? cli : '');
-
+/** Una CLI del runner: l'elenco è configurazione, nel codice non c'è nessun nome. */
 export interface ExecutorCliInfo {
-  id: ExecutorCli;
+  id: string;
   name: string;
   enabled: boolean;
   available: boolean;
   running: number;
   today: number;
+  /** La CLI può eseguire comandi (gira nell'area protetta). */
+  commands: boolean;
+  /** Il modello è in casa. */
+  local: boolean;
+  resume: boolean;
 }
 
 export interface ExecutorsInfo {
@@ -42,6 +39,12 @@ export interface ExternalTaskRequest {
   allow_exit?: boolean;
   /** Lo slug di un progetto (T4a): il task ne usa la cartella come contesto. */
   project?: string;
+  /** Il ramo da cui partire; senza, quello dichiarato del repository. */
+  base_ref?: string;
+  /** L'autorizzazione a pubblicare il ramo alla fine. */
+  publish?: boolean;
+  /** Conferma di un secondo lavoro sullo stesso ramo o progetto. */
+  allow_double?: boolean;
   /** Le modalità della conversazione da cui parte: il backend le salva con il lavoro. */
   isolated?: boolean;
   clean?: boolean;
