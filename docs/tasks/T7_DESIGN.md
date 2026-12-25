@@ -1,6 +1,6 @@
 # T7 — Dai pensieri ai progetti, e il lavoro che passa da una macchina all'altra
 
-**Data:** 24 dicembre 2026. **Stato:** proposta, con decisioni aperte ([sezione 6](#6-decisioni)). Viene dopo T4 e T5 ([T5_DESIGN.md](T5_DESIGN.md)).
+**Data:** 24 dicembre 2026. **Stato:** approvato il 25 dicembre 2026 ([sezione 6](#6-decisioni)); T7.0 e T7.3 fatti, il resto in costruzione. Viene dopo T4 e T5 ([T5_DESIGN.md](T5_DESIGN.md)).
 
 ## 1. Cosa vuole l'utente
 
@@ -34,7 +34,7 @@ appunto ──► proposta ──► progetto ──► lavoro ──► ramo pu
 
 La cosa che si passa è **un ramo git e una scheda**, non una sessione: vale per ogni CLI e per una persona.
 
-- **La scheda** è un file Markdown nel repository del progetto (obiettivo, stato, prossimi passi, decisioni, comandi di verifica, trappole): lo stesso formato che le sessioni a mano già scrivono. Il progetto ne tiene il percorso.
+- **La scheda** è un file Markdown nella cartella del progetto, nel repository dei progetti (obiettivo, stato, prossimi passi, decisioni, comandi di verifica, trappole). Non sta nel repository di codice, che può essere pubblico.
 - **Lasciare** (dal PC): si salva il lavoro a metà in un ramo `wip/<macchina>/<tema>`, si aggiorna la scheda, si pubblica. L'agente vede il progetto «pronto da continuare».
 - **Continuare** (dal server): il lavoro parte da quel ramo aggiornato; il brief è la scheda più la richiesta. Alla fine l'agente esterno aggiorna la scheda, e il runner pubblica `agent/<id>`.
 - **Riprendere** (dal PC): la scheda dice cosa è stato fatto e su quale ramo; si continua da lì.
@@ -50,22 +50,25 @@ La sessione della CLI resta un di più: se è ancora sul server, si può riaprir
 
 ## 6. Decisioni
 
-| # | Domanda | Raccomandazione |
+Prese dall'utente il 25 dicembre 2026.
+
+| # | Domanda | Decisione |
 | :--- | :--- | :--- |
-| 1 | Cosa si sincronizza: rami e schede con git, una cartella condivisa, o tutto sul server via SSH | Git |
+| 1 | Cosa si sincronizza: rami e schede con git, una cartella condivisa, o tutto sul server via SSH | Git: rami e schede |
 | 2 | Gli agenti sul server possono eseguire comandi | Sì, nell'area protetta |
-| 3 | Il server pubblica da solo i rami | Sì, solo `agent/*`; mai il ramo principale |
-| 4 | Quali repository | I propri; quelli di lavoro uno per uno, su autorizzazione |
-| 5 | OpenCode con quale modello | Quello locale |
-| 6 | L'agente può avviare da solo un agente di programmazione | No: propone, l'utente avvia |
+| 3 | Il server pubblica da solo i rami | Solo `agent/*`, e solo quando l'utente autorizza; da solo nei repository approvati |
+| 4 | Quali repository | Quando l'utente autorizza, tranne un elenco di repository approvati; sempre e solo su altri rami |
+| 5 | OpenCode con quale modello | Quello locale, con un profilo da 128K o 256K |
+| 6 | L'agente può avviare da solo un agente di programmazione | No, solo proposte. Più avanti si valuta se permetterlo a OpenCode locale, a certe condizioni |
+| 7 | Quale casella di posta leggere | Quelle vere arrivano dopo; il supporto deve essere pronto ([MAIL_CONTRACT](../perception/MAIL_CONTRACT.md)) |
 
 ## 7. Passi
 
 | Passo | Cosa | Dipende da |
 | :--- | :--- | :--- |
 | T7.0 | Fatto: il lavoro parte dal codice aggiornato, e dice da quale commit ([T5A 1.1](T5A_CONTRACT.md)) | – |
-| T7.1 | Schede: progetto collegato, lasciare e riprendere dal PC, rami `agent/*` pubblicati | 1, 3 |
-| T7.2 | CLI come configurazione, OpenCode | 5 |
+| T7.1 | Schede: progetto collegato, lasciare e riprendere dal PC, rami `agent/*` pubblicati ([contratto](T7_1_CONTRACT.md)) | 1, 3 |
+| T7.2 | CLI come configurazione, OpenCode (stesso contratto) | 5 |
 | T7.3 | Fatto: appunti e proposte di progetto ([contratto](T7_3_CONTRACT.md)) | Percezione P1 |
-| T7.4 | Area protetta con i comandi | 2 |
-| T7.5 | Pagina del progetto e Telegram: avviare un agente in due tocchi, stato, eliminare | T7.1 |
+| T7.4 | Area protetta con i comandi ([contratto](T7_4_CONTRACT.md)) | 2 |
+| T7.5 | Pagina del progetto e Telegram: avviare un agente in due tocchi, stato, eliminare (contratto di T7.1) | T7.1 |
