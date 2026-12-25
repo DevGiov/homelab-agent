@@ -72,7 +72,7 @@ CLASSES = (
                 "Comandi sull'host che modificano, run_host_agy, run_agy_bootstrap, create_service, codice eseguito "
                 "fuori dalla sandbox.", "ask", locked=True),
     ActionClass("external_agent", "Agente esterno",
-                "start_external_task: affida un lavoro a un agente esterno che usa il tuo abbonamento.", "ask",
+                "start_external_task: affida un lavoro a un agente di programmazione, con il tuo abbonamento o il modello di casa.", "ask",
                 locked=True),
     ActionClass("automation_change", "Creare o modificare automazioni",
                 "Creare un'automazione (anche da un modello) o modificarne una: può impostare la modalità di sicurezza, "

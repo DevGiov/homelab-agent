@@ -14,6 +14,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { TaskControls } from '../chat/TaskControls';
 import { TaskStatusChip } from '../chat/TaskCard';
 import { ExternalTaskForm } from './ExternalTaskForm';
+import { CI_WARNING, touchesCi } from '../../utils/branchLabels';
 
 /** Cosa la conversazione aperta concede a un lavoro esterno nuovo. */
 export interface ExternalScope {
@@ -89,7 +90,7 @@ export const PublishControl: React.FC<{ task: TaskSummary; confirm: Confirm; onC
     const where = ext.published?.remote ? `sul remoto ${ext.published.remote}` : `sul remoto origin del repository ${task.repo ?? ''}`.trim();
     const ok = await confirm({
       title: `Pubblicare il ramo ${ext.branch ?? `agent/${ext.job_id}`}?`,
-      message: `Il ramo va ${where}, così com'è, senza toccare il ramo principale. Se il repository è pubblico, il codice sarà visibile a tutti.`,
+      message: `Il ramo va ${where}, così com'è, senza toccare il ramo principale. Se il repository è pubblico, il codice sarà visibile a tutti.${touchesCi(ext.changed_paths) ? CI_WARNING : ''}`,
       confirmLabel: 'Pubblica',
     });
     if (!ok) return;

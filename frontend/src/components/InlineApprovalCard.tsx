@@ -14,7 +14,7 @@ import {
 import { resolveApproval, type ApprovalAction, type ResolveApprovalResponse } from '../api/approvals';
 import { useOnceCountdown } from '../hooks/useOnceCountdown';
 import { clock } from '../utils/clock';
-import { isOnce, isThingApproval } from '../utils/onceApproval';
+import { alwaysAsks, isOnce, isThingApproval } from '../utils/onceApproval';
 import { closedFromError, closedMessage, formatApprovalDeadline, type ClosedApproval } from '../utils/approvalCard';
 import { formatApiError } from '../utils/error';
 import { describeDestination, parseFlowCapability } from '../utils/sensitivity';
@@ -374,7 +374,7 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
               </button>
 
               {/* Option 3: Sì (In questa chat per &cmd); assente, come la 4, se la richiesta vale una volta sola */}
-              {!once && (
+              {!once && !alwaysAsks(toolName) && (
               <button
                 onClick={() => handleResolve('approve_thread')}
                 disabled={isLoading || closed !== null}
@@ -393,7 +393,7 @@ export const InlineApprovalCard: React.FC<InlineApprovalCardProps> = ({
               )}
 
               {/* Option 4: Sì (Sempre per &cmd / Host ammesso per net:); assente per le uscite di dati */}
-              {!isFlowRequest && !once && (
+              {!isFlowRequest && !once && !alwaysAsks(toolName) && (
               <button
                 onClick={() => handleResolve('approve_always')}
                 disabled={isLoading || closed !== null}

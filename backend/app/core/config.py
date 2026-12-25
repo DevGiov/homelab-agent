@@ -104,8 +104,8 @@ class Settings(BaseSettings):
     memory_autocompact_threshold: float = Field(default=0.8, alias="MEMORY_AUTOCOMPACT_THRESHOLD")
 
     # --- Esecutori esterni (app.executors, docs/tasks/T5A_CONTRACT.md) ---
-    # Base della sezione `executors`: il runner sulla macchina del workspace, dove girano Claude Code, agy e Grok con gli
-    # abbonamenti dell'utente. Indirizzo e token sono dell'installazione: vivono solo in .env o nelle impostazioni
+    # Base della sezione `executors`: il runner sulla macchina del workspace, dove girano le CLI di programmazione.
+    # Indirizzo e token sono dell'installazione: vivono solo in .env o nelle impostazioni
     executors_enabled: bool = Field(default=False, alias="EXECUTORS_ENABLED")
     executors_runner_url: str = Field(default="", alias="EXECUTORS_RUNNER_URL")
     executors_runner_token: str = Field(default="", alias="EXECUTORS_RUNNER_TOKEN", repr=False)

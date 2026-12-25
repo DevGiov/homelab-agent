@@ -10,3 +10,8 @@ export function branchDistance({ ahead, behind }: Pick<ExecutorBranch, 'ahead' |
 }
 
 export const branchOption = (b: ExecutorBranch) => ({ value: b.name, label: `${b.name} (${branchDistance(b)})` });
+
+/** I file che il sito del repository esegue quando riceve un ramo (`CI_FILES` del backend). */
+const CI_FILES = ['.github/', '.gitlab-ci.yml', '.gitea/', '.forgejo/', '.circleci/', '.woodpecker', 'azure-pipelines.yml', 'Jenkinsfile'];
+export const touchesCi = (paths: string[] | null | undefined): boolean => (paths ?? []).some((p) => CI_FILES.some((f) => p.startsWith(f)));
+export const CI_WARNING = ' Attenzione: il ramo cambia i file della CI, che il sito può eseguire con i segreti del repository. Guardali prima.';

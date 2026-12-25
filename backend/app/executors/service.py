@@ -30,6 +30,11 @@ TITLE_REQUEST = 60
 # Un ramo o un commit, come li accetta il runner (runner/agent_runner/gitops.py)
 _BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 MAX_BASE_REF = 200
+# I file che il sito del repository esegue quando riceve un ramo, con i suoi segreti: un ramo che li cambia lo pubblica una
+# persona, dopo averli guardati
+CI_FILES = (".github/", ".gitlab-ci.yml", ".gitea/", ".forgejo/", ".circleci/", ".woodpecker", "azure-pipelines.yml",
+            "Jenkinsfile")
+CI_CHANGED = "cambia i file della CI ({files}), che il sito eseguirebbe: guardalo e pubblicalo tu."
 # Il controllo del doppio lavoro e la nascita del task stanno insieme: due richieste insieme non passano entrambe
 _CREATE_LOCK = threading.Lock()
 
@@ -215,9 +220,14 @@ def publish(task: Dict[str, Any]) -> Dict[str, Any]:
     return store.summary(store.get(task_id))
 
 
+def ci_files(paths: Optional[List[str]]) -> List[str]:
+    return [path for path in paths or [] if path.startswith(CI_FILES)]
+
+
 def auto_publish(task_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """La pubblicazione a job finito bene (T7_1_CONTRACT, 3.3): solo con un commit, con l'etichetta del task non sopra
-    `internal`, e se l'utente l'ha autorizzata per questo lavoro o il repository è fra quelli approvati. Restituisce
+    `internal`, senza file della CI, e se l'utente l'ha autorizzata per questo lavoro o il repository è fra quelli approvati.
+    Restituisce
     `(pubblicazione, errore)`: due None se non toccava pubblicare. Un errore non fa fallire il lavoro."""
     task = store.get(task_id)
     if task is None or not task.get("executor") or task["cancel_requested"]:
@@ -229,6 +239,8 @@ def auto_publish(task_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]
     try:
         if not (task.get("publish") or task.get("repo") in runtime_settings.get("executors", "approved_repos")):
             return None, None
+        if changed := ci_files(external.get("changed_paths")):
+            return None, CI_CHANGED.format(files=", ".join(changed[:3]))
         published = publish(task)["external"]["published"]
     except ExecutorError as e:
         logger.warning(f"Task '{task_id}': ramo non pubblicato: {e.code}")

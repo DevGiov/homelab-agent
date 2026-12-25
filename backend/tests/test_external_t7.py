@@ -300,6 +300,16 @@ def test_an_approved_repository_publishes_by_itself(client, on, mgr):
     assert len(published(on)) == 1
 
 
+@pytest.mark.parametrize("path", [".github/workflows/ci.yml", ".gitlab-ci.yml", ".circleci/config.yml"])
+def test_a_branch_that_changes_the_ci_waits_for_the_user(client, on, mgr, path):
+    set_fields(approved_repos=[REPO])
+    task_id, thread_id = create(client, publish=True)
+
+    text = answer(on, mgr, task_id, thread_id, changed=("a.py", path))
+    assert "non pubblicato" in text and path in text and published(on) == []
+    assert client.post(f"/v1/tasks/{task_id}/publish").status_code == 200 and len(published(on)) == 1
+
+
 def test_no_publication_without_authorization_or_commit(client, on, mgr):
     task_id, thread_id = create(client)
     text = answer(on, mgr, task_id, thread_id)

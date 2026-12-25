@@ -50,6 +50,16 @@ const yes = () => screen.queryByRole('button', { name: 'Sì (Una volta)' });
 const no = () => screen.queryByRole('button', { name: 'No (Rifiuta)' });
 const countdown = () => screen.queryByRole('timer')?.textContent ?? null;
 
+describe('scheda di un lavoro per un agente esterno', () => {
+  it('chiede ogni volta: niente "in questa chat" e "sempre"', async () => {
+    card('apr_external', { toolName: 'start_external_task', commandPrefix: null, commandPreview: 'brief', argumentsData: { cli: 'claude', repo: 'progetti/x' } });
+    await pass(0);
+    expect(yes()).not.toBeNull();
+    expect(no()).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /in questa chat|sempre/ })).toBeNull();
+  });
+});
+
 describe('scheda di una cosa protetta', () => {
   it('la frase al posto degli argomenti, che stanno dietro «Dettagli»', async () => {
     card('apr_sentence');

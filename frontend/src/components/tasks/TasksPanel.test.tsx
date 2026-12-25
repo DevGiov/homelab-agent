@@ -333,6 +333,12 @@ describe('TasksPanel: pubblicare il ramo', () => {
     expect(publishRequests(requests)).toHaveLength(0);
   });
 
+  it('un ramo che cambia la CI lo dice prima di pubblicare', async () => {
+    setup({ tasks: [done({}, { changed_paths: ['a.py', '.github/workflows/ci.yml'] })] });
+    fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('cambia i file della CI');
+  });
+
   it('confermando pubblica, rilegge l\'elenco e mostra dove e quando, con il link che si apre in una nuova scheda', async () => {
     const { requests, onChanged } = setup({ tasks: [done()] });
     fireEvent.click(await screen.findByRole('button', { name: 'Pubblica il ramo' }));

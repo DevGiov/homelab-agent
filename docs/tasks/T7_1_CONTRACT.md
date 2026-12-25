@@ -87,7 +87,9 @@ Tutti e due compaiono nel riepilogo del job.
 | `publish` | sì/no: l'autorizzazione dell'utente a pubblicare il ramo alla fine |
 
 - `tasks` ha due colonne nuove: `base_ref`, `publish`.
+- Di `base_ref` qui si controlla solo la forma. Un ramo che non esiste fa fallire il task con il motivo del runner.
 - **Pubblicazione alla fine.** Il lavoratore pubblica il ramo da solo se c'è un commit, l'etichetta del task non supera `internal`, e una di queste è vera: `publish`, oppure il repository è fra gli approvati. Usa la stessa strada di `POST /v1/tasks/{id}/publish`. Se fallisce il task resta `completed` e il messaggio lo dice.
+- **Mai da solo se il ramo cambia i file della CI** (`.github/` e simili): il sito li eseguirebbe con i segreti del repository. Il messaggio lo dice, e lo pubblica l'utente.
 - Il messaggio finale dice «pubblicato» con il collegamento al confronto, oppure «non pubblicato».
 - Impostazione nuova `approved_repos` (lista di percorsi, default `[]`): ognuno deve essere fra quelli del runner quando si salva.
 - Il tool `start_external_task` accetta `base_ref`, non `publish`.

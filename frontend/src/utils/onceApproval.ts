@@ -5,6 +5,9 @@
 /** Come `ONCE_TTL_SECONDS` del backend: vale se la richiesta non porta `created_at` ed `expires_at`. */
 export const ONCE_TTL_SECONDS = 120;
 
+/** Azioni che ogni volta chiedono a una persona: per loro "in questa chat" e "sempre" non esistono (`ALWAYS_ASK` del backend). */
+export const alwaysAsks = (toolName?: string | null) => toolName === 'start_external_task';
+
 export const isOnce = (commandPrefix?: string | null) => Boolean(commandPrefix?.startsWith('once:'));
 
 /** Un'azione su una cosa della casa (`things_act`): la sua anteprima è la frase da mostrare. */
