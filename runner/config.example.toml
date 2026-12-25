@@ -43,6 +43,30 @@ wrapper = "/path/to/workspace/scripts/agy-call"
 name = "Grok"
 wrapper = "/path/to/workspace/scripts/grok-delegate"
 
+# OpenCode sul modello di casa, nell'area protetta: può eseguire comandi
+# [clis.opencode]
+# name = "OpenCode"
+# wrapper = "/path/to/runner-checkout/runner/wrappers/opencode-run"
+# output = "json"
+# resume = true
+# sandbox = true
+# local = true
+# paths = ["/opt/opencode/bin"]
+
+# Il modello delle CLI con local = true
+# [model]
+# url = "http://model-server:8080/v1"
+# name = "nome-del-modello"
+# context = 131072
+# max_output = 32000
+
+# L'area protetta: vale per le CLI con sandbox = true e per i test_commands. Vuole bubblewrap e systemd-run --user
+# [sandbox]
+# memory_mib = 2048
+# max_processes = 512
+# domains = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org"]
+# paths = []                 # cartelle di programmi per tutti, per esempio ["/opt/node", "/opt/uv"]
+
 # Tetti del runner: una richiesta può chiedere meno, mai di più
 [limits]
 max_parallel_total = 2

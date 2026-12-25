@@ -77,6 +77,33 @@ L'`id` della tabella (`^[a-z][a-z0-9-]{0,30}$`) è il `cli` delle richieste; `GE
 | `local` | sì/no, `false` | Il modello è in casa. Vuole `sandbox = true` |
 | `paths` | percorsi assoluti, `[]` | Cartelle in sola lettura da mostrare nell'area protetta (per esempio il binario della CLI) |
 
+### L'area protetta
+
+I comandi di una CLI con `sandbox = true`, e i comandi di test di tutte, girano in un'area chiusa ([T7_4_CONTRACT](../docs/tasks/T7_4_CONTRACT.md)): niente home, niente rete, niente altri repository. Servono `bubblewrap` e `systemd-run --user`; se l'area non si apre il runner non parte e dice perché.
+
+| Tabella | Chiave | Default | Significato |
+| :--- | :--- | :--- | :--- |
+| `[sandbox]` | `memory_mib`, `max_processes` | 2048, 512 | Tetti di ogni comando |
+| | `domains` | PyPI, npm | Host da cui si scaricano pacchetti: nomi completi, porta 443 |
+| | `paths` | `[]` | Cartelle di programmi, in sola lettura e nel `PATH`, per tutti (per esempio Node o uv fuori da `/usr`) |
+| `[model]` | `url`, `name` | – | Il modello delle CLI con `local = true`: l'indirizzo fino a `/v1`, e il nome che il runner scrive in ogni richiesta |
+| | `context`, `max_output` | –, 32000 | I limiti che la CLI conosce |
+
+**OpenCode** gira con `wrappers/opencode-run`:
+
+```toml
+[clis.opencode]
+name = "OpenCode"
+wrapper = "<RUNNER_CHECKOUT>/runner/wrappers/opencode-run"
+output = "json"
+resume = true
+sandbox = true
+local = true
+paths = ["/opt/opencode/bin"]
+```
+
+Un job si ferma anche se il disco scende sotto 1 GB, e fallisce se le modifiche pesano più di 100 MB: di solito sono file scaricati che mancano in `.gitignore`. In `data_dir`: `areas/<job_id>` vive quanto il job, `cache/` tiene i pacchetti scaricati, per repository (un job `offline` non la usa).
+
 ## API
 
 Tutte le rotte tranne `/health` vogliono il token nell'header `X-Runner-Token` (confronto a tempo costante; altrimenti 401). Gli errori hanno la forma `{"detail": {"code": "...", "message": "..."}}`.
@@ -148,6 +175,7 @@ Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_
 - **Il token** sta in un file con permessi `600`, letto all'avvio; l'agente lo conserva fra le sue credenziali. Senza token valido il servizio non parte.
 - **In ascolto su `127.0.0.1`** per default. Per raggiungerlo dall'agente serve l'indirizzo della rete locale: limitalo con un firewall al solo host dell'agente. Il traffico non è cifrato; non esporlo fuori dalla rete locale.
 - **Le regole delle CLI stanno nei wrapper:** nessun terminale per agy, niente shell né MCP per Grok, Claude Code con `--restricted` e `--strict-mcp-config`, mai `--yolo` o `--dangerously-skip-permissions`. Il runner non aggiunge permessi.
+- **I comandi scritti da un modello** girano solo nell'[area protetta](#larea-protetta). Dopo un job il runner toglie i repository annidati dalla worktree, e i suoi comandi git non leggono nessuna configurazione da lì.
 - **Nessuna shell nel runner:** git, wrapper e test partono come argv; il brief e le note passano sullo stdin del wrapper, mai sulla riga di comando.
 - **Confini:** worktree solo in `data_dir/runs`, repository solo dentro `workspace_root`, `work/` solo se autorizzato, diff che toccano un `AGENTS.md` rifiutati, push di un ramo di job solo su richiesta e mai forzato.
 - **Un utente senza privilegi:** il servizio gira come utente normale (unità systemd utente), senza `sudo` e senza credenziali dell'infrastruttura sulla macchina. Le CLI usano gli abbonamenti scritti dal loro login interattivo.
