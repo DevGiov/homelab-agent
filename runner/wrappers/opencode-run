@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Runs OpenCode on the local model, inside the protected area only (docs/tasks/T7_4_CONTRACT.md, 5).
+
+The protocol is the one of the other wrappers: --dir, --timeout, --resume, the prompt on stdin. On stdout one JSON object
+with `result` and `session_id`; on stderr one line for every tool the model uses.
+
+The model comes from the runner through MODEL_URL, MODEL_NAME, MODEL_CONTEXT, MODEL_MAX_OUTPUT. OpenCode may edit and run
+commands without asking, because the area is what limits it: outside of the area this program refuses to start.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+RULES = """# Regole del lavoro
+
+- Sei un agente a cui è stato affidato un lavoro: nessuno risponde alle tue domande. Se qualcosa non è chiaro scegli tu e scrivilo nel rapporto.
+- Lavori in una copia del repository. Non fare commit, push o cambi di ramo: li fa chi ti ha chiamato. `git status`, `git diff` e `git log` funzionano.
+- Non modificare nessun file `AGENTS.md`. Non cercare credenziali.
+- La rete è chiusa. Si scaricano solo pacchetti dai registri di Python e di Node, quando è permesso.
+- Prova ciò che scrivi: lancia i test o il programma, e correggi finché funziona. Non togliere un test che fallisce per farlo passare.
+- L'ultimo messaggio è il rapporto: cosa hai cambiato, cosa hai verificato e con quale esito, cosa non hai potuto fare.
+"""
+LINE = 300
+
+
+def seconds(spec):
+    units = {"s": 1, "m": 60, "h": 3600}
+    return int(spec[:-1]) * units[spec[-1]] if spec[-1:] in units else int(spec)
+
+
+def configuration():
+    model = {"id": os.environ["MODEL_NAME"], "name": os.environ["MODEL_NAME"],
+             "limit": {"context": int(os.environ["MODEL_CONTEXT"]), "output": int(os.environ["MODEL_MAX_OUTPUT"])}}
+    return {
+        "model": "local/coder", "small_model": "local/coder", "enabled_providers": ["local"],
+        "provider": {"local": {"npm": "@ai-sdk/openai-compatible", "name": "local", "models": {"coder": model},
+                               "options": {"baseURL": os.environ["MODEL_URL"], "apiKey": "none"}}},
+        "permission": {"edit": "allow", "bash": "allow", "webfetch": "deny", "websearch": "deny",
+                       "external_directory": "deny", "question": "deny", "doom_loop": "deny"},
+        "share": "disabled", "autoupdate": False, "snapshot": False, "lsp": False, "formatter": False, "mcp": {},
+    }
+
+
+def describe(part):
+    given = (part.get("state") or {}).get("input") or {}
+    what = given.get("command") or given.get("filePath") or given.get("pattern") or given.get("description") or ""
+    return " ".join(f"{part.get('tool')}: {what}".split())[:LINE]
+
+
+def follow(stream):
+    """Reads the events of `opencode run --format json`: the session, the text of the last message, what went wrong."""
+    session, message, texts, error = None, None, [], ""
+    for raw in stream:
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        session = event.get("sessionID") or session
+        part = event.get("part") or {}
+        if event.get("type") == "text":
+            if part.get("messageID") != message:
+                message, texts = part.get("messageID"), []
+            texts.append(part.get("text") or "")
+        elif event.get("type") == "tool_use":
+            print(describe(part), file=sys.stderr, flush=True)
+        elif event.get("type") == "error":
+            detail = event.get("error") or {}
+            error = str((detail.get("data") or {}).get("message") or detail.get("name") or detail)[:LINE]
+            print(f"Error: {error}", file=sys.stderr, flush=True)
+    return session, "\n".join(texts).strip(), error
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="opencode-run")
+    parser.add_argument("--dir", required=True)
+    parser.add_argument("--timeout", default="30m")
+    parser.add_argument("--resume")
+    parser.add_argument("--session-id", help="ignored: OpenCode chooses its own")
+    parser.add_argument("prompt", choices=["-"])
+    args = parser.parse_args()
+    if not os.environ.get("MODEL_URL") or not Path("/run/job/relay.py").exists():
+        print("Error: opencode-run gira solo nell'area protetta del runner", file=sys.stderr)
+        return 2
+    if shutil.which("opencode") is None:
+        print("Error: il comando opencode non c'è: la sua cartella va in `paths` della CLI", file=sys.stderr)
+        return 127
+    folder = Path.home() / ".config" / "opencode"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "opencode.json").write_text(json.dumps(configuration()), encoding="utf-8")
+    (folder / "AGENTS.md").write_text(RULES, encoding="utf-8")
+    command = ["opencode", "run", "--format", "json"] + (["--session", args.resume] if args.resume else [])
+    env = {**os.environ, "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
+    process = subprocess.Popen(command, cwd=args.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    late = threading.Event()
+    timer = threading.Timer(seconds(args.timeout), lambda: (late.set(), process.kill()))
+    timer.start()
+    try:
+        try:
+            process.stdin.write(sys.stdin.read())
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+        session, result, error = follow(process.stdout)
+        code = process.wait()
+    finally:
+        timer.cancel()
+    if late.is_set():
+        print(f"Error: tempo finito ({args.timeout})", file=sys.stderr)
+        return 124
+    if code or error or not result:
+        print(f"Error: {error or 'OpenCode non ha scritto un rapporto'} (uscita {code})", file=sys.stderr)
+        return code or 3
+    print(json.dumps({"result": result, "session_id": session}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
