@@ -22,7 +22,7 @@ def test_token_is_required(make_app, headers):
         del client.headers["X-Runner-Token"]
         for method, path in [("get", "/jobs"), ("post", "/jobs"), ("get", "/jobs/abc"), ("post", "/jobs/abc/cancel"),
                              ("get", "/jobs/abc/stream"), ("delete", "/jobs/abc/branch"),
-                             ("get", "/info"), ("get", "/repos")]:
+                             ("get", "/info"), ("get", "/repos"), ("get", "/branches?repo=proj")]:
             response = client.request(method, path, headers=headers, json={})
             assert response.status_code == 401, (method, path)
             assert response.json()["detail"]["code"] == "unauthorized"

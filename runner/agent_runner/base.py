@@ -1,6 +1,7 @@
-"""The commit a job starts from: the remote's version of a branch, not the copy nobody has pulled.
+"""The commit a job starts from, and the branches work is left on: the remote's version of a branch, not the copy
+nobody has pulled.
 
-Call both functions under the repository's lock. Nothing here touches the checkout.
+Call these functions under the repository's lock. Nothing here touches the checkout.
 """
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ from pathlib import Path
 from . import gitops
 
 REASON_CAP = 300
+WORK_BRANCHES = ("wip/", "agent/")  # where a person or an agent leaves work for the other
+BRANCHES_CAP = 50
 
 
 @dataclass
@@ -52,6 +55,27 @@ async def known(repo: Path, ref: str) -> bool:
     return await gitops.resolve_commit(repo, f"refs/remotes/origin/{ref}") is not None
 
 
+async def _main_branch(repo: Path, declared: str | None, fetched: bool) -> tuple[str, Base] | None:
+    """The repository's main branch and where it is: the `declared` one of the manifest, else the remote's default."""
+    if declared and gitops.valid_ref(declared) and (found := await _branch(repo, declared)):
+        return declared, found
+    default = await gitops.default_branch(repo, ask_remote=fetched)
+    if default and (found := await _branch(repo, default)):
+        return default, found
+    return None
+
+
+async def work_branches(repo: Path, declared: str | None, fetched: bool) -> tuple[str | None, list[dict]]:
+    """The main branch, and the `wip/` and `agent/` branches of `origin`, most recent first, each with how far it is
+    from the main one (`ahead`, `behind`: None if there is no main branch to compare with)."""
+    main = await _main_branch(repo, declared, fetched)
+    branches = await gitops.remote_branches(repo, WORK_BRANCHES, BRANCHES_CAP)
+    for branch in branches:
+        branch["ahead"], branch["behind"] = (
+            await gitops.ahead_behind(repo, main[1].sha, branch["sha"]) if main else (None, None))
+    return (main[0] if main else None), branches
+
+
 async def choose(repo: Path, requested: str | None, declared: str | None, fetched: bool) -> Base | None:
     """With `requested`: that branch, or else the tag or commit as it is. Without: the `declared` branch of the
     manifest, else the remote's default branch, else HEAD. None if there is nothing to start from."""
@@ -60,10 +84,7 @@ async def choose(repo: Path, requested: str | None, declared: str | None, fetche
             return found
         sha = await gitops.resolve_commit(repo, requested)
         return await _base(repo, requested, sha) if sha else None
-    if declared and gitops.valid_ref(declared) and (found := await _branch(repo, declared)):
-        return found
-    default = await gitops.default_branch(repo, ask_remote=fetched)
-    if default and (found := await _branch(repo, default)):
-        return found
+    if main := await _main_branch(repo, declared, fetched):
+        return main[1]
     sha = await gitops.resolve_commit(repo, "HEAD")
     return await _base(repo, await gitops.current_branch(repo) or "HEAD", sha) if sha else None

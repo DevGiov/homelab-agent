@@ -107,6 +107,23 @@ async def default_branch(repo: Path, ask_remote: bool) -> str | None:
     return out.removeprefix("refs/remotes/origin/") or None
 
 
+async def remote_branches(repo: Path, prefixes: tuple[str, ...], limit: int) -> list[dict]:
+    """The branches of `origin` under `prefixes`, as last fetched: `name`, `sha`, `date`, `subject`, newest first."""
+    out = await git(
+        "for-each-ref", "--sort=-committerdate", f"--count={limit}",
+        "--format=%(refname:lstrip=3)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents:subject)",
+        *(f"refs/remotes/origin/{prefix}" for prefix in prefixes), cwd=repo,
+    )
+    keys = ("name", "sha", "date", "subject")
+    return [dict(zip(keys, line.split("\0"), strict=True)) for line in out.split("\n") if line]
+
+
+async def ahead_behind(repo: Path, base_sha: str, sha: str) -> tuple[int, int]:
+    """The commits of `sha` that are not in `base_sha`, and those of `base_sha` that are not in `sha`."""
+    behind, ahead = (await git("rev-list", "--left-right", "--count", f"{base_sha}...{sha}", cwd=repo)).split()
+    return int(ahead), int(behind)
+
+
 async def current_branch(repo: Path) -> str | None:
     """The branch the checkout is on; None with a detached HEAD."""
     return (await git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=repo, check=False)).strip() or None

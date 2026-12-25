@@ -86,6 +86,7 @@ Tutte le rotte tranne `/health` vogliono il token nell'header `X-Runner-Token` (
 | `GET /health` | `{ok, version}`, senza token |
 | `GET /info` | `{clis: [{id, name, commands, resume, local, available}], limits, jobs_today, projects_repo}`. `commands` è `sandbox`; `available` è `false` se il wrapper non è un file eseguibile |
 | `GET /repos` | `{repos: [{path, branch, kind}]}` da `workspace.toml`: mai i `clone`, sotto `work/` solo quelli in `allow_work` |
+| `GET /branches?repo=` | I [rami di lavoro](#i-rami-di-lavoro) di un repository |
 | `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}, project?, offline?}` → 202 `{job_id, status}` |
 | `GET /jobs?status=` | Elenco dei job (i più recenti prima) |
 | `GET /jobs/{id}` | Riepilogo, brief, risultato, note ed eventi |
@@ -105,6 +106,15 @@ Controlli di `POST /jobs`:
 - `offline` (default `false`): nell'area protetta, niente rete tranne il modello. Per una CLI senza `sandbox`: 422 `offline_unsupported`.
 - `project` e `offline` compaiono nel riepilogo del job.
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
+
+### I rami di lavoro
+
+`GET /branches?repo=<percorso>` risponde `{repo, default, fetched, fetch_error, branches: [{name, sha, date, subject, ahead, behind}]}`.
+
+- Il repository si controlla come in `POST /jobs`, con gli stessi codici d'errore.
+- Prima un `fetch` come per un job ([sopra](#da-dove-parte-un-job)), sotto il lock del repository. Se fallisce risponde con ciò che c'è, `fetched: false` e il motivo.
+- Solo i rami di `origin` che cominciano per `wip/` o `agent/`, i più recenti prima, al massimo 50.
+- `ahead` e `behind` sono rispetto a `default`: il ramo dichiarato in `workspace.toml`, o quello di default del remoto. Se non c'è né l'uno né l'altro, `default`, `ahead` e `behind` sono `null`.
 
 Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.
 

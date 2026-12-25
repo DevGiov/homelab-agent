@@ -165,6 +165,18 @@ def create_app(config: Config) -> FastAPI:
         except ManifestError as err:
             raise error(500, "bad_manifest", str(err)) from err
 
+    @app.get("/branches", dependencies=auth)
+    async def branches(request: Request, repo: Annotated[str, Query(min_length=1, max_length=1000)]) -> dict:
+        """The work left on `origin`: its `wip/` and `agent/` branches, after a fetch."""
+        runner: Runner = request.app.state.runner
+        path = await validate_repo(repo)
+        async with runner.lock(path):
+            fetch_error = await base.update(path)
+            fetched = fetch_error is None
+            default, found = await base.work_branches(path, runner.declared_branch(path), fetched)
+        return {"repo": str(path.relative_to(config.workspace_root)), "default": default, "fetched": fetched,
+                "fetch_error": fetch_error, "branches": found}
+
     @app.post("/jobs", status_code=202, dependencies=auth)
     async def create_job(body: JobRequest, request: Request) -> dict:
         store: Store = request.app.state.store
