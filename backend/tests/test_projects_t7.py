@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 import pytest
+from test_channels_t2 import bot, buttons
 from test_external_t7 import PRIVATE_TEXT, SECRET_TEXT, add_local, create
 from test_projects import ProjectsRunner, _clean_projects, err, fake, new_project, on
 from test_tasks import world
@@ -25,7 +26,10 @@ from test_tasks_external import (
     set_fields,
     wait_status,
 )
+from test_telegram import callback, message
 
+from app.channels import project_menu, telegram
+from app.channels.hub import GONE
 from app.memory import chat_modes
 from app.projects import card as cards
 from app.projects import execution, service
@@ -405,3 +409,109 @@ def test_a_listing_read_before_a_deletion_does_not_bring_the_project_back(monkey
     reader.join(5)
 
     assert res.status_code == 200 and pstore.get(slug) is None
+
+
+# --- 3.6: Telegram -------------------------------------------------------------------------------------------
+
+def open_menu(bot, fake):
+    bot.take(message(1, bot.alice, "/projects"))
+    return bot.to(bot.alice)[-1]
+
+
+def open_project(bot, fake, update=2):
+    data = buttons(open_menu(bot, fake))[0][1]
+    bot.take(callback(update, bot.alice, data))
+    return bot.to(bot.alice)[-1]
+
+
+def test_the_menu_lists_the_open_projects_one_button_a_row(client, on, bot):
+    for i in range(10):
+        new_project(client, title=f"Progetto numero {i}", code_repo=REPO)
+    client.patch("/v1/projects/progetto-numero-9", json={"phase": "done"})
+
+    menu = open_menu(bot, on)
+
+    rows = menu["reply_markup"]["inline_keyboard"]
+    assert [len(row) for row in rows] == [1] * project_menu.MAX_PROJECTS
+    titles = [row[0]["text"] for row in rows]
+    assert "Progetto numero 9" not in titles and "Progetto numero 8" in titles
+    assert all(len(row[0]["callback_data"].encode()) <= 64 for row in rows)
+    assert "/projects" in telegram.START_TEXT
+
+
+def test_the_menu_with_nothing_open(client, on, bot):
+    bot.take(message(1, bot.alice, "/projects"))
+
+    assert bot.to(bot.alice)[-1]["text"] == project_menu.NONE_OPEN
+
+
+def test_the_status_of_a_project_and_the_button_that_continues_it(client, on, mgr, bot):
+    slug = project(client)
+    seed(on, holder="studio", since="2026-12-25T05:10:00+01:00", branch=BRANCH)
+    card = cards.with_section(card_of(on), "Stato", "riga uno\nriga due\nriga tre\nriga quattro")
+    on.files(slug)["scheda.md"] = cards.render(cards.with_section(card, "Prossimi passi", "- i test"))
+
+    status = open_project(bot, on)
+
+    text = status["text"]
+    for part in ("Ricerca sul NAS", "Fase: Bozza", "In mano a: studio (dal 2026-12-25 05:10)", f"Ramo: {BRANCH}",
+                 "riga tre", "Prossimi passi:", "- i test"):
+        assert part in text, part
+    assert "riga quattro" not in text
+    labels = [label for label, _ in buttons(status)]
+    assert labels == ["Continua con Claude Code", "Continua con agy (Gemini)", "Continua con Grok", "Apri nell'app"]
+    assert buttons(status)[-1][1].endswith(f"/progetti/{slug}")
+    assert all(len(data.encode()) <= 64 for _, data in buttons(status)[:-1])
+
+    bot.take(callback(3, bot.alice, buttons(status)[0][1]))
+
+    task = bot.task_of()
+    assert (task["executor"], task["project"], task["repo"], task["publish"]) == ("claude", slug, REPO, False)
+    reply = bot.to(bot.alice)[-1]
+    assert reply["text"] == project_menu.STARTED.format(name="Claude Code")
+    assert buttons(reply)[0] == ("Annulla", f"task:cancel:{task['task_id']}")
+    # Un secondo tocco non raddoppia il lavoro: il motivo e il collegamento
+    bot.take(callback(4, bot.alice, buttons(status)[0][1]))
+    refused = bot.to(bot.alice)[-1]
+    assert refused["text"].startswith("Non avviato: Claude Code sta già lavorando")
+    assert buttons(refused) == [("Apri nell'app", buttons(status)[-1][1])]
+    assert len([t for t in store.list_tasks("all") if t["executor"]]) == 1
+    done(mgr, on, task["task_id"])
+
+
+def test_only_enabled_and_available_clis_get_a_button(client, on, bot):
+    on.clis[1]["available"] = False
+    set_fields(disabled_clis=["grok"])
+    project(client)
+
+    assert [label for label, _ in buttons(open_project(bot, on))] == ["Continua con Claude Code", "Apri nell'app"]
+
+
+def test_a_flow_refusal_is_told_with_its_reason(client, on, mgr, bot, monkeypatch):
+    slug = project(client)
+    status = open_project(bot, on)
+    monkeypatch.setattr(service, "CONTINUE_REQUEST", PRIVATE_TEXT)
+
+    bot.take(callback(3, bot.alice, buttons(status)[0][1]))
+
+    refused = bot.to(bot.alice)[-1]
+    assert refused["text"].startswith("Non avviato: ") and "mario.rossi" not in refused["text"]
+    assert buttons(refused)[0][1].endswith(f"/progetti/{slug}")
+    assert [t for t in store.list_tasks("all") if t["executor"]] == []
+
+
+def test_a_private_card_is_not_sent_and_the_buttons_stay_in_their_chat(client, on, mgr, bot):
+    slug = project(client)
+    seed(on)
+    on.files(slug)["scheda.md"] = cards.render(cards.with_section(card_of(on), "Stato", PRIVATE_TEXT))
+
+    status = open_project(bot, on)
+
+    assert status["text"] == project_menu.HIDDEN and "mario.rossi" not in str(bot.api.calls)
+    token = buttons(status)[0][1]
+    bot.take(callback(3, bot.bob, token))
+    bot.take(callback(4, bot.eve, token))
+    assert bot.answers()[-1] == GONE
+    assert [t for t in store.list_tasks("all") if t["executor"]] == []
+    bot.take(callback(5, bot.alice, "project:inventato"))
+    assert bot.answers()[-1] == GONE

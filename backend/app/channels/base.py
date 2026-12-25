@@ -75,10 +75,12 @@ class Action:
 @dataclass
 class OutgoingMessage:
     """Cosa il hub manda a una chat: pezzi di testo già nel formato del canale e della lunghezza ammessa, le azioni (solo
-    se il canale ha i pulsanti) e il link alla conversazione nella Web UI, che il canale mostra (pulsante o in coda al testo)."""
+    se il canale ha i pulsanti) e il link alla conversazione nella Web UI, che il canale mostra (pulsante o in coda al testo).
+    `stacked`: un pulsante per riga (un elenco)."""
     chunks: List[str]
     actions: List[Action] = field(default_factory=list)
     link: Optional[str] = None
+    stacked: bool = False
 
 
 class Channel(ABC):

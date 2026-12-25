@@ -123,13 +123,15 @@ def _fresh_model_capabilities():
 
 @pytest.fixture(autouse=True)
 def _fresh_executor_clis():
-    """L'elenco delle CLI (memoria e copia in `tasks.db`) è stato del processo."""
+    """L'elenco delle CLI (memoria e copia in `tasks.db`) e i pulsanti dei progetti sono stato del processo."""
     import sqlite3
 
+    from app.channels import project_menu
     from app.executors import clis
 
     def wipe():
         clis.reset()
+        project_menu.reset()
         try:
             with sqlite3.connect(settings.tasks_db_path) as conn:
                 conn.execute("DELETE FROM executor_clis")

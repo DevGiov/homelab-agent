@@ -7,7 +7,8 @@ Ogni messaggio che esce verso un canale è un'uscita di dati (design 4.3): prima
 Il hub è l'unico posto che conosce i canali: i task (`notify`, `ask_approval`) e il runner delle automazioni
 (`notify` verso l'utente del canale) passano da qui. I pulsanti tornano come `callback`: `reveal:<token>` (C0),
 `task:<azione>:<task_id>` e `approval:<once|chat|deny>:<request_id>` (T2_CONTRACT, punti 2 e 3; il ritorno indietro,
-`task:revert` e `task:revert_yes`, T3_CONTRACT punto 3). Un pulsante vale solo
+`task:revert` e `task:revert_yes`, T3_CONTRACT punto 3) e `project:<token>` e `projgo:<token>` (i progetti,
+T7_1_CONTRACT 3.6, in `channels.project_menu`). Un pulsante vale solo
 nella chat a cui il hub l'ha mandato: il task deve essere nato lì, la richiesta deve essere stata mandata lì
 (`channels.messages`). Ogni testo del bot è fisso (`render.literal`) o è contenuto passato dal controllo.
 
@@ -28,7 +29,7 @@ from fastapi import HTTPException
 
 from app.agent.stream_session import StreamSession, get_session
 from app.api import agent_runner
-from app.channels import messages, render, speech, threads, voice
+from app.channels import messages, project_menu, render, speech, threads, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.connectors import guard as things_guard
 from app.core import runtime_settings
@@ -51,7 +52,7 @@ EXIT_TOOL_NAME = "channel_delivery"
 REVEAL_TTL_SECONDS = 600
 MAX_PENDING = 100
 
-_COMMAND = re.compile(r"^/(nuova|stop|link|task)(?:@\w+)?$")
+_COMMAND = re.compile(r"^/(nuova|stop|link|task|projects)(?:@\w+)?$")
 # `/note <testo>` salva un appunto senza modello né turno; il testo può andare su più righe
 _NOTE = re.compile(r"^/note(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
 NOTE_USAGE = "Scrivi l'appunto dopo il comando: /note <testo>"
@@ -319,6 +320,8 @@ class ChannelHub:
             self._reply(channel, chat_id, ("Fermato. In coda resta 1 messaggio." if left == 1 else f"Fermato. In coda restano {left} messaggi.") if left else "Fermato.")
         elif name == "task":
             self._list_tasks(channel, chat_id)
+        elif name == "projects":
+            project_menu.list_projects(self, channel, chat_id)
         else:  # link
             link = self.thread_link(threads.current_thread(channel.id, chat_id))
             self._reply(channel, chat_id, link or "Nessun link configurato: imposta l'indirizzo della Web UI in Impostazioni > Canali (o WEB_UI_URL nel .env).")
@@ -532,6 +535,11 @@ class ChannelHub:
                 return self._task_callback(channel, str(chat_id), data)
             if data.startswith(APPROVAL_PREFIX):
                 return self._approval_callback(channel, str(chat_id), str(user_id), data)
+            if data.startswith(project_menu.SHOW_PREFIX):
+                return project_menu.show(self, channel, str(chat_id), data[len(project_menu.SHOW_PREFIX):], GONE)
+            if data.startswith(project_menu.GO_PREFIX):
+                return project_menu.go(self, channel, str(chat_id), data[len(project_menu.GO_PREFIX):], GONE,
+                                       _task_actions)
         except Exception as e:
             logger.error(f"Pulsante del canale '{channel_id}' non gestito: {e}", exc_info=True)
         return GONE
