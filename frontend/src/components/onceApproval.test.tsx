@@ -52,7 +52,7 @@ const countdown = () => screen.queryByRole('timer')?.textContent ?? null;
 
 describe('scheda di un lavoro per un agente esterno', () => {
   it('chiede ogni volta: niente "in questa chat" e "sempre"', async () => {
-    card('apr_external', { toolName: 'start_external_task', commandPrefix: null, commandPreview: 'brief', argumentsData: { cli: 'claude', repo: 'progetti/x' } });
+    card('apr_external', { toolName: 'start_external_task', commandPrefix: undefined, commandPreview: 'brief', argumentsData: { cli: 'claude', repo: 'progetti/x' } });
     await pass(0);
     expect(yes()).not.toBeNull();
     expect(no()).not.toBeNull();
