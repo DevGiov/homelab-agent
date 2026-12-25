@@ -894,7 +894,8 @@ def test_no_external_job_is_offered_or_started_in_incognito(runner, incognito):
                       security="dangerous", registries=("executors",))
     assert offered == ([] if incognito else tools)
     assert bool(result.get("blocked_by_guardrail")) is incognito
-    assert bool(task_store.list_tasks("all", tid)) is not incognito
+    # Fuori dall'incognito si arriva alla conferma della persona: il lavoro parte solo dopo
+    assert bool(result.get("approval_required")) is not incognito and task_store.list_tasks("all", tid) == []
 
 
 def test_the_external_job_form_refuses_an_incognito_conversation(runner):
@@ -914,8 +915,8 @@ def test_the_external_job_form_saves_the_modes_before_the_job(runner, monkeypatc
     res = _external(thread_id=tid, isolated=True, clean=True)
     assert res.status_code == 201 and seen == [chat_modes.ChatModes(True, True)]  # nessuna seconda conferma
     assert not chat_modes.visible(tid, "altra")
-    assert _external(thread_id=tid).status_code == 201 and seen[-1] == chat_modes.ChatModes(True, True)
-    new = _external(isolated=True).json()["thread_id"]
+    assert _external(thread_id=tid, allow_double=True).status_code == 201 and seen[-1] == chat_modes.ChatModes(True, True)
+    new = _external(isolated=True, allow_double=True).json()["thread_id"]
     assert chat_modes.of_thread(new) == chat_modes.ChatModes(True, False)
 
 

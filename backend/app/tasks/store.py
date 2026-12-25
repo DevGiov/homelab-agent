@@ -11,7 +11,8 @@
   del runner e il suo ramo), `job_result` (diff, commit e test a job finito) ed `exit_confirmed` (l'utente ha confermato
   l'uscita dei dati verso l'esecutore), `published` (l'utente ha pubblicato il ramo: `remote`, `compare_url`, `at`).
   Un task di un progetto (T4A_CONTRACT, punto 6) ha `project`, lo slug, nella riga; se è un lavoro del piano (T4B_CONTRACT)
-  anche `project_item`, l'id del lavoro.
+  anche `project_item`, l'id del lavoro. `base_ref` è il ramo da cui parte un lavoro esterno, `publish` l'autorizzazione
+  dell'utente a pubblicare il suo ramo alla fine (T7_1_CONTRACT, 3.3).
 
 `summary` costruisce il `TaskSummary` delle API: `steps_done` conta i passi finiti bene, `current_step` è il passo
 cominciato e non ancora chiuso (None se il task non è attivo), `effects` conta gli effetti e quelli reversibili non ancora annullati, `reverted_at` è
@@ -40,7 +41,7 @@ RECENT_FINISHED = timedelta(hours=1)
 
 _COLUMNS = ("task_id", "thread_id", "origin_channel", "origin_chat", "request", "mode", "options_json", "provider",
             "status", "cancel_requested", "status_reason", "tag_json", "result_message_id", "created_at", "started_at",
-            "finished_at", "reverted_at", "executor", "repo", "job_id", "project", "project_item")
+            "finished_at", "reverted_at", "executor", "repo", "job_id", "project", "project_item", "base_ref", "publish")
 
 
 def now() -> str:
@@ -89,7 +90,9 @@ def init_db() -> None:
                 repo TEXT,
                 job_id TEXT,
                 project TEXT,
-                project_item TEXT
+                project_item TEXT,
+                base_ref TEXT,
+                publish INTEGER
             )
         """)
         # Database creati prima di T3
@@ -99,9 +102,10 @@ def init_db() -> None:
         columns = {r["name"] for r in conn.execute("PRAGMA table_info(tasks)").fetchall()}
         # Database creati prima di T4a: il progetto del task
         # e prima di T4b: il lavoro del piano
-        for column in ("executor", "repo", "job_id", "project", "project_item"):
+        # e prima di T7.1: il ramo di partenza e l'autorizzazione a pubblicare
+        for column in ("executor", "repo", "job_id", "project", "project_item", "base_ref", "publish"):
             if column not in columns:
-                conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} TEXT")
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {column} {'INTEGER' if column == 'publish' else 'TEXT'}")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS task_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -124,6 +128,7 @@ def _row(row: Optional[sqlite3.Row]) -> Optional[Dict[str, Any]]:
     raw_tag = task.pop("tag_json")
     task["tag"] = json.loads(raw_tag) if raw_tag else None
     task["cancel_requested"] = bool(task["cancel_requested"])
+    task["publish"] = bool(task.get("publish"))
     return task
 
 
@@ -131,7 +136,8 @@ def create(thread_id: str, request: str, mode: str, options: Dict[str, Any], pro
            tag: Optional[Dict[str, Any]], origin_channel: Optional[str] = None,
            origin_chat: Optional[str] = None, executor: Optional[str] = None,
            repo: Optional[str] = None, project: Optional[str] = None,
-           project_item: Optional[str] = None) -> Dict[str, Any]:
+           project_item: Optional[str] = None, base_ref: Optional[str] = None,
+           publish: bool = False) -> Dict[str, Any]:
     """Un task nuovo, `submitted`, con il suo primo evento di stato. `executor` e `repo`: un task per un esecutore
     esterno; `project`: lo slug del progetto a cui appartiene; `project_item`: il lavoro del suo piano."""
     task_id = new_task_id()
@@ -139,11 +145,12 @@ def create(thread_id: str, request: str, mode: str, options: Dict[str, Any], pro
     with _connect() as conn:
         conn.execute(
             "INSERT INTO tasks (task_id, thread_id, origin_channel, origin_chat, request, mode, options_json, provider, "
-            "status, cancel_requested, tag_json, created_at, executor, repo, project, project_item) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+            "status, cancel_requested, tag_json, created_at, executor, repo, project, project_item, base_ref, publish) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)",
             (task_id, thread_id, origin_channel, origin_chat, request, mode,
              json.dumps(options, ensure_ascii=False, default=str), provider, SUBMITTED,
-             json.dumps(tag, ensure_ascii=False) if tag else None, created, executor, repo, project, project_item))
+             json.dumps(tag, ensure_ascii=False) if tag else None, created, executor, repo, project, project_item,
+             base_ref, int(publish)))
         _insert_event(conn, task_id, "status", {"status": SUBMITTED})
     return get(task_id)
 
@@ -292,6 +299,12 @@ def project_tasks(slug: str) -> List[Dict[str, Any]]:
     return [_row(r) for r in rows]
 
 
+def unlink_project(slug: str) -> None:
+    """I task di un progetto eliminato restano, senza progetto."""
+    with _connect() as conn:
+        conn.execute("UPDATE tasks SET project = NULL, project_item = NULL WHERE project = ?", (slug,))
+
+
 def project_counts() -> Dict[str, Dict[str, int]]:
     """Per ogni progetto, `{total, active}` dei suoi task."""
     with _connect() as conn:
@@ -414,6 +427,8 @@ def summary(task: Dict[str, Any], task_events: Optional[List[Dict[str, Any]]] = 
         "effects": {"total": len(effects(task_events)), "reversible": len(pending_reversible(task_events))},
         "approvals": approvals(task_events),
         "executor": task.get("executor"),
+        "base_ref": task.get("base_ref"),
+        "publish": bool(task.get("publish")),
         "repo": task.get("repo"),
         "project": task.get("project"),
         "project_item": task.get("project_item"),

@@ -150,6 +150,16 @@ class ToolRegistryManager:
                                             result={"blocked": refused}, is_error=True, duration_ms=0,
                                             automation_id=automation_id, run_id=run_id, step_run_id=step_run_id)
                     return {"error": refused, "blocked_by_guardrail": True}
+                # Un segreto non esce con nessun "Sì": per chi chiede sempre conferma non si apre una scheda inutile
+                if tool_name in approvals.ALWAYS_ASK:
+                    flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
+                                             approved_request=approved_request, provenance=provenance)
+                    if flow is not None and flow["outcome"] == "deny":
+                        refused = {"error": flow["decision"].reason, "blocked_by_guardrail": True, "blocked_by_flow": True}
+                        audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name,
+                                                result=refused, is_error=True, duration_ms=0, automation_id=automation_id,
+                                                run_id=run_id, step_run_id=step_run_id, flow=flow["record"])
+                        return refused
                 # --- Guardrail + Approval workflow (Fase 3.2) ---
                 guard = policy.enforce_guardrails(tool_name, args, thread_id=thread_id, mode=mode, security_mode=security_mode,
                                                   task=task, provenance=provenance, compensation=compensation,

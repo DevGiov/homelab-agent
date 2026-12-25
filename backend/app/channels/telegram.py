@@ -62,7 +62,8 @@ START_TEXT = ("Ciao! Scrivimi o mandami una foto e ti risponde l'agente.\n"
               "/stop ferma il turno in corso\n"
               "/link dà il link alla conversazione nell'app\n"
               "/note <testo> salva un appunto\n"
-              "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota")
+              "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota\n"
+              "/projects mostra i progetti e li fa continuare da un agente")
 START_VOICE_LINE = "Leggo anche le note vocali."
 READS = "Per ora leggo solo messaggi di testo e foto."
 READS_WITH_VOICE = "Per ora leggo solo messaggi di testo, foto e note vocali."
@@ -445,7 +446,9 @@ class TelegramChannel(Channel):
                     logger.warning("Pulsante tolto: i suoi dati superano i 64 byte di Telegram")
             elif action.kind == "open" and message.link:
                 row.append({"text": action.label, "url": message.link})
-        return {"inline_keyboard": [row]} if row else None
+        if not row:
+            return None
+        return {"inline_keyboard": [[button] for button in row] if message.stacked else [row]}
 
     # --- ricezione -------------------------------------------------------------------------------
 

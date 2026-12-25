@@ -4,17 +4,23 @@ runner. Le route (`/v1/projects`), i tool (registry `projects`) e il lavoratore 
 Un errore è un `ProjectError` con lo status HTTP e il codice: le route lo rendono come risposta, i tool come `{"error", "code"}`.
 La scrittura di un file dalla Web UI e la creazione di un progetto passano dal controllo delle uscite verso `projects:files`
 (`_exit_check`, lo stesso di un task esterno). Quelle dei tool no: le controlla il registry sugli argomenti della chiamata,
-e l'approvazione dell'utente vale come conferma.
+e l'approvazione dell'utente vale come conferma. I file che scrive il lavoratore (brief, rapporto, scheda) escono solo se la
+loro etichetta può andare a `projects:files`, senza conferme (`may_store`, T7_1_CONTRACT 3.2).
 """
 import logging
 import re
+import threading
 import unicodedata
-from typing import Any, Dict, List, Optional
+from datetime import datetime
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.core import runtime_settings
-from app.executors import client
+from app.executors import client, clis
+from app.executors import service as executors
 from app.executors.config import ready
 from app.executors.service import ExecutorError
+from app.memory import chat_modes
+from app.projects import card as cards
 from app.projects import names, store
 from app.security import detectors, flows
 from app.tasks import store as task_store
@@ -26,6 +32,13 @@ EVENTS_FOR_TOOL = 20
 UNAVAILABLE = ("I progetti non sono disponibili: gli agenti esterni non sono attivi (servono l'interruttore, l'indirizzo e "
                "il token del runner, in Impostazioni › Task).")
 NO_REPO = "Il runner non ha un repository dei progetti: si configura sulla sua macchina (`projects_repo`)."
+CONTINUE_REQUEST = "Continua dai prossimi passi della scheda."
+PRIVATE_LINE = "lavoro privato: l'esito è nella conversazione"
+# Quante volte si rilegge e si riscrive la scheda se qualcuno l'ha cambiata intanto
+CARD_RETRIES = 3
+# L'importazione delle cartelle del runner e l'eliminazione di un progetto non si accavallano: un elenco letto prima non
+# fa tornare il progetto eliminato
+_IMPORT_LOCK = threading.Lock()
 
 
 class ProjectError(ExecutorError):
@@ -110,12 +123,17 @@ def _import(remote: List[Dict[str, Any]]) -> None:
             logger.info(f"Progetto '{slug}' importato dalla cartella del runner")
 
 
+def _import_from(rc: client.RunnerClient) -> None:
+    with _IMPORT_LOCK:
+        _import(rc.projects().get("projects") or [])
+
+
 def _lookup(slug: str) -> Dict[str, Any]:
     """Il progetto; se il database non lo conosce guarda se il runner ne ha la cartella (e la importa). 404 `project_not_found`."""
     row = store.get(slug)
     if row is None and not names.slug_problem(slug):
         try:
-            _import(_require_projects()[0].projects().get("projects") or [])
+            _import_from(_require_projects()[0])
         except (ProjectError, client.RunnerError):
             pass
         row = store.get(slug)
@@ -141,7 +159,7 @@ def list_projects() -> Dict[str, Any]:
     available, reason, repo = True, None, None
     try:
         rc, repo = _require_projects()
-        _import(rc.projects().get("projects") or [])
+        _import_from(rc)
     except ProjectError as e:
         available, reason, repo = False, e.message, None
     except client.RunnerError as e:
@@ -153,7 +171,7 @@ def list_projects() -> Dict[str, Any]:
 
 def detail(slug: str) -> Dict[str, Any]:
     """`GET /v1/projects/{slug}`: il `ProjectSummary` con i file, i lavori del piano (`items`, le righe complete), i task
-    (`TaskSummary`) e gli ultimi 50 eventi."""
+    (`TaskSummary`), gli ultimi 50 eventi e la scheda (`card`, o None)."""
     row = _lookup(slug)
     files: Optional[List[Dict[str, Any]]] = None
     files_error: Optional[str] = None
@@ -164,7 +182,8 @@ def detail(slug: str) -> Dict[str, Any]:
     base = summary(row)
     # Nel dettaglio `items` sono le righe complete del piano; i conteggi per stato restano in `item_counts`
     return {**base, "item_counts": base["items"], "items": store.items(slug), "files": files, "files_error": files_error,
-            "tasks": [task_store.summary(t) for t in task_store.project_tasks(slug)], "events": store.events(slug)}
+            "tasks": [task_store.summary(t) for t in task_store.project_tasks(slug)], "events": store.events(slug),
+            "card": _card_view(slug) if any(f.get("path") == cards.FILE for f in files or []) else None}
 
 
 # --- Creare ------------------------------------------------------------------------------------------
@@ -387,10 +406,20 @@ def write_file(slug: str, path: str, content: str, by: str = "user", etag: Any =
     return result
 
 
-def write_task_file(slug: str, path: str, content: str, task_id: str, message: str) -> bool:
-    """Un file di un task esterno nel progetto (`tasks/<id>/brief.md`, `report.md`), attraverso il runner. Non ha un controllo
-    delle uscite suo: il brief è già passato da quello verso `executor:*`, che ha lo stesso livello. Un errore finisce nel
+def may_store(tag: flows.Tag, text: str) -> bool:
+    """Un testo scritto dal lavoratore può finire nel repository dei progetti (un commit con push): la sua etichetta, unita
+    al rilevatore di segreti, verso `projects:files`. Nessuna conferma di un'uscita vale qui."""
+    exit_tag = flows.join(tag, detectors.tag_for(text, "messaggio", kinds=("secret",)))
+    return flows.can_flow(exit_tag, flows.projects_destination()).allowed
+
+
+def write_task_file(slug: str, path: str, content: str, task_id: str, message: str, tag: flows.Tag) -> bool:
+    """Un file di un task esterno nel progetto (`tasks/<id>/brief.md`, `report.md`), attraverso il runner. `tag`:
+    l'etichetta di ciò che si scrive; sopra il livello di `projects:files` il file non si scrive. Un errore finisce nel
     log e non fa fallire il task."""
+    if not may_store(tag, content):
+        logger.info(f"Task '{task_id}': '{path}' non scritto nel progetto '{slug}': i suoi dati non possono uscire")
+        return False
     try:
         result = _run(lambda rc: rc.write_project_file(slug, path, content, message))
     except Exception as e:
@@ -400,3 +429,232 @@ def write_task_file(slug: str, path: str, content: str, task_id: str, message: s
         store.add_event(slug, "file", {"path": path, "commit": result["commit"], "by": "agent", "task_id": task_id})
         store.touch(slug)
     return True
+
+
+# --- La scheda (T7_1_CONTRACT, 3.4) -------------------------------------------------------------------
+
+def _now() -> datetime:
+    return datetime.now().astimezone()
+
+
+def _read_card(slug: str) -> Tuple[Optional[str], Any]:
+    """`(testo, etag)` della scheda; `(None, None)` se non c'è."""
+    try:
+        data = _run(lambda rc: rc.project_file(slug, cards.FILE))
+    except ProjectError as e:
+        if e.status == 404:
+            return None, None
+        raise
+    return data.get("content") or "", data.get("etag")
+
+
+def _without_title(text: Optional[str]) -> str:
+    """Il testo di un file del progetto senza il suo titolo di primo livello."""
+    lines = (text or "").strip().split("\n")
+    return "\n".join(lines[1:] if lines[0].startswith("# ") else lines).strip()
+
+
+def _newborn_card(row: Dict[str, Any]) -> cards.Card:
+    """La scheda di un progetto che non ne ha: titolo, obiettivo di `brief.md` (se è ancora vuoto, quello del README con
+    cui il progetto è nato) e repository collegato."""
+    goal = ""
+    for path in ("brief.md", "README.md"):
+        goal = _without_title(file_content(row["slug"], path))
+        if goal:
+            break
+    return cards.new(row["title"], goal, row["code_repo"] or "", row["code_branch"] or "", _now())
+
+
+def card_for_brief(slug: str) -> Optional[str]:
+    """La scheda da mettere nel brief di un lavoro; se non c'è, quella che sta per nascere. None se non si legge."""
+    row = store.get(slug)
+    if row is None:
+        return None
+    try:
+        text, _ = _read_card(slug)
+        return text if text is not None else cards.render(_newborn_card(row))
+    except Exception as e:
+        logger.warning(f"Progetto '{slug}': scheda non letta: {e}")
+        return None
+
+
+def update_card(slug: str, change: Callable[[cards.Card], cards.Card], message: str, task_id: str) -> bool:
+    """`change(scheda)` scritta con l'`etag` di quella letta; con un conflitto si rilegge e si riprova. La scheda che manca
+    nasce. Un errore finisce nel log e non fa fallire il lavoro."""
+    row = store.get(slug)
+    if row is None:
+        return False
+    try:
+        for attempt in range(CARD_RETRIES + 1):
+            text, etag = _read_card(slug)
+            current = cards.parse(text) if text is not None else _newborn_card(row)
+            content = cards.render(change(current))
+            if content == text:
+                return True
+            try:
+                result = _run(lambda rc, new=content, old=etag: rc.write_project_file(slug, cards.FILE, new, message, old))
+                break
+            except ProjectError as e:
+                if e.status != 409 or attempt == CARD_RETRIES:
+                    raise
+    except Exception as e:
+        logger.warning(f"Task '{task_id}': scheda del progetto '{slug}' non aggiornata: {e}")
+        return False
+    if result.get("commit"):
+        store.add_event(slug, "file", {"path": cards.FILE, "commit": result["commit"], "by": "agent", "task_id": task_id})
+        store.touch(slug)
+    return True
+
+
+def _keeps_private(task: Dict[str, Any], text: str = "") -> bool:
+    """Di questo lavoro la scheda non dice niente: i suoi dati non possono uscire, o è nato in una chat isolata (la scheda
+    la leggono i lavori chiesti da altre conversazioni)."""
+    tag = flows.Tag.from_dict(task["tag"] or flows.PUBLIC_TAG.to_dict())
+    return (not may_store(tag, f"{task['request']}\n{text}")
+            or chat_modes.of_thread(task["thread_id"]).isolated)
+
+
+def card_job_started(task_id: str) -> None:
+    """Il lavoro di un progetto è partito: la scheda dice che l'ha in mano il server."""
+    task = task_store.get(task_id)
+    if task is None or not task.get("project"):
+        return
+    line = None if _keeps_private(task) else (f"{clis.name(task['executor'])} al lavoro su {task['repo']} ({task_id})")
+
+    def change(card: cards.Card) -> cards.Card:
+        now = _now()
+        card = cards.taken(card, now)
+        return cards.noted(card, now, line) if line else card
+
+    update_card(task["project"], change, f"task {task_id}: scheda", task_id)
+
+
+def card_job_finished(task_id: str, report: str = "") -> None:
+    """Il lavoro è finito (in qualsiasi modo): la scheda torna libera e, se i dati possono uscire, dice com'è andata. A job
+    finito bene prende dal rapporto stato, prossimi passi e decisioni, e il ramo se c'è un commit."""
+    task = task_store.get(task_id)
+    if task is None or not task.get("project") or task["status"] not in task_store.FINISHED:
+        return
+    external = task_store.external(task, task_store.events(task_id))
+    if external is None:  # il job non è mai nato: la scheda non ne sa niente
+        return
+    # Con un altro lavoro del progetto ancora in giro il server ce l'ha in mano
+    busy = any(t["task_id"] != task_id and t.get("executor") and t["status"] in task_store.ACTIVE
+               for t in task_store.project_tasks(task["project"]))
+    completed = task["status"] == task_store.COMPLETED
+    private = _keeps_private(task, report if completed else "")
+    name, commit = clis.name(task["executor"]), external.get("commit")
+
+    def change(card: cards.Card) -> cards.Card:
+        now = _now()
+        if not busy:
+            card = cards.released(card, now)
+        if private:
+            return cards.noted(card, now, PRIVATE_LINE)
+        if not completed:
+            outcome = "annullato" if task["status"] == task_store.CANCELED else "non riuscito"
+            return cards.noted(card, now, f"lavoro di {name} {outcome} ({task_id})")
+        card = cards.reported(card, now, cards.report_sections(report))
+        if not commit:
+            return cards.noted(card, now, f"{name} ha finito senza modifiche, test {_tests(external)} ({task_id})")
+        # Il ramo della scheda è quello del repository collegato: un lavoro su un altro repository non lo tocca
+        if card.get("repo") in ("", task["repo"]):
+            card = cards.with_meta(card, repo=task["repo"], branch=external["branch"])
+        published = "pubblicato" if external.get("published") else "non pubblicato"
+        return cards.noted(card, now, f"lasciato su {external['branch']} ({str(commit)[:7]}) da {name}: test "
+                                      f"{_tests(external)}, ramo {published}")
+
+    update_card(task["project"], change, f"task {task_id}: scheda", task_id)
+
+
+def _tests(external: Dict[str, Any]) -> str:
+    tests = external.get("tests") or {}
+    if tests.get("timed_out"):
+        return "oltre il tempo"
+    if tests.get("exit_code") is None:
+        return "non eseguiti"
+    return "passati" if tests["exit_code"] == 0 else "falliti"
+
+
+def _card_view(slug: str) -> Optional[Dict[str, str]]:
+    """La scheda come la mostra la Web UI; None se non c'è o non si legge."""
+    try:
+        text, _ = _read_card(slug)
+    except ProjectError as e:
+        logger.warning(f"Progetto '{slug}': scheda non letta: {e.message}")
+        return None
+    if text is None:
+        return None
+    card = cards.parse(text)
+    return {**{key: card.get(key) for key in cards.KEYS}, "text": text}
+
+
+def overview_card(slug: str) -> Optional[cards.Card]:
+    """La scheda letta adesso (Telegram); None se non c'è o non si legge."""
+    view = _card_view(slug)
+    return cards.parse(view["text"]) if view else None
+
+
+# --- Continuare ed eliminare (T7_1_CONTRACT, 3.5) -----------------------------------------------------
+
+def _starting_branch(row: Dict[str, Any]) -> Optional[str]:
+    """Da dove si continua: il ramo della scheda se il runner lo trova, altrimenti il ramo collegato."""
+    linked, repo = row["code_branch"], row["code_repo"]
+    card = overview_card(row["slug"])
+    branch = card.get("branch") if card and card.get("repo") in ("", repo) else ""
+    if not branch or branch == linked:
+        return linked
+    # Il ramo di un nostro lavoro non ancora pubblicato è solo sul runner
+    for task in task_store.project_tasks(row["slug"]):
+        external = task_store.external(task, task_store.events(task["task_id"])) or {}
+        if (task["repo"] == repo and external.get("branch") == branch and external.get("commit")
+                and not external["branch_deleted"]):
+            return branch
+    try:
+        found = executors.branches(repo)
+    except ExecutorError as e:
+        logger.warning(f"Progetto '{row['slug']}': rami di {repo} non letti: {e.message}")
+        return linked
+    names_found = {b.get("name") for b in found.get("branches") or []} | {found.get("default")}
+    return branch if branch in names_found else linked
+
+
+def continue_project(slug: str, cli: str, request: Optional[str] = None, base_ref: Optional[str] = None,
+                     publish: bool = False, allow_exit: bool = False, allow_double: bool = False,
+                     channel: Optional[str] = None, chat: Optional[str] = None) -> Dict[str, Any]:
+    """`POST /v1/projects/{slug}/continue`: un lavoro esterno sul repository di codice del progetto, nella sua
+    conversazione. Il `TaskSummary`; 409 `no_code_repo`, gli altri rifiuti come un lavoro esterno."""
+    from app.projects import execution
+
+    row = _lookup(slug)
+    if not row["code_repo"]:
+        raise ProjectError(409, "no_code_repo", "Il progetto non ha un repository di codice collegato.")
+    base_ref = (base_ref or "").strip() or _starting_branch(row)
+    return executors.create_from_ui(execution.ensure_thread(slug), cli, row["code_repo"],
+                                    (request or "").strip() or CONTINUE_REQUEST, allow_exit, slug, base_ref=base_ref,
+                                    publish=publish, allow_double=allow_double, channel=channel, chat=chat)
+
+
+def delete(slug: str) -> Dict[str, Any]:
+    """`DELETE /v1/projects/{slug}`: prima la cartella sul runner (un commit), poi il progetto, il piano e gli eventi; i
+    task e la conversazione restano, senza progetto. Se il runner non toglie la cartella non si elimina niente."""
+    from app.projects import execution
+
+    _lookup(slug)
+    with execution.project_lock(slug):
+        if (any(i["status"] == "running" for i in store.items(slug))
+                or any(t["status"] in task_store.ACTIVE for t in task_store.project_tasks(slug))):
+            raise ProjectError(409, "items_running", "Ci sono lavori in corso: fermali prima di eliminare il progetto.")
+        rc = _client()
+        with _IMPORT_LOCK:
+            try:
+                answer = rc.delete_project(slug)
+            except client.RunnerError as e:
+                if not (e.status == 404 and e.code == "project_not_found"):  # la cartella non c'era già più
+                    raise _runner_error(e) from None
+                answer = {}
+            store.delete(slug)
+            task_store.unlink_project(slug)
+    logger.info(f"Progetto '{slug}' eliminato")
+    return {"slug": slug, "commit": answer.get("commit"), "pushed": answer.get("pushed"),
+            "push_error": answer.get("push_error")}

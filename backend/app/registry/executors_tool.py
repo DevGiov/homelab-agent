@@ -1,18 +1,18 @@
 """Registry degli esecutori esterni (docs/tasks/T5A_CONTRACT.md, punto 5.2).
 
-- `start_external_task`: affida un lavoro di codice a Claude Code, agy o Grok sul repository di un runner. Crea un task
+- `start_external_task`: affida un lavoro di codice a una CLI del runner (`app.executors.clis`) sul suo repository. Crea un task
   esterno (stessa validazione della Web UI) e risponde subito: l'esito arriva nella conversazione. Il brief è un'uscita di
   dati verso la CLI: il controllo delle uscite del registry (`flows`, destinazione `executor:<cli>`) vale come per ogni tool.
 
 Tool interno, non esposto al modello: `external_delete_branch` elimina il ramo del job sul runner (lo usa solo il ritorno
-indietro dei task, T3_CONTRACT); un ramo già sparito conta come annullato. Pubblicare un ramo NON è un tool: lo fa solo
-l'utente dalla Web UI (T5B_CONTRACT).
+indietro dei task, T3_CONTRACT); un ramo già sparito conta come annullato. Pubblicare un ramo NON è un tool e
+`start_external_task` non lo autorizza: lo fa l'utente dalla Web UI, o il lavoratore se l'utente l'ha deciso prima
+(T7_1_CONTRACT, 3.3). Avviare un lavoro chiede sempre conferma all'utente (app.security.policy).
 """
 import logging
 from typing import Any, Dict, List
 
-from app.executors import client, service
-from app.executors.config import CLI_NAMES, CLIS
+from app.executors import client, clis, service
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.executors")
@@ -27,17 +27,21 @@ class ExecutorsRegistry(BaseToolRegistry):
         return "executors"
 
     def get_tools(self) -> List[Dict[str, Any]]:
-        names = ", ".join(f"'{cli}' = {CLI_NAMES[cli]}" for cli in CLIS)
+        listed = clis.peek()  # senza aspettare il runner: lo schema si costruisce a ogni messaggio
+        names = ", ".join(f"'{c.id}' = {c.name}" + (" (modello locale)" if c.local else "") for c in listed)
+        cli: Dict[str, Any] = {"type": "string", "description": f"L'agente: {names}." if listed else "L'id dell'agente."}
+        if listed:
+            cli["enum"] = [c.id for c in listed]
         return [{
             "name": START,
-            "description": "Affida un lavoro di programmazione a un agente esterno (Claude Code, agy o Grok) che lavora su un "
+            "description": "Affida un lavoro di programmazione a un agente esterno che lavora su un "
                            "repository del workspace, su un ramo suo, e riporta diff e test. Vale per lavori lunghi su "
                            "codice; il tool risponde subito e l'esito arriva nella conversazione. Funziona solo se gli agenti "
                            "esterni sono attivi nelle impostazioni.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "cli": {"type": "string", "enum": list(CLIS), "description": f"L'agente: {names}."},
+                    "cli": cli,
                     "repo": {"type": "string", "description": "Il repository, come percorso relativo alla radice del "
                                                               "workspace (per esempio 'progetti/agent-projects')."},
                     "request": {"type": "string", "description": "Il brief completo, scritto con il contesto della "
@@ -46,6 +50,8 @@ class ExecutorsRegistry(BaseToolRegistry):
                     "project": {"type": "string", "description": "Lo slug di un progetto, se il lavoro ne fa parte "
                                                                  "(facoltativo): l'agente ne legge il contesto e il suo "
                                                                  "rapporto resta nella cartella del progetto."},
+                    "base_ref": {"type": "string", "description": "Il ramo (o commit) da cui partire (facoltativo): per "
+                                                                  "continuare un lavoro lasciato su un ramo wip/ o agent/."},
                 },
                 "required": ["cli", "repo", "request"],
             },

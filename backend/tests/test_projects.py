@@ -18,6 +18,7 @@ from test_tasks_external import (
     FakeRunner,
     _clean_settings,
     _until,
+    call_tool,
     client,
     detail,
     events,
@@ -37,6 +38,7 @@ from app.agent.mode_policy import get_mode_policy
 from app.api.main import api
 from app.core.config import settings
 from app.executors import client as runner_client
+from app.projects import card as cards
 from app.projects import names, service
 from app.projects import store as pstore
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
@@ -102,6 +104,14 @@ class ProjectsRunner(FakeRunner):
             self.projects[body["slug"]]["files"]["README.md"] = f"# {body['title']}\n\n{body['goal']}\n"
             return httpx.Response(201, json={"slug": body["slug"], "commit": self._commit(), "pushed": self.pushed,
                                              "push_error": None})
+        removed = re.fullmatch(r"/projects/([^/]+)", path)
+        if removed and method == "DELETE":
+            if self.fail_commit:
+                return self._error(500, "commit_failed")
+            if self.projects.pop(removed.group(1), None) is None:
+                return self._error(404, "project_not_found")
+            return httpx.Response(200, json={"slug": removed.group(1), "commit": self._commit(), "pushed": self.pushed,
+                                             "push_error": None if self.pushed else "rete assente"})
         match = re.fullmatch(r"/projects/([^/]+)/files(?:/(.+))?", path)
         project = self.projects.get(match.group(1)) if match else None
         if project is None:
@@ -965,7 +975,7 @@ def test_a_task_names_its_project_and_an_unknown_one_is_422(client, on, mgr):
     bad = task_in_project(client, "non-c-e")
     assert (bad.status_code, err(bad)["code"]) == (422, "unknown_project")
     assert on.calls_to("POST", "/jobs") == [] or len(on.calls_to("POST", "/jobs")) <= 1
-    without = post(client)
+    without = post(client, allow_double=True)
     assert without.status_code == 201 and without.json()["project"] is None
     assert [t["task_id"] for t in store.project_tasks(slug)] == [res.json()["task_id"]]
 
@@ -978,8 +988,9 @@ def test_the_brief_of_a_project_task_ends_with_the_project_line(client, on, mgr)
     [(_, _, body)] = on.calls_to("POST", "/jobs")
     footer = (f"Progetto: {slug}. Il contesto è nella cartella {PROJECTS_REPO}/{slug}/ del workspace: leggi README.md, "
               "brief.md e plan.md prima di cominciare.")
-    assert body["brief"].startswith("Aggiungi un test\n\nRepository: " + REPO)
-    assert body["brief"].endswith("cosa non hai potuto fare.\n" + footer)
+    assert body["brief"].startswith("Aggiungi un test\n\n") and "\n\nRepository: " + REPO in body["brief"]
+    assert "cosa non hai potuto fare.\n" + footer + "\nChiudi il rapporto con le sezioni `## Stato`" in body["brief"]
+    assert body["brief"].endswith("aggiornano la scheda del progetto.")
     assert store.get(task_id)["project"] == slug
 
 
@@ -1011,7 +1022,7 @@ def test_the_worker_writes_brief_md_when_the_job_is_created_and_report_md_when_i
     assert "Ho cambiato x.py e i test passano." in report
     written = [(w[1], w[2].get("message")) for w in on.writes if w[1].startswith("tasks/")]
     assert written == [(brief_path, f"task {task_id}: brief"), (report_path, f"task {task_id}: report")]
-    file_events = [e for e in pstore.events(slug) if e["type"] == "file"]
+    file_events = [e for e in pstore.events(slug) if e["type"] == "file" and e["data"]["path"] != cards.FILE]
     assert [e["data"]["path"] for e in file_events] == [brief_path, report_path]
     assert all(e["data"]["by"] == "agent" and e["data"]["task_id"] == task_id for e in file_events)
 
@@ -1049,7 +1060,7 @@ def test_a_task_that_never_got_a_job_still_writes_its_report(client, on, mgr, mo
 
     monkeypatch.setattr(on, "_route", refuse)
     set_fields(max_parallel_total=3, max_parallel_per_cli=2)
-    second = post(client, project=slug, request="Due").json()["task_id"]
+    second = post(client, project=slug, request="Due", allow_double=True).json()["task_id"]
 
     wait_status(second, "failed")
     assert _until(lambda: f"tasks/{second}/report.md" in on.files(slug))
@@ -1092,14 +1103,12 @@ def test_the_tool_start_external_task_takes_a_project(on, mgr, real_registry):
     on.add("nas")
     args = {"cli": "claude", "repo": REPO, "request": "Rifattorizza x.py", "project": "nas"}
 
-    res = real_registry.execute_tool("start_external_task", args, ["executors"], thread_id="t-chat", mode="act",
-                                     security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    res = call_tool(real_registry, args)
 
     assert "task_id" in res and store.get(res["task_id"])["project"] == "nas"
     assert _until(lambda: store.get(res["task_id"])["job_id"])
-    assert on.calls_to("POST", "/jobs")[0][2]["brief"].endswith("prima di cominciare.")
-    bad = real_registry.execute_tool("start_external_task", {**args, "project": "non-c-e"}, ["executors"],
-                                     thread_id="t-chat", mode="act", security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    assert "Progetto: nas. " in on.calls_to("POST", "/jobs")[0][2]["brief"]
+    bad = call_tool(real_registry, {**args, "project": "non-c-e"})
     assert bad["code"] == "unknown_project"
     schema = next(t for t in real_registry.get_tools_for_mode(["executors"]))["parameters"]
     assert "project" in schema["properties"] and "project" not in schema["required"]

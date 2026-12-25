@@ -28,6 +28,8 @@ from test_tasks_external import (
     REPO,
     _clean_settings,
     _until,
+    call_tool,
+    cli_entry,
     client,
     events,
     final_message,
@@ -45,6 +47,7 @@ from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.mode_policy import get_mode_policy
 from app.api import agent_runner
 from app.core.config import settings
+from app.executors import clis
 from app.memory import thread_store
 from app.projects import execution, names, plan, service
 from app.projects import store as pstore
@@ -292,6 +295,7 @@ def test_the_plan_routes_need_the_api_key(on, monkeypatch):
 # --- Il tool (punto 2) -------------------------------------------------------------------------------
 
 def test_set_plan_is_an_act_and_plan_tool_not_an_ask_one(real_registry):
+    clis.remember({"clis": [cli_entry("claude", "Claude Code"), cli_entry("agy", "agy"), cli_entry("grok", "Grok")]})
     for mode in ("act", "plan"):
         assert "projects" in get_mode_policy(mode).allowed_registries
     assert "project_set_plan" in [t["name"] for t in real_registry.get_tools_for_mode(["projects"])]
@@ -533,15 +537,19 @@ def test_the_external_tool_in_the_project_thread_takes_the_project(on, mgr, real
     thread_id = execution.ensure_thread(SLUG)
     args = {"cli": "claude", "repo": REPO, "request": "Rifattorizza x.py"}
 
-    res = real_registry.execute_tool("start_external_task", args, ["executors"], thread_id=thread_id, mode="act",
-                                     security_mode="dangerous", tag=flows.PUBLIC_TAG)
-    explicit = real_registry.execute_tool("start_external_task", {**args, "project": SLUG}, ["executors"],
-                                          thread_id="t-altra", mode="act", security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    def finish(task_id):  # un solo lavoro alla volta sullo stesso progetto e repository: il primo si chiude
+        assert _until(lambda: store.get(task_id)["job_id"])
+        on.complete(store.get(task_id)["job_id"])
+        assert _until(lambda: store.get(task_id)["status"] == "completed")
+
+    res = call_tool(real_registry, args, thread_id=thread_id)
+    finish(res["task_id"])
+    explicit = call_tool(real_registry, {**args, "project": SLUG}, thread_id="t-altra")
 
     assert store.get(res["task_id"])["project"] == SLUG
     assert store.get(explicit["task_id"])["project"] == SLUG
-    outside = real_registry.execute_tool("start_external_task", args, ["executors"], thread_id="t-altra", mode="act",
-                                         security_mode="dangerous", tag=flows.PUBLIC_TAG)
+    finish(explicit["task_id"])
+    outside = call_tool(real_registry, {**args, "request": "Un altro lavoro"}, thread_id="t-altra")
     assert store.get(outside["task_id"])["project"] is None
 
 
@@ -1086,7 +1094,8 @@ def test_an_external_job_runs_and_the_plan_goes_on_when_the_runner_finishes_it(c
     task = item_task("bb")
     wait_job(env.runner)
     assert task["status"] in ("submitted", "working") and statuses()["cc"] == "planned"
-    assert env.runner.calls_to("POST", "/jobs")[0][2]["brief"].startswith("Fai bb.\n\nRepository:")
+    brief = env.runner.calls_to("POST", "/jobs")[0][2]["brief"]
+    assert brief.startswith("Fai bb.\n\n") and "\n\nRepository:" in brief
     env.runner.complete(job_of(env, task)["job_id"])
 
     wait_item("bb", "done")
@@ -1100,11 +1109,11 @@ def test_the_report_of_an_external_job_is_in_the_project_before_the_next_job_sta
     order = []
     write, route = service.write_task_file, env.runner._route
 
-    def slow_report(slug, path, content, task_id, message):
+    def slow_report(slug, path, content, *args):
         if path.endswith("/report.md"):
             order.append("report scritto: inizio")
             time.sleep(0.3)  # il runner è lento a salvare il rapporto: il lavoro dopo non deve partire prima
-        result = write(slug, path, content, task_id, message)
+        result = write(slug, path, content, *args)
         if path.endswith("/report.md"):
             order.append("report scritto: fine")
         return result

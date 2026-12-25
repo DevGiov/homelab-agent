@@ -30,6 +30,9 @@ ONCE_PREFIX = "once:"
 ONCE_TTL_SECONDS = 120
 # Dopo il "Sì" l'azione deve partire subito: un lavoro in coda che riprende più tardi chiede di nuovo
 ONCE_USE_SECONDS = 30
+# Tool che partono solo con il "Sì" di una persona, ogni volta (docs/tasks/T7_1_CONTRACT.md, 1.3): nessuna modalità di
+# sicurezza, permesso o revisore li fa partire, e "per questa chat" e "sempre" valgono per quella chiamata sola
+ALWAYS_ASK = frozenset({"start_external_task"})
 
 
 @dataclass
@@ -584,6 +587,8 @@ def resolve_approval(
                 logger.warning(f"Approval {request_id}: '{resolved_by}' non è uno schermo, resta in attesa")
                 return None
             normalized_action = "approve"
+        if req.tool_name in ALWAYS_ASK:
+            normalized_action = "approve"  # nessun permesso, nemmeno per l'uscita di dati della stessa scheda
         req.status = "approved"
         req.resolved_by = resolved_by
         req.approved_at = time.time()

@@ -24,7 +24,7 @@
   marcato `Annulla: <richiesta>`. Un'inversa che chiederebbe una conferma non si esegue (la richiesta si chiude, ISS-43)
   e l'effetto resta da sistemare a mano; un oggetto già sparito conta come annullato. Ogni effetto scrive un evento
   `revert`; l'esito è un messaggio nella conversazione di partenza (e la notifica al canale, se il task è nato lì).
-- **Task esterni** (T5A_CONTRACT). Un task con `executor` (`claude`, `agy`, `grok`) lo esegue il runner: un lavoratore
+- **Task esterni** (T5A_CONTRACT). Un task con `executor` (una CLI del runner, `app.executors.clis`) lo esegue il runner: un lavoratore
   diverso (app.tasks.external) che non chiama modelli, con i suoi posti nello scheduler (`executors.max_parallel_total` e
   `max_parallel_per_cli`). Non si mette in pausa (409 `not_pausable`); le note e l'annullamento vanno al job.
 - **Progetti** (T4B_CONTRACT). Un task nato nella conversazione di un progetto ne prende lo slug (`project`); un task che è
@@ -176,17 +176,19 @@ class TaskManager:
     def create_task(self, thread_id: str, request: str, mode: str, options: Dict[str, Any],
                     tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
                     repo: Optional[str] = None, project: Optional[str] = None,
-                    project_item: Optional[str] = None) -> Dict[str, Any]:
+                    project_item: Optional[str] = None, base_ref: Optional[str] = None,
+                    publish: bool = False) -> Dict[str, Any]:
         """Un task `submitted` con gli argomenti del turno (`options`: provider, modello, ricerca web, immagini,
         sicurezza, livello, canale e chat di partenza). Non parte finché qualcuno non chiama `schedule`.
         `executor` e `repo`: un task per un esecutore esterno (T5A_CONTRACT); `project`: il suo progetto (T4A_CONTRACT),
         che se manca è quello di cui `thread_id` è la conversazione (T4B_CONTRACT, punto 3); `project_item`: il lavoro del
-        piano di cui è il task."""
+        piano di cui è il task. `base_ref`, `publish`: il ramo di partenza di un lavoro esterno e l'autorizzazione a
+        pubblicarlo (T7_1_CONTRACT, 3.3)."""
         options = dict(options)
         channel, chat = options.pop("channel", None), options.pop("channel_chat", None)
         project = project or projects_store.slug_for_thread(thread_id)
         task = store.create(thread_id, request, mode, options, options.get("provider"), tag, channel, chat, executor, repo,
-                            project, project_item)
+                            project, project_item, base_ref, publish)
         how = f"esecutore {executor} su {repo}" if executor else f"{mode}, provider {task['provider']}"
         logger.info(f"Task '{task['task_id']}' creato dal thread '{thread_id}' ({how})")
         return task
@@ -835,8 +837,10 @@ def get_manager() -> TaskManager:
 def create_task(thread_id: str, request: str, mode: str, options: Dict[str, Any],
                 tag: Optional[Dict[str, Any]], executor: Optional[str] = None,
                 repo: Optional[str] = None, project: Optional[str] = None,
-                project_item: Optional[str] = None) -> Dict[str, Any]:
-    return get_manager().create_task(thread_id, request, mode, options, tag, executor, repo, project, project_item)
+                project_item: Optional[str] = None, base_ref: Optional[str] = None,
+                publish: bool = False) -> Dict[str, Any]:
+    return get_manager().create_task(thread_id, request, mode, options, tag, executor, repo, project, project_item,
+                                     base_ref, publish)
 
 
 def schedule() -> List[str]:

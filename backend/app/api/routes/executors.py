@@ -11,7 +11,8 @@ router = APIRouter(tags=["executors"])
 
 @router.get("/v1/executors", dependencies=[Depends(verify_api_key)])
 def get_executors():
-    """`{"ready", "clis": [{id, name, enabled, available, running, today}], "limits", "runner": {reachable, error}}`."""
+    """`{"ready", "clis": [{id, name, enabled, available, running, today, commands, resume, local}], "limits",
+    "runner": {reachable, error}}`."""
     return service.overview()
 
 
@@ -20,5 +21,16 @@ def get_repos():
     """`{"repos": [{path, branch, kind}]}` come li dà il runner. 409 `executors_disabled`, 502 `runner_unreachable`."""
     try:
         return {"repos": service.repos()}
+    except ExecutorError as e:
+        raise HTTPException(status_code=e.status, detail=e.detail) from e
+
+
+@router.get("/v1/executors/branches", dependencies=[Depends(verify_api_key)])
+def get_branches(repo: str):
+    """I rami `wip/` e `agent/` di un repository, come li dà il runner: `{"repo", "default", "fetched", "fetch_error",
+    "branches": [{name, sha, date, subject, ahead, behind}]}`. 409 `executors_disabled`, 502 `runner_unreachable`, o
+    l'errore del runner sul repository."""
+    try:
+        return service.branches(repo)
     except ExecutorError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from e

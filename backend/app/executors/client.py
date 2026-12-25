@@ -16,6 +16,8 @@ READ_TIMEOUT = 10.0
 WRITE_TIMEOUT = 15.0
 # Una pubblicazione è un push (60 s al massimo sul runner, T5B_CONTRACT 1); lo stesso vale per eliminare un ramo pubblicato
 PUBLISH_TIMEOUT = 70.0
+# L'elenco dei rami fa prima un fetch dal remoto (T7_1_CONTRACT, 2.3)
+BRANCHES_TIMEOUT = 45.0
 # Una scrittura nel repository dei progetti fa pull, commit e push (20 s + 30 s al massimo, T4A_CONTRACT 1.4)
 PROJECT_WRITE_TIMEOUT = 60.0
 
@@ -74,8 +76,21 @@ class RunnerClient:
     def repos(self) -> List[Dict[str, Any]]:
         return self._call("GET", "/repos", READ_TIMEOUT).get("repos") or []
 
-    def create_job(self, cli: str, repo: str, brief: str, minutes: Optional[int] = None) -> Dict[str, Any]:
+    def branches(self, repo: str) -> Dict[str, Any]:
+        """I rami `wip/` e `agent/` di `origin`, con quanto distano da quello di default (T7_1_CONTRACT, 2.3)."""
+        return self._call("GET", f"/branches?repo={quote(repo, safe='')}", BRANCHES_TIMEOUT)
+
+    def create_job(self, cli: str, repo: str, brief: str, minutes: Optional[int] = None, base_ref: Optional[str] = None,
+                   project: Optional[str] = None, offline: bool = False) -> Dict[str, Any]:
+        """`base_ref`: il ramo da cui partire; `project`: lo slug del progetto, la cui cartella l'area protetta mostra;
+        `offline`: nell'area protetta niente rete tranne il modello."""
         body: Dict[str, Any] = {"cli": cli, "repo": repo, "brief": brief}
+        if base_ref:
+            body["base_ref"] = base_ref
+        if project:
+            body["project"] = project
+        if offline:
+            body["offline"] = True
         if minutes:
             body["limits"] = {"minutes": minutes}
         return self._call("POST", "/jobs", WRITE_TIMEOUT, body)
@@ -118,6 +133,12 @@ class RunnerClient:
         if names.slug_problem(slug):
             raise RunnerError(names.slug_problem(slug) or "", 422, "bad_slug")
         return self._call("POST", "/projects", PROJECT_WRITE_TIMEOUT, {"slug": slug, "title": title, "goal": goal})
+
+    def delete_project(self, slug: str) -> Dict[str, Any]:
+        """Toglie la cartella del progetto, con un commit e un push (T7_1_CONTRACT, 2.4)."""
+        if names.slug_problem(slug):
+            raise RunnerError(names.slug_problem(slug) or "", 422, "bad_slug")
+        return self._call("DELETE", f"/projects/{slug}", PROJECT_WRITE_TIMEOUT)
 
     def project_files(self, slug: str) -> Dict[str, Any]:
         return self._call("GET", self._project_url(slug), READ_TIMEOUT)

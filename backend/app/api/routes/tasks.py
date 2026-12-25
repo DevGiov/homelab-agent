@@ -35,6 +35,9 @@ class ExternalTask(BaseModel):
     request: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=service.MAX_REQUEST)]
     allow_exit: bool = False
     project: Optional[str] = None  # lo slug di un progetto (T4A_CONTRACT, punto 6); deve esistere
+    base_ref: Optional[str] = None  # il ramo da cui partire (T7_1_CONTRACT, punto 3.3)
+    publish: bool = False  # l'utente autorizza a pubblicare il ramo alla fine
+    allow_double: bool = False  # l'utente conferma un secondo lavoro sullo stesso ramo o progetto
     # Modalità della conversazione (docs/memory/CHAT_MODES_DESIGN.md), come in `ChatRequest`
     isolated: Optional[bool] = None
     clean: Optional[bool] = None
@@ -45,10 +48,10 @@ def create_external_task(body: ExternalTask):
     """Un task per un esecutore esterno: 201 con il `TaskSummary`. 409 `executors_disabled`, 422 `unknown_cli`,
     `cli_disabled`, `unknown_repo`, 502 `runner_unreachable`, 429 `daily_limit`, 409 `flow_denied` (`detail` con `label`,
     `destination` e `can_override`); 422 `unknown_project` se il progetto indicato non esiste; 409 `incognito` se la
-    conversazione è in incognito."""
+    conversazione è in incognito; 422 `bad_base_ref`; 409 `already_working` (`detail` con `can_override` e `task_id`)."""
     try:
         return service.create_from_ui(body.thread_id, body.cli, body.repo, body.request, body.allow_exit, body.project,
-                                      body.isolated, body.clean)
+                                      body.isolated, body.clean, body.base_ref, body.publish, body.allow_double)
     except ExecutorError as e:
         raise HTTPException(status_code=e.status, detail=e.detail) from e
 

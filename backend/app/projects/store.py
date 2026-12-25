@@ -140,6 +140,13 @@ def events(slug: str, limit: int = EVENTS_SHOWN) -> List[Dict[str, Any]]:
 
 # --- La conversazione ----------------------------------------------------------------------------------
 
+def delete(slug: str) -> None:
+    """Il progetto, il suo piano e i suoi eventi (una transazione)."""
+    with _connect() as conn:
+        for table in ("project_items", "project_events", "projects"):
+            conn.execute(f"DELETE FROM {table} WHERE slug = ?", (slug,))
+
+
 def claim_thread(slug: str, thread_id: str) -> bool:
     """Lega la conversazione al progetto se non ne ha una; False se ce n'era già una (la chiamata dopo non ne crea un'altra)."""
     with _connect() as conn:
