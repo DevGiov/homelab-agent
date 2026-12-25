@@ -302,10 +302,20 @@ class Runner:
         guard = asyncio.create_task(self._guard_disk(run))
         try:
             await run.place.open()
+            await self._warm(run)
             await self._work(run, job, worktree, base_sha, started, deadline)
         finally:
             guard.cancel()
             await run.place.close()
+
+    async def _warm(self, run: Run) -> None:
+        """Wait for the model, unless the job is stopped meanwhile."""
+        assert run.place
+        waiting = asyncio.create_task(run.place.warm())
+        while not waiting.done() and not run.cancel_requested and not run.disk_full:
+            await asyncio.wait({waiting}, timeout=0.5)
+        waiting.cancel()
+        await asyncio.gather(waiting, return_exceptions=True)
 
     async def _guard_disk(self, run: Run) -> None:
         while True:

@@ -268,6 +268,15 @@ class Gateway:
             if not started:
                 _respond(writer, 502, {"error": {"message": "il modello non risponde"}})
 
+    async def warm(self) -> None:
+        """Have the model loaded before a CLI needs it: that takes a minute, and a CLI may spend it badly."""
+        if self.model and self.http:
+            body = {"model": self.model.name, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}
+            try:
+                await self.http.post(self.model.url + "/chat/completions", json=body)
+            except httpx.HTTPError as err:
+                self.tell(f"[area protetta] il modello non risponde ({type(err).__name__})")
+
     # ── the packages ──────────────────────────────────────────────────────────
 
     async def _packages(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

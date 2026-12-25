@@ -53,6 +53,9 @@ class Workplace:
         await asyncio.to_thread(self.collector.prepare)
         await self.gateway.open()
 
+    async def warm(self) -> None:
+        await self.gateway.warm()
+
     async def close(self) -> None:
         try:
             await self.settle()

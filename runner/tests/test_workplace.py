@@ -11,7 +11,7 @@ import pytest
 from conftest import HERE, cli_tables, git, submit, wait_status
 from test_sandbox import real
 
-from agent_runner import harvest, runner, sandbox, store, workplace
+from agent_runner import gateway, harvest, runner, sandbox, store, workplace
 from agent_runner.config import ConfigError, parse
 from agent_runner.workplace import Workplace, why_not
 
@@ -105,6 +105,26 @@ def test_a_note_resumes_in_the_same_home_and_cancel_stops_everything(app) -> Non
         assert wait_status(client, second, "canceled")["result"]["changed_paths"] == ["prima.txt"]
         units = subprocess.run(["systemctl", "--user", "list-units", "--no-legend", f"agent-job-{second}*"], capture_output=True, text=True)
         assert units.stdout == ""
+
+
+@real
+def test_the_model_is_loaded_before_the_cli_starts(app, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    async def slow(self) -> None:
+        asked.append(self.model.name if self.model else None)
+        await asyncio.sleep(3)
+
+    monkeypatch.setattr(gateway.Gateway, "warm", slow)
+    with app() as client:
+        first = submit(client, "EDIT:a=1", cli="coder")
+        time.sleep(1.5)
+        assert [e["kind"] for e in client.get(f"/jobs/{first}").json()["events"]][-1] == "worktree"
+        assert wait_status(client, first, "completed")["result"]["commit"] and asked == ["il-modello"]
+        second = submit(client, "EDIT:a=1", cli="coder")
+        time.sleep(0.5)
+        client.post(f"/jobs/{second}/cancel")
+        assert wait_status(client, second, "canceled", timeout=2.5)["result"]["invocations"] == []
 
 
 @real

@@ -29,6 +29,9 @@ RULES = """# Regole del lavoro
 - L'ultimo messaggio è il rapporto: cosa hai cambiato, cosa hai verificato e con quale esito, cosa non hai potuto fare.
 """
 LINE = 300
+# Its engine sizes the memory it uses on that of the machine, not of the area: while it waits for an answer it would grow
+# until the cap ends it
+ENGINE_MEMORY = 1 << 30
 
 
 def seconds(spec):
@@ -123,7 +126,8 @@ def main():
     elif args.resume and not session:
         prompt = f"{before['prompt']}\n\nNota dell'utente: {prompt}"
     command = ["opencode", "run", "--format", "json"] + (["--session", session] if session else [])
-    env = {**os.environ, "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
+    env = {**os.environ, "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+           "BUN_JSC_forceRAMSize": str(ENGINE_MEMORY)}
     process = subprocess.Popen(command, cwd=args.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     late = threading.Event()
     timer = threading.Timer(seconds(args.timeout), lambda: (late.set(), process.kill()))
