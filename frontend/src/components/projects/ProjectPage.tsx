@@ -1,12 +1,16 @@
 import React, { useCallback, useEffect, useId, useState } from 'react';
-import { ArrowLeft, Check, FolderGit2, Loader2, MessagesSquare, Pencil, Plus, Square, X } from 'lucide-react';
-import { getExecutorRepos, getExecutors, type ExecutorRepo, type ExecutorsInfo } from '../../api/executors';
+import { ArrowLeft, Check, FolderGit2, Loader2, MessagesSquare, Pencil, Plus, Square, Trash2, X } from 'lucide-react';
+import { getExecutorRepos, type ExecutorRepo } from '../../api/executors';
+import { errorCode } from '../../api/http';
 import {
+  CARD_PATH,
   PHASE_LABELS,
   TITLE_MAX,
   approveMessage,
   approveProject,
+  cardTemplate,
   createProjectThread,
+  deleteProject,
   getApproveCheck,
   getProject,
   listProjects,
@@ -19,7 +23,9 @@ import {
   type ProjectDetail,
   type ProjectPhase,
 } from '../../api/projects';
+import { useBranches } from '../../hooks/useBranches';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useExecutors } from '../../hooks/useExecutors';
 import { navigate } from '../../hooks/useRoute';
 import { formatDate } from '../../utils/projectLabels';
 import { formatRoute, isPlainClick, type Route } from '../../utils/route';
@@ -28,15 +34,29 @@ import { saveButtonClass, secondaryButtonClass } from '../settings/channels/chan
 import { inputClass, labelClass } from '../settings/providers/providerStyles';
 import { ExternalTaskForm } from '../tasks/ExternalTaskForm';
 import { TaskRow } from '../tasks/TasksPanel';
+import { ContinueDialog } from './ContinueDialog';
+import { ProjectBranches } from './ProjectBranches';
 import { PhaseBadge } from './ProjectList';
 import { PhaseBar } from './PhaseBar';
 import { ProjectEvents } from './ProjectEvents';
 import { ProjectFiles } from './ProjectFiles';
 import { ProjectPlan } from './ProjectPlan';
+import { WorkStatus } from './WorkStatus';
 
 const LIST_ROUTE: Route = { view: 'projects', slug: null };
 /** Ogni quanto si rilegge il progetto mentre i lavori girano (fasi "In esecuzione" e "Verifica" possono cambiare da sole). */
 const REFRESH_MS = 5000;
+
+const dangerButtonClass =
+  'flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-500/40 text-rose-300 hover:bg-rose-500/10 text-xs cursor-pointer disabled:opacity-50';
+
+/** Perché il progetto non si è eliminato. */
+const deleteErrorMessage = (err: unknown): string => {
+  const code = errorCode(err);
+  if (code === 'items_running') return 'Ci sono lavori in corso: fermali prima di eliminare il progetto.';
+  if (code === 'runner_unreachable') return 'Il runner non risponde: il progetto non è stato eliminato.';
+  return projectErrorMessage(err, 'Progetto non eliminato');
+};
 
 /** Titolo del progetto, modificabile in linea: Invio salva, Esc annulla. */
 const TitleEditor: React.FC<{ title: string; onSave: (title: string) => Promise<boolean> }> = ({ title, onSave }) => {
@@ -115,7 +135,13 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [executors, setExecutors] = useState<ExecutorsInfo | null>(null);
+  const executors = useExecutors();
+  // La finestra "Continua con un agente": `from` è il ramo scelto dall'elenco
+  const [continuing, setContinuing] = useState<{ from: string | null } | null>(null);
+  const [started, setStarted] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  // Il ramo della scheda cambia a fine lavoro: l'elenco dei rami si rilegge, altrimenti quello nuovo mancherebbe
+  const branches = useBranches(executors?.ready ? project?.code_repo ?? null : null, project?.card?.branch ?? '');
   const [repos, setRepos] = useState<ExecutorRepo[]>([]);
   const [projectsRepo, setProjectsRepo] = useState<string | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -139,8 +165,7 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
 
   useEffect(() => {
     let alive = true;
-    // Senza gli agenti esterni pronti il pulsante dei lavori non compare; senza l'elenco dei repository il collegamento resta in sola lettura
-    getExecutors().then((info) => alive && setExecutors(info)).catch(() => {});
+    // Senza l'elenco dei repository il collegamento resta in sola lettura
     getExecutorRepos().then((r) => alive && setRepos(r.repos)).catch(() => {});
     // Il repository dei progetti: quello proposto per un lavoro quando il progetto non ha un repository di codice
     listProjects().then((l) => alive && setProjectsRepo(l.repo ?? null)).catch(() => {});
@@ -149,12 +174,13 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
     };
   }, []);
 
-  const phase = project?.phase;
+  // Si rilegge mentre i lavori del piano girano, o mentre il lavoro è in mano a un agente sul server
+  const live = project?.phase === 'running' || project?.card?.holder === 'server';
   useEffect(() => {
-    if (phase !== 'running') return;
+    if (!live) return;
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(timer);
-  }, [phase, load]);
+  }, [live, load]);
 
   const act = async (run: () => Promise<unknown>, failure: string): Promise<boolean> => {
     setBusy(true);
@@ -222,6 +248,31 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
     } finally {
       setBusy(false);
     }
+  };
+
+  const remove = async (title: string) => {
+    const ok = await confirm({
+      title: `Eliminare il progetto "${title}"?`,
+      message:
+        'Spariscono il progetto, la sua cartella (brief, scheda e altri file), il piano e la cronologia.\nRestano la conversazione, i lavori già fatti, il repository di codice con i suoi rami e le vecchie versioni dei file nella storia di git.',
+      confirmLabel: 'Elimina',
+    });
+    if (!ok) return;
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteProject(slug);
+      navigate(LIST_ROUTE);
+    } catch (err) {
+      setDeleteError(deleteErrorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openContinue = (from: string | null) => {
+    setStarted(false);
+    setContinuing({ from });
   };
 
   const showTask = (taskId: string) => {
@@ -323,6 +374,29 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
         )}
       </header>
 
+      <div className="stack-y-2">
+        <WorkStatus project={project} ready={!!executors?.ready} onContinue={() => openContinue(null)} />
+        {started && (
+          <p role="status" className="text-xs text-emerald-300">
+            Lavoro avviato: lo trovi fra i lavori del progetto.
+          </p>
+        )}
+      </div>
+      {continuing && executors && (
+        <ContinueDialog
+          project={project}
+          info={executors}
+          branches={branches}
+          from={continuing.from}
+          onClose={() => setContinuing(null)}
+          onStarted={() => {
+            setContinuing(null);
+            setStarted(true);
+            void load();
+          }}
+        />
+      )}
+
       <PhaseBar
         phase={project.phase}
         busy={busy}
@@ -342,6 +416,16 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
         onSkip={(item) => void skip(item)}
         onShowTask={showTask}
       />
+
+      <ProjectFiles
+        slug={slug}
+        files={project.files}
+        filesError={project.files_error}
+        onSaved={() => void load()}
+        only={{ path: CARD_PATH, title: 'Scheda', template: () => cardTemplate(project) }}
+      />
+
+      {executors?.ready && project.code_repo && <ProjectBranches branches={branches} onContinue={openContinue} />}
 
       <ProjectFiles slug={slug} files={project.files} filesError={project.files_error} onSaved={() => void load()} />
 
@@ -379,6 +463,17 @@ export const ProjectPage: React.FC<{ slug: string }> = ({ slug }) => {
       </section>
 
       <ProjectEvents events={project.events} />
+
+      <div className="border-t border-border pt-3 stack-y-2">
+        <button type="button" onClick={() => void remove(project.title)} disabled={busy} className={dangerButtonClass}>
+          <Trash2 size={12} aria-hidden="true" /> Elimina il progetto
+        </button>
+        {deleteError && (
+          <p role="alert" className="text-xs text-rose-300 [overflow-wrap:anywhere]">
+            {deleteError}
+          </p>
+        )}
+      </div>
     </div>
   );
 };

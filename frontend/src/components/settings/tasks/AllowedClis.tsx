@@ -31,17 +31,20 @@ export const AllowedClis: React.FC<Props> = ({ settings, apply, disabled }) => {
     <fieldset className="stack-y-1.5 min-w-0" aria-label="Agenti ammessi">
       <FieldHead label="Agenti ammessi" testKey="disabled_clis" source={settings.disabled_clis.source} onReset={() => save(null)} disabled={disabled} />
       {clis.map((cli) => (
-        <div key={cli.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <div key={cli.id} className="flex items-start gap-2 min-w-0">
           <Toggle
             checked={!off.includes(cli.id)}
             onChange={(on) => save(on ? off.filter((id) => id !== cli.id) : [...off.filter((id) => id !== cli.id), cli.id])}
             label={cli.name}
             size="sm"
+            className="shrink-0"
           />
-          <span className="text-xs text-fg [overflow-wrap:anywhere]">{cli.name}</span>
-          {cli.commands && <span className={tag}>esegue comandi</span>}
-          {cli.local && <span className={tag}>modello locale</span>}
-          {!cli.available && <span className="text-xs text-amber-300">non disponibile sul runner</span>}
+          <div className="flex-1 min-w-0 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-xs text-fg [overflow-wrap:anywhere]">{cli.name}</span>
+            {cli.commands && <span className={tag}>esegue comandi</span>}
+            {cli.local && <span className={tag}>modello locale</span>}
+            {!cli.available && <span className="text-xs text-amber-300">non disponibile sul runner</span>}
+          </div>
         </div>
       ))}
       {clis.length === 0 && <p className="text-xs text-fg-muted">{executors ? 'Il runner non ha agenti configurati.' : 'Elenco degli agenti non disponibile.'}</p>}

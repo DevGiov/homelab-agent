@@ -9,29 +9,33 @@ export interface BranchesState {
   reload: () => void;
 }
 
-/** I rami di un repository (il runner fa prima un `fetch`, può volerci un po'). Senza repository non chiede niente. */
-export function useBranches(repo: string | null): BranchesState {
-  const [result, setResult] = useState<{ repo: string; data: ExecutorBranches | null; error: string | null } | null>(null);
+/**
+ * I rami di un repository (il runner fa prima un `fetch`, può volerci un po'). Senza repository non chiede niente.
+ * Quando cambia `version` (per esempio il ramo della scheda) l'elenco di prima non vale più e si rilegge.
+ */
+export function useBranches(repo: string | null, version = ''): BranchesState {
+  const key = `${repo}\n${version}`;
+  const [result, setResult] = useState<{ key: string; data: ExecutorBranches | null; error: string | null } | null>(null);
   const [tick, setTick] = useState(0);
 
   useEffect(() => {
     if (!repo) return;
     let alive = true;
     getExecutorBranches(repo)
-      .then((data) => alive && setResult({ repo, data, error: null }))
-      .catch((err) => alive && setResult({ repo, data: null, error: externalErrorMessage(err) }));
+      .then((data) => alive && setResult({ key, data, error: null }))
+      .catch((err) => alive && setResult({ key, data: null, error: externalErrorMessage(err) }));
     return () => {
       alive = false;
     };
-  }, [repo, tick]);
+  }, [repo, key, tick]);
 
   const reload = useCallback(() => {
     setResult(null);
     setTick((t) => t + 1);
   }, []);
 
-  // Una risposta di un altro repository non vale
-  const current = result && result.repo === repo ? result : null;
+  // Una risposta di un altro repository (o di un'altra versione) non vale
+  const current = result && result.key === key ? result : null;
   return { data: current?.data ?? null, error: current?.error ?? null, loading: !!repo && !current, reload };
 }
 
