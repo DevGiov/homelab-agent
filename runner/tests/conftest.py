@@ -86,6 +86,13 @@ def fakes(tmp_path: Path) -> dict[str, Path]:
     return out
 
 
+def cli_tables(fakes: dict[str, Path]) -> dict[str, dict]:
+    """The `[clis.<id>]` tables of the three fake wrappers: claude answers in JSON and can resume, the others do not."""
+    tables = {cli: {"name": cli, "wrapper": str(path)} for cli, path in fakes.items()}
+    tables["claude"] |= {"output": "json", "resume": True}
+    return tables
+
+
 @pytest.fixture
 def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callable[..., TestClient]:
     token_file = tmp_path / "token"
@@ -98,7 +105,7 @@ def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callabl
             "workspace_root": str(workspace),
             "data_dir": str(tmp_path / "data"),
             "token_file": str(token_file),
-            "wrappers": {cli: str(path) for cli, path in fakes.items()},
+            "clis": cli_tables(fakes),
             "limits": {"stop_grace_seconds": 1, **(limits or {})},
             "allow_work": allow_work or [],
             "test_commands": test_commands or {},

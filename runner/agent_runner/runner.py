@@ -25,6 +25,7 @@ OUTPUT_LINE_CAP = 4000
 OUTPUT_EVENTS_CAP = 5000
 NOTE_PREFIX = "Nota dell'utente arrivata durante il lavoro: "
 RESTART_REASON = "interrotto dal riavvio"
+REMOVED_REASON = "la CLI {cli} non è più nella configurazione del runner"
 # "Error: Not signed in", "[error] ...", "fatal: ...": the line that explains a failure, among those of the output
 ERROR_LINE = re.compile(r"\s*\W{0,2}(error|errore|fatal)\b\W", re.IGNORECASE)
 REASON_CAP = 300
@@ -101,7 +102,8 @@ class Runner:
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     async def start(self) -> None:
-        """After a restart: jobs that were working have lost their process; queued jobs start again."""
+        """After a restart: jobs that were working have lost their process; queued jobs start again, except those
+        of a CLI that is no longer configured."""
         for job in self.store.by_status("working"):
             self.store.update(job["id"], status="failed", reason=RESTART_REASON, finished_at=now())
             self.store.add_event(job["id"], "status", {"status": "failed", "reason": RESTART_REASON})
@@ -109,6 +111,9 @@ class Runner:
                 await gitops.remove_worktree(self.repo_path(job), self.worktree(job["id"]))
             except OSError:
                 log.warning("worktree di %s non rimossa", job["id"])
+        for job in self.store.by_status("submitted"):
+            if job["cli"] not in self.config.clis:  # the configuration is read only at start
+                self._finish(job["id"], "failed", REMOVED_REASON.format(cli=job["cli"]), None)
         self.schedule()
 
     async def shutdown(self) -> None:
@@ -186,14 +191,14 @@ class Runner:
         return "working"
 
     def note(self, job: dict, text: str) -> tuple[int, str]:
-        """Store a note. A running Claude session with a known id is stopped and resumed with the note;
+        """Store a note. A running session of a CLI that can resume is stopped and resumed with the note;
         everything else waits for the current invocation to end."""
         note_id = self.store.add_note(job["id"], text)
         run = self.runs.get(job["id"])
         mode = "queued"
         if (
             run is not None
-            and job["cli"] == "claude"
+            and self.config.clis[job["cli"]].resume
             and run.session_id
             and run.proc_kind == "wrapper"
             and run.proc is not None
@@ -244,6 +249,7 @@ class Runner:
     async def _execute(self, run: Run) -> None:
         job = self.store.get(run.job_id)
         assert job is not None
+        spec = self.config.clis[job["cli"]]
         job_id, repo, worktree = job["id"], self.repo_path(job), self.worktree(job["id"])
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -276,11 +282,11 @@ class Runner:
             self.store.mark_delivered([note["id"] for note in early])
             prompt += "\n\n" + "\n\n".join("Nota dell'utente: " + note["text"] for note in early)
 
-        if job["cli"] == "claude" and not run.session_id:
+        if spec.resume and not run.session_id:
             # L'id della sessione si sceglie prima: una nota può interrompere anche la prima esecuzione
             run.session_id = str(uuid.uuid4())
             self.store.update(job_id, session_id=run.session_id)
-        new_session = run.session_id if job["cli"] == "claude" else None
+        new_session = run.session_id if spec.resume else None
 
         while not run.cancel_requested:
             remaining = deadline - loop.time()
@@ -309,7 +315,7 @@ class Runner:
             self.store.mark_delivered([note["id"] for note in pending])
             texts = [note["text"] for note in pending]
             kind = "note"
-            if job["cli"] == "claude" and run.session_id:
+            if spec.resume and run.session_id:
                 prompt, resume = "\n\n".join(texts), run.session_id
             else:
                 prompt = "\n\n".join(NOTE_PREFIX + text for text in texts)
@@ -321,7 +327,7 @@ class Runner:
         refused = gitops.touches_agents_md(diff.paths)
         tests = None
         if job["test_command"] and not run.cancel_requested and not refused:
-            tests = await self._tests(run, worktree, job["test_command"])
+            tests = await self._tests(run, job, worktree)
         commit = None
         if not diff.empty and not refused:
             commit = await gitops.commit_index(worktree, f"agent-runner: job {job_id} ({job['cli']})")
@@ -356,16 +362,24 @@ class Runner:
 
     def _command(self, job: dict, worktree: Path, resume: str | None, minutes: int,
                  new_session: str | None = None) -> list[str]:
-        command = [str(self.config.wrappers[job["cli"]]), "--dir", str(worktree), "--timeout", f"{minutes}m"]
-        if job["cli"] == "claude":
+        """The argv that starts the job's wrapper in its worktree. The only place that builds it."""
+        spec = self.config.clis[job["cli"]]
+        command = [str(spec.wrapper), "--dir", str(worktree), "--timeout", f"{minutes}m"]
+        if spec.output == "json":
             command.append("--json")
+        if spec.resume:
             if resume:
                 command += ["--resume", resume]
             elif new_session:
                 command += ["--session-id", new_session]
-        if self.under_work(self.repo_path(job)):  # only reachable when the repo is in allow_work
+        # only reachable when the repo is in allow_work; a sandboxed wrapper does not know the option
+        if self.under_work(self.repo_path(job)) and not spec.sandbox:
             command.append("--allow-work")
         return command + ["-"]  # the prompt goes on stdin
+
+    def _test_argv(self, job: dict, worktree: Path) -> list[str]:
+        """The argv that runs the job's test command in its worktree. The only place that builds it."""
+        return list(job["test_command"])
 
     async def _invoke(
         self, run: Run, job: dict, worktree: Path, prompt: str, kind: str, resume: str | None,
@@ -408,7 +422,7 @@ class Runner:
         inv.interrupted_for_note = run.note_interrupt
         run.note_interrupt = False
         inv.seconds = round(loop.time() - began, 1)
-        inv.report, inv.session_id, usage = self._parse_output(job["cli"], stdout)
+        inv.report, inv.session_id, usage = self._parse_output(self.config.clis[job["cli"]].output, stdout)
         inv.usage = usage or inv.usage
         self.event(job["id"], "invocation_end", {
             "number": number, "exit_code": inv.exit_code, "interrupted_for_note": inv.interrupted_for_note,
@@ -417,9 +431,9 @@ class Runner:
         return inv
 
     @staticmethod
-    def _parse_output(cli: str, stdout: str) -> tuple[str, str | None, dict | None]:
+    def _parse_output(output: str, stdout: str) -> tuple[str, str | None, dict | None]:
         report = stdout.strip()
-        if cli != "claude" or not report:
+        if output != "json" or not report:
             return report[:REPORT_CAP], None, None
         try:
             data = json.loads(report)
@@ -453,16 +467,17 @@ class Runner:
             elif run.output_events == OUTPUT_EVENTS_CAP + 1:
                 self.event(run.job_id, "output", {"line": "[runner: altre righe di output non registrate]"})
 
-    async def _tests(self, run: Run, worktree: Path, argv: list[str]) -> dict:
+    async def _tests(self, run: Run, job: dict, worktree: Path) -> dict:
         """The configured test command, as argv in the worktree: no shell, with a timeout."""
-        self.event(run.job_id, "tests", {"command": argv})
+        command = job["test_command"]  # what was asked for: it is what the events and the result report
+        self.event(run.job_id, "tests", {"command": command})
         try:
             proc = await asyncio.create_subprocess_exec(
-                *argv, cwd=worktree, start_new_session=True,
+                *self._test_argv(job, worktree), cwd=worktree, start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             )
         except OSError as err:
-            return {"command": argv, "exit_code": None, "timed_out": False, "output_tail": f"non avviato: {err}"}
+            return {"command": command, "exit_code": None, "timed_out": False, "output_tail": f"non avviato: {err}"}
         run.proc, run.proc_kind = proc, "tests"
         tail = bytearray()
 
@@ -485,7 +500,7 @@ class Runner:
         finally:
             run.proc, run.proc_kind = None, ""
         result = {
-            "command": argv, "exit_code": proc.returncode, "timed_out": timed_out,
+            "command": command, "exit_code": proc.returncode, "timed_out": timed_out,
             "output_tail": tail.decode(errors="replace"),
         }
         self.event(run.job_id, "tests_end", {"exit_code": proc.returncode, "timed_out": timed_out})

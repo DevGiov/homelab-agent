@@ -22,7 +22,7 @@ def test_token_is_required(make_app, headers):
         del client.headers["X-Runner-Token"]
         for method, path in [("get", "/jobs"), ("post", "/jobs"), ("get", "/jobs/abc"), ("post", "/jobs/abc/cancel"),
                              ("get", "/jobs/abc/stream"), ("delete", "/jobs/abc/branch"),
-                             ("get", "/info"), ("get", "/repos")]:
+                             ("get", "/info"), ("get", "/repos"), ("get", "/branches?repo=proj")]:
             response = client.request(method, path, headers=headers, json={})
             assert response.status_code == 401, (method, path)
             assert response.json()["detail"]["code"] == "unauthorized"
@@ -125,25 +125,24 @@ def test_config_example_parses_and_rejects_typos(tmp_path):
     data = tomllib.loads(example.read_text())
     data["workspace_root"] = str(tmp_path)
     config = parse(data)
-    assert set(config.wrappers) == {"claude", "agy", "grok"}
+    assert list(config.clis) == ["claude", "agy", "grok"]
+    assert [(spec.output, spec.resume) for spec in config.clis.values()] == [("json", True), ("text", False), ("text", False)]
     assert (config.max_parallel_total, config.max_parallel_per_cli) == (2, 1)
     assert (config.max_jobs_per_day_per_cli, config.max_minutes_per_job) == (10, 45)
     with pytest.raises(ConfigError):
         parse({**data, "limits": {"max_parallel_totl": 3}})
     with pytest.raises(ConfigError):
         parse({**data, "test_commands": {"proj": ["make test"]}})  # a string, not argv
-    with pytest.raises(ConfigError):
-        parse({**data, "wrappers": {"codex": "/bin/true"}})
 
 
 def test_info_reports_clis_caps_and_jobs_today(make_app):
     with make_app(limits={"max_jobs_per_day_per_cli": 7, "max_minutes_per_job": 30}) as client:
         submit(client, "EDIT:a.txt=1", cli="grok")
         body = client.get("/info").json()
-    assert body["clis"] == ["agy", "claude", "grok"]
+    assert [cli["id"] for cli in body["clis"]] == ["claude", "agy", "grok"]  # configuration order
     assert body["limits"] == {"max_parallel_total": 2, "max_parallel_per_cli": 1, "max_jobs_per_day_per_cli": 7,
                               "max_minutes_per_job": 30}
-    assert body["jobs_today"] == {"agy": 0, "claude": 0, "grok": 1}
+    assert body["jobs_today"] == {"claude": 0, "agy": 0, "grok": 1}
 
 
 MANIFEST = """

@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 TERMINAL = ("completed", "failed", "canceled")
-# Columns added to `jobs` after the first version: a database from before gets them at start, NULL for its old jobs
+# Columns added to `jobs` after the first version: a database from before gets them at start, with NULL (`offline`: 0)
+# for its old jobs
 ADDED_COLUMNS = {"published_at": "TEXT", "base_used": "TEXT", "base_date": "TEXT", "fetched": "INTEGER",
-                 "fetch_error": "TEXT", "left_out": "INTEGER"}
+                 "fetch_error": "TEXT", "left_out": "INTEGER", "project": "TEXT", "offline": "INTEGER NOT NULL DEFAULT 0"}
 STATUSES = ("submitted", "working", *TERMINAL)
 
 SCHEMA = """
@@ -43,7 +44,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     base_date TEXT,
     fetched INTEGER,
     fetch_error TEXT,
-    left_out INTEGER
+    left_out INTEGER,
+    project TEXT,
+    offline INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, seq);
 CREATE INDEX IF NOT EXISTS jobs_day ON jobs (cli, day);
@@ -167,6 +170,7 @@ def _job(row: sqlite3.Row) -> dict:
     job["test_command"] = json.loads(job["test_command"]) if job["test_command"] else None
     job["result"] = json.loads(job["result"]) if job["result"] else None
     job["branch_deleted"] = bool(job["branch_deleted"])
+    job["offline"] = bool(job["offline"])
     if job["fetched"] is not None:
         job["fetched"] = bool(job["fetched"])
     return job

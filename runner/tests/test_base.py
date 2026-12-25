@@ -302,7 +302,7 @@ def test_database_from_before(tmp_path):
     path = tmp_path / "old.sqlite3"
     Store(path).close()
     db = sqlite3.connect(path)
-    for column in ("base_used", "base_date", "fetched", "fetch_error", "left_out"):
+    for column in ("base_used", "base_date", "fetched", "fetch_error", "left_out", "project", "offline"):
         db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
     db.execute("INSERT INTO jobs (id, cli, repo, brief, minutes, status, day, created_at, branch) "
                "VALUES ('j1', 'agy', 'proj', 'b', 1, 'completed', 'd', 't', 'agent/j1')")
@@ -312,4 +312,133 @@ def test_database_from_before(tmp_path):
     job = store.get("j1")
     assert job is not None
     assert [job[k] for k in ("base_used", "base_date", "fetched", "fetch_error", "left_out")] == [None] * 5
+    assert job["project"] is None and job["offline"] is False
+    store.update("j1", project="alpha", offline=True)
+    assert (store.get("j1")["project"], store.get("j1")["offline"]) == ("alpha", True)
     store.close()
+
+
+# ── GET /branches (T7_1_CONTRACT 2.3) ──────────────────────────────────────────
+
+
+def leave(cloned: Cloned, branch: str, name: str, date: str, start: str = "main") -> str:
+    """Somebody else leaves a commit on `branch` and publishes it."""
+    git("checkout", "-q", "-B", branch, start, cwd=cloned.seed)
+    sha = commit(cloned.seed, name, date=date)
+    git("push", "-q", "origin", branch, cwd=cloned.seed)
+    return sha
+
+
+def branches(client, repo: str = "cloned") -> dict:
+    response = client.get("/branches", params={"repo": repo})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_branches_of_work_newest_first_after_a_fetch(client, workspace, cloned):
+    old = leave(cloned, "agent/abc123", "old.txt", "2026-12-01T08:00:00+01:00")
+    new = leave(cloned, "wip/pc/notifiche", "new.txt", "2026-12-20T09:30:00+01:00")
+    for ignored in ("feature/x", "wipe/x", "agents/x"):
+        leave(cloned, ignored, "other.txt", "2026-12-21T09:00:00+01:00")
+    git("branch", "wip/never-pushed", cwd=cloned.path)
+    publish(cloned, "later.txt", date="2026-12-22T10:00:00+01:00")  # main moves on: both are one behind
+    head = git("rev-parse", "HEAD", cwd=cloned.path)
+
+    body = branches(client)
+
+    assert {k: body[k] for k in ("repo", "default", "fetched", "fetch_error")} == {
+        "repo": "cloned", "default": "main", "fetched": True, "fetch_error": None}
+    assert body["branches"] == [
+        {"name": "wip/pc/notifiche", "sha": new, "date": "2026-12-20T09:30:00+01:00", "subject": "new.txt",
+         "ahead": 1, "behind": 1},
+        {"name": "agent/abc123", "sha": old, "date": "2026-12-01T08:00:00+01:00", "subject": "old.txt",
+         "ahead": 1, "behind": 1},
+    ]
+    assert git("rev-parse", "HEAD", cwd=cloned.path) == head  # the checkout stays where it was
+    assert git("status", "--porcelain", cwd=cloned.path) == ""
+
+
+def test_branches_pruned_from_the_remote_disappear(client, cloned):
+    leave(cloned, "wip/pc/gone", "a.txt", "2026-12-01T08:00:00+01:00")
+    assert [b["name"] for b in branches(client)["branches"]] == ["wip/pc/gone"]
+    git("push", "-q", "origin", "--delete", "wip/pc/gone", cwd=cloned.seed)
+    assert branches(client)["branches"] == []
+
+
+@pytest.mark.parametrize("name", ["wip", "agent"])
+def test_a_branch_named_like_the_prefix_is_not_work(client, cloned, name):
+    leave(cloned, name, "a.txt", "2026-12-01T08:00:00+01:00")
+    assert branches(client)["branches"] == []
+
+
+def test_branches_are_compared_with_the_declared_branch(client, workspace, cloned):
+    declare(workspace, "dev")
+    publish(cloned, "one.txt", branch="dev")
+    publish(cloned, "two.txt", branch="dev")
+    leave(cloned, "wip/pc/x", "x.txt", "2026-12-01T08:00:00+01:00", start="dev")
+    publish(cloned, "three.txt", branch="dev")
+    leave(cloned, "wip/pc/y", "y.txt", "2026-12-02T08:00:00+01:00", start="main")
+    body = branches(client)
+    assert body["default"] == "dev"  # the remote's default is main
+    assert [(b["name"], b["ahead"], b["behind"]) for b in body["branches"]] == [("wip/pc/y", 1, 3), ("wip/pc/x", 1, 1)]
+
+
+def test_at_most_fifty_branches_the_newest(client, cloned):
+    git("checkout", "-q", "-B", "many", "main", cwd=cloned.seed)
+    commit(cloned.seed, "old.txt", date="2026-12-01T08:00:00+01:00")
+    names = [f"wip/pc/{n:02d}" for n in range(51)]
+    for name in names:
+        git("branch", name, cwd=cloned.seed)
+    git("push", "-q", "origin", *names, cwd=cloned.seed)
+    leave(cloned, "wip/pc/zz-newest", "new.txt", "2026-12-20T08:00:00+01:00")
+    found = branches(client)["branches"]
+    assert len(found) == 50 and found[0]["name"] == "wip/pc/zz-newest"
+
+
+def test_branches_without_the_remote_answer_with_what_is_there(client, cloned):
+    leave(cloned, "wip/pc/x", "x.txt", "2026-12-01T08:00:00+01:00")
+    branches(client)
+    cloned.remote.rename(cloned.remote.with_name("away.git"))
+    body = branches(client)
+    assert body["fetched"] is False and body["fetch_error"]
+    assert [b["name"] for b in body["branches"]] == ["wip/pc/x"] and body["default"] == "main"
+
+
+def test_branches_of_a_repository_without_a_remote(client):
+    body = branches(client, "proj")
+    assert (body["default"], body["fetched"], body["branches"]) == (None, False, [])
+
+
+def test_branches_without_a_main_branch_have_no_distance(client, cloned):
+    leave(cloned, "wip/pc/x", "x.txt", "2026-12-01T08:00:00+01:00")
+    git("symbolic-ref", "HEAD", "refs/heads/nothing", cwd=cloned.remote)  # the remote names no default branch
+    git("remote", "set-head", "origin", "--delete", cwd=cloned.path)
+    body = branches(client)
+    assert body["default"] is None
+    assert [(b["name"], b["ahead"], b["behind"]) for b in body["branches"]] == [("wip/pc/x", None, None)]
+
+
+@pytest.mark.parametrize(("repo", "status", "code"), [
+    ("../outside", 422, "repo_outside_root"),
+    ("/etc", 422, "repo_outside_root"),
+    ("plain", 422, "repo_not_git"),
+    ("work/secret", 403, "work_not_allowed"),
+])
+def test_branches_checks_the_repository_like_a_job(client, repo, status, code):
+    response = client.get("/branches", params={"repo": repo})
+    assert response.status_code == status and response.json()["detail"]["code"] == code
+
+
+def test_branches_fetches_under_the_repository_lock(client, cloned, monkeypatch):
+    runner = client.app.state.runner
+    held = []
+    for name in ("fetch", "remote_branches"):
+        real = getattr(gitops, name)
+
+        async def spy(*args, _real=real, _name=name):
+            held.append((_name, runner.lock(cloned.path.resolve()).locked()))
+            return await _real(*args)
+
+        monkeypatch.setattr(gitops, name, spy)
+    branches(client)
+    assert held == [("fetch", True), ("remote_branches", True)]
