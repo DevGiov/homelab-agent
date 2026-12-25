@@ -368,7 +368,9 @@ def test_leave_twice_advances_same_wip_branch(sandbox: Sandbox) -> None:
     assert len(storia.splitlines()) == 2
 
 
-def test_leave_advances_existing_ancestor_wip_and_refuses_diverged(sandbox: Sandbox) -> None:
+def test_leave_advances_existing_ancestor_wip_and_refuses_diverged(
+    sandbox: Sandbox, capsys: pytest.CaptureFixture[str]
+) -> None:
     code_repo = sandbox.pc1["code"]
 
     # Crea wip/pc1/demo al commit iniziale, poi fa avanzare main.
@@ -392,6 +394,7 @@ def test_leave_advances_existing_ancestor_wip_and_refuses_diverged(sandbox: Sand
 
     rc = sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--yes")
     assert rc == 1
+    assert "eliminalo in locale e su origin" in capsys.readouterr().err  # dopo uno squash è l'unica uscita
     assert _git(code_repo, sandbox.env, "symbolic-ref", "--short", "HEAD").stdout.strip() == "main"
     assert _git(code_repo, sandbox.env, "rev-parse", "main").stdout.strip() == diverged_main_sha
 
@@ -518,6 +521,24 @@ def test_take_on_second_clone_receives_same_content(sandbox: Sandbox) -> None:
     assert card.header["updated"] != ""
     assert card.header["updated_by"] == "pc2"
     assert "preso in carico su wip/pc1/demo" in dict(card.sections)["Storia"]
+
+
+def test_take_says_how_to_get_a_branch_that_is_still_on_the_server(
+    sandbox: Sandbox, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+    card_path = sandbox.pc1["projects"] / "demo" / "scheda.md"
+    for branch, hint in (("agent/0123456789ab", True), ("wip/altro/demo", False)):
+        card = handover.set_header(handover.parse(card_path.read_text(encoding="utf-8")), "branch", branch)
+        card_path.write_text(handover.render(card), encoding="utf-8")
+        _git(sandbox.pc1["projects"], sandbox.env, "commit", "-am", f"scheda su {branch}")
+        _git(sandbox.pc1["projects"], sandbox.env, "push", "origin", "main")
+        capsys.readouterr()
+
+        assert sandbox.run_cli("pc1", sandbox.pc1, "take", "demo", "--yes") == 1
+
+        error = capsys.readouterr().err
+        assert branch in error and ("Pubblica il ramo" in error) is hint
 
 
 def test_take_refuses_dirty_working_tree(sandbox: Sandbox, capsys: pytest.CaptureFixture[str]) -> None:

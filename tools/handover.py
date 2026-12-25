@@ -755,7 +755,8 @@ def cmd_leave(args: argparse.Namespace) -> int:
             if not is_ancestor(code_repo, local_ref, "HEAD"):
                 raise HandoverError(
                     f"Il ramo '{target_branch}' esiste già e non è un antenato di HEAD "
-                    f"({curr or 'detached HEAD'}). Integralo a mano prima di lasciare il lavoro."
+                    f"({curr or 'detached HEAD'}). Uniscilo; se il suo lavoro è già unito (per esempio con uno "
+                    "squash), eliminalo in locale e su origin. Poi ripeti leave."
                 )
             head_sha = run_git(code_repo, ["rev-parse", "HEAD"]).stdout.strip()
             target_sha = run_git(code_repo, ["rev-parse", local_ref]).stdout.strip()
@@ -905,7 +906,13 @@ def cmd_take(args: argparse.Namespace) -> int:
 
     if not local_exists:
         if not remote_exists:
-            raise HandoverError(f"Il ramo '{branch}' non esiste né in locale né su origin.")
+            msg = f"Il ramo '{branch}' non esiste né in locale né su origin."
+            if branch.startswith("agent/"):
+                msg += (
+                    " Il lavoro è rimasto sul server: pubblicalo dalla pagina del progetto "
+                    "con «Pubblica il ramo», poi ripeti take."
+                )
+            raise HandoverError(msg)
         run_git(code_repo, ["checkout", "-b", branch, "--track", f"origin/{branch}"])
     else:
         if current_branch(code_repo) != branch:
