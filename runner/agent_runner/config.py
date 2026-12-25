@@ -11,10 +11,12 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .sandbox_config import ModelConfig, SandboxConfig, parse_model, parse_sandbox
+
 DEFAULT_PATH = "~/.config/agent-runner/config.toml"
 
 TOP_KEYS = {"workspace_root", "data_dir", "token_file", "host", "port", "allow_work", "clis", "limits", "test_commands",
-            "projects_repo", "projects_branch", "projects_push"}
+            "projects_repo", "projects_branch", "projects_push", "sandbox", "model"}
 CLI_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,30}")
 CLI_KEYS = {"name", "wrapper", "output", "resume", "sandbox", "local", "paths"}
 CLI_NAME_CAP = 40
@@ -73,6 +75,8 @@ class Config:
     projects_push: bool = True
     allow_work: tuple[Path, ...] = ()
     test_commands: dict[Path, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
+    sandbox: SandboxConfig = SandboxConfig()
+    model: ModelConfig | None = None  # of the CLIs with `local`
 
     @property
     def runs_dir(self) -> Path:
@@ -176,6 +180,13 @@ def parse(data: dict) -> Config:
     if not isinstance(clis_raw, dict) or not clis_raw:
         raise ConfigError("serve almeno una CLI: una tabella [clis.<id>]")
     clis = {cli: _cli(cli, table) for cli, table in clis_raw.items()}
+    try:
+        sandbox = parse_sandbox(data.get("sandbox", {}))
+        model = parse_model(data["model"]) if "model" in data else None
+    except ValueError as err:
+        raise ConfigError(str(err)) from None
+    if model is None and (local := [cli for cli, spec in clis.items() if spec.local]):
+        raise ConfigError(f"clis.{local[0]}.local vuole la tabella [model]")
 
     limits_raw = data.get("limits", {})
     if not isinstance(limits_raw, dict):
@@ -238,6 +249,8 @@ def parse(data: dict) -> Config:
         data_dir=_path(data["data_dir"], "data_dir").resolve(),
         token_file=_path(data["token_file"], "token_file"),
         clis=clis,
+        sandbox=sandbox,
+        model=model,
         host=host,
         port=port,
         allow_work=allow_work,

@@ -12,10 +12,11 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import base, gitops
+from . import base, gitops, sandbox
 from .config import Config
 from .repos import ManifestError, declared_branch
 from .store import Store, now
+from .workplace import Workplace, free_mib, leftovers
 
 log = logging.getLogger("agent_runner")
 
@@ -23,6 +24,9 @@ REPORT_CAP = 100 * 1024
 TEST_TAIL = 8 * 1024
 OUTPUT_LINE_CAP = 4000
 OUTPUT_EVENTS_CAP = 5000
+STDOUT_CAP = 4 * 1024 * 1024
+DISK_FLOOR_MIB = 1024  # under this the job stops: a full disk would stop everything else on the machine
+DISK_SECONDS = 5.0
 NOTE_PREFIX = "Nota dell'utente arrivata durante il lavoro: "
 RESTART_REASON = "interrotto dal riavvio"
 REMOVED_REASON = "la CLI {cli} non è più nella configurazione del runner"
@@ -61,6 +65,8 @@ class Run:
     output_events: int = 0
     complaint: str = ""  # what the CLI last said was wrong, for the reason of a failure
     stoppers: set[asyncio.Task] = field(default_factory=set)
+    place: Workplace | None = None
+    disk_full: bool = False
 
 
 def killpg(pid: int, sig: int) -> None:
@@ -91,8 +97,10 @@ async def stop_process(proc: asyncio.subprocess.Process, grace: float) -> None:
 
 
 class Runner:
-    def __init__(self, config: Config, store: Store, timeout_grace: float = 60.0) -> None:
+    def __init__(self, config: Config, store: Store, timeout_grace: float = 60.0,
+                 workplace: type[Workplace] = Workplace) -> None:
         self.config = config
+        self.workplace = workplace
         self.store = store
         self.timeout_grace = timeout_grace
         self.runs: dict[str, Run] = {}
@@ -104,6 +112,7 @@ class Runner:
     async def start(self) -> None:
         """After a restart: jobs that were working have lost their process; queued jobs start again, except those
         of a CLI that is no longer configured."""
+        await asyncio.to_thread(leftovers, self.config)
         for job in self.store.by_status("working"):
             self.store.update(job["id"], status="failed", reason=RESTART_REASON, finished_at=now())
             self.store.add_event(job["id"], "status", {"status": "failed", "reason": RESTART_REASON})
@@ -249,7 +258,6 @@ class Runner:
     async def _execute(self, run: Run) -> None:
         job = self.store.get(run.job_id)
         assert job is not None
-        spec = self.config.clis[job["cli"]]
         job_id, repo, worktree = job["id"], self.repo_path(job), self.worktree(job["id"])
         loop = asyncio.get_running_loop()
         started = loop.time()
@@ -273,6 +281,28 @@ class Runner:
         self.event(job_id, "worktree", {"path": str(worktree), "branch": job["branch"], **found,
                                         "fetched": fetched, "fetch_error": fetch_error})
 
+        git_dir = sandbox.worktree_git_dir(worktree)
+        run.place = self.workplace(self.config, job, worktree, git_dir, lambda line: self._output(run, line))
+        guard = asyncio.create_task(self._guard_disk(run))
+        try:
+            await run.place.open()
+            await self._work(run, job, worktree, git_dir, base_sha, started, deadline)
+        finally:
+            guard.cancel()
+            await run.place.close()
+
+    async def _guard_disk(self, run: Run) -> None:
+        while not run.disk_full:
+            await asyncio.sleep(DISK_SECONDS)
+            if free_mib(self.config) < DISK_FLOOR_MIB:
+                run.disk_full = True
+                self._stop(run)
+
+    async def _work(self, run: Run, job: dict, worktree: Path, git_dir: Path, base_sha: str, started: float,
+                    deadline: float) -> None:
+        """The invocations of the CLI, then diff, tests, commit and the final state."""
+        job_id, repo, spec = job["id"], self.repo_path(job), self.config.clis[job["cli"]]
+        loop = asyncio.get_running_loop()
         run.phase = "running"
         invocations: list[Invocation] = []
         failure: str | None = None
@@ -301,6 +331,9 @@ class Runner:
                 self.store.update(job_id, session_id=inv.session_id)
             if run.cancel_requested:
                 break
+            if run.disk_full:
+                failure = "il disco della macchina è quasi pieno"
+                break
             if inv.timed_out:
                 failure = f"tempo massimo superato ({job['minutes']} minuti)"
                 break
@@ -323,14 +356,20 @@ class Runner:
                 resume = None
         run.phase = "finishing"
 
-        diff = await gitops.staged_diff(worktree, base_sha)
-        refused = gitops.touches_agents_md(diff.paths)
+        for nested in await asyncio.to_thread(sandbox.clean, worktree):
+            self._output(run, f"[runner: tolto il repository annidato {nested}]")
+        diff = await gitops.staged_diff(worktree, git_dir, base_sha)
+        refused = None
+        if touched := gitops.touches_agents_md(diff.paths):
+            refused = "il diff modifica AGENTS.md: " + ", ".join(touched)
+        elif diff.size > gitops.CHANGES_CAP:
+            refused = f"le modifiche pesano {diff.size // 2**20} MB: forse dei file scaricati o generati non sono in .gitignore"
         tests = None
         if job["test_command"] and not run.cancel_requested and not refused:
             tests = await self._tests(run, job, worktree)
         commit = None
         if not diff.empty and not refused:
-            commit = await gitops.commit_index(worktree, f"agent-runner: job {job_id} ({job['cli']})")
+            commit = await gitops.commit_index(worktree, git_dir, f"agent-runner: job {job_id} ({job['cli']})")
         async with self.lock(repo):
             await gitops.remove_worktree(repo, worktree)
 
@@ -350,7 +389,7 @@ class Runner:
         if run.cancel_requested:
             self._finish(job_id, "canceled", "annullato", result)
         elif refused:
-            self._finish(job_id, "failed", "il diff modifica AGENTS.md: " + ", ".join(refused), result)
+            self._finish(job_id, "failed", refused, result)
         elif failure:
             self._finish(job_id, "failed", failure, result)
         else:
@@ -377,10 +416,6 @@ class Runner:
             command.append("--allow-work")
         return command + ["-"]  # the prompt goes on stdin
 
-    def _test_argv(self, job: dict, worktree: Path) -> list[str]:
-        """The argv that runs the job's test command in its worktree. The only place that builds it."""
-        return list(job["test_command"])
-
     async def _invoke(
         self, run: Run, job: dict, worktree: Path, prompt: str, kind: str, resume: str | None,
         remaining: float, number: int, new_session: str | None = None,
@@ -388,7 +423,8 @@ class Runner:
         inv = Invocation(number=number, kind=kind, resume=resume)
         run.complaint = ""
         minutes = max(1, math.ceil(remaining / 60))
-        command = self._command(job, worktree, resume, minutes, new_session)
+        assert run.place
+        command = run.place.wrapper(self._command(job, worktree, resume, minutes, new_session))
         self.event(job["id"], "invocation", {"number": number, "kind": kind, "resume": resume, "minutes": minutes})
         loop = asyncio.get_running_loop()
         began = loop.time()
@@ -399,7 +435,7 @@ class Runner:
         run.proc, run.proc_kind = proc, "wrapper"
         try:
             assert proc.stdin and proc.stdout and proc.stderr
-            out_task = asyncio.create_task(proc.stdout.read())
+            out_task = asyncio.create_task(self._read_stdout(proc.stdout))
             err_task = asyncio.create_task(self._pump_stderr(run, proc.stderr))
             try:
                 proc.stdin.write(prompt.encode())
@@ -413,6 +449,7 @@ class Runner:
             killpg(proc.pid, signal.SIGKILL)  # whatever the wrapper left behind in its group
             stdout = (await out_task).decode(errors="replace")
             inv.usage = await err_task
+            await run.place.settle()
         except asyncio.CancelledError:
             killpg(proc.pid, signal.SIGKILL)
             raise
@@ -437,7 +474,7 @@ class Runner:
             return report[:REPORT_CAP], None, None
         try:
             data = json.loads(report)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             return report[:REPORT_CAP], None, None
         if not isinstance(data, dict):
             return report[:REPORT_CAP], None, None
@@ -446,34 +483,55 @@ class Runner:
         usage = {key: data[key] for key in ("usage", "total_cost_usd", "duration_ms", "num_turns") if key in data}
         return text[:REPORT_CAP], session, usage or None
 
+    @staticmethod
+    async def _read_stdout(stream: asyncio.StreamReader) -> bytes:
+        """All of it is read, or the command would stop; what passes the cap is dropped."""
+        kept = bytearray()
+        while chunk := await stream.read(65536):
+            kept += chunk[:STDOUT_CAP - len(kept)]
+        return bytes(kept)
+
     async def _pump_stderr(self, run: Run, stream: asyncio.StreamReader) -> dict | None:
         """Every stderr line of the wrapper becomes an `output` event. Returns the usage Grok reports there."""
         usage = None
-        while True:
-            line = await stream.readline()
-            if not line:
-                return usage
-            text = line.decode(errors="replace").rstrip("\n")
-            if text.startswith("GROK_USAGE "):
-                try:
-                    usage = json.loads(text.removeprefix("GROK_USAGE "))
-                except json.JSONDecodeError:
-                    pass
-            if ERROR_LINE.match(text):
-                run.complaint = gitops.strip_credentials(" ".join(text.split()))[:REASON_CAP]
-            run.output_events += 1
-            if run.output_events <= OUTPUT_EVENTS_CAP:
-                self.event(run.job_id, "output", {"line": text[:OUTPUT_LINE_CAP]})
-            elif run.output_events == OUTPUT_EVENTS_CAP + 1:
-                self.event(run.job_id, "output", {"line": "[runner: altre righe di output non registrate]"})
+        rest = b""
+        while chunk := await stream.read(65536):
+            *lines, rest = (rest + chunk).split(b"\n")
+            if len(rest) > 65536:  # a line without an end: it is not one
+                lines, rest = [*lines, rest], b""
+            for line in lines:
+                usage = self._stderr_line(run, line) or usage
+        if rest:
+            usage = self._stderr_line(run, rest) or usage
+        return usage
+
+    def _stderr_line(self, run: Run, line: bytes) -> dict | None:
+        text = line.decode(errors="replace")
+        if ERROR_LINE.match(text):
+            run.complaint = gitops.strip_credentials(" ".join(text.split()))[:REASON_CAP]
+        self._output(run, text)
+        if text.startswith("GROK_USAGE "):
+            try:
+                return json.loads(text.removeprefix("GROK_USAGE "))
+            except (json.JSONDecodeError, RecursionError):
+                pass
+        return None
+
+    def _output(self, run: Run, text: str) -> None:
+        run.output_events += 1
+        if run.output_events <= OUTPUT_EVENTS_CAP:
+            self.event(run.job_id, "output", {"line": text[:OUTPUT_LINE_CAP]})
+        elif run.output_events == OUTPUT_EVENTS_CAP + 1:
+            self.event(run.job_id, "output", {"line": "[runner: altre righe di output non registrate]"})
 
     async def _tests(self, run: Run, job: dict, worktree: Path) -> dict:
         """The configured test command, as argv in the worktree: no shell, with a timeout."""
         command = job["test_command"]  # what was asked for: it is what the events and the result report
         self.event(run.job_id, "tests", {"command": command})
+        assert run.place
         try:
             proc = await asyncio.create_subprocess_exec(
-                *self._test_argv(job, worktree), cwd=worktree, start_new_session=True,
+                *run.place.tests(list(command)), cwd=worktree, start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
             )
         except OSError as err:
@@ -493,6 +551,7 @@ class Runner:
             if timed_out:
                 await stop_process(proc, self.config.stop_grace_seconds)
             killpg(proc.pid, signal.SIGKILL)
+            await run.place.settle()
             await reader
         except asyncio.CancelledError:
             killpg(proc.pid, signal.SIGKILL)

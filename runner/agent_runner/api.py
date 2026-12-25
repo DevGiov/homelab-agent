@@ -20,6 +20,7 @@ from .projects import ProjectError, Projects, has_project
 from .repos import ManifestError, list_repos
 from .runner import Runner
 from .store import STATUSES, TERMINAL, Store, now, today
+from .workplace import Workplace
 
 KEEPALIVE_SECONDS = 15
 
@@ -91,14 +92,14 @@ def sse(kind: str, data: dict, event_id: int | None = None) -> str:
     return f"{head}event: {kind}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def create_app(config: Config) -> FastAPI:
+def create_app(config: Config, workplace: type[Workplace] = Workplace) -> FastAPI:
     token = config.read_token().encode()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         config.runs_dir.mkdir(parents=True, exist_ok=True)
         store = Store(config.db_path)
-        runner = Runner(config, store)
+        runner = Runner(config, store, workplace=workplace)
         app.state.store, app.state.runner = store, runner
         await runner.start()
         try:

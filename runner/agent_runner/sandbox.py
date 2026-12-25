@@ -80,6 +80,7 @@ class Area:
     worktree: Path
     git_dir: Path  # the `.git` of the repository the worktree comes from
     cache: Path | None = None  # kept between the jobs of a repository; None: thrown away with the job
+    programs: tuple[Path, ...] = ()  # folders of programs, read only: they go in the PATH too
     read_only: tuple[Path, ...] = ()
     env: dict[str, str] = field(default_factory=dict)
 
@@ -106,10 +107,9 @@ class Area:
     def remove(self) -> None:
         remove_tree(self.folder)
 
-    def programs(self) -> str:
-        """The PATH: the folders shown on purpose (each one, or its `bin`), then those of the system."""
-        shown = [path / "bin" if (path / "bin").is_dir() else path for path in (*self.config.paths, *self.read_only)]
-        return ":".join([*(str(path) for path in shown if path.is_dir()), PATH])
+    def path(self) -> str:
+        """The PATH: the folders of programs (each one, or its `bin`), then those of the system."""
+        return ":".join([*(str(path / "bin" if (path / "bin").is_dir() else path) for path in self.programs), PATH])
 
     def argv(self, command: list[str], unit: str | None = None) -> list[str]:
         """The command as it starts outside. It keeps stdin, stdout, stderr and the exit code."""
@@ -119,7 +119,7 @@ class Area:
         args += ["--ro-bind", str(self.run), RUN, "--bind", str(self.home), HOME]
         if self.cache:
             args += ["--bind", str(self.cache), f"{HOME}/.cache"]
-        for path in (*self.config.paths, *self.read_only):
+        for path in (*self.programs, *self.read_only):
             args += ["--ro-bind", str(path), str(path)]
         args += ["--ro-bind", str(self.git_dir), str(self.git_dir),
                  "--ro-bind", str(self.run / "gitconfig"), str(self.git_dir / "config")]
@@ -130,7 +130,7 @@ class Area:
                  "--ro-bind", str(self.worktree / ".git"), str(self.worktree / ".git"), "--chdir", str(self.worktree)]
         routes = []
         # Without a .gitignore the bytecode would end in the commit
-        env = {"PATH": self.programs(), "HOME": HOME, "USER": "agent", "LANG": "C.UTF-8", "TERM": "dumb", "CI": "1",
+        env = {"PATH": self.path(), "HOME": HOME, "USER": "agent", "LANG": "C.UTF-8", "TERM": "dumb", "CI": "1",
                "PYTHONDONTWRITEBYTECODE": "1", "GIT_OPTIONAL_LOCKS": "0", **self.env}
         if (self.run / MODEL_SOCKET).exists():
             routes.append(f"{MODEL_PORT}={RUN}/{MODEL_SOCKET}")

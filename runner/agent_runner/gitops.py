@@ -9,7 +9,10 @@ import signal
 from dataclasses import dataclass
 from pathlib import Path
 
+from .sandbox import git_env, remove_tree
+
 PATCH_CAP = 200 * 1024
+CHANGES_CAP = 100 * 1024 * 1024
 AUTHOR = ("agent-runner", "agent-runner@localhost")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 
@@ -147,6 +150,7 @@ async def add_worktree(repo: Path, path: Path, branch: str, base_sha: str) -> No
 async def remove_worktree(repo: Path, path: Path) -> None:
     if path.exists():
         await git("worktree", "remove", "--force", str(path), cwd=repo, check=False)
+        await asyncio.to_thread(remove_tree, path)  # what git could not remove: a job may have closed its folders
     await git("worktree", "prune", cwd=repo, check=False)
 
 
@@ -165,36 +169,45 @@ class Diff:
     patch: str
     patch_truncated: bool
     paths: list[str]
+    size: int = 0  # bytes of the changed files; over CHANGES_CAP there is no patch
 
     @property
     def empty(self) -> bool:
         return not self.paths
 
 
-async def staged_diff(worktree: Path, base_sha: str) -> Diff:
-    """Stage everything in the worktree and diff the index against the base commit."""
-    await git("add", "--all", cwd=worktree)
-    stat = await git("diff", "--cached", "--no-renames", "--stat", base_sha, cwd=worktree)
-    names = await git("diff", "--cached", "--no-renames", "--name-only", "-z", base_sha, cwd=worktree)
-    patch = await git("diff", "--cached", "--no-renames", base_sha, cwd=worktree)
+async def staged_diff(worktree: Path, git_dir: Path, base_sha: str) -> Diff:
+    """Stage everything in the worktree and diff the index against the base commit. A job has written there: call
+    `sandbox.clean` first."""
+    env = git_env(worktree, git_dir)
+    await git("add", "--all", cwd=worktree, env=env)
+    against = ("diff", "--cached", "--no-renames", "--no-ext-diff", "--no-textconv")
+    names = await git(*against, "--name-only", "-z", base_sha, cwd=worktree, env=env)
+    paths = [path for path in names.split("\0") if path]
+    size = sum((worktree / path).lstat().st_size for path in paths if os.path.lexists(worktree / path))
+    if size > CHANGES_CAP:
+        return Diff(stat="", patch="", patch_truncated=True, paths=paths, size=size)
+    stat = await git(*against, "--stat", base_sha, cwd=worktree, env=env)
+    patch = await git(*against, base_sha, cwd=worktree, env=env)
     truncated = len(patch.encode()) > PATCH_CAP
     if truncated:
         patch = patch.encode()[:PATCH_CAP].decode(errors="ignore")
-    return Diff(stat=stat.rstrip(), patch=patch, patch_truncated=truncated, paths=[p for p in names.split("\0") if p])
+    return Diff(stat=stat.rstrip(), patch=patch, patch_truncated=truncated, paths=paths, size=size)
 
 
 def touches_agents_md(paths: list[str]) -> list[str]:
     return [path for path in paths if Path(path).name.lower() == "agents.md"]
 
 
-async def commit_index(worktree: Path, message: str) -> str:
+async def commit_index(worktree: Path, git_dir: Path, message: str) -> str:
     """Commit what is staged on the job's branch with the runner's fixed identity."""
+    env = git_env(worktree, git_dir)
     name, email = AUTHOR
     await git(
         "-c", f"user.name={name}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
-        "commit", "--quiet", "--no-verify", "-m", message, cwd=worktree,
+        "commit", "--quiet", "--no-verify", "-m", message, cwd=worktree, env=env,
     )
-    return (await git("rev-parse", "HEAD", cwd=worktree)).strip()
+    return (await git("rev-parse", "HEAD", cwd=worktree, env=env)).strip()
 
 
 # ── publishing a job's branch ─────────────────────────────────────────────────

@@ -40,7 +40,7 @@ def run(area: sandbox.Area, tmp_path: Path):  # noqa: F811
     programs.mkdir()
     (programs / "opencode").write_text(FAKE)
     (programs / "opencode").chmod(0o755)
-    area.read_only = (programs, WRAPPER.parent)
+    area.programs, area.read_only = (programs,), (WRAPPER,)
     area.env = {"MODEL_URL": sandbox.MODEL_URL, "MODEL_NAME": "il-modello", "MODEL_CONTEXT": "131072", "MODEL_MAX_OUTPUT": "32000"}
 
     def call(prompt: str, *extra: str) -> tuple[subprocess.CompletedProcess, dict]:
