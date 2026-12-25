@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, base, gitops
 from .config import Config
-from .projects import ProjectError, Projects
+from .projects import ProjectError, Projects, has_project
 from .repos import ManifestError, list_repos
 from .runner import Runner
 from .store import STATUSES, TERMINAL, Store, now, today
@@ -37,6 +37,8 @@ class JobRequest(BaseModel):
     base_ref: str | None = None
     test_command: list[str] | None = None
     limits: Limits | None = None
+    project: str | None = None  # the slug of a project: the protected area shows its folder, read only
+    offline: bool = False  # in the protected area, no network but the model
 
 
 class ProjectCreate(BaseModel):
@@ -66,7 +68,7 @@ def summary(job: dict) -> dict:
     keys = (
         "id", "cli", "repo", "status", "reason", "minutes", "base_ref", "base_sha", "branch", "branch_deleted",
         "test_command", "session_id", "created_at", "started_at", "finished_at", "published_at",
-        "base_used", "base_date", "fetched", "fetch_error", "left_out",
+        "base_used", "base_date", "fetched", "fetch_error", "left_out", "project", "offline",
     )
     out = {key: job[key] for key in keys}
     out["job_id"] = out.pop("id")
@@ -172,6 +174,8 @@ def create_app(config: Config) -> FastAPI:
             raise error(422, "unknown_cli", f"CLI non configurata: {body.cli}")
         if not spec.available:
             raise error(422, "cli_unavailable", f"il wrapper di {body.cli} non è eseguibile")
+        if body.offline and not spec.sandbox:
+            raise error(422, "offline_unsupported", f"offline vale solo per una CLI con sandbox: {body.cli} non lo è")
         repo = await validate_repo(body.repo)
         if body.test_command is not None:
             allowed = [list(cmd) for cmd in config.test_commands.get(repo, ())]
@@ -185,6 +189,13 @@ def create_app(config: Config) -> FastAPI:
                     found = await base.known(repo, body.base_ref)
             if not found:
                 raise error(422, "bad_base_ref", "base_ref non è un commit di questo repository")
+        if body.project is not None:
+            found = False
+            if config.projects_repo is not None:
+                async with runner.lock(config.projects_repo):  # not in the middle of a pull
+                    found = has_project(config.projects_repo, body.project)
+            if not found:
+                raise error(422, "project_not_found", "progetto inesistente")
         minutes = config.max_minutes_per_job
         if body.limits and body.limits.minutes is not None:
             if body.limits.minutes > config.max_minutes_per_job:
@@ -198,6 +209,7 @@ def create_app(config: Config) -> FastAPI:
             "id": job_id, "cli": body.cli, "repo": str(repo.relative_to(config.workspace_root)), "brief": body.brief,
             "base_ref": body.base_ref, "test_command": body.test_command, "minutes": minutes,
             "status": "submitted", "day": day, "created_at": now(), "branch": f"agent/{job_id}",
+            "project": body.project, "offline": body.offline,
         })
         store.add_event(job_id, "status", {"status": "submitted"})
         runner.schedule()

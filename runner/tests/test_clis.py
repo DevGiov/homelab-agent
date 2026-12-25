@@ -214,3 +214,50 @@ def test_jobs_of_a_removed_cli(make_app, fakes, tmp_path):
         client.post(f"/jobs/{kept}/cancel")
         wait_status(client, kept, "canceled")
     assert len(starts(tmp_path, "grok")) == 1
+
+
+# ── a job's project and offline ────────────────────────────────────────────────
+
+
+def job_body(**extra: object) -> dict:
+    return {"cli": "claude", "repo": "proj", "brief": "EDIT:a.txt=1", **extra}
+
+
+def test_project_and_offline_are_off_by_default(client):
+    job = wait_status(client, submit(client, "EDIT:a.txt=1"), "completed")
+    assert job["project"] is None and job["offline"] is False
+
+
+def test_a_job_keeps_its_project_and_offline(make_app, fakes, projects_repo):
+    (projects_repo.path / "alpha").mkdir()
+    tables = {"claude": {**cli_tables(fakes)["claude"], "sandbox": True}}
+    with make_app(extra={"clis": tables, "projects_repo": "projects"}) as client:
+        response = client.post("/jobs", json=job_body(project="alpha", offline=True))
+        assert response.status_code == 202, response.text
+        job_id = response.json()["job_id"]
+        job = wait_status(client, job_id, "completed")
+        listed = client.get("/jobs").json()[0]
+    assert (job["project"], job["offline"]) == ("alpha", True)
+    assert (listed["project"], listed["offline"]) == ("alpha", True)
+
+
+def test_offline_needs_a_sandbox(client):
+    response = client.post("/jobs", json=job_body(offline=True))
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "offline_unsupported"
+    assert client.get("/jobs").json() == []
+    assert client.post("/jobs", json=job_body(offline=False)).status_code == 202
+
+
+@pytest.mark.parametrize("slug", ["missing", "", "../proj", "Alpha", "linked", "a-file"])
+def test_project_must_be_a_folder_of_the_projects_repository(pclient, projects_repo, tmp_path, slug):
+    (projects_repo.path / "Alpha").mkdir()  # not a valid slug
+    (projects_repo.path / "linked").symlink_to(tmp_path / "outside")
+    (projects_repo.path / "a-file").write_text("x")
+    response = pclient.post("/jobs", json=job_body(project=slug))
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "project_not_found"
+    assert pclient.get("/jobs").json() == []
+
+
+def test_project_without_a_projects_repository(client):
+    response = client.post("/jobs", json=job_body(project="alpha"))
+    assert response.status_code == 422 and response.json()["detail"]["code"] == "project_not_found"

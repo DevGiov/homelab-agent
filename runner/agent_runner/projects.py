@@ -53,6 +53,12 @@ def check_slug(slug: str) -> str:
     return slug
 
 
+def has_project(repo: Path, slug: str) -> bool:
+    """Whether `slug` names a project folder in `repo`. A symlink in its place is not a project."""
+    folder = repo / slug
+    return bool(SLUG_RE.fullmatch(slug)) and not folder.is_symlink() and folder.is_dir()
+
+
 def split_path(path: str) -> list[str]:
     """The segments of a file path inside a project, or `bad_path`. Pure: looks only at the name."""
     segments = path.split("/")
@@ -114,10 +120,9 @@ class Projects:
     def project_dir(self, slug: str) -> Path:
         """The folder of a project that exists. A symlink in its place is not a project."""
         check_slug(slug)
-        folder = self.repo / slug
-        if folder.is_symlink() or not folder.is_dir():
+        if not has_project(self.repo, slug):
             raise ProjectError(404, "project_not_found", "progetto inesistente")
-        return folder
+        return self.repo / slug
 
     def file_path(self, slug: str, path: str) -> Path:
         """The file's place on disk. No existing component may be a symlink, and the result stays in the project."""

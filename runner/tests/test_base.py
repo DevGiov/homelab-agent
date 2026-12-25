@@ -302,7 +302,7 @@ def test_database_from_before(tmp_path):
     path = tmp_path / "old.sqlite3"
     Store(path).close()
     db = sqlite3.connect(path)
-    for column in ("base_used", "base_date", "fetched", "fetch_error", "left_out"):
+    for column in ("base_used", "base_date", "fetched", "fetch_error", "left_out", "project", "offline"):
         db.execute(f"ALTER TABLE jobs DROP COLUMN {column}")
     db.execute("INSERT INTO jobs (id, cli, repo, brief, minutes, status, day, created_at, branch) "
                "VALUES ('j1', 'agy', 'proj', 'b', 1, 'completed', 'd', 't', 'agent/j1')")
@@ -312,4 +312,7 @@ def test_database_from_before(tmp_path):
     job = store.get("j1")
     assert job is not None
     assert [job[k] for k in ("base_used", "base_date", "fetched", "fetch_error", "left_out")] == [None] * 5
+    assert job["project"] is None and job["offline"] is False
+    store.update("j1", project="alpha", offline=True)
+    assert (store.get("j1")["project"], store.get("j1")["offline"]) == ("alpha", True)
     store.close()

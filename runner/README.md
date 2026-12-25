@@ -86,7 +86,7 @@ Tutte le rotte tranne `/health` vogliono il token nell'header `X-Runner-Token` (
 | `GET /health` | `{ok, version}`, senza token |
 | `GET /info` | `{clis: [{id, name, commands, resume, local, available}], limits, jobs_today, projects_repo}`. `commands` è `sandbox`; `available` è `false` se il wrapper non è un file eseguibile |
 | `GET /repos` | `{repos: [{path, branch, kind}]}` da `workspace.toml`: mai i `clone`, sotto `work/` solo quelli in `allow_work` |
-| `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}}` → 202 `{job_id, status}` |
+| `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}, project?, offline?}` → 202 `{job_id, status}` |
 | `GET /jobs?status=` | Elenco dei job (i più recenti prima) |
 | `GET /jobs/{id}` | Riepilogo, brief, risultato, note ed eventi |
 | `GET /jobs/{id}/stream` | Eventi SSE (`id:` è l'id dell'evento; `Last-Event-ID` riprende da lì). Alla fine un evento `job` con il riepilogo, poi la chiusura; un job già finito manda solo quello |
@@ -101,6 +101,9 @@ Controlli di `POST /jobs`:
 - Un repository sotto `work/` non elencato in `allow_work` riceve 403 `work_not_allowed`; uno elencato fa passare al wrapper `--allow-work`.
 - `test_command` deve essere identico a uno dei comandi configurati per quel repository (422 `test_command_not_allowed`).
 - `base_ref` deve essere un ramo (locale o di `origin`), un tag o un commit del repository; se non si trova, il runner fa un `fetch` e ricontrolla (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI non configurata 422 `unknown_cli`, una con il wrapper non eseguibile 422 `cli_unavailable`.
+- `project` è lo slug di un [progetto](#i-progetti): la sua cartella deve esserci (422 `project_not_found`, anche senza `projects_repo`). L'area protetta la mostra in sola lettura.
+- `offline` (default `false`): nell'area protetta, niente rete tranne il modello. Per una CLI senza `sandbox`: 422 `offline_unsupported`.
+- `project` e `offline` compaiono nel riepilogo del job.
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
 Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.
