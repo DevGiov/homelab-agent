@@ -14,7 +14,7 @@ from app.mcp.hub import get_mcp_hub
 from app.mcp.store import tool_setting
 from app.memory import chat_modes
 from app.security import permissions, shell_reads
-from app.security.approvals import approval_response, create_approval_request
+from app.security.approvals import ALWAYS_ASK, approval_response, create_approval_request
 from app.security.auto_review import BUILTIN_NAMESPACES, NOT_REVIEWED, SHELL_TOOLS
 from app.security.provenance import Carried, Provenance, carried_text
 
@@ -384,6 +384,16 @@ def task_name(args: Dict[str, Any]) -> str:
     return f"«{' '.join(task['request'].split())[:80]}» (`{task_id}`)"
 
 
+def external_job_reason(args: Dict[str, Any]) -> str:
+    """Perché serve il "Sì": quale agente, dove, e cosa usa."""
+    from app.executors import clis  # l'elenco sta nel database: import al momento dell'uso
+
+    cli = str(args.get("cli") or "?")
+    start = f", da {args['base_ref']}" if args.get("base_ref") else ""
+    cost = "con il modello in casa" if clis.is_local(cli) else "usa il tuo abbonamento"
+    return f"Affida un lavoro a un agente esterno ({cli} su {args.get('repo')}{start}): lavora su un ramo suo, {cost}"
+
+
 def enforce_guardrails(
     tool_name: str,
     args: Dict[str, Any],
@@ -467,6 +477,21 @@ def enforce_guardrails(
     if approved_request_id:
         logger.info(f"Guardrail: tool '{tool_name}' eseguito con l'approvazione {approved_request_id}")
         return None
+
+    # 2a-bis. Affidare un lavoro a un agente esterno lo decide sempre una persona: prima di `dangerous`, senza i permessi
+    # già dati e senza il revisore (automazioni comprese)
+    if builtin_tool_name(tool_name) in ALWAYS_ASK:
+        from app.security import flows  # flows importa la policy: qui al momento dell'uso
+
+        reason = external_job_reason(args) + carried_note(carried_text(args, provenance), False)
+        if chat_modes.current(thread_id).isolated:
+            reason = ISOLATED_REASON + reason
+        # La scheda mostra il testo che andrebbe all'agente: è quello che la persona approva
+        preview = flows.outgoing_preview(tool_name, args, flows.executor_destination(str(args.get("cli") or "")))
+        req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                      command_preview=preview)
+        return approval_response(req, f"Il tool '{tool_name}' richiede conferma esplicita: {reason}.",
+                                 security_mode=sec_mode)
 
     # 2b. Chat isolata o in incognito: prima di `dangerous`, e senza i permessi "per sempre"
     if not compensation and leaves_trace(tool_name, args) and chat_modes.current(thread_id).isolated:
@@ -590,9 +615,6 @@ def enforce_guardrails(
         reason = f"Modifica record DNS Pi-hole ({clean_name})"
     elif clean_name in ("create_npm_proxy_host", "delete_npm_proxy_host"):
         reason = f"Modifica rotte reverse proxy NPM ({clean_name})"
-    elif clean_name == "start_external_task":
-        reason = (f"Affida un lavoro a un agente esterno ({args.get('cli')} su {args.get('repo')}): "
-                  "lavora su un ramo suo e usa il tuo abbonamento")
     elif clean_name == "project_write_file":
         reason = (f"Scrive `{args.get('path')}` nel progetto `{args.get('slug')}` "
                   "(commit e push nel repository dei progetti)")

@@ -20,11 +20,12 @@ from app.api.main import api
 from app.core import runtime_settings
 from app.core.config import settings
 from app.executors import client as runner_client
+from app.executors import clis
 from app.memory import thread_store
 from app.registry import manager as registry_module
 from app.registry.manager import ToolRegistryManager
 from app.registry.mcp import MCPRegistry
-from app.security import flows
+from app.security import approvals, flows
 from app.security.flows import Label
 from app.tasks import external, gate, store
 from app.tasks import manager as manager_module
@@ -48,6 +49,11 @@ def _until(predicate, timeout=5.0):
     return False
 
 
+def cli_entry(cli_id, name, **flags):
+    """Una voce di `clis` in `GET /info` (T7_1_CONTRACT, 2.1)."""
+    return {"id": cli_id, "name": name, "commands": False, "resume": False, "local": False, "available": True, **flags}
+
+
 class FakeRunner:
     """Il runner (runner/agent_runner/api.py) con i job in memoria. Registra ogni chiamata; un job nasce `working` con la
     worktree e la prima invocazione, e lo finisce il test (`complete`)."""
@@ -56,7 +62,10 @@ class FakeRunner:
         self.lock = threading.RLock()
         self.down = False
         self.repos = [{"path": REPO, "branch": "main", "kind": "own"}, {"path": OTHER_REPO, "branch": "main", "kind": "own"}]
-        self.clis = ["claude", "agy", "grok"]
+        self.clis = [cli_entry("claude", "Claude Code", resume=True), cli_entry("agy", "agy (Gemini)"),
+                     cli_entry("grok", "Grok")]
+        self.branches = []  # i rami wip/ e agent/ di `GET /branches`
+        self.branches_error = None  # (status, code)
         self.limits = {"max_parallel_total": 3, "max_parallel_per_cli": 2, "max_jobs_per_day_per_cli": 20,
                        "max_minutes_per_job": 60}
         self.jobs = {}
@@ -75,6 +84,8 @@ class FakeRunner:
             if self.down:
                 raise httpx.ConnectError("irraggiungibile", request=request)
             body = json.loads(request.content) if request.content else None
+            if request.url.path == "/branches":
+                body = {"repo": request.url.params.get("repo")}
             self.calls.append((request.method, request.url.path, body))
             self.tokens.add(request.headers.get("X-Runner-Token"))
             if request.headers.get("X-Runner-Token") != TOKEN:
@@ -87,8 +98,13 @@ class FakeRunner:
 
     def _route(self, method, path, body):
         if (method, path) == ("GET", "/info"):
-            today = {cli: sum(1 for j in self.jobs.values() if j["cli"] == cli) for cli in self.clis}
+            today = {c["id"]: sum(1 for j in self.jobs.values() if j["cli"] == c["id"]) for c in self.clis}
             return httpx.Response(200, json={"clis": self.clis, "limits": self.limits, "jobs_today": today})
+        if (method, path) == ("GET", "/branches"):
+            if self.branches_error:
+                return self._error(*self.branches_error)
+            return httpx.Response(200, json={"repo": body["repo"], "default": "main", "fetched": True,
+                                             "fetch_error": None, "branches": self.branches})
         if (method, path) == ("GET", "/repos"):
             return httpx.Response(200, json={"repos": self.repos})
         if (method, path) == ("POST", "/jobs"):
@@ -96,6 +112,7 @@ class FakeRunner:
             job = {"job_id": job_id, "cli": body["cli"], "repo": body["repo"], "status": "working", "reason": None,
                    "minutes": (body.get("limits") or {}).get("minutes"), "branch": f"agent/{job_id}",
                    "branch_deleted": False, "brief": body["brief"], "result": None, "notes": [], "events": [],
+                   "base_ref": body.get("base_ref"), "project": body.get("project"), "offline": body.get("offline", False),
                    "base_sha": "abc", **self.base}
             self.jobs[job_id] = job
             self._event(job, "worktree", {"path": f"/runs/{job_id}", "branch": job["branch"], "base_sha": "abc", **self.base})
@@ -295,7 +312,7 @@ def test_the_section_has_defaults_and_no_runner_call_without_url_and_token(clien
     res = client.get("/v1/settings/executors").json()
 
     assert {k: res[k]["value"] for k in res if isinstance(res[k], dict) and "value" in res[k]} == {
-        "enabled": False, "runner_url": "", "claude": True, "agy": True, "grok": True, "max_parallel_total": 2,
+        "enabled": False, "runner_url": "", "disabled_clis": [], "approved_repos": [], "max_parallel_total": 2,
         "max_parallel_per_cli": 1, "max_jobs_per_day_per_cli": 10, "max_minutes_per_job": 45}
     assert res["secrets"] == {"runner_token": {"set": False, "source": None}}
     assert res["status"]["runner"]["reachable"] is False and res["status"]["runner"]["error"]
@@ -314,9 +331,9 @@ def test_settings_are_validated(client):
                      ("max_minutes_per_job", "45"), ("max_parallel_total", True)):
         assert patch(**{key: bad}).status_code == 422, (key, bad)
     assert patch(enabled="si").status_code == 422
-    assert patch(claude=1).status_code == 422
+    assert patch(disabled_clis=1).status_code == 422
     assert patch(max_parallel_total=4, max_parallel_per_cli=3, max_jobs_per_day_per_cli=100,
-                 max_minutes_per_job=240, runner_url=URL + "/", grok=False).status_code == 200
+                 max_minutes_per_job=240, runner_url=URL + "/", disabled_clis=["grok"]).status_code == 200
     assert client.get("/v1/settings/executors").json()["runner_url"] == {"value": URL, "source": "ui"}
     assert client.post("/v1/settings/executors/reset").json()["max_parallel_total"] == {"value": 2, "source": "default"}
 
@@ -333,12 +350,12 @@ def test_the_token_is_a_write_only_credential_and_the_status_comes_from_the_runn
     assert res.status_code == 200 and TOKEN not in res.text
     assert res.json()["secrets"] == {"runner_token": {"set": True, "source": "ui"}}
     runner = res.json()["status"]["runner"]
-    assert runner == {"reachable": True, "error": None, "clis": ["claude", "agy", "grok"], "limits": fake.limits,
+    assert runner == {"reachable": True, "error": None, "clis": fake.clis, "limits": fake.limits,
                       "jobs_today": {"claude": 0, "agy": 0, "grok": 0}}
     assert fake.tokens == {TOKEN}
     fake.down = True
     down = keyed.get("/v1/settings/executors").json()["status"]["runner"]
-    assert down["reachable"] is False and down["error"] and TOKEN not in down["error"] and down["clis"] == []
+    assert down["reachable"] is False and down["error"] and TOKEN not in down["error"] and down["clis"] == fake.clis  # la copia
 
 
 def test_the_values_of_the_env_file_are_the_base(client, on):
@@ -395,7 +412,7 @@ def test_each_refusal_has_its_status_and_code(client, on, mgr):
     # 422 unknown_cli e cli_disabled
     res = post(client, cli="gemini")
     assert (res.status_code, detail(res)["code"]) == (422, "unknown_cli")
-    set_fields(agy=False)
+    set_fields(disabled_clis=["agy"])
     res = post(client, cli="agy")
     assert (res.status_code, detail(res)["code"]) == (422, "cli_disabled")
     # 422 unknown_repo
@@ -419,12 +436,12 @@ def test_a_missing_token_is_executors_disabled(client, on, mgr, monkeypatch):
 def test_the_daily_limit_counts_the_tasks_of_that_cli_created_today(client, on, mgr):
     set_fields(max_jobs_per_day_per_cli=2, max_parallel_total=4, max_parallel_per_cli=3)
     assert post(client).status_code == 201
-    assert post(client).status_code == 201
+    assert post(client, allow_double=True).status_code == 201
 
-    res = post(client)
+    res = post(client, allow_double=True)
 
     assert (res.status_code, detail(res)["code"]) == (429, "daily_limit")
-    assert post(client, cli="grok").status_code == 201  # un'altra CLI ha il suo conto
+    assert post(client, cli="grok", allow_double=True).status_code == 201  # un'altra CLI ha il suo conto
 
 
 def test_the_daily_limit_does_not_count_yesterday(client, on, mgr):
@@ -469,9 +486,9 @@ def test_a_secret_never_leaves_even_with_the_confirmation(client, on, mgr):
 def test_external_tasks_have_their_own_slots_total_and_per_cli(client, on, mgr):
     set_fields(max_parallel_total=2, max_parallel_per_cli=1, max_jobs_per_day_per_cli=50)
     claude1 = post(client, request="uno").json()["task_id"]
-    claude2 = post(client, request="due").json()["task_id"]
-    agy = post(client, cli="agy", request="tre").json()["task_id"]
-    grok = post(client, cli="grok", request="quattro").json()["task_id"]
+    claude2 = post(client, request="due", allow_double=True).json()["task_id"]
+    agy = post(client, cli="agy", request="tre", allow_double=True).json()["task_id"]
+    grok = post(client, cli="grok", request="quattro", allow_double=True).json()["task_id"]
 
     assert _until(lambda: store.get(agy)["status"] == "working")
     wait_job(on, 2)
@@ -494,8 +511,8 @@ def test_external_tasks_have_their_own_slots_total_and_per_cli(client, on, mgr):
 
 def test_per_cli_limit_can_be_raised_and_never_blocks_the_other_clis(client, on, mgr):
     set_fields(max_parallel_total=4, max_parallel_per_cli=2, max_jobs_per_day_per_cli=50)
-    ids = [post(client, request=f"lavoro {i}").json()["task_id"] for i in range(3)]
-    other = post(client, cli="grok", request="altro").json()["task_id"]
+    ids = [post(client, request=f"lavoro {i}", allow_double=True).json()["task_id"] for i in range(3)]
+    other = post(client, cli="grok", request="altro", allow_double=True).json()["task_id"]
 
     assert _until(lambda: store.get(other)["status"] == "working")
     assert _until(lambda: [store.get(i)["status"] for i in ids].count("working") == 2)
@@ -539,7 +556,7 @@ def test_the_brief_goes_to_the_runner_with_the_limits_and_the_token(client, on, 
     assert body["brief"].endswith("cosa non hai potuto fare.")
     assert on.tokens == {TOKEN}
     [job_event] = events(task_id, "job")
-    assert job_event == {"job_id": job["job_id"], "branch": f"agent/{job['job_id']}"}
+    assert job_event == {"job_id": job["job_id"], "branch": f"agent/{job['job_id']}", "offline": False, "local": False}
     assert store.get(task_id)["status"] == "working"
 
 
@@ -760,7 +777,7 @@ def test_cancel_ends_the_task_even_if_the_runner_never_answers(client, on, mgr, 
 def test_cancel_of_a_queued_external_task_does_not_call_the_runner(client, on, mgr):
     set_fields(max_parallel_per_cli=1)
     first = post(client).json()["task_id"]
-    second = post(client).json()["task_id"]
+    second = post(client, allow_double=True).json()["task_id"]
     assert _until(lambda: store.get(first)["job_id"])
     assert store.get(second)["status"] == "submitted"
 
@@ -792,7 +809,7 @@ def test_a_note_goes_to_the_running_job_and_is_marked_read(client, on, mgr):
 def test_a_note_for_a_queued_task_enters_its_brief(client, on, mgr):
     set_fields(max_parallel_per_cli=1)
     first = post(client).json()["task_id"]
-    second = post(client, request="Secondo lavoro").json()["task_id"]
+    second = post(client, request="Secondo lavoro", allow_double=True).json()["task_id"]
     assert _until(lambda: store.get(first)["job_id"])
 
     client.post(f"/v1/tasks/{second}/notes", json={"text": "Attento ai test"})
@@ -861,7 +878,7 @@ def test_the_note_response_says_the_runner_did_not_answer(client, on, mgr):
 def test_a_note_before_the_job_starts_has_no_notice(client, on, mgr):
     set_fields(max_parallel_per_cli=1)
     first = post(client).json()["task_id"]
-    second = post(client, request="Secondo lavoro").json()["task_id"]
+    second = post(client, request="Secondo lavoro", allow_double=True).json()["task_id"]
     assert _until(lambda: store.get(first)["job_id"])
 
     res = client.post(f"/v1/tasks/{second}/notes", json={"text": "Attento ai test"})
@@ -1149,6 +1166,7 @@ def test_recover_follows_again_a_working_task_that_has_its_job(client, on, mgr):
         store.add_event(task_id, "step", {"phase": phase, "index": external.WORKTREE_STEP, "tool": "claude",
                                           "summary": "Worktree pronta", "ok": True if phase == "end" else None})
     store.set_status(task_id, "working")
+    clis.refresh()  # la copia dell'elenco c'è da prima del riavvio
     assert mgr.running() == []
 
     mgr.recover()
@@ -1189,8 +1207,20 @@ TOOL_ARGS = {"cli": "claude", "repo": REPO, "request": "Rifattorizza x.py e aggi
 
 
 def call_tool(registry, args=None, tag=None, thread_id="t-chat", security="dangerous", registries=("executors",), **kw):
-    return registry.execute_tool("start_external_task", args or TOOL_ARGS, list(registries), thread_id=thread_id,
-                                 mode="act", security_mode=security, tag=tag or flows.PUBLIC_TAG, **kw)
+    """Il tool. La conferma che chiede sempre (T7_1_CONTRACT, 1.3) si dà qui, se la scheda non porta anche un'uscita di
+    dati: quella la decide il test."""
+    args = args or TOOL_ARGS
+
+    def run(**more):
+        return registry.execute_tool("start_external_task", args, list(registries), thread_id=thread_id, mode="act",
+                                     security_mode=security, tag=tag or flows.PUBLIC_TAG, **kw, **more)
+
+    res = run()
+    if res.get("approval_required") and approvals.FLOW_REASON_PREFIX not in res["risk_reason"]:
+        approvals.resolve_approval(res["request_id"], action="approve")
+        res = run(approved_request=approvals.approved_request_for(res["request_id"], "start_external_task", args,
+                                                                  thread_id, "act"))
+    return res
 
 
 def test_only_the_act_modes_have_the_executors_registry():
@@ -1229,7 +1259,8 @@ def test_inside_a_task_the_conversation_is_the_one_the_task_started_from(on, mgr
 
 
 def test_the_tool_asks_for_approval_in_normal_mode(on, mgr, real_registry):
-    res = call_tool(real_registry, security="normal")
+    res = real_registry.execute_tool("start_external_task", TOOL_ARGS, ["executors"], thread_id="t-chat", mode="act",
+                                     security_mode="normal", tag=flows.PUBLIC_TAG)
 
     assert res.get("approval_required") is True and "task_id" not in res
     assert store.list_tasks("all", "t-chat") == []
@@ -1239,7 +1270,7 @@ def test_the_tool_returns_the_same_errors_as_the_api(on, mgr, real_registry):
     assert call_tool(real_registry, {**TOOL_ARGS, "cli": "gemini"})["code"] == "unknown_cli"
     assert call_tool(real_registry, {**TOOL_ARGS, "repo": "progetti/inesistente"})["code"] == "unknown_repo"
     assert call_tool(real_registry, {**TOOL_ARGS, "request": ""})["code"] == "invalid_request"
-    set_fields(grok=False)
+    set_fields(disabled_clis=["grok"])
     assert call_tool(real_registry, {**TOOL_ARGS, "cli": "grok"})["code"] == "cli_disabled"
     on.down = True
     res = call_tool(real_registry)
@@ -1260,7 +1291,7 @@ def test_the_data_exit_check_of_the_registry_applies_to_the_brief(on, mgr, real_
     assert "task_id" in call_tool(real_registry, tag=flows.tag_of(Label.INTERNAL, "test"))
     # Private chiede la conferma dell'uscita, con il testo che uscirebbe
     res = call_tool(real_registry, tag=private)
-    assert res["approval_required"] is True and "executor:claude" in res["message"]
+    assert res["approval_required"] is True and "executor:claude" in res["risk_reason"]
     assert TOOL_ARGS["request"] in res["command_preview"]
     # Un segreto è bloccato prima del tool
     res = call_tool(real_registry, tag=secret)
@@ -1269,8 +1300,6 @@ def test_the_data_exit_check_of_the_registry_applies_to_the_brief(on, mgr, real_
 
 
 def test_a_confirmed_exit_of_the_tool_is_recorded_on_the_task(on, mgr, real_registry):
-    from app.security import approvals
-
     private = flows.tag_of(Label.PRIVATE, "test")
     asked = call_tool(real_registry, tag=private)
     approvals.resolve_approval(asked["request_id"], action="approve", resolved_by="test")
@@ -1299,16 +1328,14 @@ def test_the_flow_rules_of_the_executor_destination():
 # --- Le letture per la Web UI (punto 7) ------------------------------------------------------------------------
 
 def test_executors_with_a_section_not_ready_make_no_call_to_the_runner(client, fake):
-    set_fields(agy=False)
+    set_fields(disabled_clis=["agy"])
 
     res = client.get("/v1/executors")
 
     assert res.status_code == 200
     body = res.json()
     assert body["ready"] is False and body["runner"]["reachable"] is False and body["runner"]["error"]
-    assert [(c["id"], c["name"], c["enabled"], c["available"], c["running"], c["today"]) for c in body["clis"]] == [
-        ("claude", "Claude Code", True, False, 0, 0), ("agy", "agy (Gemini)", False, False, 0, 0),
-        ("grok", "Grok", True, False, 0, 0)]
+    assert body["clis"] == []  # l'elenco è del runner: senza averlo mai sentito non c'è
     assert body["limits"] == {"max_parallel_total": 2, "max_parallel_per_cli": 1, "max_jobs_per_day_per_cli": 10,
                               "max_minutes_per_job": 45}
     assert fake.calls == []
@@ -1326,7 +1353,7 @@ def test_executors_switched_off_make_no_call_even_with_url_and_token(client, on)
 
 
 def test_executors_with_the_runner_ready_show_availability_load_and_effective_limits(client, on, mgr):
-    on.clis = ["claude", "grok"]
+    on.clis = [cli_entry("claude", "Claude Code"), cli_entry("grok", "Grok"), cli_entry("agy", "agy", available=False)]
     on.limits = {"max_parallel_total": 1, "max_parallel_per_cli": 3, "max_jobs_per_day_per_cli": 5,
                  "max_minutes_per_job": 240}
     set_fields(max_parallel_total=3, max_parallel_per_cli=2, max_jobs_per_day_per_cli=10, max_minutes_per_job=30)

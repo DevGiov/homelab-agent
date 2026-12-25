@@ -122,6 +122,26 @@ def _fresh_model_capabilities():
 
 
 @pytest.fixture(autouse=True)
+def _fresh_executor_clis():
+    """L'elenco delle CLI (memoria e copia in `tasks.db`) è stato del processo."""
+    import sqlite3
+
+    from app.executors import clis
+
+    def wipe():
+        clis.reset()
+        try:
+            with sqlite3.connect(settings.tasks_db_path) as conn:
+                conn.execute("DELETE FROM executor_clis")
+        except sqlite3.OperationalError:  # un test che usa un database suo
+            pass
+
+    wipe()
+    yield
+    wipe()
+
+
+@pytest.fixture(autouse=True)
 def _fresh_search_state():
     """La cache delle chiamate di ricerca e i motori SearXNG sospesi sono stato del processo: ogni test parte da zero."""
     from app.registry import search_cache, search_providers

@@ -19,6 +19,7 @@ com'era, `project_restore_plan` rimette il piano di prima.
 import logging
 from typing import Any, Dict, List
 
+from app.executors import clis
 from app.memory import chat_modes
 from app.projects import names, plan, service
 from app.projects.service import ProjectError
@@ -63,6 +64,8 @@ class ProjectsRegistry(BaseToolRegistry):
 
     def get_tools(self) -> List[Dict[str, Any]]:
         slug = {"type": "string", "description": "Lo slug del progetto (per esempio 'ricerca-nas')."}
+        listed = clis.peek()  # senza aspettare il runner: lo schema si costruisce a ogni messaggio
+        agents = ", ".join(plan.executors(listed)[1:])
         return [{
             "name": LIST,
             "description": "Elenca i progetti (lavori lunghi con un obiettivo, un contesto e un piano): slug, titolo, fase, "
@@ -109,7 +112,7 @@ class ProjectsRegistry(BaseToolRegistry):
         }, {
             "name": SET_PLAN,
             "description": "Scrive il piano eseguibile di un progetto: l'elenco dei lavori, ciascuno con le dipendenze "
-                           "e l'esecutore (local, claude, agy o grok). Sostituisce l'intero piano, da 1 a 30 lavori. "
+                           "e l'esecutore (local o un agente esterno). Sostituisce l'intero piano, da 1 a 30 lavori. "
                            "Quando l'utente approva il piano dalla Web UI i lavori partono da soli, ciascuno quando "
                            "quelli da cui dipende sono finiti. Dopo l'approvazione il piano non si cambia. Ogni richiesta "
                            "va scritta per esteso: chi la esegue non vede la conversazione.",
@@ -123,9 +126,9 @@ class ProjectsRegistry(BaseToolRegistry):
                                                                    f"è l'inizio della richiesta."},
                         "request": {"type": "string", "description": f"Cosa fare e quando è fatto (al massimo "
                                                                      f"{plan.MAX_REQUEST} caratteri)."},
-                        "executor": {"type": "string", "enum": list(plan.EXECUTORS),
-                                     "description": "local = l'agente locale; claude, agy, grok = un agente esterno che "
-                                                    "lavora su un repository."},
+                        "executor": {"type": "string", "enum": list(plan.executors(listed)),
+                                     "description": f"local = l'agente locale; {agents}: un agente esterno che lavora su "
+                                                    "un repository." if agents else "local = l'agente locale."},
                         "repo": {"type": "string", "description": "Il repository (percorso relativo alla radice del "
                                                                   "workspace): obbligatorio per gli esecutori esterni."},
                         "mode": {"type": "string", "enum": list(plan.MODES),

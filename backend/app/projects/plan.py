@@ -1,5 +1,5 @@
 """Il piano eseguibile di un progetto (docs/tasks/T4B_CONTRACT.md, punto 2): un elenco di lavori con le dipendenze e
-l'esecutore di ciascuno (`local`, `claude`, `agy`, `grok`). Si scrive per intero (`set_plan` sostituisce tutto) e solo prima
+l'esecutore di ciascuno (`local`, o una CLI del runner, `app.executors.clis`). Si scrive per intero (`set_plan` sostituisce tutto) e solo prima
 dell'approvazione; dopo (`approved` e fasi successive) il piano è chiuso: 409 `plan_locked`, e con dei lavori `running`
 non si sostituisce: 409 `items_running`. Il `title` di un lavoro è facoltativo: se manca è l'inizio della richiesta.
 
@@ -8,9 +8,9 @@ Ogni lavoro porta il `tag` della chiamata che l'ha scritto: all'esecuzione un la
 etichetta (T4B_CONTRACT, decisione 3).
 """
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from app.executors.config import CLIS
+from app.executors import clis
 from app.projects import names, service, store
 from app.projects.service import ProjectError
 from app.security import detectors, flows
@@ -20,13 +20,17 @@ logger = logging.getLogger("projects.plan")
 MIN_ITEMS, MAX_ITEMS = 1, 30
 MAX_TITLE, MAX_REQUEST = 200, 8000
 LOCAL = "local"
-EXECUTORS = (LOCAL, *CLIS)
 MODES = ("act", "ask")
 DEFAULT_MODE = "act"
 LOCKED = "Il piano è approvato: per cambiarlo riporta il progetto alla fase Piano."
 RUNNING = "Ci sono lavori in corso: per cambiare il piano ferma prima il progetto."
 # Il titolo di un lavoro senza titolo: l'inizio della richiesta
 DERIVED_TITLE = 60
+
+
+def executors(listed: List[clis.Cli]) -> Tuple[str, ...]:
+    """Chi può eseguire un lavoro del piano: l'agente locale e le CLI dell'elenco."""
+    return (LOCAL, *(c.id for c in listed if c.id != LOCAL))
 
 
 def _bad(reason: str) -> ProjectError:
@@ -84,6 +88,14 @@ def _find_cycle(deps: Dict[str, List[str]]) -> Optional[List[str]]:
     return None
 
 
+def _clis() -> List[clis.Cli]:
+    """L'elenco delle CLI per un piano. Se non se n'è mai sentito uno, lo si chiede adesso: senza runner l'errore è il suo,
+    non "esecutore sconosciuto"."""
+    if not clis.current():
+        service._run(lambda rc: clis.remember(rc.info()))
+    return clis.listed()
+
+
 def validate(raw: Any) -> List[Dict[str, Any]]:
     """Le voci del piano normalizzate (`key`, `title`, `request`, `executor`, `repo`, `mode`, `depends_on`), o 422 `bad_plan`.
     Il repository di un esecutore esterno si confronta con quelli del runner (una chiamata, se serve)."""
@@ -91,6 +103,8 @@ def validate(raw: Any) -> List[Dict[str, Any]]:
         raise _bad("'items' deve essere un elenco di lavori.")
     if not MIN_ITEMS <= len(raw) <= MAX_ITEMS:
         raise _bad(f"Il piano vuole da {MIN_ITEMS} a {MAX_ITEMS} lavori (ne ha {len(raw)}).")
+    # L'elenco si chiede solo se il piano ha un lavoro non locale
+    known = executors(_clis()) if any(i.get("executor") != LOCAL for i in raw) else (LOCAL,)
     normalized: List[Dict[str, Any]] = []
     seen = set()
     for position, item in enumerate(raw, start=1):
@@ -103,8 +117,8 @@ def validate(raw: Any) -> List[Dict[str, Any]]:
             raise _bad(f"{label}: la chiave è già usata da un altro lavoro.")
         seen.add(key)
         executor = item.get("executor")
-        if executor not in EXECUTORS:
-            raise _bad(f"{label}: esecutore sconosciuto ({executor!r}). Vale uno fra: {', '.join(EXECUTORS)}.")
+        if executor not in known:
+            raise _bad(f"{label}: esecutore sconosciuto ({executor!r}). Vale uno fra: {', '.join(known)}.")
         repo = item.get("repo")
         mode = item.get("mode")
         if executor == LOCAL:
@@ -200,8 +214,9 @@ def restore(slug: str, raw: Any) -> List[Dict[str, Any]]:
     row = service._lookup(slug)
     if is_locked(row):
         raise ProjectError(409, "plan_locked", LOCKED)
-    if not isinstance(raw, list) or not all(isinstance(i, dict) and i.get("key") and i.get("executor") in EXECUTORS
-                                            for i in raw):
+    # L'esecutore di un piano di prima può non essere più nell'elenco: se ne guarda solo la forma
+    if not isinstance(raw, list) or not all(isinstance(i, dict) and i.get("key")
+                                            and clis.ID.match(str(i.get("executor") or "")) for i in raw):
         raise _bad("Il piano da ripristinare non è valido.")
     created = store.replace_items(slug, raw)
     store.touch(slug)

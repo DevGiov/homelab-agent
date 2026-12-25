@@ -153,8 +153,9 @@ def _create_task(slug: str, item: Dict[str, Any], thread_id: str) -> Dict[str, A
         return manager.create_task(thread_id, request, item["mode"] or plan.DEFAULT_MODE, options, item["tag"], project=slug,
                                    project_item=item["id"])
     from app.executors import service as executors
+    # Più lavori insieme sullo stesso progetto li ha approvati l'utente con il piano (`allow_double`)
     return executors.create(thread_id, item["executor"], item["repo"], item["request"], flows.Tag.from_dict(item["tag"]),
-                            allow_exit=True, project=slug, project_item=item["id"])
+                            allow_exit=True, project=slug, project_item=item["id"], allow_double=True)
 
 
 def _start_item(row: Dict[str, Any], item: Dict[str, Any]) -> None:

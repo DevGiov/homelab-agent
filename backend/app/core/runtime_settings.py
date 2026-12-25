@@ -186,6 +186,23 @@ def init_db() -> None:
                      " PRIMARY KEY (section, key))")
 
 
+def convert(section_id: str, old_keys: Tuple[str, ...],
+            new_values: Callable[[Dict[str, Any]], Dict[str, Any]]) -> None:
+    """La conversione, una volta sola, di campi che una sezione non dichiara più: se ce n'è di salvati, `new_values(vecchi)`
+    dà i campi nuovi (quelli già salvati restano) e le righe vecchie si cancellano."""
+    with _LOCK, _connect() as conn:
+        marks = ", ".join("?" for _ in old_keys)
+        rows = conn.execute(f"SELECT key, value_json FROM runtime_settings WHERE section = ? AND key IN ({marks})",
+                            (section_id, *old_keys)).fetchall()
+        if not rows:
+            return
+        now = datetime.now(timezone.utc).isoformat()
+        for key, value in new_values({r["key"]: json.loads(r["value_json"]) for r in rows}).items():
+            conn.execute("INSERT OR IGNORE INTO runtime_settings (section, key, value_json, updated_at)"
+                         " VALUES (?, ?, ?, ?)", (section_id, key, json.dumps(value, ensure_ascii=False), now))
+        conn.execute(f"DELETE FROM runtime_settings WHERE section = ? AND key IN ({marks})", (section_id, *old_keys))
+
+
 @dataclass
 class _Row:
     """La parte della UI di una sezione, con le credenziali in chiaro (solo in memoria)."""

@@ -509,7 +509,8 @@ class ChannelHub:
         else:
             self._record(channel, audit_thread, approval_tag.label, outcome, text)
             actions = [Action("callback", "Approva", f"{APPROVAL_PREFIX}once:{request_id}")]
-            if not run_id and not approvals.is_once(details.get("command_prefix")):
+            every_time = details.get("tool_name") in approvals.ALWAYS_ASK
+            if not run_id and not every_time and not approvals.is_once(details.get("command_prefix")):
                 # Una run non ha una chat: "per questa chat" non ha senso, e la risoluzione delle run non lo conosce
                 actions.append(Action("callback", "Per questa chat", f"{APPROVAL_PREFIX}chat:{request_id}"))
             actions.append(Action("callback", "Rifiuta", f"{APPROVAL_PREFIX}deny:{request_id}"))

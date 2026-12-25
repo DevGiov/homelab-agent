@@ -214,8 +214,12 @@ EXECUTOR_CLEARANCE = Label.INTERNAL
 
 
 def executor_destination(cli: str) -> Destination:
-    """Un esecutore esterno è una destinazione: il brief che gli si manda è un'uscita di dati (T5A_CONTRACT, punto 4)."""
-    return Destination(f"executor:{cli}", "executor", EXECUTOR_CLEARANCE)
+    """Un esecutore esterno è una destinazione: il brief che gli si manda è un'uscita di dati (T5A_CONTRACT, punto 4). Uno
+    che il runner dichiara `local` (il modello è in casa, T7_1_CONTRACT 3.2) può ricevere dati privati."""
+    from app.executors import clis  # l'elenco sta nel database: import al momento dell'uso
+
+    clearance = Label.PRIVATE if clis.is_local(cli) else EXECUTOR_CLEARANCE
+    return Destination(f"executor:{cli}", "executor", clearance)
 
 
 # Il livello ammesso verso la cartella dei progetti (il repository dei progetti del runner, con push): come `executor:*`

@@ -24,6 +24,8 @@ from app.connectors import store as things_store
 from app.core import runtime_settings
 from app.core.config import settings
 from app.devices import registry as device_registry
+from app.executors import clis as executor_clis
+from app.executors import config as executors_config
 from app.llm import costs, provider_config
 from app.memory import (
     chat_modes,
@@ -101,6 +103,7 @@ def init_storage() -> None:
     costs.init_costs_db()
     provider_config.init_provider_db()
     runtime_settings.init_db()
+    executors_config.migrate_settings()
     search_quota.init_db()
     vector_store.init_vector_db()
     facts.init_facts_db()
@@ -110,6 +113,7 @@ def init_storage() -> None:
     init_metrics_db()
     # tasks.db: task in background e i loro eventi, progetti e appunti
     task_store.init_db()
+    executor_clis.init_db()
     projects_store.init_db()
     notes_store.init_db()
     # perception.db: osservazioni, episodi, proposte
@@ -141,6 +145,8 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     # I canali configurati (UI, altrimenti .env; senza credenziali non si registrano e non partono)
     telegram_channel.register_configured(hub)
     hub.start()
+    # L'elenco delle CLI del runner si legge subito, senza aspettarlo
+    executor_clis.peek()
     # Dopo i canali: un task in coda che finisce subito manda la notifica a un canale già avviato
     task_manager.get_manager().recover()
     # Un task fermo su un'approvazione che scade: nessuno clicca, lo vede il controllo periodico

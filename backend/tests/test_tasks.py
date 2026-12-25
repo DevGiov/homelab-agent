@@ -926,7 +926,7 @@ def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detai
     assert set(active[0]) == {"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested",
                               "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step",
                               "reverted_at", "revert_done", "effects", "approvals", "executor", "repo", "project", "project_item",
-                                  "external"}
+                              "external", "base_ref", "publish"}
     assert active[0]["reverted_at"] is None and active[0]["effects"] == {"total": 0, "reversible": 0}
     assert active[0]["executor"] is None and active[0]["repo"] is None and active[0]["external"] is None
     assert active[0]["project"] is None

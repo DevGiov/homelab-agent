@@ -1,5 +1,6 @@
 """I progetti per la Web UI (docs/tasks/T4A_CONTRACT.md, punto 4): elenco, creazione, stato, fasi e i file della cartella nel
-repository dei progetti del runner. Gli errori hanno la forma `{"detail": {"code", "message", ...}}`."""
+repository dei progetti del runner, e continuare o eliminare un progetto (docs/tasks/T7_1_CONTRACT.md, 3.5). Gli errori
+hanno la forma `{"detail": {"code", "message", ...}}`."""
 from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -7,6 +8,8 @@ from pydantic import BaseModel, StringConstraints
 
 from app.api.deps import verify_api_key
 from app.executors import client
+from app.executors import service as executors
+from app.executors.service import ExecutorError
 from app.projects import execution, plan, service
 from app.projects.service import ProjectError
 
@@ -15,7 +18,7 @@ router = APIRouter(tags=["projects"])
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
-def _raise(e: ProjectError):
+def _raise(e: ExecutorError):
     raise HTTPException(status_code=e.status, detail=e.detail) from e
 
 
@@ -38,6 +41,15 @@ class ProjectPatch(BaseModel):
 class PlanBody(BaseModel):
     # Le voci si validano a mano (422 `bad_plan` con il motivo), non da pydantic
     items: Any
+
+
+class Continue(BaseModel):
+    cli: str
+    request: Optional[Annotated[str, StringConstraints(strip_whitespace=True, max_length=executors.MAX_REQUEST)]] = None
+    base_ref: Optional[str] = None
+    publish: bool = False
+    allow_exit: bool = False
+    allow_double: bool = False
 
 
 class FileWrite(BaseModel):
@@ -66,7 +78,8 @@ def create_project(body: NewProject):
 
 @router.get("/v1/projects/{slug}", dependencies=[Depends(verify_api_key)])
 def get_project(slug: str):
-    """Il `ProjectSummary` con `files` (o `files_error`), i `tasks` e gli ultimi 50 `events`. 404 `project_not_found`."""
+    """Il `ProjectSummary` con `files` (o `files_error`), i `tasks`, gli ultimi 50 `events` e la scheda (`card`: null, o
+    `{repo, branch, holder, since, updated, updated_by, text}`). 404 `project_not_found`."""
     try:
         return service.detail(slug)
     except ProjectError as e:
@@ -78,6 +91,27 @@ def patch_project(slug: str, body: ProjectPatch):
     """Titolo, fase, repository e ramo di codice, dalla Web UI. 422 `use_approve` con `phase: "approved"`."""
     try:
         return service.patch(slug, {k: getattr(body, k) for k in body.model_fields_set})
+    except ProjectError as e:
+        _raise(e)
+
+
+@router.post("/v1/projects/{slug}/continue", status_code=201, dependencies=[Depends(verify_api_key)])
+def continue_project(slug: str, body: Continue):
+    """Un lavoro esterno sul repository di codice del progetto: 201 con il `TaskSummary`. 409 `no_code_repo`, e gli
+    errori di `POST /v1/tasks/external`."""
+    try:
+        return service.continue_project(slug, body.cli, body.request, body.base_ref, body.publish, body.allow_exit,
+                                        body.allow_double)
+    except ExecutorError as e:
+        _raise(e)
+
+
+@router.delete("/v1/projects/{slug}", dependencies=[Depends(verify_api_key)])
+def delete_project(slug: str):
+    """Elimina la cartella dal runner, poi il progetto, il piano e gli eventi: `{"slug", "commit", "pushed",
+    "push_error"}`. 409 `items_running`, `projects_unavailable`; 502 `runner_unreachable` (non si elimina niente)."""
+    try:
+        return service.delete(slug)
     except ProjectError as e:
         _raise(e)
 
