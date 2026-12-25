@@ -20,11 +20,28 @@ allow_work = []
 # projects_branch = "main"    # il checkout deve stare su questo ramo
 # projects_push = true        # false: solo commit, senza push
 
-# Il wrapper di ogni CLI. Una CLI senza wrapper non è disponibile
-[wrappers]
-claude = "/path/to/workspace/scripts/claude-delegate"
-agy = "/path/to/workspace/scripts/agy-call"
-grok = "/path/to/workspace/scripts/grok-delegate"
+# Le CLI: una tabella [clis.<id>] ciascuna, nell'ordine in cui l'agente le mostra. Chiavi:
+#   name     (obbligatorio) il nome per l'utente, da 1 a 40 caratteri
+#   wrapper  (obbligatorio) l'eseguibile, percorso assoluto
+#   output   "text" (default): stdout è il rapporto; "json": stdout è un oggetto con `result` e `session_id`
+#            (al wrapper si passa --json)
+#   resume   true: il wrapper accetta --session-id e --resume, e una nota può interrompere il lavoro
+#   sandbox  true: il lavoro gira nell'area protetta, e la CLI può eseguire comandi
+#   local    true: il modello è in casa; vuole sandbox = true
+#   paths    cartelle in sola lettura da mostrare nell'area protetta (per esempio il binario della CLI)
+[clis.claude]
+name = "Claude Code"
+wrapper = "/path/to/workspace/scripts/claude-delegate"
+output = "json"
+resume = true
+
+[clis.agy]
+name = "agy (Gemini)"
+wrapper = "/path/to/workspace/scripts/agy-call"
+
+[clis.grok]
+name = "Grok"
+wrapper = "/path/to/workspace/scripts/grok-delegate"
 
 # Tetti del runner: una richiesta può chiedere meno, mai di più
 [limits]

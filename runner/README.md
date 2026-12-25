@@ -1,21 +1,21 @@
 # agent-runner
 
-Un piccolo servizio HTTP che esegue **job delegati** sulla macchina del workspace: ogni job fa lavorare una CLI di coding (Claude Code, Antigravity/agy, Grok CLI) in una git worktree, attraverso i wrapper del workspace, e restituisce il rapporto della CLI, il diff e l'esito vero dei test. Per l'agente è l'esecutore `external` ([T5_DESIGN.md](../docs/tasks/T5_DESIGN.md#3-il-runner), passo R1).
+Un piccolo servizio HTTP che esegue **job delegati** sulla macchina del workspace: ogni job fa lavorare una CLI di coding (quelle [configurate](#le-cli), per esempio Claude Code, Antigravity/agy, Grok CLI) in una git worktree, attraverso i wrapper del workspace, e restituisce il rapporto della CLI, il diff e l'esito vero dei test. Per l'agente è l'esecutore `external` ([T5_DESIGN.md](../docs/tasks/T5_DESIGN.md#3-il-runner), passo R1).
 
-Il runner non fa push dei job e non fa deploy (l'unico push è quello del repository dei progetti, [sotto](#i-progetti)): lascia un ramo locale `agent/<job_id>` e decide l'utente.
+Il runner non fa deploy e non fa push da solo di un job: lascia un ramo locale `agent/<job_id>`, che va sul remoto solo con `POST /jobs/{id}/publish`. L'unico push automatico è quello del repository dei progetti ([sotto](#i-progetti)).
 
 ## Come lavora un job
 
 1. `POST /jobs` controlla il token, il repository, il comando di test, i limiti e il tetto giornaliero, poi mette il job in coda (`submitted`).
 2. Quando i tetti di parallelismo lo permettono (FIFO per CLI: una CLI al suo tetto non blocca le altre), il job passa a `working`. Il runner aggiorna il repository dal remoto, sceglie il [commit di partenza](#da-dove-parte-un-job) e crea la worktree:
    `git worktree add -b agent/<job_id> <data_dir>/runs/<job_id> <commit di partenza>`.
-3. Il runner lancia il wrapper della CLI con `--dir <worktree> --timeout <minuti>m` (per Claude anche `--json`, da cui legge `session_id`), passa il brief sullo **stdin** (`-`), in un **gruppo di processi suo**. Ogni riga di stderr diventa un evento `output`; lo stdout è il rapporto.
+3. Il runner lancia il wrapper della CLI con `--dir <worktree> --timeout <minuti>m` (più le opzioni che dipendono da `output` e `resume`, [sotto](#le-cli)), passa il brief sullo **stdin** (`-`), in un **gruppo di processi suo**. Ogni riga di stderr diventa un evento `output`; lo stdout è il rapporto.
 4. Alla fine: `git add --all` nella worktree, `git diff --stat` e la patch rispetto al commit di base (patch troncata a 200 KB). Se il diff tocca un `AGENTS.md` (in qualunque cartella) il job è `failed` con il motivo, i test non girano e il ramo resta sul commit di base.
 5. Se la richiesta ha un `test_command`, gira nella worktree come argv (mai una shell), con un timeout; il runner conserva codice d'uscita e coda dell'output (8 KB). Un test che fallisce non fa fallire il job: è l'esito che l'agente riporta.
 6. **Il ramo porta le modifiche:** il runner fa un commit di quanto aveva messo in stage (prima dei test: i file creati dai test restano fuori) sul ramo `agent/<job_id>`, con l'autore fisso `agent-runner <agent-runner@localhost>`, senza hook e senza firma. La CLI non fa commit; il commit è del runner, perché la worktree viene rimossa e il ramo deve conservare il lavoro.
 7. La worktree viene rimossa; il ramo resta. `DELETE /jobs/{id}/branch` lo cancella (l'inversa per T3).
 
-Il risultato è `{report, session_id, diff_stat, patch, patch_truncated, changed_paths, tests, commit, seconds, invocations}`; ogni invocazione riporta durata, codice d'uscita e, dove la CLI lo dice, il consumo (`usage` del JSON di Claude, la riga `GROK_USAGE` di grok-delegate).
+Il risultato è `{report, session_id, diff_stat, patch, patch_truncated, changed_paths, tests, commit, seconds, invocations}`; ogni invocazione riporta durata, codice d'uscita e, dove la CLI lo dice, il consumo (`usage` del JSON di una CLI con `output = "json"`, la riga `GROK_USAGE` di grok-delegate).
 
 ### Da dove parte un job
 
@@ -33,9 +33,8 @@ Prima di scegliere, sotto il lock del repository: `git fetch --prune origin` (60
 
 ### Note
 
-- **Claude Code**, con l'id della sessione già noto: il runner ferma l'invocazione in corso (SIGINT al gruppo, SIGTERM dopo `stop_grace_seconds`) e la riprende con `--resume <session_id>` e la nota come prompt, nella stessa worktree.
-- **Claude Code alla prima invocazione:** l'id della sessione arriva solo con la risposta JSON, quindi la nota aspetta la fine della prima invocazione e poi riprende la sessione con `--resume`. Per fermare subito anche la prima servirebbe un'opzione `--session-id` nel wrapper.
-- **agy e Grok:** la nota si accoda; finita l'invocazione corrente ne parte una seconda con il prompt `Nota dell'utente arrivata durante il lavoro: <testo>`, seguito dal brief originale come contesto.
+- **CLI con `resume = true`:** l'id della sessione lo sceglie il runner prima della prima invocazione (`--session-id`), quindi una nota ferma subito l'invocazione in corso, anche la prima (SIGINT al gruppo, SIGTERM dopo `stop_grace_seconds`), e la riprende con `--resume <session_id>` e la nota come prompt, nella stessa worktree. Una CLI con `output = "json"` che risponde con un altro `session_id` viene ripresa con quello.
+- **Le altre CLI:** la nota si accoda; finita l'invocazione corrente ne parte una seconda con il prompt `Nota dell'utente arrivata durante il lavoro: <testo>`, seguito dal brief originale come contesto.
 - Le note inviate mentre il job è ancora in coda si aggiungono al brief. Durante diff e test (`job_finishing`) e a job finito (`job_finished`) la risposta è 409.
 
 ### Annullare
@@ -44,7 +43,7 @@ Prima di scegliere, sotto il lock del repository: `git fetch --prune origin` (60
 
 ### Riavvio
 
-All'avvio i job rimasti `working` diventano `failed` con il motivo "interrotto dal riavvio" (la worktree viene rimossa, il ramo resta); i job `submitted` ripartono nell'ordine in cui erano arrivati.
+All'avvio i job rimasti `working` diventano `failed` con il motivo "interrotto dal riavvio" (la worktree viene rimossa, il ramo resta); i job `submitted` ripartono nell'ordine in cui erano arrivati. La configurazione si legge solo all'avvio: un job in coda di una CLI che non c'è più diventa `failed` con il motivo, e quelli finiti si leggono come prima.
 
 ## Configurazione
 
@@ -56,13 +55,27 @@ Un file TOML: il percorso è in `AGENT_RUNNER_CONFIG`, altrimenti `~/.config/age
 | `data_dir` | Database SQLite (`runner.sqlite3`) e worktree dei job (`runs/<job_id>`) |
 | `token_file` | File con il token condiviso, almeno 16 caratteri |
 | `host`, `port` | Indirizzo d'ascolto, default `127.0.0.1:8095` |
-| `[wrappers]` | Eseguibile del wrapper per `claude`, `agy`, `grok` (nel workspace: `scripts/claude-delegate`, `scripts/agy-call`, `scripts/grok-delegate`) |
+| `[clis.<id>]` | Le CLI, una tabella ciascuna, almeno una ([sotto](#le-cli)) |
 | `[limits]` | Tetti: `max_parallel_total` (2), `max_parallel_per_cli` (1), `max_jobs_per_day_per_cli` (10, giorno locale della macchina), `max_minutes_per_job` (45), `stop_grace_seconds` (10), `test_timeout_seconds` (900), `projects_max_file_kib` (512) |
 | `projects_repo`, `projects_branch`, `projects_push` | Il repository dei progetti ([sotto](#i-progetti)): percorso relativo a `workspace_root` (radice di un repository git, non sotto `work/`), ramo (default `main`), push sì/no (default sì). Senza `projects_repo` le route `/projects` rispondono 404 `projects_disabled` |
 | `allow_work` | Repository sotto `work/` autorizzati; per gli altri `work/` è rifiutato |
 | `[test_commands]` | Per repository, i comandi di test ammessi come argv |
 
 I tetti sono rigidi: una richiesta può chiedere meno minuti, mai di più. I limiti che l'utente cambia dalla Web UI dell'agente stanno sotto questi.
+
+### Le CLI
+
+L'`id` della tabella (`^[a-z][a-z0-9-]{0,30}$`) è il `cli` delle richieste; `GET /info` le elenca nell'ordine del file. La vecchia tabella `[wrappers]` è rifiutata all'avvio.
+
+| Chiave | Tipo, default | Cosa |
+| :--- | :--- | :--- |
+| `name` | testo, obbligatorio | Il nome per l'utente (da 1 a 40 caratteri) |
+| `wrapper` | percorso assoluto, obbligatorio | L'eseguibile (nel workspace: `scripts/claude-delegate`, `scripts/agy-call`, `scripts/grok-delegate`) |
+| `output` | `text` o `json`, `text` | Come si legge lo stdout. `json`: un oggetto con `result` e `session_id`, e al wrapper si passa `--json`. `text`: lo stdout è il rapporto |
+| `resume` | sì/no, `false` | Il wrapper accetta `--session-id` e `--resume`, e una nota può interrompere il lavoro ([sopra](#note)) |
+| `sandbox` | sì/no, `false` | Il lavoro gira nell'area protetta e la CLI può eseguire comandi ([T7_4_CONTRACT](../docs/tasks/T7_4_CONTRACT.md)). A un wrapper così non si passa `--allow-work` |
+| `local` | sì/no, `false` | Il modello è in casa. Vuole `sandbox = true` |
+| `paths` | percorsi assoluti, `[]` | Cartelle in sola lettura da mostrare nell'area protetta (per esempio il binario della CLI) |
 
 ## API
 
@@ -71,23 +84,26 @@ Tutte le rotte tranne `/health` vogliono il token nell'header `X-Runner-Token` (
 | Rotta | Funzione |
 | :--- | :--- |
 | `GET /health` | `{ok, version}`, senza token |
+| `GET /info` | `{clis: [{id, name, commands, resume, local, available}], limits, jobs_today, projects_repo}`. `commands` è `sandbox`; `available` è `false` se il wrapper non è un file eseguibile |
+| `GET /repos` | `{repos: [{path, branch, kind}]}` da `workspace.toml`: mai i `clone`, sotto `work/` solo quelli in `allow_work` |
 | `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}}` → 202 `{job_id, status}` |
 | `GET /jobs?status=` | Elenco dei job (i più recenti prima) |
 | `GET /jobs/{id}` | Riepilogo, brief, risultato, note ed eventi |
 | `GET /jobs/{id}/stream` | Eventi SSE (`id:` è l'id dell'evento; `Last-Event-ID` riprende da lì). Alla fine un evento `job` con il riepilogo, poi la chiusura; un job già finito manda solo quello |
 | `POST /jobs/{id}/notes` | `{text}` → 202 `{note_id, mode}` (`interrupt` o `queued`); 409 `job_finished` / `job_finishing` |
 | `POST /jobs/{id}/cancel` | 202; 409 `job_finished` |
-| `DELETE /jobs/{id}/branch` | Cancella il ramo `agent/<id>` di un job finito; 409 `job_running`, 404 `branch_not_found` |
+| `POST /jobs/{id}/publish` | Push del solo ramo `agent/<id>` su `origin`, mai forzato → `{job_id, branch, remote, compare_url, published_at}`; 409 `job_running` / `nothing_to_publish` / `no_remote` / `publish_rejected`, 404 `branch_not_found`, 502 `publish_failed` |
+| `DELETE /jobs/{id}/branch` | Cancella il ramo `agent/<id>` di un job finito, anche quello remoto se era pubblicato; 409 `job_running`, 404 `branch_not_found` |
 
 Controlli di `POST /jobs`:
 
 - `repo` deve risolversi (link simbolici compresi) **dentro** `workspace_root`, non coincidere con la radice ed essere la radice di un repository git: altrimenti 422 `repo_outside_root` / `repo_not_git`.
 - Un repository sotto `work/` non elencato in `allow_work` riceve 403 `work_not_allowed`; uno elencato fa passare al wrapper `--allow-work`.
 - `test_command` deve essere identico a uno dei comandi configurati per quel repository (422 `test_command_not_allowed`).
-- `base_ref` deve essere un ramo (locale o di `origin`), un tag o un commit del repository; se non si trova, il runner fa un `fetch` e ricontrolla (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI senza wrapper 422 `unknown_cli`.
+- `base_ref` deve essere un ramo (locale o di `origin`), un tag o un commit del repository; se non si trova, il runner fa un `fetch` e ricontrolla (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI non configurata 422 `unknown_cli`, una con il wrapper non eseguibile 422 `cli_unavailable`.
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
-Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `branch_deleted`.
+Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.
 
 ## I progetti
 
@@ -111,7 +127,7 @@ Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_
 - **In ascolto su `127.0.0.1`** per default. Per raggiungerlo dall'agente serve l'indirizzo della rete locale: limitalo con un firewall al solo host dell'agente. Il traffico non è cifrato; non esporlo fuori dalla rete locale.
 - **Le regole delle CLI stanno nei wrapper:** nessun terminale per agy, niente shell né MCP per Grok, Claude Code con `--restricted` e `--strict-mcp-config`, mai `--yolo` o `--dangerously-skip-permissions`. Il runner non aggiunge permessi.
 - **Nessuna shell nel runner:** git, wrapper e test partono come argv; il brief e le note passano sullo stdin del wrapper, mai sulla riga di comando.
-- **Confini:** worktree solo in `data_dir/runs`, repository solo dentro `workspace_root`, `work/` solo se autorizzato, diff che toccano un `AGENTS.md` rifiutati, nessun push.
+- **Confini:** worktree solo in `data_dir/runs`, repository solo dentro `workspace_root`, `work/` solo se autorizzato, diff che toccano un `AGENTS.md` rifiutati, push di un ramo di job solo su richiesta e mai forzato.
 - **Un utente senza privilegi:** il servizio gira come utente normale (unità systemd utente), senza `sudo` e senza credenziali dell'infrastruttura sulla macchina. Le CLI usano gli abbonamenti scritti dal loro login interattivo.
 
 ## Avvio

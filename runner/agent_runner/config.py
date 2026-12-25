@@ -12,10 +12,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_PATH = "~/.config/agent-runner/config.toml"
-CLIS = ("claude", "agy", "grok")
 
-TOP_KEYS = {"workspace_root", "data_dir", "token_file", "host", "port", "allow_work", "wrappers", "limits", "test_commands",
+TOP_KEYS = {"workspace_root", "data_dir", "token_file", "host", "port", "allow_work", "clis", "limits", "test_commands",
             "projects_repo", "projects_branch", "projects_push"}
+CLI_ID_RE = re.compile(r"[a-z][a-z0-9-]{0,30}")
+CLI_KEYS = {"name", "wrapper", "output", "resume", "sandbox", "local", "paths"}
+CLI_NAME_CAP = 40
+OUTPUTS = ("text", "json")
 LIMIT_DEFAULTS: dict[str, int | float] = {
     "max_parallel_total": 2,
     "max_parallel_per_cli": 1,
@@ -33,11 +36,29 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class CliSpec:
+    """One `[clis.<id>]` table: a CLI the runner can start, and what its wrapper understands."""
+
+    id: str
+    name: str
+    wrapper: Path
+    output: str = "text"  # json: stdout is an object with `result` and `session_id`; text: stdout is the report
+    resume: bool = False  # takes --session-id and --resume, so a note can interrupt it
+    sandbox: bool = False  # runs in the protected area and may execute commands
+    local: bool = False  # the model is at home
+    paths: tuple[Path, ...] = ()  # read-only folders to show in the protected area
+
+    @property
+    def available(self) -> bool:
+        return self.wrapper.is_file() and os.access(self.wrapper, os.X_OK)
+
+
+@dataclass(frozen=True)
 class Config:
     workspace_root: Path
     data_dir: Path
     token_file: Path
-    wrappers: dict[str, Path]
+    clis: dict[str, CliSpec]  # in configuration order
     host: str = "127.0.0.1"
     port: int = 8095
     max_parallel_total: int = 2
@@ -82,6 +103,51 @@ def _repo_path(root: Path, value: object, name: str) -> Path:
     return (path if path.is_absolute() else root / path).resolve()
 
 
+def _absolute(value: object, name: str) -> Path:
+    path = _path(value, name)
+    if not path.is_absolute():
+        raise ConfigError(f"{name} deve essere un percorso assoluto")
+    return path
+
+
+def _flag(table: dict, key: str, name: str) -> bool:
+    value = table.get(key, False)
+    if not isinstance(value, bool):
+        raise ConfigError(f"{name}.{key} deve essere true o false")
+    return value
+
+
+def _cli(cli: str, table: object) -> CliSpec:
+    if not CLI_ID_RE.fullmatch(cli):
+        raise ConfigError(f"id di CLI non valido: {cli!r} (minuscole, cifre e trattini, inizia con una lettera, "
+                          "al massimo 31 caratteri)")
+    where = f"clis.{cli}"
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} deve essere una tabella")
+    unknown = set(table) - CLI_KEYS
+    if unknown:
+        raise ConfigError(f"chiavi sconosciute in {where}: {', '.join(sorted(unknown))}")
+    for key in ("name", "wrapper"):
+        if key not in table:
+            raise ConfigError(f"manca {where}.{key}")
+    name = table["name"]
+    if not isinstance(name, str) or not name.strip() or len(name) > CLI_NAME_CAP:
+        raise ConfigError(f"{where}.name deve essere un testo da 1 a {CLI_NAME_CAP} caratteri")
+    output = table.get("output", "text")
+    if output not in OUTPUTS:
+        raise ConfigError(f"{where}.output deve essere {' o '.join(OUTPUTS)}")
+    resume, sandbox, local = (_flag(table, key, where) for key in ("resume", "sandbox", "local"))
+    if local and not sandbox:
+        raise ConfigError(f"{where}.local vuole sandbox = true")
+    paths = table.get("paths", [])
+    if not isinstance(paths, list):
+        raise ConfigError(f"{where}.paths deve essere una lista di percorsi")
+    return CliSpec(
+        id=cli, name=name, wrapper=_absolute(table["wrapper"], f"{where}.wrapper"), output=output, resume=resume,
+        sandbox=sandbox, local=local, paths=tuple(_absolute(item, f"{where}.paths") for item in paths),
+    )
+
+
 def load(path: str | os.PathLike[str] | None = None) -> Config:
     source = Path(path or os.environ.get("AGENT_RUNNER_CONFIG") or DEFAULT_PATH).expanduser()
     try:
@@ -94,6 +160,8 @@ def load(path: str | os.PathLike[str] | None = None) -> Config:
 
 
 def parse(data: dict) -> Config:
+    if "wrappers" in data:
+        raise ConfigError("[wrappers] non esiste più: descrivi ogni CLI in una tabella [clis.<id>]")
     unknown = set(data) - TOP_KEYS
     if unknown:
         raise ConfigError(f"chiavi sconosciute: {', '.join(sorted(unknown))}")
@@ -104,14 +172,10 @@ def parse(data: dict) -> Config:
     if not root.is_dir():
         raise ConfigError(f"workspace_root non è una cartella: {root}")
 
-    wrappers_raw = data.get("wrappers", {})
-    if not isinstance(wrappers_raw, dict) or not wrappers_raw:
-        raise ConfigError("wrappers deve indicare almeno una CLI")
-    wrappers: dict[str, Path] = {}
-    for cli, value in wrappers_raw.items():
-        if cli not in CLIS:
-            raise ConfigError(f"wrapper per una CLI sconosciuta: {cli} (ammesse: {', '.join(CLIS)})")
-        wrappers[cli] = _path(value, f"wrappers.{cli}")
+    clis_raw = data.get("clis", {})
+    if not isinstance(clis_raw, dict) or not clis_raw:
+        raise ConfigError("serve almeno una CLI: una tabella [clis.<id>]")
+    clis = {cli: _cli(cli, table) for cli, table in clis_raw.items()}
 
     limits_raw = data.get("limits", {})
     if not isinstance(limits_raw, dict):
@@ -173,7 +237,7 @@ def parse(data: dict) -> Config:
         workspace_root=root,
         data_dir=_path(data["data_dir"], "data_dir").resolve(),
         token_file=_path(data["token_file"], "token_file"),
-        wrappers=wrappers,
+        clis=clis,
         host=host,
         port=port,
         allow_work=allow_work,

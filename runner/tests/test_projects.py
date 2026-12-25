@@ -64,7 +64,7 @@ def commit_in(clone: Path, name: str, content: str = "from elsewhere\n") -> None
 
 def base_config(workspace: Path, tmp_path: Path, **extra) -> dict:
     return {"workspace_root": str(workspace), "data_dir": str(tmp_path / "d"), "token_file": str(tmp_path / "t"),
-            "wrappers": {"claude": "/bin/true"}, **extra}
+            "clis": {"claude": {"name": "Claude Code", "wrapper": "/bin/true"}}, **extra}
 
 
 def test_config_defaults(workspace, tmp_path):

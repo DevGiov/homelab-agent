@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
-import os
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -146,14 +145,14 @@ def create_app(config: Config) -> FastAPI:
     async def info(request: Request) -> dict:
         store: Store = request.app.state.store
         day = today()
-        clis = sorted(config.wrappers)
         return {
-            "clis": clis,
+            "clis": [{"id": spec.id, "name": spec.name, "commands": spec.sandbox, "resume": spec.resume,
+                      "local": spec.local, "available": spec.available} for spec in config.clis.values()],
             "limits": {"max_parallel_total": config.max_parallel_total,
                        "max_parallel_per_cli": config.max_parallel_per_cli,
                        "max_jobs_per_day_per_cli": config.max_jobs_per_day_per_cli,
                        "max_minutes_per_job": config.max_minutes_per_job},
-            "jobs_today": {cli: store.count_day(cli, day) for cli in clis},
+            "jobs_today": {cli: store.count_day(cli, day) for cli in config.clis},
             "projects_repo": str(config.projects_repo.relative_to(config.workspace_root)) if config.projects_repo else None,
         }
 
@@ -168,10 +167,10 @@ def create_app(config: Config) -> FastAPI:
     async def create_job(body: JobRequest, request: Request) -> dict:
         store: Store = request.app.state.store
         runner: Runner = request.app.state.runner
-        wrapper = config.wrappers.get(body.cli)
-        if wrapper is None:
+        spec = config.clis.get(body.cli)
+        if spec is None:
             raise error(422, "unknown_cli", f"CLI non configurata: {body.cli}")
-        if not os.access(wrapper, os.X_OK):
+        if not spec.available:
             raise error(422, "cli_unavailable", f"il wrapper di {body.cli} non è eseguibile")
         repo = await validate_repo(body.repo)
         if body.test_command is not None:
