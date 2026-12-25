@@ -1,5 +1,7 @@
 """Le regole, senza modello: fonte spenta, testo vuoto, doppioni, orari di silenzio, modalità di ascolto, limite per
-minuto, soglie delle misure. Funzioni pure: chi le chiama dice cosa si sa già della fonte, senza dire quale fonte sia."""
+minuto, soglie delle misure. Funzioni pure: chi le chiama dice cosa si sa già della fonte, senza dire quale fonte sia.
+
+Di un messaggio (la posta) valgono solo le prime due: si legge a blocchi, quando si può, e ogni messaggio è suo."""
 import hashlib
 import json
 from dataclasses import dataclass, field
@@ -104,6 +106,10 @@ def check(observation: Observation, policy: SourcePolicy, *, duplicate: bool = F
         return Decision(False, "disabled")
     if not observation.text.strip() and not observation.data:
         return Decision(False, "empty")
+    if observation.kind == "message":
+        # Cinquanta insieme dopo una notte, anche con lo stesso testo o arrivati nel silenzio: niente ritmo, doppioni né
+        # orari, che scartandoli li perderebbero
+        return Decision(True)
     if duplicate:
         return Decision(False, "duplicate")
     if in_hours(policy.quiet_hours, observation.at):

@@ -70,6 +70,11 @@ def _count_rate(sender: Optional[str], amount: int) -> None:
                   max(1, math.ceil(wait)))
 
 
+def room(conn: sqlite3.Connection, amount: int = 1) -> bool:
+    """Se nella coda del filtro ci stanno ancora `amount` osservazioni."""
+    return conn.execute("SELECT COUNT(*) FROM observations WHERE state = 'pending'").fetchone()[0] + amount <= MAX_WAITING
+
+
 def admit(conn: sqlite3.Connection, device_id: Optional[str], observations: Sequence[Observation]) -> None:
     """`observations`: quelle del gruppo mai ricevute. Refused se non ci stanno; altrimenti contano nel ritmo di chi le
     manda (`device_id` None: la chiave dell'API)."""
@@ -77,8 +82,7 @@ def admit(conn: sqlite3.Connection, device_id: Optional[str], observations: Sequ
         return
     if device_id is not None:
         _check_sources(conn, device_id, observations)
-    waiting = conn.execute("SELECT COUNT(*) FROM observations WHERE state = 'pending'").fetchone()[0]
-    if waiting + len(observations) > MAX_WAITING:
+    if not room(conn, len(observations)):
         raise Refused(503, "queue_full", "Troppe osservazioni in attesa: riprova più tardi.")
     _count_rate(device_id, len(observations))
 

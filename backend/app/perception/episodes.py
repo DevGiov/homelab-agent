@@ -21,11 +21,13 @@ def _close(conn: sqlite3.Connection, episode_id: int, reason: str) -> None:
 
 
 def add(observation: Observation, categories: Sequence[str], gate_failed: bool, now: datetime) -> int:
-    """L'osservazione è passata: entra nell'episodio aperto della sua origine, o ne apre uno. Restituisce l'episodio."""
+    """L'osservazione è passata: entra nell'episodio aperto della sua origine, o ne apre uno. Un messaggio è sempre un
+    episodio suo, chiuso subito. Restituisce l'episodio."""
+    alone = observation.kind == "message"
     start, end = store.stamp(observation.at), store.stamp(observation.until or observation.at)
     with store.LOCK, store.connect() as conn:
-        row = conn.execute("SELECT * FROM episodes WHERE source_id = ? AND state = 'open'",
-                           (observation.source_id,)).fetchone()
+        row = None if alone else conn.execute("SELECT * FROM episodes WHERE source_id = ? AND state = 'open'",
+                                              (observation.source_id,)).fetchone()
         if row and (observation.at - datetime.fromisoformat(row["ended_at"]) > SILENCE
                     or datetime.fromisoformat(row["started_at"]) - (observation.until or observation.at) > SILENCE):
             _close(conn, row["id"], "silence")
@@ -40,8 +42,8 @@ def add(observation: Observation, categories: Sequence[str], gate_failed: bool, 
                      " WHERE source_id = ? AND id = ?",
                      (json.dumps(list(categories)), int(gate_failed), episode_id, observation.source_id, observation.id))
         size, chars = conn.execute("SELECT size, chars FROM episodes WHERE id = ?", (episode_id,)).fetchone()
-        if size >= MAX_SIZE or chars >= MAX_CHARS:
-            _close(conn, episode_id, "size")
+        if alone or size >= MAX_SIZE or chars >= MAX_CHARS:
+            _close(conn, episode_id, "message" if alone else "size")
     return episode_id
 
 

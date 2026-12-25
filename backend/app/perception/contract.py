@@ -34,10 +34,10 @@ MAX_PLACE = 80
 MAX_MEDIA = 200
 
 Scalar = Union[StrictBool, StrictInt, StrictFloat, StrictStr, None]
-Kind = Literal["speech", "event", "image", "reading"]
+Kind = Literal["speech", "event", "image", "reading", "message"]
 Speaker = Literal["user", "other", "unknown"]
 
-_KINDS = {"speech": "parlato", "event": "evento", "image": "immagine", "reading": "misura"}
+_KINDS = {"speech": "parlato", "event": "evento", "image": "immagine", "reading": "misura", "message": "email"}
 _SPEAKERS = {"user": "l'utente", "other": "un'altra persona", "unknown": "non riconosciuta"}
 
 
@@ -83,10 +83,17 @@ def normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text or "").casefold().split())
 
 
+def _field(observation: Observation, name: str) -> str:
+    return " ".join(str(observation.data.get(name) or "").split())
+
+
 def body(observation: Observation) -> str:
-    """Ciò che l'osservazione dice: le parole, e per un evento o una misura i suoi campi. Su una riga sola."""
+    """Ciò che l'osservazione dice: le parole, per un evento o una misura i suoi campi, per un messaggio il testo e
+    l'oggetto. Su una riga sola."""
     parts = [" ".join(observation.text.split())]
-    if observation.data:
+    if observation.kind == "message":
+        parts.append(_field(observation, "subject"))
+    elif observation.data:
         parts.append(json.dumps(observation.data, ensure_ascii=False, sort_keys=True))
     return " ".join(p for p in parts if p)
 
@@ -96,8 +103,12 @@ def local_time(at: datetime) -> str:
 
 
 def line(observation: Observation) -> str:
-    """La riga di un'osservazione in un prompt: quando, che cosa, chi, dove. La fonte non c'è."""
+    """La riga di un'osservazione in un prompt: quando, che cosa, chi, dove; di un messaggio mittente e oggetto. La fonte
+    non c'è."""
     head = [local_time(observation.at), _KINDS[observation.kind]]
+    if observation.kind == "message":
+        head += [f"da: {_field(observation, 'from')}", f"oggetto: {_field(observation, 'subject')}"]
+        return f"({', '.join(head)}) {' '.join(observation.text.split())}"
     if observation.kind == "speech":
         head.append(f"voce: {_SPEAKERS[observation.speaker]}")
     if observation.place:

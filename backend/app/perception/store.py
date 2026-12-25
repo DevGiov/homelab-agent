@@ -7,6 +7,8 @@
 - `sources`: modalità, orari di silenzio, soglie di ogni fonte. `readings`: l'ultimo valore di ogni misura.
 - `episodes`: `open`, `closed` (da estrarre), `done`, `failed`.
 - `proposals`: `pending`, `accepting`, `accepted`, `dismissed`. `proposal_notes`: gli appunti di una proposta di progetto.
+  `proposal_mail`: mittente e oggetto di una proposta nata da un'email.
+- `mailboxes`: le caselle di posta (app.perception.mail): se si leggono e fin dove.
 - `counts`: quanti per giorno e per passo (mai testo). `state`: l'ultimo errore.
 
 Gli istanti sono UTC in ISO 8601, sempre con la stessa forma: si confrontano come testo.
@@ -54,6 +56,13 @@ _SCHEMA = (
     "CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals (status, created_at)",
     "CREATE TABLE IF NOT EXISTS proposal_notes (proposal_id TEXT PRIMARY KEY, note_ids_json TEXT NOT NULL,"
     " project_slug TEXT NOT NULL, project_title TEXT NOT NULL, label TEXT NOT NULL, untrusted INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS proposal_mail (proposal_id TEXT PRIMARY KEY, sender TEXT NOT NULL,"
+    " subject TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS mailboxes (integration_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0,"
+    " folder TEXT NOT NULL DEFAULT 'INBOX', include_bulk INTEGER NOT NULL DEFAULT 0, uidvalidity INTEGER,"
+    " last_uid INTEGER NOT NULL DEFAULT 0, checked_at TEXT, error TEXT NOT NULL DEFAULT '',"
+    " read_count INTEGER NOT NULL DEFAULT 0, bulk_count INTEGER NOT NULL DEFAULT 0,"
+    " proposal_count INTEGER NOT NULL DEFAULT 0)",
     "CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,"
     " PRIMARY KEY (day, name))",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
