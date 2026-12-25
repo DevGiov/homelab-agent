@@ -129,10 +129,19 @@ Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_
 | `GET /projects/{slug}/files` | `{slug, files: [{path, size, etag}]}`; 404 `project_not_found` |
 | `GET /projects/{slug}/files/{path}` | `{path, content, size, etag}`; 404 `file_not_found`, 422 `bad_path` |
 | `PUT /projects/{slug}/files/{path}` | `{content, message?, etag?}` → `{path, etag, commit, created, pushed, push_error}` |
+| `DELETE /projects/{slug}` | [Elimina il progetto](#eliminare-un-progetto) → `{slug, commit, pushed, push_error}`; 404 `project_not_found`, 409 `project_uncommitted` |
 
 - **Nomi:** slug `^[a-z0-9][a-z0-9-]{1,62}$`; percorso da 1 a 6 segmenti `^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$` (niente nascosti né `..`), estensione `.md .txt .json .yaml .yml .toml .csv`; nessun componente esistente è un link simbolico; un file `AGENTS.md` (in qualsiasi cartella) non si scrive. Violazione: 422 `bad_path`. Contenuto: UTF-8 senza NUL (422 `bad_content`), al massimo `projects_max_file_kib` (413 `too_large`).
 - **Concorrenza:** `etag` è lo sha256 esadecimale dei byte. Se `etag` è dato e non corrisponde, 409 `conflict` con l'`etag` attuale nel `detail`; `"etag": null` vuol dire "il file non deve esistere". Contenuto identico: nessun commit, `commit: null`. Un `PUT` su un progetto che non esiste dà 404 `project_not_found` (i progetti si creano con `POST`).
 - **Git:** ogni operazione prende `runner.lock(projects_repo)`, lo stesso dei job. Prima di scrivere: il checkout deve stare su `projects_branch` (409 `projects_wrong_branch`), poi `git pull --ff-only origin <ramo>` (20 s; un errore di rete va nel log e si continua; un ramo divergente dà 409 `projects_diverged`). Il commit contiene solo quel file (`git commit -m ... -- <file>`, identità del repository). Il push (`push_projects`, 30 s) manda solo `projects_repo` a `origin <ramo>`: se fallisce il commit resta, la risposta ha `pushed: false` e `push_error`, e la scrittura successiva riprova. Mai `--force`, `reset` o checkout di altri rami. Con `projects_push = false` la risposta ha `pushed: false` senza errore.
+
+### Eliminare un progetto
+
+`DELETE /projects/{slug}` toglie la cartella con un commit e un push, con le stesse regole delle scritture (lock, ramo giusto, `pull --ff-only`). Il commit contiene solo quella cartella, e la storia di git conserva i file. Un link simbolico si toglie come link: ciò che indica non si tocca.
+
+- Se nella cartella c'è qualcosa che git non conserva così com'è (un file modificato, nuovo o ignorato, per esempio scritto a mano sulla macchina del runner), non si toglie niente: 409 `project_uncommitted`.
+- Una cartella senza file si toglie senza commit (`commit: null`).
+- Se il commit fallisce la cartella resta com'era (500 `commit_failed`).
 
 ## Sicurezza
 

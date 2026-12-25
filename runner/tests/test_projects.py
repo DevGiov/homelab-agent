@@ -115,7 +115,7 @@ def test_info_shows_projects_repo(pclient, client):
 def test_disabled_without_projects_repo(client):
     calls = [("get", "/projects", None), ("post", "/projects", {"slug": "alpha", "title": "t", "goal": ""}),
              ("get", "/projects/alpha/files", None), ("get", "/projects/alpha/files/a.md", None),
-             ("put", "/projects/alpha/files/a.md", {"content": "x"})]
+             ("put", "/projects/alpha/files/a.md", {"content": "x"}), ("delete", "/projects/alpha", None)]
     for method, path, body in calls:
         response = client.request(method, path, json=body)
         assert response.status_code == 404, (method, path)
@@ -125,7 +125,8 @@ def test_disabled_without_projects_repo(client):
 def test_routes_need_the_token(pclient):
     del pclient.headers["X-Runner-Token"]
     for method, path in [("get", "/projects"), ("post", "/projects"), ("get", "/projects/alpha/files"),
-                         ("get", "/projects/alpha/files/a.md"), ("put", "/projects/alpha/files/a.md")]:
+                         ("get", "/projects/alpha/files/a.md"), ("put", "/projects/alpha/files/a.md"),
+                         ("delete", "/projects/alpha")]:
         response = pclient.request(method, path, json={})
         assert response.status_code == 401, (method, path)
     assert pclient.get("/projects", headers={"X-Runner-Token": TOKEN}).status_code == 200
@@ -697,3 +698,170 @@ def test_a_job_in_the_projects_repository_is_left_as_it_was(pclient, projects_re
     assert job["branch"] == f"agent/{job_id}"
     assert git("for-each-ref", cwd=projects_repo.remote) == remote_before  # the job branch is not pushed
     assert put(pclient, "alpha", "a.md").json()["pushed"] is True
+
+
+# -- deleting a project (T7_1_CONTRACT 2.4) ----------------------------------------------------------------------
+
+
+def delete(client, slug: str = "alpha"):
+    return client.delete(f"/projects/{slug}")
+
+
+def test_delete_removes_the_folder_with_one_commit_and_pushes(pclient, projects_repo):
+    new_project(pclient)
+    new_project(pclient, "alpha-2")  # a name that starts the same way
+    put(pclient, "alpha", "notes/deep/a.md", "kept by history\n")
+    (projects_repo.path / "alpha/empty").mkdir()  # git does not see it
+    before = head(projects_repo.path)
+    (projects_repo.path / "staged.md").write_text("staged\n")  # somebody else's work: not part of the commit
+    git("add", "staged.md", cwd=projects_repo.path)
+    (projects_repo.path / "README.md").write_text("modified\n")
+
+    response = delete(pclient)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body == {"slug": "alpha", "commit": head(projects_repo.path), "pushed": True, "push_error": None}
+    assert not (projects_repo.path / "alpha").exists()
+    assert (projects_repo.path / "alpha-2/README.md").is_file()
+    assert git("rev-parse", "HEAD~1", cwd=projects_repo.path) == before
+    assert commits(projects_repo.path)[0] == "project alpha: delete"
+    assert git("show", "--name-status", "--no-renames", "--format=", "HEAD", cwd=projects_repo.path).splitlines() == [
+        "D\talpha/README.md", "D\talpha/brief.md", "D\talpha/notes/deep/a.md", "D\talpha/plan.md"]
+    assert git("show", "HEAD~1:alpha/notes/deep/a.md", cwd=projects_repo.path) == "kept by history"
+    assert git("status", "--porcelain", cwd=projects_repo.path).splitlines() == ["M README.md", "A  staged.md"]
+    assert head(projects_repo.remote) == body["commit"]
+    assert code(delete(pclient)) == "project_not_found"
+
+
+@pytest.mark.parametrize("slug", ["missing", "README.md"])
+def test_delete_of_what_is_not_a_project(pclient, projects_repo, slug):
+    response = delete(pclient, slug)
+    assert response.status_code in (404, 422)
+    assert code(response) == ("project_not_found" if slug == "missing" else "bad_slug")
+    assert (projects_repo.path / "README.md").is_file()
+
+
+def test_delete_never_follows_a_symlink(pclient, projects_repo, tmp_path):
+    outside = tmp_path / "outside-the-repo"
+    outside.mkdir()
+    (outside / "precious.md").write_text("precious\n")
+    new_project(pclient)
+    (projects_repo.path / "alpha/dir-link").symlink_to(outside)
+    (projects_repo.path / "alpha/file-link.md").symlink_to(outside / "precious.md")
+    (projects_repo.path / "linked").symlink_to(outside)
+    git("add", "-A", cwd=projects_repo.path)
+    git(*IDENT, "commit", "-q", "-m", "links", cwd=projects_repo.path)
+
+    response = delete(pclient, "linked")  # a symlink in the place of a project is not one
+    assert (response.status_code, code(response)) == (404, "project_not_found")
+    assert (projects_repo.path / "linked").is_symlink()
+
+    assert delete(pclient).status_code == 200
+    assert not (projects_repo.path / "alpha").exists()
+    assert (outside / "precious.md").read_text() == "precious\n"
+
+
+@pytest.mark.parametrize("change", ["modified", "untracked", "ignored", "removed"])
+def test_delete_keeps_a_folder_with_what_git_does_not_hold(pclient, projects_repo, change):
+    new_project(pclient)
+    folder = projects_repo.path / "alpha"
+    if change == "modified":
+        (folder / "brief.md").write_text("edited by hand\n")
+    elif change == "untracked":
+        (folder / "new.md").write_text("new\n")
+    elif change == "ignored":
+        (projects_repo.path / ".git/info/exclude").write_text("*.local\n")
+        (folder / "secret.local").write_text("ignored\n")
+    else:
+        (folder / "brief.md").unlink()
+    before, files = head(projects_repo.path), sorted(p.name for p in folder.iterdir())
+    response = delete(pclient)
+    assert (response.status_code, code(response)) == (409, "project_uncommitted")
+    assert head(projects_repo.path) == before
+    assert sorted(p.name for p in folder.iterdir()) == files
+
+
+def test_delete_of_empty_folders_makes_no_commit(pclient, projects_repo):
+    (projects_repo.path / "hollow/inner").mkdir(parents=True)
+    before = head(projects_repo.path)
+    assert delete(pclient, "hollow").json() == {"slug": "hollow", "commit": None, "pushed": False, "push_error": None}
+    assert not (projects_repo.path / "hollow").exists()
+    assert head(projects_repo.path) == before
+
+
+def test_delete_pulls_first(pclient, projects_repo, tmp_path):
+    new_project(pclient)
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "alpha/from-pc.md")
+    git("push", "-q", "origin", "main", cwd=clone)
+    body = delete(pclient).json()
+    assert body["pushed"] is True and head(projects_repo.remote) == body["commit"]
+    assert "D\talpha/from-pc.md" in git("show", "--name-status", "--format=", "HEAD", cwd=projects_repo.remote)
+
+
+def test_delete_needs_the_branch_and_a_fast_forward(pclient, projects_repo, tmp_path):
+    new_project(pclient)
+    git("checkout", "-q", "-b", "other", cwd=projects_repo.path)
+    assert code(delete(pclient)) == "projects_wrong_branch"
+    git("checkout", "-q", "main", cwd=projects_repo.path)
+
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "remote-side.md")
+    git("push", "-q", "origin", "main", cwd=clone)
+    (projects_repo.path / "local-side.md").write_text("local\n")
+    git("add", "-A", cwd=projects_repo.path)
+    git(*IDENT, "commit", "-q", "-m", "local only", cwd=projects_repo.path)
+    local = head(projects_repo.path)
+    assert code(delete(pclient)) == "projects_diverged"
+    assert head(projects_repo.path) == local and (projects_repo.path / "alpha/README.md").is_file()
+
+
+def test_delete_with_a_failing_push_keeps_the_commit(pclient, projects_repo, tmp_path):
+    new_project(pclient)
+    projects_repo.remote.rename(tmp_path / "remote-away.git")
+    body = delete(pclient).json()
+    assert body["pushed"] is False and body["push_error"]
+    assert body["commit"] == head(projects_repo.path)
+    assert not (projects_repo.path / "alpha").exists()
+
+
+@pytest.mark.parametrize("breaks", ["rm", "commit"])
+def test_delete_that_cannot_commit_leaves_the_project(pclient, projects_repo, breaks):
+    new_project(pclient)
+    before = head(projects_repo.path)
+    if breaks == "rm":  # another git at work: the removal cannot even start
+        (projects_repo.path / ".git/index.lock").write_text("")
+    else:  # the files are already gone when the commit fails, on the branch it cannot move
+        (projects_repo.path / ".git/refs/heads/main.lock").write_text("")
+    try:
+        response = delete(pclient)
+    finally:
+        (projects_repo.path / ".git/refs/heads/main.lock").unlink(missing_ok=True)
+        (projects_repo.path / ".git/index.lock").unlink(missing_ok=True)
+    assert (response.status_code, code(response)) == (500, "commit_failed")
+    assert head(projects_repo.path) == before
+    assert (projects_repo.path / "alpha/README.md").read_text() == "# Alpha\n\nDo the thing\n"
+    assert git("status", "--porcelain", cwd=projects_repo.path) == ""
+
+
+def test_delete_waits_for_the_lock(pclient, projects_repo):
+    new_project(pclient)
+    lock = pclient.app.state.runner.lock(projects_repo.path.resolve())
+    pclient.portal.call(lock.acquire)
+    done = threading.Event()
+
+    def remove() -> None:
+        delete(pclient)
+        done.set()
+
+    thread = threading.Thread(target=remove)
+    thread.start()
+    try:
+        assert not done.wait(0.7)
+        assert (projects_repo.path / "alpha").exists()
+    finally:
+        pclient.portal.call(lock.release)
+    assert done.wait(10)
+    thread.join()
+    assert not (projects_repo.path / "alpha").exists()

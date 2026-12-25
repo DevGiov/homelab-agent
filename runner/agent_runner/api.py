@@ -341,6 +341,10 @@ def create_app(config: Config) -> FastAPI:
     async def create_project(request: Request, body: ProjectCreate) -> dict:
         return await projects_of(request).create(body.slug, body.title, body.goal)
 
+    @app.delete("/projects/{slug}", dependencies=auth)
+    async def delete_project(request: Request, slug: str) -> dict:
+        return await projects_of(request).delete(slug)
+
     @app.get("/projects/{slug}/files", dependencies=auth)
     async def project_files(request: Request, slug: str) -> dict:
         return await projects_of(request).list_files(slug)
