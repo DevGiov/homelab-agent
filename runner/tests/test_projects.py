@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from conftest import TOKEN, ProjectsRepo, git, submit, wait_status
 
+from agent_runner import projects
 from agent_runner.config import ConfigError, parse
 from agent_runner.projects import ProjectError, etag_of, split_path
 
@@ -631,6 +632,47 @@ def test_write_pulls_what_others_pushed(pclient, projects_repo, tmp_path):
     assert head(projects_repo.remote) == result["commit"]
     assert "add alpha/from-pc.md" in commits(projects_repo.remote)
     assert pclient.get("/projects/alpha/files/from-pc.md").json()["content"] == "written on the PC\n"
+
+
+def content(pclient, path: str, **params) -> str | None:
+    response = pclient.get(f"/projects/alpha/files/{path}", params=params)
+    return response.json()["content"] if response.status_code == 200 else None
+
+
+def test_a_fresh_read_sees_at_once_what_another_machine_pushed(pclient, projects_repo, tmp_path):
+    new_project(pclient)
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "alpha/scheda.md", "left by the PC\n")
+    git("push", "-q", "origin", "main", cwd=clone)
+    assert content(pclient, "scheda.md") is None  # the copy is recent: no network for a plain read
+    assert content(pclient, "scheda.md", fresh="true") == "left by the PC\n"
+    assert content(pclient, "scheda.md") == "left by the PC\n"
+
+
+def test_a_plain_read_brings_an_old_copy_up_to_date(pclient, projects_repo, tmp_path, monkeypatch):
+    new_project(pclient)
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "alpha/one.md")
+    commit_in(clone, "beta/README.md", "# Beta\n")
+    git("push", "-q", "origin", "main", cwd=clone)
+    assert [p["slug"] for p in pclient.get("/projects").json()["projects"]] == ["alpha"]
+    monkeypatch.setattr(projects, "READ_FRESHNESS", 0.0)
+    assert {p["slug"] for p in pclient.get("/projects").json()["projects"]} == {"alpha", "beta"}
+    commit_in(clone, "alpha/two.md")
+    git("push", "-q", "origin", "main", cwd=clone)
+    assert "two.md" in [f["path"] for f in pclient.get("/projects/alpha/files").json()["files"]]
+
+
+def test_a_read_works_when_the_remote_is_not_there_or_has_diverged(pclient, projects_repo, tmp_path):
+    new_project(pclient)
+    clone = other_clone(projects_repo, tmp_path)
+    commit_in(clone, "alpha/theirs.md")
+    git("push", "-q", "origin", "main", cwd=clone)
+    commit_in(projects_repo.path, "alpha/ours.md", "ours\n")
+    assert content(pclient, "ours.md", fresh="true") == "ours\n"  # diverged: the copy as it is, nothing merged
+    assert not (projects_repo.path / "alpha/theirs.md").exists()
+    git("remote", "set-url", "origin", str(tmp_path / "gone"), cwd=projects_repo.path)
+    assert content(pclient, "ours.md", fresh="true") == "ours\n"
 
 
 def test_a_local_commit_not_pushed_goes_out_with_the_next_write(pclient, projects_repo):

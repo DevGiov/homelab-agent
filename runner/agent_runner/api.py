@@ -351,8 +351,8 @@ def create_app(config: Config, workplace: type[Workplace] = Workplace) -> FastAP
         return await projects_of(request).list_files(slug)
 
     @app.get("/projects/{slug}/files/{path:path}", dependencies=auth)
-    async def read_project_file(request: Request, slug: str, path: str) -> dict:
-        return await projects_of(request).read_file(slug, path)
+    async def read_project_file(request: Request, slug: str, path: str, fresh: bool = False) -> dict:
+        return await projects_of(request).read_file(slug, path, fresh)
 
     @app.put("/projects/{slug}/files/{path:path}", dependencies=auth)
     async def write_project_file(request: Request, slug: str, path: str, body: FilePut) -> dict:

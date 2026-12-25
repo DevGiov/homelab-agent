@@ -68,10 +68,18 @@ class ProjectsRunner(FakeRunner):
         self.pushed = True
         self.commits = 0
         self.fail_commit = False  # il runner risponde 500 commit_failed alle scritture
+        self.remote = {}  # (slug, percorso) -> contenuto scritto da un'altra macchina: si vede solo chiedendo `fresh`
 
     def add(self, slug, title="Un progetto", **files):
         self.projects[slug] = {"title": title, "files": {"README.md": f"# {title}\n\nObiettivo.\n", "brief.md": "# Brief\n",
                                                          "plan.md": "# Piano\n", **files}}
+
+    def handler(self, request):
+        if request.url.params.get("fresh") == "true":
+            for (slug, path), content in self.remote.items():
+                self.projects[slug]["files"][path] = content
+            self.remote.clear()
+        return super().handler(request)
 
     def _route(self, method, path, body):
         if (method, path) == ("GET", "/info"):

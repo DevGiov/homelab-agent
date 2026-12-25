@@ -13,6 +13,7 @@ from app.projects import names
 
 INFO_TIMEOUT = 3.0
 READ_TIMEOUT = 10.0
+FRESH_READ_TIMEOUT = 30.0
 WRITE_TIMEOUT = 15.0
 # Una pubblicazione è un push (60 s al massimo sul runner, T5B_CONTRACT 1); lo stesso vale per eliminare un ramo pubblicato
 PUBLISH_TIMEOUT = 70.0
@@ -143,8 +144,11 @@ class RunnerClient:
     def project_files(self, slug: str) -> Dict[str, Any]:
         return self._call("GET", self._project_url(slug), READ_TIMEOUT)
 
-    def project_file(self, slug: str, path: str) -> Dict[str, Any]:
-        return self._call("GET", self._project_url(slug, path), READ_TIMEOUT)
+    def project_file(self, slug: str, path: str, fresh: bool = False) -> Dict[str, Any]:
+        """`fresh`: il runner aggiorna prima la sua copia dal remoto (di suo la rilegge ogni 30 s): un'altra macchina può
+        aver appena scritto."""
+        url = self._project_url(slug, path)
+        return self._call("GET", f"{url}?fresh=true", FRESH_READ_TIMEOUT) if fresh else self._call("GET", url, READ_TIMEOUT)
 
     def write_project_file(self, slug: str, path: str, content: str, message: Optional[str] = None,
                            etag: Any = NO_ETAG) -> Dict[str, Any]:

@@ -310,6 +310,28 @@ def test_continuing_starts_from_the_branch_of_the_card_when_the_runner_has_it(cl
     assert job_of(on, task["task_id"])["base_ref"] == BRANCH
 
 
+def test_a_card_another_machine_just_left_is_the_one_the_job_reads(client, on, mgr):
+    slug = project(client)
+    seed(on, branch=BRANCH)
+    on.branches = [{"name": BRANCH}]
+    on.remote[(slug, "scheda.md")] = on.files(slug).pop("scheda.md") + "\n## Trappole\n\nAppena scritta dal PC.\n"
+
+    res = proceed(client)
+
+    assert res.status_code == 201, res.text
+    assert res.json()["base_ref"] == BRANCH
+    assert "Appena scritta dal PC." in job_of(on, res.json()["task_id"])["brief"]
+
+
+def test_the_brief_of_a_job_not_started_from_the_page_reads_the_card_as_it_is_now(client, on, mgr):
+    slug = project(client)
+    seed(on)
+    on.remote[(slug, "scheda.md")] = on.files(slug)["scheda.md"] + "\n## Trappole\n\nAppena scritta dal PC.\n"
+    task_id, _ = create(client, project=slug)
+
+    assert "Appena scritta dal PC." in job_of(on, task_id)["brief"]
+
+
 def test_without_that_branch_it_starts_from_the_linked_one_or_from_the_asked_one(client, on, mgr):
     set_fields(max_parallel_per_cli=3, max_parallel_total=4)
     project(client)

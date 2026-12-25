@@ -154,7 +154,7 @@ Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_
 | `GET /projects` | `{repo, projects: [{slug, title, updated_at, files}]}`, i più recenti prima |
 | `POST /projects` | `{slug, title, goal}` → 201 `{slug, commit, pushed, push_error}`; crea `README.md`, `brief.md`, `plan.md` in un commit; 409 `project_exists`, 422 `bad_slug` |
 | `GET /projects/{slug}/files` | `{slug, files: [{path, size, etag}]}`; 404 `project_not_found` |
-| `GET /projects/{slug}/files/{path}` | `{path, content, size, etag}`; 404 `file_not_found`, 422 `bad_path` |
+| `GET /projects/{slug}/files/{path}?fresh=` | `{path, content, size, etag}`; 404 `file_not_found`, 422 `bad_path` |
 | `PUT /projects/{slug}/files/{path}` | `{content, message?, etag?}` → `{path, etag, commit, created, pushed, push_error}` |
 | `DELETE /projects/{slug}` | [Elimina il progetto](#eliminare-un-progetto) → `{slug, commit, pushed, push_error}`; 404 `project_not_found`, 409 `project_uncommitted` |
 

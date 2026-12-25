@@ -437,10 +437,10 @@ def _now() -> datetime:
     return datetime.now().astimezone()
 
 
-def _read_card(slug: str) -> Tuple[Optional[str], Any]:
-    """`(testo, etag)` della scheda; `(None, None)` se non c'è."""
+def _read_card(slug: str, fresh: bool = False) -> Tuple[Optional[str], Any]:
+    """`(testo, etag)` della scheda; `(None, None)` se non c'è. `fresh`: com'è adesso sul remoto."""
     try:
-        data = _run(lambda rc: rc.project_file(slug, cards.FILE))
+        data = _run(lambda rc: rc.project_file(slug, cards.FILE, fresh))
     except ProjectError as e:
         if e.status == 404:
             return None, None
@@ -471,7 +471,7 @@ def card_for_brief(slug: str) -> Optional[str]:
     if row is None:
         return None
     try:
-        text, _ = _read_card(slug)
+        text, _ = _read_card(slug, fresh=True)  # il PC può averla appena lasciata
         return text if text is not None else cards.render(_newborn_card(row))
     except Exception as e:
         logger.warning(f"Progetto '{slug}': scheda non letta: {e}")
@@ -576,10 +576,10 @@ def _tests(external: Dict[str, Any]) -> str:
     return "passati" if tests["exit_code"] == 0 else "falliti"
 
 
-def _card_view(slug: str) -> Optional[Dict[str, str]]:
+def _card_view(slug: str, fresh: bool = False) -> Optional[Dict[str, str]]:
     """La scheda come la mostra la Web UI; None se non c'è o non si legge."""
     try:
-        text, _ = _read_card(slug)
+        text, _ = _read_card(slug, fresh)
     except ProjectError as e:
         logger.warning(f"Progetto '{slug}': scheda non letta: {e.message}")
         return None
@@ -590,8 +590,8 @@ def _card_view(slug: str) -> Optional[Dict[str, str]]:
 
 
 def overview_card(slug: str) -> Optional[cards.Card]:
-    """La scheda letta adesso (Telegram); None se non c'è o non si legge."""
-    view = _card_view(slug)
+    """La scheda com'è adesso sul remoto (per continuare, e per Telegram); None se non c'è o non si legge."""
+    view = _card_view(slug, fresh=True)
     return cards.parse(view["text"]) if view else None
 
 

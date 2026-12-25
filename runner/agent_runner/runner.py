@@ -123,6 +123,7 @@ class Runner:
         self.runs: dict[str, Run] = {}
         self.repo_locks: dict[Path, asyncio.Lock] = {}
         self.closing = False
+        self.projects_pulled_at = float("-inf")  # when the projects repository was last brought up to date
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 

@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import shutil
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -29,6 +30,9 @@ SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,99}")
 EXTENSIONS = (".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".csv")
 MAX_SEGMENTS = 6
 PULL_TIMEOUT = 20.0
+# A read is of what was on the remote at most so long ago: another machine writes there too
+READ_FRESHNESS = 30.0
+READ_PULL_TIMEOUT = 8.0
 PUSH_TIMEOUT = 30.0
 MAX_MESSAGE = 200
 
@@ -145,13 +149,24 @@ class Projects:
 
     # -- git -----------------------------------------------------------------------------------------------------
 
-    async def prepare(self) -> None:
+    async def refresh(self, fresh: bool) -> None:
+        """Under the lock, before a read: from the remote if the copy is old, or if the caller wants it `fresh`. A read
+        works also when that is not possible."""
+        if not fresh and time.monotonic() - self.runner.projects_pulled_at < READ_FRESHNESS:
+            return
+        try:
+            await self.prepare(PULL_TIMEOUT if fresh else READ_PULL_TIMEOUT)
+        except ProjectError as err:
+            log.warning("projects: si legge la copia com'è: %s", err)
+
+    async def prepare(self, timeout: float = PULL_TIMEOUT) -> None:
         """Under the lock, before a write: the checkout is on the branch, then fast-forward from the remote."""
+        self.runner.projects_pulled_at = time.monotonic()
         head = (await gitops.git("rev-parse", "--abbrev-ref", "HEAD", cwd=self.repo)).strip()
         if head != self.branch:
             raise ProjectError(409, "projects_wrong_branch", f"il checkout dei progetti è su {head}, non su {self.branch}")
         try:
-            await gitops.git("pull", "--ff-only", "origin", self.branch, cwd=self.repo, timeout=PULL_TIMEOUT)
+            await gitops.git("pull", "--ff-only", "origin", self.branch, cwd=self.repo, timeout=timeout)
         except GitError as err:
             text = str(err).lower()
             if "fast-forward" in text or "diverg" in text:
@@ -220,6 +235,7 @@ class Projects:
 
     async def list_projects(self) -> dict:
         async with self.runner.lock(self.repo):
+            await self.refresh(False)
             projects = []
             with os.scandir(self.repo) as scan:
                 entries = sorted(scan, key=lambda e: e.name)
@@ -247,12 +263,14 @@ class Projects:
 
     async def list_files(self, slug: str) -> dict:
         async with self.runner.lock(self.repo):
+            await self.refresh(False)
             folder = self.project_dir(slug)
             files = [{"path": path, "size": len(data), "etag": etag_of(data)} for path, data in self.walk(folder)]
         return {"slug": slug, "files": files}
 
-    async def read_file(self, slug: str, path: str) -> dict:
+    async def read_file(self, slug: str, path: str, fresh: bool = False) -> dict:
         async with self.runner.lock(self.repo):
+            await self.refresh(fresh)
             target = self.file_path(slug, path)
             data = self.read_bytes(target)
             if data is None:
