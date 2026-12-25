@@ -6,10 +6,10 @@ import contextlib
 import os
 import re
 import signal
-from dataclasses import dataclass
 from pathlib import Path
 
-PATCH_CAP = 200 * 1024
+from .sandbox import remove_tree
+
 AUTHOR = ("agent-runner", "agent-runner@localhost")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 
@@ -107,6 +107,23 @@ async def default_branch(repo: Path, ask_remote: bool) -> str | None:
     return out.removeprefix("refs/remotes/origin/") or None
 
 
+async def remote_branches(repo: Path, prefixes: tuple[str, ...], limit: int) -> list[dict]:
+    """The branches of `origin` under `prefixes`, as last fetched: `name`, `sha`, `date`, `subject`, newest first."""
+    out = await git(
+        "for-each-ref", "--sort=-committerdate", f"--count={limit}",
+        "--format=%(refname:lstrip=3)%00%(objectname)%00%(committerdate:iso-strict)%00%(contents:subject)",
+        *(f"refs/remotes/origin/{prefix}" for prefix in prefixes), cwd=repo,
+    )
+    keys = ("name", "sha", "date", "subject")
+    return [dict(zip(keys, line.split("\0"), strict=True)) for line in out.split("\n") if line]
+
+
+async def ahead_behind(repo: Path, base_sha: str, sha: str) -> tuple[int, int]:
+    """The commits of `sha` that are not in `base_sha`, and those of `base_sha` that are not in `sha`."""
+    behind, ahead = (await git("rev-list", "--left-right", "--count", f"{base_sha}...{sha}", cwd=repo)).split()
+    return int(ahead), int(behind)
+
+
 async def current_branch(repo: Path) -> str | None:
     """The branch the checkout is on; None with a detached HEAD."""
     return (await git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=repo, check=False)).strip() or None
@@ -128,8 +145,8 @@ async def add_worktree(repo: Path, path: Path, branch: str, base_sha: str) -> No
 
 
 async def remove_worktree(repo: Path, path: Path) -> None:
-    if path.exists():
-        await git("worktree", "remove", "--force", str(path), cwd=repo, check=False)
+    """Without `git worktree remove`: git would enter what a job has left there."""
+    await asyncio.to_thread(remove_tree, path)
     await git("worktree", "prune", cwd=repo, check=False)
 
 
@@ -140,44 +157,6 @@ async def branch_exists(repo: Path, branch: str) -> bool:
 
 async def delete_branch(repo: Path, branch: str) -> None:
     await git("branch", "-D", branch, cwd=repo)
-
-
-@dataclass
-class Diff:
-    stat: str
-    patch: str
-    patch_truncated: bool
-    paths: list[str]
-
-    @property
-    def empty(self) -> bool:
-        return not self.paths
-
-
-async def staged_diff(worktree: Path, base_sha: str) -> Diff:
-    """Stage everything in the worktree and diff the index against the base commit."""
-    await git("add", "--all", cwd=worktree)
-    stat = await git("diff", "--cached", "--no-renames", "--stat", base_sha, cwd=worktree)
-    names = await git("diff", "--cached", "--no-renames", "--name-only", "-z", base_sha, cwd=worktree)
-    patch = await git("diff", "--cached", "--no-renames", base_sha, cwd=worktree)
-    truncated = len(patch.encode()) > PATCH_CAP
-    if truncated:
-        patch = patch.encode()[:PATCH_CAP].decode(errors="ignore")
-    return Diff(stat=stat.rstrip(), patch=patch, patch_truncated=truncated, paths=[p for p in names.split("\0") if p])
-
-
-def touches_agents_md(paths: list[str]) -> list[str]:
-    return [path for path in paths if Path(path).name.lower() == "agents.md"]
-
-
-async def commit_index(worktree: Path, message: str) -> str:
-    """Commit what is staged on the job's branch with the runner's fixed identity."""
-    name, email = AUTHOR
-    await git(
-        "-c", f"user.name={name}", "-c", f"user.email={email}", "-c", "commit.gpgsign=false",
-        "commit", "--quiet", "--no-verify", "-m", message, cwd=worktree,
-    )
-    return (await git("rev-parse", "HEAD", cwd=worktree)).strip()
 
 
 # ── publishing a job's branch ─────────────────────────────────────────────────

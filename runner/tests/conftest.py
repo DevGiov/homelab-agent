@@ -16,8 +16,11 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+from agent_runner import harvest
 from agent_runner.api import create_app
 from agent_runner.config import parse
+from agent_runner.sandbox import PROGRAMS
+from agent_runner.workplace import Workplace
 
 TOKEN = "test-token-0123456789abcdef"
 HERE = Path(__file__).parent
@@ -86,25 +89,52 @@ def fakes(tmp_path: Path) -> dict[str, Path]:
     return out
 
 
+class OpenWorkplace(Workplace):
+    """The commands run on this machine as they are: for the tests about everything else but the protected area."""
+
+    async def open(self) -> None:
+        pass
+
+    def wrapper(self, command: list[str]) -> list[str]:
+        return command
+
+    tests = wrapper
+
+    def collect(self, base_sha: str, message: str) -> list[str]:
+        return [sys.executable, str(PROGRAMS["collect.py"]), self._request(str(self.folder / "git"), base_sha, message)]
+
+
+def cli_tables(fakes: dict[str, Path]) -> dict[str, dict]:
+    """The `[clis.<id>]` tables of the three fake wrappers: claude answers in JSON and can resume, the others do not."""
+    tables = {cli: {"name": cli, "wrapper": str(path)} for cli, path in fakes.items()}
+    tables["claude"] |= {"output": "json", "resume": True}
+    return tables
+
+
 @pytest.fixture
-def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path]) -> Callable[..., TestClient]:
+def make_app(tmp_path: Path, workspace: Path, fakes: dict[str, Path],
+             monkeypatch: pytest.MonkeyPatch) -> Callable[..., TestClient]:
     token_file = tmp_path / "token"
     token_file.write_text(TOKEN + "\n")
     token_file.chmod(0o600)
 
     def factory(limits: dict | None = None, allow_work: list[str] | None = None,
-                test_commands: dict[str, list[list[str]]] | None = None, extra: dict | None = None) -> TestClient:
+                test_commands: dict[str, list[list[str]]] | None = None, extra: dict | None = None,
+                workplace: type[Workplace] = OpenWorkplace) -> TestClient:
         config = parse({
             "workspace_root": str(workspace),
             "data_dir": str(tmp_path / "data"),
             "token_file": str(token_file),
-            "wrappers": {cli: str(path) for cli, path in fakes.items()},
+            "clis": cli_tables(fakes),
+            "model": {"url": "http://127.0.0.1:9/v1", "name": "il-modello", "context": 1000},
             "limits": {"stop_grace_seconds": 1, **(limits or {})},
             "allow_work": allow_work or [],
             "test_commands": test_commands or {},
             **(extra or {}),
         })
-        client = TestClient(create_app(config))
+        if workplace is OpenWorkplace:  # these tests run also where systemd is not there
+            monkeypatch.setattr(harvest, "scope", lambda *_: [])
+        client = TestClient(create_app(config, workplace))
         client.headers["X-Runner-Token"] = TOKEN
         return client
 

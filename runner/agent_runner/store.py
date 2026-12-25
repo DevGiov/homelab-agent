@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 TERMINAL = ("completed", "failed", "canceled")
-# Columns added to `jobs` after the first version: a database from before gets them at start, NULL for its old jobs
+# Columns added to `jobs` after the first version: a database from before gets them at start, with NULL (`offline`: 0)
+# for its old jobs
 ADDED_COLUMNS = {"published_at": "TEXT", "base_used": "TEXT", "base_date": "TEXT", "fetched": "INTEGER",
-                 "fetch_error": "TEXT", "left_out": "INTEGER"}
+                 "fetch_error": "TEXT", "left_out": "INTEGER", "project": "TEXT", "offline": "INTEGER NOT NULL DEFAULT 0"}
 STATUSES = ("submitted", "working", *TERMINAL)
 
 SCHEMA = """
@@ -43,7 +44,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     base_date TEXT,
     fetched INTEGER,
     fetch_error TEXT,
-    left_out INTEGER
+    left_out INTEGER,
+    project TEXT,
+    offline INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, seq);
 CREATE INDEX IF NOT EXISTS jobs_day ON jobs (cli, day);
@@ -72,6 +75,15 @@ def now() -> str:
 def today() -> str:
     """The day the daily caps count: local date of the machine."""
     return datetime.now().astimezone().date().isoformat()
+
+
+def valid(text: str) -> str:
+    """Without the halves of characters that JSON lets in: they cannot be written as UTF-8, and break whoever reads them."""
+    return text.encode("utf-8", "replace").decode()
+
+
+def _dump(value: Any) -> str:
+    return valid(json.dumps(value, ensure_ascii=False))
 
 
 class Store:
@@ -118,7 +130,8 @@ class Store:
 
     def update(self, job_id: str, **fields: Any) -> None:
         if "result" in fields and fields["result"] is not None:
-            fields["result"] = json.dumps(fields["result"])
+            fields["result"] = _dump(fields["result"])
+        fields = {key: valid(value) if isinstance(value, str) else value for key, value in fields.items()}
         sets = ", ".join(f"{key} = :{key}" for key in fields)
         self.db.execute(f"UPDATE jobs SET {sets} WHERE id = :_id", {**fields, "_id": job_id})
 
@@ -128,7 +141,7 @@ class Store:
         event = {"job_id": job_id, "ts": now(), "kind": kind, "data": data or {}}
         cur = self.db.execute(
             "INSERT INTO events (job_id, ts, kind, data) VALUES (?, ?, ?, ?)",
-            (job_id, event["ts"], kind, json.dumps(event["data"])),
+            (job_id, event["ts"], kind, _dump(event["data"])),
         )
         event["id"] = cur.lastrowid
         for listener in list(self.listeners):
@@ -167,6 +180,7 @@ def _job(row: sqlite3.Row) -> dict:
     job["test_command"] = json.loads(job["test_command"]) if job["test_command"] else None
     job["result"] = json.loads(job["result"]) if job["result"] else None
     job["branch_deleted"] = bool(job["branch_deleted"])
+    job["offline"] = bool(job["offline"])
     if job["fetched"] is not None:
         job["fetched"] = bool(job["fetched"])
     return job

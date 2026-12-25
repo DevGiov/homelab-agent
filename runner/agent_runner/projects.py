@@ -1,7 +1,7 @@
 """The projects repository: one folder of text files per project, written only through this module.
 
-Every operation takes the runner's lock for the repository (the same one the jobs use), writes one file at a time,
-commits only that file, and pushes only `projects_repo` to `origin <projects_branch>`. There is no way here to push
+Every operation takes the runner's lock for the repository (the same one the jobs use), writes one file at a time (or
+removes one project's folder), commits only that, and pushes only `projects_repo` to `origin <projects_branch>`. There is no way here to push
 anywhere else, to force, to reset or to check out another branch (T4A_CONTRACT 1.2-1.4).
 """
 from __future__ import annotations
@@ -11,6 +11,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,6 +52,12 @@ def check_slug(slug: str) -> str:
     if not SLUG_RE.fullmatch(slug):
         raise ProjectError(422, "bad_slug", "slug: minuscole, cifre e trattini, da 2 a 63 caratteri, inizia con lettera o cifra")
     return slug
+
+
+def has_project(repo: Path, slug: str) -> bool:
+    """Whether `slug` names a project folder in `repo`. A symlink in its place is not a project."""
+    folder = repo / slug
+    return bool(SLUG_RE.fullmatch(slug)) and not folder.is_symlink() and folder.is_dir()
 
 
 def split_path(path: str) -> list[str]:
@@ -114,10 +121,9 @@ class Projects:
     def project_dir(self, slug: str) -> Path:
         """The folder of a project that exists. A symlink in its place is not a project."""
         check_slug(slug)
-        folder = self.repo / slug
-        if folder.is_symlink() or not folder.is_dir():
+        if not has_project(self.repo, slug):
             raise ProjectError(404, "project_not_found", "progetto inesistente")
-        return folder
+        return self.repo / slug
 
     def file_path(self, slug: str, path: str) -> Path:
         """The file's place on disk. No existing component may be a symlink, and the result stays in the project."""
@@ -163,9 +169,10 @@ class Projects:
             return False, str(err)
         return True, None
 
-    async def commit(self, message: str, paths: list[str]) -> str:
+    async def commit(self, message: str, paths: list[str], stage: tuple[str, ...] = ("add",)) -> str:
+        """Stage `paths` with the git command `stage`, and commit them alone."""
         try:
-            await gitops.git("add", "--", *paths, cwd=self.repo)
+            await gitops.git(*stage, "--", *paths, cwd=self.repo)
             # La stessa identità fissa dei commit dei job: la macchina può non avere un'identità git configurata
             name, email = gitops.AUTHOR
             await gitops.git(
@@ -315,6 +322,28 @@ class Projects:
                 raise
             pushed, push_error = await self.push_projects()
         return Written(path, new_etag, commit, created, pushed, push_error)
+
+    async def delete(self, slug: str) -> dict:
+        """Remove a project's folder with one commit: git's history keeps its files. A file git does not hold as it is
+        would be lost for good, so a folder with one is left alone."""
+        async with self.runner.lock(self.repo):
+            self.project_dir(slug)
+            await self.prepare()
+            folder = self.project_dir(slug)  # the pull may have changed the tree
+            if await gitops.git("status", "--porcelain", "--untracked-files=all", "--ignored", "--", slug, cwd=self.repo):
+                raise ProjectError(409, "project_uncommitted",
+                                   "il progetto ha file non committati, che andrebbero persi: serve una persona")
+            commit, pushed, push_error = None, False, None
+            if await gitops.git("ls-files", "--", slug, cwd=self.repo):  # empty folders alone have nothing to commit
+                try:
+                    commit = await self.commit(f"project {slug}: delete", [slug], stage=("rm", "-r", "-q"))
+                except BaseException:
+                    await gitops.git("checkout", "-q", "HEAD", "--", slug, cwd=self.repo, check=False)
+                    raise
+                pushed, push_error = await self.push_projects()
+            if folder.is_dir():  # what git does not see: empty folders. rmtree never follows a symlink
+                shutil.rmtree(folder)
+        return {"slug": slug, "commit": commit, "pushed": pushed, "push_error": push_error}
 
     def write_atomic(self, target: Path, data: bytes) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
