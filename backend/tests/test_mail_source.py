@@ -88,8 +88,10 @@ def test_turning_on_starts_from_now_and_then_reads_the_new_ones(env, servers):
     assert one.text == "Vieni sabato? Fammi sapere."
     assert one.at.isoformat() == "2026-10-15T07:00:00+00:00"
     assert state()["last_uid"] == 8 and state()["read_count"] == 1 and state()["error"] == ""
-    read()  # `9:*` risponde con l'8: non si rilegge
+    fetched = [c for c in server.commands if c.startswith("UID FETCH")]
+    read()  # `9:*` risponde con l'8: non si rilegge, e nemmeno si riscarica
     assert len(stored()) == 1
+    assert [c for c in server.commands if c.startswith("UID FETCH")] == fetched
     assert any(c.startswith("EXAMINE") for c in server.commands)
     assert all("BODY.PEEK[]<0.262144>" in c for c in server.commands if c.startswith("UID FETCH"))
 
@@ -363,6 +365,14 @@ def test_attachments_are_only_names_and_the_text_is_bounded():
     found = parsed(outer.as_bytes())
     assert found.text == "x" * 1500
     assert found.attachments == ("fattura.pdf", "note.txt")
+
+
+def test_a_message_inside_the_message_is_not_read():
+    # Senza `Content-Disposition`: è un allegato lo stesso
+    raw = (b"From: a@example.com\r\nSubject: inoltro\r\nMIME-Version: 1.0\r\n"
+           b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: message/rfc822\r\n\r\n"
+           b"Subject: dentro\r\n\r\ntesto del messaggio allegato\r\n--b--\r\n")
+    assert parsed(raw).text == ""
 
 
 # --- La strada delle altre osservazioni --------------------------------------------------------------

@@ -128,11 +128,10 @@ def _previous(observation: Observation) -> List[Observation]:
 
 
 def _gate_one(observation: Observation, now: datetime) -> None:
-    alone = observation.kind == "message"  # un messaggio non è il contesto di un altro
     if observation.kind in ("event", "reading"):  # bastano le regole
         result = gate.Result(True)
     else:
-        result = gate.classify(observation, () if alone else _previous(observation), aborted=_stop.is_set)
+        result = gate.classify(observation, _previous(observation), aborted=_stop.is_set)
     if result.failed and _stop.is_set():
         return  # la chiamata è stata interrotta dallo spegnimento: resta in attesa
     if result.passed:
@@ -140,7 +139,7 @@ def _gate_one(observation: Observation, now: datetime) -> None:
     else:
         store.delete_observation(observation.source_id, observation.id)
     # Il contesto del filtro solo ora: una che non si riesce a lavorare non deve entrare nel prompt di quelle dopo
-    if not alone:
+    if observation.kind != "message":  # un messaggio non è il contesto di un altro
         _recent.setdefault(observation.source_id, deque(maxlen=gate.CONTEXT_SIZE)).append(observation)
     if not result.passed:
         with store.connect() as conn:
