@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Runs OpenCode on the local model, inside the protected area only (docs/tasks/T7_4_CONTRACT.md, 5).
 
-The protocol is the one of the other wrappers: --dir, --timeout, --resume, the prompt on stdin. On stdout one JSON object
-with `result` and `session_id`; on stderr one line for every tool the model uses.
+The protocol is the one of the other wrappers: --dir, --timeout, --json, --session-id, --resume, the prompt on stdin. On
+stdout one JSON object with `result` and `session_id`; on stderr one line for every tool the model uses.
+
+OpenCode chooses the id of its sessions: the one given with --session-id is kept in the home of the job next to it, so a
+note that stops the first run can resume it. Stopped before the session exists, the work starts again with prompt and note.
 
 The model comes from the runner through MODEL_URL, MODEL_NAME, MODEL_CONTEXT, MODEL_MAX_OUTPUT. OpenCode may edit and run
 commands without asking, because the area is what limits it: outside of the area this program refuses to start.
@@ -52,7 +55,22 @@ def describe(part):
     return " ".join(f"{part.get('tool')}: {what}".split())[:LINE]
 
 
-def follow(stream):
+class Sessions:
+    """What this program remembers between two runs of a job: `given` id -> the session of OpenCode and the first prompt."""
+
+    def __init__(self, given):
+        self.path = Path.home() / ".opencode-run" / f"{given}.json" if given else None
+
+    def read(self):
+        return json.loads(self.path.read_text(encoding="utf-8")) if self.path and self.path.exists() else {}
+
+    def write(self, **values):
+        if self.path:
+            self.path.parent.mkdir(exist_ok=True)
+            self.path.write_text(json.dumps({**self.read(), **values}), encoding="utf-8")
+
+
+def follow(stream, started):
     """Reads the events of `opencode run --format json`: the session, the text of the last message, what went wrong."""
     session, message, texts, error = None, None, [], ""
     for raw in stream:
@@ -60,6 +78,8 @@ def follow(stream):
             event = json.loads(raw)
         except ValueError:
             continue
+        if event.get("sessionID") and session is None:
+            started(event["sessionID"])
         session = event.get("sessionID") or session
         part = event.get("part") or {}
         if event.get("type") == "text":
@@ -80,7 +100,8 @@ def main():
     parser.add_argument("--dir", required=True)
     parser.add_argument("--timeout", default="30m")
     parser.add_argument("--resume")
-    parser.add_argument("--session-id", help="ignored: OpenCode chooses its own")
+    parser.add_argument("--session-id")
+    parser.add_argument("--json", action="store_true", help="always on")
     parser.add_argument("prompt", choices=["-"])
     args = parser.parse_args()
     if not os.environ.get("MODEL_URL") or not Path("/run/job/relay.py").exists():
@@ -93,7 +114,15 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "opencode.json").write_text(json.dumps(configuration()), encoding="utf-8")
     (folder / "AGENTS.md").write_text(RULES, encoding="utf-8")
-    command = ["opencode", "run", "--format", "json"] + (["--session", args.resume] if args.resume else [])
+    prompt = sys.stdin.read()
+    sessions = Sessions(args.resume or args.session_id)
+    before = sessions.read()
+    session = before.get("session") or (args.resume if not before else None)
+    if args.session_id and not args.resume:
+        sessions.write(prompt=prompt)
+    elif args.resume and not session:
+        prompt = f"{before['prompt']}\n\nNota dell'utente: {prompt}"
+    command = ["opencode", "run", "--format", "json"] + (["--session", session] if session else [])
     env = {**os.environ, "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
     process = subprocess.Popen(command, cwd=args.dir, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     late = threading.Event()
@@ -101,11 +130,11 @@ def main():
     timer.start()
     try:
         try:
-            process.stdin.write(sys.stdin.read())
+            process.stdin.write(prompt)
             process.stdin.close()
         except BrokenPipeError:
             pass
-        session, result, error = follow(process.stdout)
+        session, result, error = follow(process.stdout, lambda found: sessions.write(session=found))
         code = process.wait()
     finally:
         timer.cancel()

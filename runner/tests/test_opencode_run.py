@@ -78,7 +78,21 @@ def test_the_configuration_has_one_model_and_no_way_out(run, area: sandbox.Area)
 @real
 def test_a_note_resumes_the_session(run) -> None:
     _, seen = run("una nota", "--resume", "ses_1")
-    assert seen["argv"] == ["run", "--format", "json", "--session", "ses_1"]
+    assert seen["argv"] == ["run", "--format", "json", "--session", "ses_1"] and seen["prompt"] == "una nota"
+
+
+@real
+def test_a_note_that_stops_the_first_run_finds_its_session(run) -> None:
+    run("il brief", "--session-id", "nostro")
+    _, seen = run("una nota", "--resume", "nostro")
+    assert seen["argv"][-2:] == ["--session", "ses_1"] and seen["prompt"] == "una nota"
+
+
+@real
+def test_stopped_before_the_session_exists_the_brief_is_not_lost(run) -> None:
+    run("DORMI", "--session-id", "nostro", "--timeout", "1s")
+    _, seen = run("sveglia", "--resume", "nostro", "--timeout", "1s")
+    assert "--session" not in seen["argv"] and seen["prompt"] == "DORMI\n\nNota dell'utente: sveglia"
 
 
 @real
