@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Plus, Upload, X } from 'lucide-react';
-import { cliName, getExecutors, type ExecutorsInfo } from '../../api/executors';
 import { isActiveTask, publishTask, type PublishedBranch, type TaskSummary } from '../../api/tasks';
 import { useConfirm, type Confirm } from '../../hooks/useConfirm';
+import { useCliName, useExecutors } from '../../hooks/useExecutors';
 import { navigate } from '../../hooks/useRoute';
 import { useModalFocus } from '../../hooks/useModalFocus';
 import { useTaskActions } from '../../hooks/useTaskActions';
@@ -33,22 +33,29 @@ interface TasksPanelProps {
   onChanged: () => void;
 }
 
-/** L'esito del lavoro esterno: ramo, modifiche (richiudibili) e test. */
+/** Il lavoro esterno: da dove è partito, se si pubblica da solo e, a fine lavoro, ramo, modifiche (richiudibili) e test. */
 export const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   const [open, setOpen] = useState(false);
   const ext = task.external;
-  if (!ext) return null;
-  const tests = ext.tests;
+  const selfPublish = !!task.publish && isActiveTask(task.status);
+  if (!ext && !task.base_ref && !selfPublish) return null;
+  const tests = ext?.tests;
   const testLine = !tests ? null : tests.timed_out ? 'Test oltre il tempo' : tests.exit_code === 0 ? 'Test passati' : `Test falliti (codice ${tests.exit_code})`;
   return (
     <div className="stack-y-1 text-xs">
-      {ext.branch && (
+      {task.base_ref && (
+        <p className="text-fg-muted [overflow-wrap:anywhere]">
+          Partito da <code className="font-mono text-fg">{task.base_ref}</code>
+        </p>
+      )}
+      {selfPublish && <p className="text-fg-muted">Alla fine il ramo si pubblica da solo.</p>}
+      {ext?.branch && (
         <p className="text-fg-muted [overflow-wrap:anywhere]">
           Ramo: <code className="font-mono text-fg">{ext.branch}</code>
           {ext.branch_deleted ? ' (eliminato)' : ''}
         </p>
       )}
-      {ext.diff_stat && (
+      {ext?.diff_stat && (
         <div>
           <button
             type="button"
@@ -136,6 +143,7 @@ const PublishedLine: React.FC<{ published: PublishedBranch }> = ({ published }) 
 export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChanged: () => void }> = ({ task, onOpen, onChanged }) => {
   const { confirm, dialog } = useConfirm();
   const actions = useTaskActions(confirm, onChanged);
+  const cliName = useCliName();
   const pageRoute: Route = { view: 'task', taskId: task.task_id };
   const chatRoute: Route = { view: 'chat', threadId: task.thread_id };
   const open = (route: Route) => (e: React.MouseEvent) => {
@@ -187,16 +195,9 @@ export const TaskRow: React.FC<{ task: TaskSummary; onOpen: () => void; onChange
 /** Pannello "Attività": i task attivi e quelli finiti di recente, ognuno con il link alla sua conversazione. Cassetto a destra, a tutta larghezza sotto `sm`. */
 export const TasksPanel: React.FC<TasksPanelProps> = ({ threadId = null, conversation = {}, tasks, onClose, onChanged }) => {
   const ref = useRef<HTMLDivElement>(null);
-  const [executors, setExecutors] = useState<ExecutorsInfo | null>(null);
+  // Senza gli agenti esterni pronti (o col backend che non risponde) il pulsante non compare
+  const executors = useExecutors();
   const [formOpen, setFormOpen] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    // Senza gli agenti esterni pronti (o col backend che non risponde) il pulsante non compare
-    getExecutors().then((info) => alive && setExecutors(info)).catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, []);
   useModalFocus(ref, { active: true, onClose });
   const active = tasks.filter((t) => isActiveTask(t.status));
   const recent = tasks.filter((t) => !isActiveTask(t.status));

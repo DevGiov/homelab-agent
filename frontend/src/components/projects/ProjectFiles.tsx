@@ -1,9 +1,10 @@
-import React, { useCallback, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { FilePlus2, FileText, Loader2, Pencil, RefreshCw, Save } from 'lucide-react';
 import {
   getProjectFile,
   projectErrorMessage,
   putProjectFile,
+  stripFrontMatter,
   validateFilePath,
   withExitConfirm,
   type ProjectFile,
@@ -23,6 +24,8 @@ interface Props {
   filesError: string | null;
   /** Un file è stato salvato: il progetto si rilegge (elenco dei file, eventi). */
   onSaved: () => void;
+  /** Un file solo, già aperto e senza elenco: la scheda del progetto. */
+  only?: { path: string; title: string; template: () => string };
 }
 
 const formatSize = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1).replace('.', ',')} KB`);
@@ -33,7 +36,7 @@ const PlainText: React.FC<{ text: string }> = ({ text }) => (
 );
 
 /** I file del progetto: elenco piatto, lettura in Markdown, modifica con `etag` e creazione di un file nuovo. */
-export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved }) => {
+export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved, only }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
   // `isNew`: il file non esiste ancora, si crea al primo "Salva" con `etag: null`
@@ -87,6 +90,43 @@ export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved
     },
     [slug],
   );
+
+  // Il file solo si apre da sé, e si rilegge quando cambia sul runner (a fine lavoro la scheda cambia); mai mentre si scrive
+  const onlyPath = only?.path;
+  const present = files?.find((f) => f.path === onlyPath);
+  const presentEtag = present?.etag;
+  const loadedEtag = loaded?.etag;
+  const seenEtag = useRef<string | null>(null);
+  useEffect(() => {
+    if (!onlyPath || !presentEtag || editing || seenEtag.current === presentEtag) return;
+    seenEtag.current = presentEtag;
+    if (loadedEtag !== presentEtag) void open(onlyPath);
+  }, [onlyPath, presentEtag, loadedEtag, editing, open]);
+
+  const [creating, setCreating] = useState(false);
+  const create = async () => {
+    if (!only) return;
+    setCreating(true);
+    setSaveError(null);
+    try {
+      const content = only.template();
+      const done = await withExitConfirm(
+        (allowExit) => putProjectFile(slug, only.path, { content, etag: null, ...(allowExit ? { allow_exit: true } : {}) }),
+        (message) => confirm({ message, confirmLabel: 'Salva lo stesso' }),
+      );
+      if (!done) return;
+      seenEtag.current = done.etag;
+      setSelected({ path: only.path, isNew: false });
+      setLoaded({ path: only.path, content, size: content.length, etag: done.etag });
+      setPushFailed(done.pushed ? null : done.push_error || '');
+      onSaved();
+    } catch (err) {
+      setSaveError(errorCode(err) === 'conflict' ? 'La scheda esiste già.' : projectErrorMessage(err, 'Scheda non creata'));
+      if (errorCode(err) === 'conflict') onSaved();
+    } finally {
+      setCreating(false);
+    }
+  };
 
   const edit = () => {
     if (!loaded) return;
@@ -171,6 +211,41 @@ export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved
   };
 
   const isMarkdown = selected?.path.endsWith('.md');
+
+  const pushNotice = pushFailed !== null && (
+    <p role="status" title={pushFailed || undefined} className="text-xs text-fg-muted">
+      Salvato, push non riuscito: riprovo alla prossima scrittura
+    </p>
+  );
+
+  if (only) {
+    return (
+      <section aria-label={only.title} className="stack-y-2">
+        <ConfirmDialog {...dialog} />
+        <h3 className="text-xs font-semibold text-fg-muted uppercase tracking-wide">{only.title}</h3>
+        {!files && <p className="text-xs text-fg-muted">La scheda non è raggiungibile finché il runner non risponde.</p>}
+        {selected ? (
+          viewer()
+        ) : (
+          files &&
+          !present && (
+            <div className="stack-y-2">
+              <p className="text-xs text-fg-muted">Il progetto non ha ancora una scheda: serve a passare il lavoro fra te e gli agenti.</p>
+              <button type="button" onClick={() => void create()} disabled={creating} className={secondaryButtonClass}>
+                {creating ? <Loader2 size={12} className="animate-spin" aria-hidden="true" /> : <FilePlus2 size={12} aria-hidden="true" />} Crea la scheda
+              </button>
+              {saveError && (
+                <p role="alert" className="text-xs text-rose-300 [overflow-wrap:anywhere]">
+                  {saveError}
+                </p>
+              )}
+            </div>
+          )
+        )}
+        {pushNotice}
+      </section>
+    );
+  }
 
   return (
     <section aria-label="File del progetto" className="stack-y-2">
@@ -271,11 +346,7 @@ export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved
       )}
       {/* Un file nuovo in un progetto ancora senza file (o col runner spento) si scrive comunque qui */}
       {(!files || files.length === 0) && selected?.isNew && <div className="stack-y-2">{viewer()}</div>}
-      {pushFailed !== null && (
-        <p role="status" title={pushFailed || undefined} className="text-xs text-fg-muted">
-          Salvato, push non riuscito: riprovo alla prossima scrittura
-        </p>
-      )}
+      {pushNotice}
     </section>
   );
 
@@ -306,7 +377,7 @@ export const ProjectFiles: React.FC<Props> = ({ slug, files, filesError, onSaved
             {loaded.content === '' ? (
               <p className="text-xs text-fg-muted">Il file è vuoto.</p>
             ) : isMarkdown ? (
-              <MarkdownRenderer content={loaded.content} />
+              <MarkdownRenderer content={only ? stripFrontMatter(loaded.content) : loaded.content} />
             ) : (
               <PlainText text={loaded.content} />
             )}

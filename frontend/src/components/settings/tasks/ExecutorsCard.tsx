@@ -1,20 +1,19 @@
 import React, { useId, useState } from 'react';
 import { Save, Undo2 } from 'lucide-react';
-import { CLI_NAMES } from '../../../api/executors';
 import {
   EXECUTOR_LIMIT_KEYS,
-  type ExecutorCli,
   type ExecutorLimitKey,
   type ExecutorSettings,
 } from '../../../api/settings';
+import { useExecutors } from '../../../hooks/useExecutors';
 import { SOURCE_LABELS } from '../../../utils/providerKinds';
 import { Toggle } from '../../Toggle';
 import { inputClass, labelClass } from '../providers/providerStyles';
 import { FieldHead } from '../channels/channelParts';
 import { saveButtonClass, secondaryButtonClass, tokenStatus } from '../channels/channelStyles';
+import { AllowedClis } from './AllowedClis';
+import { ApprovedRepos } from './ApprovedRepos';
 import type { ApplySection, ResetSection } from './TaskTab';
-
-const CLIS: ExecutorCli[] = ['claude', 'agy', 'grok'];
 
 /** Nome, intervallo e spiegazione dei quattro limiti (contratto T5a, sezione 2). */
 const LIMITS: Record<ExecutorLimitKey, { label: string; min: number; max: number }> = {
@@ -45,7 +44,7 @@ interface Props {
   disabled: boolean;
 }
 
-/** Gli agenti esterni (Claude Code, agy, Grok) che lavorano tramite il runner: interruttori, indirizzo, token in sola scrittura, limiti e stato. */
+/** Gli agenti esterni che lavorano tramite il runner: interruttori, repository approvati, indirizzo, token in sola scrittura, limiti e stato. */
 export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disabled }) => {
   const id = useId();
   const [url, setUrl] = useState<string | null>(null);
@@ -53,6 +52,8 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
   const [limits, setLimits] = useState<Partial<Record<ExecutorLimitKey, string>>>({});
   const runner = settings.status.runner;
   const canStore = settings.can_store_secrets;
+  const clis = useExecutors()?.clis ?? [];
+  const available = clis.filter((c) => c.available);
 
   const urlText = url ?? settings.runner_url.value;
   const urlChanged = url !== null && url.trim() !== settings.runner_url.value;
@@ -102,7 +103,7 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
         </span>
       </div>
       <p className="text-xs text-fg-muted leading-relaxed">
-        Claude Code, agy e Grok lavorano sulla macchina del workspace, con i tuoi abbonamenti, tramite il runner. Ogni lavoro crea un ramo da rivedere.
+        Gli agenti di programmazione lavorano sulla macchina del workspace, tramite il runner. Ogni lavoro crea un ramo da rivedere.
       </p>
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -195,22 +196,8 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
         />
       </div>
 
-      <fieldset className="stack-y-1.5 min-w-0">
-        <legend className={labelClass}>Agenti ammessi</legend>
-        {CLIS.map((cli) => (
-          <div key={cli} className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <Toggle
-              checked={settings[cli].value}
-              onChange={(value) => apply('executors', { fields: { [cli]: value } })}
-              disabled={disabled}
-              label={CLI_NAMES[cli]}
-              size="sm"
-            />
-            <span className="text-xs text-fg">{CLI_NAMES[cli]}</span>
-            {runner.clis && runner.reachable && !runner.clis.includes(cli) && <span className="text-xs text-amber-300">non configurato sul runner</span>}
-          </div>
-        ))}
-      </fieldset>
+      <AllowedClis settings={settings} apply={apply} disabled={disabled} />
+      <ApprovedRepos settings={settings} apply={apply} disabled={disabled} />
 
       <div className="grid gap-3 sm:grid-cols-2">
         {EXECUTOR_LIMIT_KEYS.map((key) => {
@@ -251,10 +238,8 @@ export const ExecutorsCard: React.FC<Props> = ({ settings, apply, reset, disable
         <p>{runner.reachable ? 'Raggiungibile.' : `Non raggiungibile${runner.error ? `: ${runner.error}` : '.'}`}</p>
         {runner.reachable && (
           <>
-            <p>Agenti disponibili: {runner.clis && runner.clis.length > 0 ? runner.clis.map((c) => (CLI_NAMES as Record<string, string>)[c] ?? c).join(', ') : 'nessuno'}.</p>
-            {runner.jobs_today && Object.keys(runner.jobs_today).length > 0 && (
-              <p>Lavori di oggi: {Object.entries(runner.jobs_today).map(([c, n]) => `${(CLI_NAMES as Record<string, string>)[c] ?? c} ${n}`).join(', ')}.</p>
-            )}
+            <p>Agenti disponibili: {available.length > 0 ? available.map((c) => c.name).join(', ') : 'nessuno'}.</p>
+            {clis.length > 0 && <p>Lavori di oggi: {clis.map((c) => `${c.name} ${c.today}`).join(', ')}.</p>}
           </>
         )}
       </div>

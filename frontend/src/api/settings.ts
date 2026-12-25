@@ -106,23 +106,20 @@ export const EXECUTOR_LIMIT_KEYS = ['max_parallel_total', 'max_parallel_per_cli'
 export type ExecutorLimitKey = (typeof EXECUTOR_LIMIT_KEYS)[number];
 export type ExecutorLimits = Record<ExecutorLimitKey, number>;
 
-export type ExecutorCli = 'claude' | 'agy' | 'grok';
-
 /** Lo stato del runner letto dal backend (`GET /info`, timeout 3 s). */
 export interface RunnerStatus {
   reachable: boolean;
   error: string | null;
-  clis?: string[];
   limits?: Partial<ExecutorLimits>;
-  jobs_today?: Record<string, number>;
 }
 
 export interface ExecutorSettings {
   enabled: SettingField<boolean>;
   runner_url: SettingField<string>;
-  claude: SettingField<boolean>;
-  agy: SettingField<boolean>;
-  grok: SettingField<boolean>;
+  /** Le CLI del runner spente; le altre sono accese. */
+  disabled_clis: SettingField<string[]>;
+  /** I repository il cui ramo si pubblica da solo alla fine di un lavoro. */
+  approved_repos: SettingField<string[]>;
   max_parallel_total: SettingField<number>;
   max_parallel_per_cli: SettingField<number>;
   max_jobs_per_day_per_cli: SettingField<number>;
@@ -133,7 +130,7 @@ export interface ExecutorSettings {
 }
 
 export interface ExecutorSettingsPatch {
-  fields?: Partial<Record<'enabled' | 'runner_url' | ExecutorCli | ExecutorLimitKey, boolean | string | number | null>>;
+  fields?: Partial<Record<'enabled' | 'runner_url' | 'disabled_clis' | 'approved_repos' | ExecutorLimitKey, boolean | string | number | string[] | null>>;
   secrets?: { runner_token?: string | null };
 }
 

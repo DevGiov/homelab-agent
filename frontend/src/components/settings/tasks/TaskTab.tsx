@@ -3,6 +3,7 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import { getSection, patchSection, resetSection, type ExecutorSettings, type TaskSettings } from '../../../api/settings';
 import { useConfirm } from '../../../hooks/useConfirm';
 import { useFeedback } from '../../../hooks/useFeedback';
+import { refreshExecutors } from '../../../hooks/useExecutors';
 import { formatApiError } from '../../../utils/error';
 import { settingsErrorMessage } from '../../../utils/settingsErrors';
 import { ConfirmDialog } from '../../ConfirmDialog';
@@ -10,8 +11,11 @@ import { ExecutorsCard } from './ExecutorsCard';
 import { TasksCard } from './TasksCard';
 
 export type SectionId = 'tasks' | 'executors';
-/** Salva una modifica di una sezione; `false` se la chiamata è fallita (l'errore è già mostrato). */
-export type ApplySection = (section: SectionId, patch: object, success?: string) => Promise<boolean>;
+/**
+ * Salva una modifica di una sezione; `false` se la chiamata è fallita. L'errore è già mostrato in cima alla scheda, oppure
+ * va a `onError` di chi lo vuole accanto al proprio controllo.
+ */
+export type ApplySection = (section: SectionId, patch: object, success?: string, onError?: (message: string) => void) => Promise<boolean>;
 /** Toglie ogni valore della UI di una sezione, dopo la conferma. */
 export type ResetSection = (section: SectionId) => Promise<boolean>;
 
@@ -41,14 +45,16 @@ export const TaskTab: React.FC = () => {
     load();
   }, [load]);
 
-  const apply: ApplySection = async (section, patch, success) => {
+  const apply: ApplySection = async (section, patch, success, onError) => {
     setBusy(true);
     try {
       store(section, await patchSection(section, patch));
+      if (section === 'executors') refreshExecutors();
       if (success) notify('success', success);
       return true;
     } catch (err) {
-      notify('error', settingsErrorMessage(err));
+      if (onError) onError(settingsErrorMessage(err));
+      else notify('error', settingsErrorMessage(err));
       return false;
     } finally {
       setBusy(false);
@@ -64,6 +70,7 @@ export const TaskTab: React.FC = () => {
     setBusy(true);
     try {
       store(section, await resetSection(section));
+      if (section === 'executors') refreshExecutors();
       notify('success', `Impostazioni ripristinate al .env.`);
       return true;
     } catch (err) {

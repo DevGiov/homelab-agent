@@ -1,6 +1,6 @@
 // Progetti (T4a, T4b): l'elenco, il progetto con le sue fasi, i file attraverso il runner, il piano eseguibile.
 // Contratti: docs/tasks/T4A_CONTRACT.md e docs/tasks/T4B_CONTRACT.md.
-import { flowDenied } from './executors';
+import { flowDenied, type StartFlags } from './executors';
 import { ApiError, errorCode, http } from './http';
 import type { TaskSummary } from './tasks';
 import { formatApiError } from '../utils/error';
@@ -44,7 +44,8 @@ export function nextPhase(phase: ProjectPhase): ProjectPhase | null {
 export const phaseLabel = (phase: string): string => (PHASE_LABELS as Record<string, string>)[phase] ?? phase;
 
 export type ItemStatus = 'planned' | 'running' | 'done' | 'failed' | 'canceled' | 'skipped';
-export type ItemExecutor = 'local' | 'claude' | 'agy' | 'grok';
+/** `local` (il nostro agente) o l'id di una CLI del runner. */
+export type ItemExecutor = string;
 
 /** Un lavoro del piano (T4b, punto 1): le righe complete di `GET /v1/projects/{slug}`. */
 export interface ProjectItem {
@@ -120,7 +121,21 @@ export interface ProjectEvent {
   data: Record<string, any>;
 }
 
+/** La scheda del progetto (`scheda.md`): chi ha il lavoro e su quale ramo. */
+export interface ProjectCard {
+  /** La macchina che ha il lavoro, `server` per un agente, vuoto se è libero. */
+  holder: string | null;
+  since: string | null;
+  branch: string | null;
+  repo: string | null;
+  updated: string | null;
+  updated_by: string | null;
+  text: string;
+}
+
 export interface ProjectDetail extends Omit<ProjectSummary, 'tasks' | 'items'> {
+  /** `null` se il progetto non ha una scheda. */
+  card?: ProjectCard | null;
   /** Il piano, nell'ordine. */
   items: ProjectItem[];
   /** `null` quando il runner non risponde: il motivo sta in `files_error`. */
@@ -200,6 +215,31 @@ export const putProjectFile = (
   path: string,
   body: { content: string; etag?: string | null; allow_exit?: boolean },
 ): Promise<ProjectFileSaved> => http.put(filePath(slug, path), body);
+
+/** "Continua con un agente": un lavoro esterno sul repository di codice del progetto. */
+export interface ContinueRequest extends StartFlags {
+  cli: string;
+  request?: string;
+  base_ref?: string;
+  publish?: boolean;
+}
+
+export const continueProject = (slug: string, body: ContinueRequest): Promise<TaskSummary> => http.post(`${projectPath(slug)}/continue`, body);
+export const deleteProject = (slug: string): Promise<void> => http.delete(projectPath(slug));
+
+export const CARD_PATH = 'scheda.md';
+/** La richiesta proposta per continuare (la stessa che il backend usa se manca). */
+export const CONTINUE_REQUEST = 'Continua dai prossimi passi della scheda.';
+const CARD_SECTIONS = ['Obiettivo', 'Stato', 'Prossimi passi', 'Decisioni', 'Verifica', 'Trappole', 'Storia'];
+
+/** Una scheda nuova: testata `chiave: valore` (libera da chiunque) e le sezioni vuote. */
+export function cardTemplate(project: { title: string; code_repo: string | null; code_branch: string | null }): string {
+  const head = ['---', `repo: ${project.code_repo ?? ''}`, `branch: ${project.code_branch ?? ''}`, 'holder: ', '---'];
+  return [...head, `# ${project.title}`, '', ...CARD_SECTIONS.flatMap((s) => [`## ${s}`, ''])].join('\n');
+}
+
+/** Il testo di un documento senza la testata, per mostrarlo. */
+export const stripFrontMatter = (text: string): string => text.replace(/^---\r?\n(?:[\s\S]*?\r?\n)?---(\r?\n|$)/, '');
 
 /** Messaggi in italiano per i codici d'errore (`detail.code`) dei progetti, del runner e del controllo delle uscite. */
 export const PROJECT_ERROR_MESSAGES: Record<string, string> = {

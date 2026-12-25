@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, ListChecks, Menu } from 'lucide-react';
-import { cliName } from '../../api/executors';
 import type { FormattedMessage } from '../../api/chat';
 import { isActiveTask } from '../../api/tasks';
 import { getThreadDetails } from '../../api/threads';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useCliName } from '../../hooks/useExecutors';
 import { useModelCatalog } from '../../hooks/useModelCatalog';
 import { navigate } from '../../hooks/useRoute';
 import { useTaskActions } from '../../hooks/useTaskActions';
@@ -87,6 +87,7 @@ export const TaskPage: React.FC<TaskPageProps> = ({ taskId, onOpenMobileSidebar 
   const { task, status, refresh, merge, missing, liveNote } = useTaskLive(taskId, 'completed');
   const actions = useTaskActions(confirm, merge);
   const models = useModelCatalog();
+  const cliName = useCliName();
   const [messages, setMessages] = useState<FormattedMessage[]>([]);
   const [resolved, setResolved] = useState<ReadonlySet<string>>(new Set());
   const [reverting, setReverting] = useState(false);

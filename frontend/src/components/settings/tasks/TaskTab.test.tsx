@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
+import type { ExecutorCliInfo } from '../../../api/executors';
 import type { ExecutorSettings, TaskSettings } from '../../../api/settings';
 import { jsonResponse, mockBackend, type RecordedRequest } from '../../../test/backend';
 import { TaskTab } from './TaskTab';
@@ -15,9 +16,8 @@ const tasksBase: TaskSettings = {
 const execBase: ExecutorSettings = {
   enabled: { value: false, source: 'default' },
   runner_url: { value: 'http://runner:8765', source: 'env' },
-  claude: { value: true, source: 'default' },
-  agy: { value: true, source: 'default' },
-  grok: { value: false, source: 'ui' },
+  disabled_clis: { value: ['gamma'], source: 'ui' },
+  approved_repos: { value: ['progetti/sito'], source: 'ui' },
   max_parallel_total: { value: 2, source: 'default' },
   max_parallel_per_cli: { value: 1, source: 'default' },
   max_jobs_per_day_per_cli: { value: 10, source: 'default' },
@@ -27,16 +27,33 @@ const execBase: ExecutorSettings = {
     runner: {
       reachable: true,
       error: null,
-      clis: ['claude', 'grok'],
       limits: { max_parallel_total: 4, max_parallel_per_cli: 2, max_jobs_per_day_per_cli: 50, max_minutes_per_job: 120 },
-      jobs_today: { claude: 3, agy: 0, grok: 1 },
     },
   },
   can_store_secrets: true,
 };
 
-function setup(opts: { tasks?: TaskSettings; exec?: ExecutorSettings; patchExec?: (r: RecordedRequest) => Response; patchTasks?: (r: RecordedRequest) => Response } = {}) {
+const cli = (id: string, name: string, extra: Partial<ExecutorCliInfo> = {}): ExecutorCliInfo => ({
+  id,
+  name,
+  enabled: true,
+  available: true,
+  running: 0,
+  today: 0,
+  commands: false,
+  local: false,
+  resume: false,
+  ...extra,
+});
+
+/** Nomi inventati: l'interfaccia non ne conosce nessuno. */
+const CLIS = [cli('alfa', 'Alfa Code', { today: 3 }), cli('beta', 'Beta Locale', { commands: true, local: true }), cli('gamma', 'Gamma', { available: false, enabled: false })];
+const REPOS = { repos: [{ path: 'hackathon/demo', branch: 'main', kind: 'own' }, { path: 'progetti/sito', branch: 'dev', kind: 'own' }] };
+
+function setup(opts: { tasks?: TaskSettings; exec?: ExecutorSettings; patchExec?: (r: RecordedRequest) => Response; patchTasks?: (r: RecordedRequest) => Response; repos?: () => Response } = {}) {
   const backend = mockBackend({
+    'GET /v1/executors': () => jsonResponse({ ready: true, clis: CLIS, limits: {}, runner: { reachable: true, error: null } }),
+    'GET /v1/executors/repos': opts.repos ?? (() => jsonResponse(REPOS)),
     'GET /v1/settings/tasks': () => jsonResponse(opts.tasks ?? tasksBase),
     'GET /v1/settings/executors': () => jsonResponse(opts.exec ?? execBase),
     'PATCH /v1/settings/tasks': opts.patchTasks ?? (() => jsonResponse(tasksBase)),
@@ -130,13 +147,13 @@ describe('scheda Task: agenti esterni', () => {
     await ready();
     expect((card().getByLabelText('Indirizzo del runner') as HTMLInputElement).value).toBe('http://runner:8765');
     expect(card().getByTestId('secret-runner_token').textContent).toBe('impostato (da .env)');
-    expect((card().getByLabelText('Claude Code') as HTMLInputElement).checked).toBe(true);
-    expect((card().getByLabelText('Grok') as HTMLInputElement).checked).toBe(false);
+    expect(((await card().findByLabelText('Alfa Code')) as HTMLInputElement).checked).toBe(true);
+    expect((card().getByLabelText('Gamma') as HTMLInputElement).checked).toBe(false);
     expect(card().getByTestId('runner-status').textContent).toBe('runner raggiungibile');
     expect(card().getByTestId('cap-max_minutes_per_job').textContent).toContain('120');
     const details = card().getByTestId('runner-details').textContent ?? '';
-    expect(details).toContain('Claude Code, Grok');
-    expect(details).toContain('Claude Code 3');
+    expect(details).toContain('Alfa Code, Beta Locale.');
+    expect(details).toContain('Alfa Code 3');
     expect(document.body.innerHTML).not.toMatch(/value="[^"]*segreto/);
   });
 
@@ -167,11 +184,71 @@ describe('scheda Task: agenti esterni', () => {
     const { requests } = setup();
     await ready();
     fireEvent.click(card().getByLabelText('Agenti esterni attivi'));
-    fireEvent.click(card().getByLabelText('agy (Gemini)'));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(1));
+    await waitFor(() => expect((card().getByLabelText('Agenti esterni attivi') as HTMLInputElement).disabled).toBe(false));
+    fireEvent.click(await card().findByLabelText('Alfa Code'));
     await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(2));
     const bodies = sent(requests, 'PATCH', '/v1/settings/executors').map((r) => r.body);
-    expect(bodies).toContainEqual({ fields: { enabled: true } });
-    expect(bodies).toContainEqual({ fields: { agy: false } });
+    expect(bodies).toEqual([{ fields: { enabled: true } }, { fields: { disabled_clis: ['gamma', 'alfa'] } }]);
+  });
+
+  it('riaccendere un agente lo toglie dalle spente', async () => {
+    const { requests } = setup();
+    await ready();
+    fireEvent.click(await card().findByLabelText('Gamma'));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/settings/executors')[0].body).toEqual({ fields: { disabled_clis: [] } });
+  });
+
+  it('ogni agente del runner dice cosa sa fare', async () => {
+    setup();
+    await ready();
+    const group = within(card().getByRole('group', { name: 'Agenti ammessi' }));
+    await group.findByText('Beta Locale');
+    const row = (name: string) => group.getByLabelText(name).closest('div')!.textContent;
+    expect(row('Beta Locale')).toBe('Beta Localeesegue comandimodello locale');
+    expect(row('Alfa Code')).toBe('Alfa Code');
+    expect(row('Gamma')).toBe('Gammanon disponibile sul runner');
+  });
+
+  it('i repository approvati: la frase, le caselle e il salvataggio dell\'elenco', async () => {
+    const { requests } = setup();
+    await ready();
+    const group = within(card().getByRole('group', { name: 'Repository approvati' }));
+    expect(group.getByText(/il ramo si pubblica sul remoto da solo; il ramo principale mai/)).toBeTruthy();
+    const demo = (await group.findByRole('checkbox', { name: 'hackathon/demo' })) as HTMLInputElement;
+    expect(demo.checked).toBe(false);
+    expect((group.getByRole('checkbox', { name: 'progetti/sito' }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(demo);
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/settings/executors')[0].body).toEqual({ fields: { approved_repos: ['progetti/sito', 'hackathon/demo'] } });
+  });
+
+  it('un repository approvato che il runner non ha più si vede, ed esce al primo cambio', async () => {
+    const { requests } = setup({ exec: { ...execBase, approved_repos: { value: ['vecchio/uno', 'progetti/sito'], source: 'ui' } } });
+    await ready();
+    const gone = await card().findByRole('checkbox', { name: /vecchio\/uno/ });
+    expect(gone.closest('label')!.textContent).toContain('non è più sul runner');
+    fireEvent.click(card().getByRole('checkbox', { name: 'hackathon/demo' }));
+    await waitFor(() => expect(sent(requests, 'PATCH', '/v1/settings/executors')).toHaveLength(1));
+    expect(sent(requests, 'PATCH', '/v1/settings/executors')[0].body).toEqual({ fields: { approved_repos: ['progetti/sito', 'hackathon/demo'] } });
+  });
+
+  it('un salvataggio rifiutato dei repository compare accanto all\'elenco', async () => {
+    setup({ patchExec: () => jsonResponse({ detail: 'Repository sconosciuto.' }, 422) });
+    await ready();
+    const group = within(card().getByRole('group', { name: 'Repository approvati' }));
+    fireEvent.click(await group.findByRole('checkbox', { name: 'hackathon/demo' }));
+    expect((await group.findByRole('alert')).textContent).toContain('Repository sconosciuto.');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it('senza l\'elenco del runner dice perché e quali sono approvati', async () => {
+    setup({ repos: () => jsonResponse({ detail: { code: 'runner_unreachable', message: 'x' } }, 502) });
+    await ready();
+    const group = within(card().getByRole('group', { name: 'Repository approvati' }));
+    expect((await group.findByRole('alert')).textContent).toContain('Il runner non risponde');
+    expect(group.getByText('Approvati ora: progetti/sito.')).toBeTruthy();
   });
 
   it('un limite fuori intervallo e un indirizzo senza http non si salvano', async () => {

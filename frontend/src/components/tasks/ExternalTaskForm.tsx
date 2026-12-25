@@ -1,21 +1,25 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
 import { Loader2, Send } from 'lucide-react';
 import {
-  CLI_NAMES,
   EXTERNAL_REQUEST_MAX,
   createExternalTask,
   externalErrorMessage,
-  flowDenied,
   getExecutorRepos,
+  startErrorField,
+  startWithConfirms,
   type ExecutorRepo,
   type ExecutorsInfo,
+  type StartField,
 } from '../../api/executors';
 import type { TaskSummary } from '../../api/tasks';
+import { useApprovedRepos, useBranches } from '../../hooks/useBranches';
 import { useConfirm } from '../../hooks/useConfirm';
-import { formatApiError } from '../../utils/error';
+import { branchOption } from '../../utils/branchLabels';
+import { readLastCli, readLastRepo, saveLastCli, saveLastRepo } from '../../utils/externalPrefs';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { inputClass, labelClass } from '../settings/providers/providerStyles';
 import { saveButtonClass, secondaryButtonClass } from '../settings/channels/channelStyles';
+import { BaseField, CliField, FieldError, PublishField } from './StartFields';
 
 interface Props {
   info: ExecutorsInfo;
@@ -32,36 +36,25 @@ interface Props {
   defaultRepo?: string | null;
 }
 
-/** Modulo "Nuovo lavoro esterno": agente, repository (con ricerca) e richiesta. */
-// L'ultimo repository usato (solo una comodità di questo browser): la prima volta si sceglie a mano
-const LAST_REPO_KEY = 'externalTask.lastRepo';
-const readLastRepo = () => {
-  try {
-    return localStorage.getItem(LAST_REPO_KEY) ?? '';
-  } catch {
-    return '';
-  }
-};
-const saveLastRepo = (path: string) => {
-  try {
-    localStorage.setItem(LAST_REPO_KEY, path);
-  } catch {
-    /* senza storage si sceglie ogni volta */
-  }
-};
-
+/** Modulo "Nuovo lavoro esterno": agente, repository (con ricerca), ramo di partenza, richiesta e pubblicazione. */
 export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel, project, defaultRepo, isolated, clean }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
   const clis = useMemo(() => info.clis.filter((c) => c.enabled && c.available), [info]);
-  const [cli, setCli] = useState<string>(clis[0]?.id ?? '');
+  const [cli, setCli] = useState<string>(readLastCli);
+  // L'ultimo usato, se è ancora acceso; altrimenti il primo
+  const chosenCli = clis.some((c) => c.id === cli) ? cli : clis[0]?.id ?? '';
   const [repos, setRepos] = useState<ExecutorRepo[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [repo, setRepo] = useState(() => defaultRepo || readLastRepo());
   const [request, setRequest] = useState('');
+  // Il ramo e la pubblicazione valgono per il repository con cui sono stati scelti
+  const [base, setBase] = useState({ repo: '', ref: '' });
+  const [publish, setPublish] = useState({ repo: '', on: false });
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ field: StartField; message: string } | null>(null);
+  const approved = useApprovedRepos();
 
   useEffect(() => {
     let alive = true;
@@ -79,38 +72,42 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
   }, [repos, filter]);
   // Nessun repository preso a caso: quello scelto (o l'ultimo usato), oppure il primo che corrisponde alla ricerca
   const chosenRepo = filtered.some((r) => r.path === repo) ? repo : filter.trim() ? filtered[0]?.path ?? '' : '';
+  const branches = useBranches(chosenRepo || null);
+  const baseRef = base.repo === chosenRepo ? base.ref : '';
+  const isApproved = approved.includes(chosenRepo);
+  const wantsPublish = !isApproved && publish.repo === chosenRepo && publish.on;
+  const declared = repos?.find((r) => r.path === chosenRepo)?.branch;
+  const baseOptions = [{ value: '', label: declared ? `Ramo principale (${declared})` : 'Ramo principale' }, ...(branches.data?.branches ?? []).map(branchOption)];
   const text = request.trim();
-  const canSend = !busy && cli !== '' && chosenRepo !== '' && text.length > 0 && request.length <= EXTERNAL_REQUEST_MAX;
+  const canSend = !busy && chosenCli !== '' && chosenRepo !== '' && text.length > 0 && request.length <= EXTERNAL_REQUEST_MAX;
+  const errorFor = (field: StartField) => (error?.field === field ? error.message : null);
 
-  const submit = async (allowExit: boolean) => {
+  const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const created = await createExternalTask({
-        thread_id: threadId,
-        cli,
-        repo: chosenRepo,
-        request: text,
-        ...(project ? { project } : {}),
-        ...(allowExit ? { allow_exit: true } : {}),
-        ...(isolated ? { isolated } : {}),
-        ...(clean ? { clean } : {}),
-      });
+      const created = await startWithConfirms(
+        (flags) =>
+          createExternalTask({
+            thread_id: threadId,
+            cli: chosenCli,
+            repo: chosenRepo,
+            request: text,
+            ...(project ? { project } : {}),
+            ...(baseRef ? { base_ref: baseRef } : {}),
+            ...(wantsPublish ? { publish: true } : {}),
+            ...flags,
+            ...(isolated ? { isolated } : {}),
+            ...(clean ? { clean } : {}),
+          }),
+        confirm,
+      );
+      if (!created) return;
+      saveLastCli(chosenCli);
       saveLastRepo(chosenRepo);
       onCreated(created);
     } catch (err) {
-      const denied = flowDenied(err);
-      if (denied?.canOverride && !allowExit) {
-        const ok = await confirm({ message: denied.message, confirmLabel: 'Invia lo stesso' });
-        if (ok) {
-          await submit(true);
-          return;
-        }
-      } else if (denied) {
-        setError(denied.message);
-      } else {
-        setError(externalErrorMessage(err) || formatApiError(err));
-      }
+      setError({ field: startErrorField(err), message: externalErrorMessage(err) });
     } finally {
       setBusy(false);
     }
@@ -121,24 +118,12 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
       aria-label="Nuovo lavoro esterno"
       onSubmit={(e) => {
         e.preventDefault();
-        if (canSend) void submit(false);
+        if (canSend) void submit();
       }}
       className="rounded-xl border border-border bg-bg/40 p-3 stack-y-3"
     >
       <ConfirmDialog {...dialog} />
-      <div className="stack-y-1">
-        <label htmlFor={`${id}-cli`} className={labelClass}>
-          Agente
-        </label>
-        <select id={`${id}-cli`} value={cli} onChange={(e) => setCli(e.target.value)} disabled={busy} className={`${inputClass} cursor-pointer`}>
-          {clis.map((c) => (
-            <option key={c.id} value={c.id} className="bg-panel text-fg">
-              {CLI_NAMES[c.id] ?? c.name}
-            </option>
-          ))}
-        </select>
-        {clis.length === 0 && <p className="text-xs text-amber-300">Nessun agente è acceso e disponibile sul runner.</p>}
-      </div>
+      <CliField clis={clis} value={chosenCli} onChange={setCli} disabled={busy} error={errorFor('cli')} />
 
       <div className="stack-y-1">
         <label htmlFor={`${id}-filter`} className={labelClass}>
@@ -183,7 +168,19 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
           </p>
         )}
         {repos !== null && !reposError && filtered.length === 0 && <p className="text-xs text-fg-muted">Nessun repository corrisponde.</p>}
+        <FieldError>{errorFor('repo')}</FieldError>
       </div>
+
+      {chosenRepo && (
+        <BaseField
+          options={baseOptions}
+          value={baseRef}
+          onChange={(ref) => setBase({ repo: chosenRepo, ref })}
+          branches={branches}
+          disabled={busy}
+          error={errorFor('base')}
+        />
+      )}
 
       <div className="stack-y-1">
         <label htmlFor={`${id}-request`} className={labelClass}>
@@ -204,11 +201,9 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
         </p>
       </div>
 
-      {error && (
-        <p role="alert" className="text-xs text-rose-300 [overflow-wrap:anywhere]">
-          {error}
-        </p>
-      )}
+      {chosenRepo && <PublishField approved={isApproved} checked={wantsPublish} onChange={(on) => setPublish({ repo: chosenRepo, on })} disabled={busy} />}
+
+      <FieldError>{errorFor('form')}</FieldError>
 
       <div className="flex flex-wrap items-center gap-2">
         <button type="submit" disabled={!canSend} className={saveButtonClass}>

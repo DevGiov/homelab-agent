@@ -27,8 +27,12 @@ export interface TaskSummary {
   /** Le richieste di approvazione del task, con il messaggio che le porta nella conversazione e l'esito (W18). */
   approvals?: TaskApproval[];
   /** Task eseguito da una CLI esterna (T5a); `null` per i task del nostro ciclo. */
-  executor?: 'claude' | 'agy' | 'grok' | null;
+  executor?: string | null;
   repo?: string | null;
+  /** Il ramo da cui è partito un lavoro esterno, se non quello dichiarato. */
+  base_ref?: string | null;
+  /** Il ramo si pubblica da solo alla fine. */
+  publish?: boolean;
   external?: ExternalResult | null;
   /** Lo slug del progetto a cui il task appartiene (T4a), se ce n'è uno. */
   project?: string | null;
