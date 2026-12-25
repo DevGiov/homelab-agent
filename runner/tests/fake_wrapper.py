@@ -8,6 +8,7 @@ directives found in the prompt, one per line:
     IGNORE_SIGINT           ignore SIGINT from now on (SIGTERM is logged as "sigterm" and ends with 143)
     SPAWN_CHILD             start `sleep 60` in the same process group, log its pid
     STDERR:<text>           print a line on stderr
+    ANSWER:<text>           print this on stdout in place of the usual answer
     FAIL                    exit 3 without an answer
 
 With --json (claude) it prints a JSON result with a session id: the --resume one, or "sess-1".
@@ -56,6 +57,7 @@ def run(name, argv):
     workdir = Path(opt(argv, "--dir"))
     log({"event": "start", "cli": name, "argv": argv, "prompt": prompt, "cwd": os.getcwd(),
          "pid": os.getpid(), "pgid": os.getpgid(0), "sid": os.getsid(0)})
+    answer = None
     for raw in prompt.splitlines():
         if raw.startswith(BRIEF_MARK):
             break
@@ -72,12 +74,16 @@ def run(name, argv):
         elif line == "SPAWN_CHILD":
             child = subprocess.Popen(["sleep", "60"])
             log({"event": "child", "cli": name, "pid": child.pid})
+        elif line.startswith("ANSWER:"):
+            answer = line[7:]
         elif line.startswith("STDERR:"):
             print(line[7:], file=sys.stderr, flush=True)
         elif line == "FAIL":
             log({"event": "end", "cli": name, "code": 3})
             return 3
-    if "--json" in argv:
+    if answer is not None:
+        print(answer)
+    elif "--json" in argv:
         print(json.dumps({"session_id": opt(argv, "--resume") or opt(argv, "--session-id") or "sess-1", "result": f"report of {name}",
                           "usage": {"output_tokens": 7}, "total_cost_usd": 0}))
     else:

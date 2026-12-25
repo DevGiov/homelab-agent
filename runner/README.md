@@ -134,6 +134,8 @@ Controlli di `POST /jobs`:
 - `project` e `offline` compaiono nel riepilogo del job.
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
+Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.
+
 ### I rami di lavoro
 
 `GET /branches?repo=<percorso>` risponde `{repo, default, fetched, fetch_error, branches: [{name, sha, date, subject, ahead, behind}]}`.
@@ -142,8 +144,6 @@ Controlli di `POST /jobs`:
 - Prima un `fetch` come per un job ([sopra](#da-dove-parte-un-job)), sotto il lock del repository. Se fallisce risponde con ciò che c'è, `fetched: false` e il motivo.
 - Solo i rami di `origin` che cominciano per `wip/` o `agent/`, i più recenti prima, al massimo 50.
 - `ahead` e `behind` sono rispetto a `default`: il ramo dichiarato in `workspace.toml`, o quello di default del remoto. Se non c'è né l'uno né l'altro, `default`, `ahead` e `behind` sono `null`.
-
-Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.
 
 ## I progetti
 
@@ -160,7 +160,7 @@ Un progetto è una cartella `<slug>/` di file di testo nel repository `projects_
 
 - **Nomi:** slug `^[a-z0-9][a-z0-9-]{1,62}$`; percorso da 1 a 6 segmenti `^[A-Za-z0-9_][A-Za-z0-9._-]{0,99}$` (niente nascosti né `..`), estensione `.md .txt .json .yaml .yml .toml .csv`; nessun componente esistente è un link simbolico; un file `AGENTS.md` (in qualsiasi cartella) non si scrive. Violazione: 422 `bad_path`. Contenuto: UTF-8 senza NUL (422 `bad_content`), al massimo `projects_max_file_kib` (413 `too_large`).
 - **Concorrenza:** `etag` è lo sha256 esadecimale dei byte. Se `etag` è dato e non corrisponde, 409 `conflict` con l'`etag` attuale nel `detail`; `"etag": null` vuol dire "il file non deve esistere". Contenuto identico: nessun commit, `commit: null`. Un `PUT` su un progetto che non esiste dà 404 `project_not_found` (i progetti si creano con `POST`).
-- **Git:** ogni operazione prende `runner.lock(projects_repo)`, lo stesso dei job. Prima di scrivere: il checkout deve stare su `projects_branch` (409 `projects_wrong_branch`), poi `git pull --ff-only origin <ramo>` (20 s; un errore di rete va nel log e si continua; un ramo divergente dà 409 `projects_diverged`). Il commit contiene solo quel file (`git commit -m ... -- <file>`, identità del repository). Il push (`push_projects`, 30 s) manda solo `projects_repo` a `origin <ramo>`: se fallisce il commit resta, la risposta ha `pushed: false` e `push_error`, e la scrittura successiva riprova. Mai `--force`, `reset` o checkout di altri rami. Con `projects_push = false` la risposta ha `pushed: false` senza errore.
+- **Git:** ogni operazione prende `runner.lock(projects_repo)`, lo stesso dei job. Prima di scrivere: il checkout deve stare su `projects_branch` (409 `projects_wrong_branch`), poi `git pull --ff-only origin <ramo>` (20 s; un errore di rete va nel log e si continua; un ramo divergente dà 409 `projects_diverged`). Il commit contiene solo quel file (`git commit -m ... -- <file>`, con la stessa identità `agent-runner` dei commit dei job). Il push (`push_projects`, 30 s) manda solo `projects_repo` a `origin <ramo>`: se fallisce il commit resta, la risposta ha `pushed: false` e `push_error`, e la scrittura successiva riprova. Mai `--force`, `reset` o checkout di altri rami. Con `projects_push = false` la risposta ha `pushed: false` senza errore.
 
 ### Eliminare un progetto
 
