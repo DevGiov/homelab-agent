@@ -225,6 +225,51 @@ def test_leave_on_clean_main_creates_card_and_keeps_main_untouched(sandbox: Sand
     assert files == ["demo/scheda.md"]
 
 
+def test_a_project_born_on_another_machine_is_found_without_updating_by_hand(
+    sandbox: Sandbox, capsys: pytest.CaptureFixture[str]
+) -> None:
+    pc2 = sandbox.add_machine("pc2")
+    born = sandbox.pc1["projects"] / "nuovo"
+    born.mkdir()
+    (born / "README.md").write_text("# Nuovo\n", encoding="utf-8")
+    _git(sandbox.pc1["projects"], sandbox.env, "add", "-A")
+    _git(sandbox.pc1["projects"], sandbox.env, "commit", "-m", "nuovo progetto")
+    _git(sandbox.pc1["projects"], sandbox.env, "push", "origin", "main")
+
+    assert sandbox.run_cli("pc2", pc2, "leave", "nuovo", "--repo", "progetti/demo", "--yes") == 0
+    capsys.readouterr()
+
+    assert sandbox.run_cli("pc1", sandbox.pc1, "status") == 0
+    assert "wip/pc2/nuovo" in capsys.readouterr().out
+    assert sandbox.run_cli("pc1", sandbox.pc1, "take", "nuovo", "--yes") == 0
+
+
+def test_take_finds_a_project_born_and_left_elsewhere(sandbox: Sandbox) -> None:
+    pc2 = sandbox.add_machine("pc2")
+    born = sandbox.pc1["projects"] / "nuovo"
+    born.mkdir()
+    (born / "README.md").write_text("# Nuovo\n", encoding="utf-8")
+    _git(sandbox.pc1["projects"], sandbox.env, "add", "-A")
+    _git(sandbox.pc1["projects"], sandbox.env, "commit", "-m", "nuovo progetto")
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "nuovo", "--repo", "progetti/demo", "--yes") == 0
+
+    assert sandbox.run_cli("pc2", pc2, "take", "nuovo", "--yes") == 0
+    assert _git(pc2["code"], sandbox.env, "symbolic-ref", "--short", "HEAD").stdout.strip() == "wip/pc1/nuovo"
+
+
+def test_status_without_the_remote_lists_the_local_copy_and_says_so(
+    sandbox: Sandbox, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+    _git(sandbox.pc1["projects"], sandbox.env, "remote", "set-url", "origin", str(tmp_path / "manca"))
+    capsys.readouterr()
+
+    assert sandbox.run_cli("pc1", sandbox.pc1, "status") == 0
+
+    shown = capsys.readouterr()
+    assert "wip/pc1/demo" in shown.out and "copia locale" in shown.err
+
+
 def test_leave_on_dirty_main_commits_on_wip_never_on_main(sandbox: Sandbox) -> None:
     code_repo = sandbox.pc1["code"]
     proj_repo = sandbox.pc1["projects"]

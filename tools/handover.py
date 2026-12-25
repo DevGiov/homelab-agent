@@ -586,6 +586,11 @@ def cmd_status(args: argparse.Namespace) -> int:
     workspace = resolve_workspace(getattr(args, "workspace", None))
     projects_repo = resolve_projects_repo(getattr(args, "projects_repo", None), workspace)
 
+    try:
+        pull_projects(projects_repo, require_projects_branch(projects_repo))
+    except HandoverError as exc:
+        print(f"Attenzione: elenco della copia locale. {exc}", file=sys.stderr)
+
     rows: list[tuple[str, str, str, str]] = []
     for entry in sorted(projects_repo.iterdir(), key=lambda p: p.name):
         if entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir():
@@ -626,11 +631,10 @@ def cmd_leave(args: argparse.Namespace) -> int:
     slug = validate_slug(args.slug)
 
     proj_branch = require_projects_branch(projects_repo)
+    pull_projects(projects_repo, proj_branch)  # prima di cercarlo: il progetto può essere nato altrove
     project_dir = locate_project_dir(projects_repo, slug)
     rel_card = f"{slug}/{CARD_FILENAME}"
     card_path = project_dir / CARD_FILENAME
-
-    pull_projects(projects_repo, proj_branch)
     existing_card = read_card_if_exists(card_path)
 
     if args.repo is not None:
@@ -800,11 +804,10 @@ def cmd_take(args: argparse.Namespace) -> int:
     slug = validate_slug(args.slug)
 
     proj_branch = require_projects_branch(projects_repo)
+    pull_projects(projects_repo, proj_branch)  # prima di cercarlo: il progetto può essere nato altrove
     project_dir = locate_project_dir(projects_repo, slug)
     rel_card = f"{slug}/{CARD_FILENAME}"
     card_path = project_dir / CARD_FILENAME
-
-    pull_projects(projects_repo, proj_branch)
     card = read_card_if_exists(card_path)
     if card is None:
         raise HandoverError(f"Scheda non trovata per il progetto '{slug}'.")
