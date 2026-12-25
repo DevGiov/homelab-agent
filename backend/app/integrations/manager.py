@@ -7,7 +7,6 @@ Fornisce:
 - Recupero trasparente delle credenziali attive per i Tool Registry e per il Runner.
 """
 
-import imaplib
 import json
 import logging
 import os
@@ -22,6 +21,7 @@ from app.integrations import imap
 from app.security.secret_box import decrypt_secrets, encrypt_secrets
 
 logger = logging.getLogger("integrations.manager")
+EMAIL_TEST_SECONDS = 15.0  # la prova dal pulsante: chi la chiede sta aspettando
 
 
 def mask_secrets(secrets: Dict[str, Any]) -> Dict[str, Any]:
@@ -188,44 +188,18 @@ class IntegrationManager:
         return outcome
 
     def _test_email_connection(self, cfg: Dict[str, Any], sec: Dict[str, Any]) -> Dict[str, Any]:
-        """Testa il login IMAP con le credenziali fornite."""
-        host = cfg.get("imap_host") or os.getenv("IMAP_HOST")
-        port = int(cfg.get("imap_port") or os.getenv("IMAP_PORT", "993"))
-        user = cfg.get("imap_user") or os.getenv("IMAP_USER")
-        password = sec.get("imap_password") or os.getenv("IMAP_PASSWORD")
-        use_ssl = bool(cfg.get("imap_use_ssl", True))
-
-        if not host or not user or not password:
-            return {
-                "success": False,
-                "error": "Parametri incompleti: 'imap_host', 'imap_user' e 'imap_password' sono obbligatori.",
-            }
-
+        """Apre la posta in arrivo come farà chi la legge: stessa connessione in sola lettura, stesse frasi d'errore."""
+        account = imap.account("", "", cfg, sec)
         try:
-            if use_ssl:
-                mail = imaplib.IMAP4_SSL(host, port, timeout=10.0, ssl_context=imap.tls_context())
-            else:
-                mail = imaplib.IMAP4(host, port, timeout=10.0)
-
-            mail.login(user, password)
-            status, data = mail.select("INBOX", readonly=True)
-            msg_count = 0
-            if status == "OK" and data and data[0]:
-                msg_count = int(data[0].decode("utf-8", errors="ignore"))
-            mail.close()
-            mail.logout()
-            return {
-                "success": True,
-                "message": f"Connessione IMAP a {host}:{port} riuscita! INBOX contiene {msg_count} messaggi.",
-                "inbox_count": msg_count,
-            }
-        # Frasi fisse: il testo del server può ripetere il nome dell'utente, e l'errore si salva
-        except imaplib.IMAP4.abort as e:
-            return {"success": False, "error": imap.describe(e)}
-        except (imaplib.IMAP4.error, ValueError):
-            return {"success": False, "error": imap.REFUSED}
-        except Exception as e:
-            return {"success": False, "error": imap.describe(e)}
+            with imap.examine(account, seconds=EMAIL_TEST_SECONDS) as inbox:
+                return {
+                    "success": True,
+                    "message": f"Connessione IMAP a {account.host}:{account.port} riuscita! "
+                               f"INBOX contiene {inbox.exists} messaggi.",
+                    "inbox_count": inbox.exists,
+                }
+        except imap.MailError as e:
+            return {"success": False, "error": str(e)}
 
     def _test_github_connection(self, cfg: Dict[str, Any], sec: Dict[str, Any]) -> Dict[str, Any]:
         """Testa un token GitHub chiamando l'endpoint /user."""

@@ -6,9 +6,12 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+from imap_server import FakeImap, message
+
 from app.automations.db.schema import init_automations_db
 from app.automations.models import AutomationDefinition
 from app.automations.templating import render_template
+from app.integrations import imap
 from app.integrations.manager import IntegrationManager, mask_secrets
 from app.registry.manager import get_registry_manager
 from app.security.secret_box import decrypt_secrets, encrypt_secrets
@@ -68,28 +71,38 @@ class TestIntegrationsAndParameters(unittest.TestCase):
         self.assertTrue(del_res)
         self.assertIsNone(self.mgr.get_integration("email_fastmail"))
 
-    @patch("imaplib.IMAP4_SSL")
-    def test_email_connection_test_success(self, mock_imap_ssl):
-        # Mock IMAP
-        mock_instance = MagicMock()
-        mock_instance.select.return_value = ("OK", [b"42"])
-        mock_imap_ssl.return_value = mock_instance
-
+    def _tested_mailbox(self, **changes):
+        """L'esito della prova di una casella sul server finto, e lo stato salvato."""
+        server = FakeImap()
+        self.addCleanup(server.close)
+        for uid in (1, 2, 3):
+            server.add(uid, message())
         self.mgr.save_integration({
-            "id": "email_test_ok",
+            "id": "email_test",
             "service_type": "email",
             "name": "Test IMAP",
-            "config": {"imap_host": "mail.example.com", "imap_port": 993, "imap_user": "user@test.local"},
-            "secrets": {"imap_password": "correct_password"},
+            "config": {"imap_host": "127.0.0.1", "imap_port": server.port, "imap_user": "user@test.local", "imap_use_ssl": False},
+            "secrets": {"imap_password": server.password, **changes},
         })
+        res = self.mgr.test_connection("email_test")
+        self.assertEqual(server.violations, [])  # sola lettura anche qui
+        return res, self.mgr.get_integration("email_test")
 
-        res = self.mgr.test_connection("email_test_ok")
-        self.assertTrue(res["success"])
-        self.assertIn("INBOX contiene 42 messaggi", res["message"])
-
-        # Verifica che lo stato sia stato aggiornato nel DB
-        item = self.mgr.get_integration("email_test_ok")
+    def test_email_connection_test_success(self):
+        res, item = self._tested_mailbox()
+        self.assertTrue(res["success"], res)
+        self.assertIn("INBOX contiene 3 messaggi", res["message"])
         self.assertEqual(item["status"], "connected")
+
+    def test_email_connection_test_with_a_wrong_password(self):
+        res, item = self._tested_mailbox(imap_password="sbagliata")
+        self.assertEqual((res["success"], res["error"]), (False, imap.REFUSED))
+        self.assertEqual((item["status"], item["last_error"]), ("error", imap.REFUSED))  # mai il testo del server
+
+    def test_email_connection_test_without_a_password_does_not_look_elsewhere(self):
+        with patch.dict(os.environ, {"IMAP_PASSWORD": "segreta-finta"}):
+            res, _ = self._tested_mailbox(imap_password="")
+        self.assertEqual((res["success"], res["error"]), (False, imap.INCOMPLETE))
 
     def testrender_template_dynamic_variables_and_config(self):
         context = {
