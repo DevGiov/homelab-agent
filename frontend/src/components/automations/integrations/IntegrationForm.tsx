@@ -29,13 +29,14 @@ function toPayload(spec: IntegrationSpec, values: FieldValues): Partial<ServiceI
   return { id: spec.id, service_type: spec.serviceType, name: spec.name(values), config, secrets };
 }
 
-const Field: React.FC<{ field: FieldSpec; value: string | number | boolean; onChange: (v: string | number | boolean) => void }> = ({
-  field,
-  value,
-  onChange,
-}) => {
+const Field: React.FC<{
+  cardId: string;
+  field: FieldSpec;
+  value: string | number | boolean;
+  onChange: (v: string | number | boolean) => void;
+}> = ({ cardId, field, value, onChange }) => {
   if (field.kind === 'checkbox') {
-    const id = `integration-${field.key}`;
+    const id = `${cardId}-${field.key}`;
     return (
       <div className="col-span-3 flex items-center gap-2 pt-1">
         <input
@@ -88,10 +89,12 @@ interface IntegrationFormProps {
   spec: IntegrationSpec;
   integration?: ServiceIntegration;
   actions: Integrations;
+  /** Per una card aggiunta e non ancora salvata: la toglie. */
+  onDiscard?: () => void;
 }
 
 /** Card di un servizio: stato, campi della specifica, test di connessione ed eliminazione. */
-export const IntegrationForm: React.FC<IntegrationFormProps> = ({ spec, integration, actions }) => {
+export const IntegrationForm: React.FC<IntegrationFormProps> = ({ spec, integration, actions, onDiscard }) => {
   const [values, setValues] = useState(() => initialValues(spec, integration));
   const [isSaving, setIsSaving] = useState(false);
   const isConnected = integration?.status === 'connected';
@@ -135,12 +138,15 @@ export const IntegrationForm: React.FC<IntegrationFormProps> = ({ spec, integrat
             {spec.fields.map((field) => (
               <Field
                 key={field.key}
+                cardId={spec.id}
                 field={field}
                 value={values[field.key]}
                 onChange={(value) => setValues((prev) => ({ ...prev, [field.key]: value }))}
               />
             ))}
           </div>
+
+          {spec.note && <p className="text-fg-muted leading-relaxed">{spec.note}</p>}
 
           {testResult && <TestResult result={testResult} labels={spec.testLabels} />}
 
@@ -173,6 +179,11 @@ export const IntegrationForm: React.FC<IntegrationFormProps> = ({ spec, integrat
                 title={spec.deleteTitle}
               >
                 <Trash2 size={14} />
+              </button>
+            )}
+            {!integration && onDiscard && (
+              <button type="button" onClick={onDiscard} className="px-2 py-1.5 text-fg-muted hover:text-fg rounded-lg transition cursor-pointer">
+                Annulla
               </button>
             )}
           </div>
