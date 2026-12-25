@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .sandbox import remove_tree
 
+AUTHOR = ("agent-runner", "agent-runner@localhost")
 REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 
 

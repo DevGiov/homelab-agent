@@ -9,7 +9,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -24,7 +23,6 @@ PATCH_CAP = 200 * 1024
 STAT_CAP = 64 * 1024
 COLLECT_SECONDS = 180.0
 CHECK_SECONDS = 120.0
-AUTHOR = ("agent-runner", "agent-runner@localhost")
 GITLINK = "160000"
 TOO_BIG = "le modifiche pesano troppo (più di {cap} MB): forse dei file scaricati o generati non sono in .gitignore"
 # Big files are never loaded whole, and are binary for a diff
@@ -49,7 +47,7 @@ class Harvest:
 
 def request(worktree: Path, repository: Path, admin: Path, scratch: str, base_sha: str, message: str) -> str:
     """The argument of collect.py."""
-    name, email = AUTHOR
+    name, email = gitops.AUTHOR
     return json.dumps({"worktree": str(worktree), "repository": str(repository), "admin": str(admin), "scratch": scratch,
                        "base": base_sha, "message": message, "name": name, "email": email})
 
@@ -96,15 +94,14 @@ async def accept(repo: Path, objects: Path, pack: Path, incoming: Path, commit: 
         found.refused = "il diff tocca un sottomodulo o un repository annidato: " + ", ".join(links[:5])
     elif size > CHANGES_CAP:
         found.refused = TOO_BIG.format(cap=CHANGES_CAP // 2**20)
-    if found.refused:
-        return found
-    await _index(repo, pack, {})
-    await _git(repo, "update-ref", f"refs/heads/{branch}", commit, base_sha)
-    found.commit = commit
     diff = ("diff-tree", "-r", "--no-commit-id", "--no-renames", "--no-ext-diff", "--no-textconv")
-    stat, _ = await _capped(repo, STAT_CAP, *diff, "--stat", base_sha, commit)
-    patch, found.patch_truncated = await _capped(repo, PATCH_CAP, *diff, "-p", base_sha, commit)
+    stat, _ = await _capped(repo, STAT_CAP, *diff, "--stat", base_sha, commit, env=aside)
+    patch, found.patch_truncated = await _capped(repo, PATCH_CAP, *diff, "-p", base_sha, commit, env=aside)
     found.stat, found.patch = stat.decode(errors="replace").rstrip(), patch.decode(errors="ignore")
+    if not found.refused:
+        await _index(repo, pack, {})
+        await _git(repo, "update-ref", f"refs/heads/{branch}", commit, base_sha)
+        found.commit = commit
     return found
 
 
@@ -174,7 +171,3 @@ async def _size(repo: Path, shas: list[str], env: dict[str, str]) -> int:
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     out, _ = await asyncio.wait_for(proc.communicate("".join(f"{sha}\n" for sha in shas).encode()), CHECK_SECONDS)
     return sum(int(line) for line in out.split() if line.isdigit())
-
-
-def discard(folder: Path) -> None:
-    shutil.rmtree(folder, ignore_errors=True)
