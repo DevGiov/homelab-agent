@@ -36,6 +36,8 @@ STANDARD_SECTIONS: tuple[str, ...] = (
 _NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 _SECTION_RE = re.compile(r"^## (.+)$")
 _FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_DEMOTE_HEADING_RE = re.compile(r"^#{1,2}(?=[ \t])")
+_SECTION_MAX = 4000
 _SECRET_EXACT: frozenset[str] = frozenset({".env", "id_rsa", "id_ed25519"})
 _SECRET_SUFFIXES: tuple[str, ...] = (".pem", ".key", ".p12")
 
@@ -60,6 +62,42 @@ class Card:
     header: dict[str, str] = field(default_factory=dict)
     preamble: str = ""
     sections: list[tuple[str, str]] = field(default_factory=list)
+
+
+def _update_fence(line: str, fence_char: str | None, fence_len: int) -> tuple[str | None, int, bool]:
+    """Aggiorna lo stato del blocco di codice per una riga; ritorna (char, len, is_fence)."""
+    fence_match = _FENCE_RE.match(line)
+    if not fence_match:
+        return fence_char, fence_len, False
+    marker, rest = fence_match.group(1), fence_match.group(2)
+    if fence_char is None:
+        return marker[0], len(marker), True
+    if marker[0] == fence_char and len(marker) >= fence_len and rest.strip() == "":
+        return None, 0, True
+    return fence_char, fence_len, True
+
+
+def safe_text(text: str, limit: int = _SECTION_MAX) -> str:
+    """Rende sicuro un testo esterno per una sezione: abbassa #/## a ###, chiude fence aperti, limita la lunghezza."""
+    text = text or ""
+    if len(text) > limit:
+        text = text[:limit].rstrip() + "\n…"
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out_lines: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in lines:
+        fence_char, fence_len, is_fence = _update_fence(line, fence_char, fence_len)
+        if not is_fence and fence_char is None:
+            line = _DEMOTE_HEADING_RE.sub("###", line)
+        out_lines.append(line)
+    if fence_char is not None:
+        out_lines.append(fence_char * fence_len)
+    while out_lines and not out_lines[0].strip():
+        out_lines.pop(0)
+    while out_lines and not out_lines[-1].strip():
+        out_lines.pop()
+    return "\n".join(out_lines)
 
 
 def parse(text: str) -> Card:
@@ -94,16 +132,8 @@ def parse(text: str) -> Card:
     fence_len = 0
 
     for line in body_lines:
-        fence_match = _FENCE_RE.match(line)
-        if fence_match:
-            marker, rest = fence_match.group(1), fence_match.group(2)
-            if fence_char is None:
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len and rest.strip() == "":
-                fence_char = None
-                fence_len = 0
-        elif fence_char is None:
+        fence_char, fence_len, is_fence = _update_fence(line, fence_char, fence_len)
+        if not is_fence and fence_char is None:
             sec_match = _SECTION_RE.match(line)
             if sec_match:
                 if current_title is not None:
@@ -159,12 +189,13 @@ def render(card: Card) -> str:
     return header_block
 
 
-def new_card(title: str, repo: str = "") -> Card:
+def new_card(title: str, repo: str = "", goal: str = "") -> Card:
     """Crea una scheda nuova con la testata e le sezioni standard."""
     header = {key: "" for key in STANDARD_HEADER_KEYS}
     header["repo"] = repo.strip()
     clean_title = title.strip() or "Progetto"
-    sections = [(section, "") for section in STANDARD_SECTIONS]
+    clean_goal = goal.strip("\n")
+    sections = [(section, clean_goal if section == "Obiettivo" else "") for section in STANDARD_SECTIONS]
     return Card(header=header, preamble=f"# {clean_title}", sections=sections)
 
 
@@ -517,20 +548,43 @@ def locate_project_dir(projects_repo: Path, slug: str) -> Path:
     return project_dir
 
 
+def _read_regular_text(path: Path) -> str:
+    """Legge un file regolare non-symlink; file mancanti, link o errori valgono come vuoti."""
+    if path.is_symlink() or not path.is_file():
+        return ""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _without_title(text: str) -> str:
+    """Restituisce il testo senza l'eventuale titolo di primo livello iniziale."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").strip().split("\n")
+    if lines and (lines[0].startswith("# ") or lines[0] == "#"):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
 def extract_readme_title(readme_path: Path, fallback: str) -> str:
     """Legge la prima riga '# ' di README.md oppure usa lo slug."""
-    if readme_path.is_symlink() or not readme_path.is_file():
-        return fallback
-    try:
-        content = readme_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return fallback
+    content = _read_regular_text(readme_path)
     for line in content.splitlines():
         if line.startswith("# "):
             title = line[2:].strip()
             if title:
                 return title
     return fallback
+
+
+def extract_project_goal(project_dir: Path) -> str:
+    """Ricava l'obiettivo da brief.md senza il titolo, o da README.md se resta vuoto."""
+    for filename in ("brief.md", "README.md"):
+        raw = _read_regular_text(project_dir / filename)
+        goal = safe_text(_without_title(raw))
+        if goal:
+            return goal
+    return ""
 
 
 def read_card_if_exists(card_path: Path) -> Card | None:
@@ -755,7 +809,8 @@ def cmd_leave(args: argparse.Namespace) -> int:
     card = read_card_if_exists(card_path)
     if card is None:
         title = extract_readme_title(project_dir / "README.md", fallback=slug)
-        card = new_card(title, repo=repo_rel)
+        goal = extract_project_goal(project_dir)
+        card = new_card(title, repo=repo_rel, goal=goal)
     elif args.repo is not None or not card.header.get("repo", "").strip():
         card = set_header(card, "repo", repo_rel)
 

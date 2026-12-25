@@ -268,6 +268,50 @@ def test_status_without_the_remote_lists_the_local_copy_and_says_so(
 
     shown = capsys.readouterr()
     assert "wip/pc1/demo" in shown.out and "copia locale" in shown.err
+def _goal_of(sandbox: Sandbox) -> str:
+    card = handover.parse((sandbox.pc1["projects"] / "demo" / "scheda.md").read_text(encoding="utf-8"))
+    return dict(card.sections)["Obiettivo"]
+
+
+def _write_project(sandbox: Sandbox, **files: str) -> None:
+    repo = sandbox.pc1["projects"]
+    for name, text in files.items():
+        (repo / "demo" / f"{name}.md").write_text(text, encoding="utf-8")
+    _git(repo, sandbox.env, "commit", "-am", "testi del progetto")
+    _git(repo, sandbox.env, "push", "origin", "main")
+
+
+def test_a_new_card_takes_the_goal_from_the_brief(sandbox: Sandbox) -> None:
+    _write_project(sandbox, brief="# Brief\n\nScegliere un NAS.\n\nEntro gennaio.\n")
+
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+
+    assert _goal_of(sandbox) == "Scegliere un NAS.\n\nEntro gennaio."
+
+
+def test_a_new_card_takes_the_goal_from_the_readme_when_the_brief_is_empty(sandbox: Sandbox) -> None:
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+
+    assert _goal_of(sandbox) == "Descrizione."
+
+
+def test_headings_in_the_goal_do_not_become_sections_of_the_card(sandbox: Sandbox) -> None:
+    _write_project(sandbox, brief="# Brief\n\nUn NAS.\n\n## Stato\n\nNon è lo stato della scheda.\n")
+
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+
+    card = handover.parse((sandbox.pc1["projects"] / "demo" / "scheda.md").read_text(encoding="utf-8"))
+    assert [title for title, _ in card.sections] == list(handover.STANDARD_SECTIONS)
+    assert dict(card.sections)["Stato"] == ""
+
+
+def test_a_card_that_exists_keeps_its_goal(sandbox: Sandbox) -> None:
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--repo", "progetti/demo", "--yes") == 0
+    _write_project(sandbox, brief="# Brief\n\nUn altro obiettivo.\n")
+
+    assert sandbox.run_cli("pc1", sandbox.pc1, "leave", "demo", "--yes") == 0
+
+    assert _goal_of(sandbox) == "Descrizione."
 
 
 def test_leave_on_dirty_main_commits_on_wip_never_on_main(sandbox: Sandbox) -> None:
