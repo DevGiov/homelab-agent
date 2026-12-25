@@ -149,6 +149,30 @@ def test_only_resume_lets_a_note_interrupt(make_app, clis, tmp_path, cli, mode):
         assert not [e for e in fake_log(tmp_path) if e["event"] == "sigint"]
 
 
+def test_a_session_id_alone_does_not_let_a_note_interrupt(make_app, clis, tmp_path):
+    # a JSON answer gives the job a session id, but this CLI cannot resume it: its second invocation is not stopped
+    with make_app(extra={"clis": clis}) as client:
+        job_id = submit(client, "SLEEP:1", cli="only-json")
+        wait_until(lambda: starts(tmp_path), what="first invocation")
+        client.post(f"/jobs/{job_id}/notes", json={"text": "SLEEP:2"})
+        wait_until(lambda: len(starts(tmp_path)) == 2, what="second invocation")
+        assert client.get(f"/jobs/{job_id}").json()["session_id"] == "sess-1"
+        assert client.post(f"/jobs/{job_id}/notes", json={"text": "EDIT:n.txt=1"}).json()["mode"] == "queued"
+        wait_status(client, job_id, "completed")
+    assert len(starts(tmp_path)) == 3
+    assert not [e for e in fake_log(tmp_path) if e["event"] == "sigint"]
+
+
+@pytest.mark.parametrize(("cli", "report", "session"), [
+    ("only-json", "done", "s-9"), ("claude", '{"result": "done", "session_id": "s-9"}', None),
+])
+def test_only_a_json_cli_has_its_stdout_parsed(make_app, clis, cli, report, session):
+    with make_app(extra={"clis": clis}) as client:
+        job = wait_status(client, submit(client, 'ANSWER:{"result": "done", "session_id": "s-9"}', cli=cli), "completed")
+    assert job["result"]["report"] == report
+    assert job["session_id"] == session
+
+
 @pytest.mark.parametrize(("sandbox", "passed"), [(True, False), (False, True)])
 def test_allow_work_is_not_passed_to_a_sandboxed_cli(make_app, fakes, tmp_path, sandbox, passed):
     tables = {"agy": {"name": "agy", "wrapper": str(fakes["agy"]), "sandbox": sandbox}}
