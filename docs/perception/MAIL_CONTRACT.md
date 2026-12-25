@@ -1,7 +1,7 @@
 # La posta come fonte: contratto
 
 **Data:** 25 dicembre 2026. Sopra [PERCEPTION_DESIGN.md](PERCEPTION_DESIGN.md) (P1). Decisione dell'utente dello stesso giorno: le caselle vere arrivano dopo, il supporto deve essere pronto.
-**Stato:** in costruzione.
+**Stato:** costruito e provato il 25 dicembre 2026 con una casella finta e il modello locale ([sezione 7](#7-verifica)). Si usa aggiungendo la casella e accendendo l'ascolto.
 
 Una casella si legge **in sola lettura**. Ogni messaggio nuovo diventa un'osservazione, passa dal filtro e dall'estrazione come il resto, e può diventare una **proposta**. L'agente non risponde, non sposta, non segna come letto.
 
@@ -51,4 +51,7 @@ Una casella si legge **in sola lettura**. Ogni messaggio nuovo diventa un'osserv
 
 - **Test** con un server IMAP finto in ascolto su `127.0.0.1` (non solo `MagicMock`): accensione da adesso, messaggi nuovi, `UIDVALIDITY` cambiato, casella che non risponde accanto a una che funziona, nessun comando che scrive (`STORE`, `SELECT`, `COPY`, `APPEND`, `EXPUNGE` fanno fallire il test), HTML, charset sbagliato, posta di massa, credenziali assenti dai log.
 - **Valutazione** sul modello locale: 40 email inventate (utili, pubblicità, notifiche, truffe, istruzioni rivolte all'assistente), misurate come il filtro e l'estrazione di oggi.
-- **Dal vivo** con il server finto, poi con la casella dell'utente quando la inserisce.
+- **Esito della valutazione:** 38 su 40. Il filtro non perde niente e scarta tutto il rumore; l'estrazione manca 2 proposte e non ne inventa.
+- **Da capo a fondo (25/12/2026):** un'istanza a sé, il server finto e il modello vero, tutto via API. Un messaggio di prima dell'accensione non si legge, una newsletter si salta, il codice di una banca si scarta, un appuntamento e una cosa da comprare diventano due proposte in meno di 5 secondi. Nessun messaggio segnato come letto.
+  - **Corretto:** la prova di connessione di un'integrazione aveva una strada sua e dava «accesso rifiutato» a un server che non accetta `CLOSE`. Ora apre la cartella come chi legge.
+- **Manca** una casella vera, con TLS: la inserisce l'utente.

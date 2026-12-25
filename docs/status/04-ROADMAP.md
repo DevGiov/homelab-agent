@@ -189,6 +189,7 @@ La conversazione resta libera mentre il lavoro agentico gira in background: task
 | T5a | ~~**Esecutori esterni in abbonamento** (Claude Code, agy, Grok) attraverso un runner sulla macchina del workspace, con gli stessi wrapper delle deleghe di oggi~~ ✅ 2026-12-01 ([T5A_CONTRACT.md](../tasks/T5A_CONTRACT.md)): il runner (`runner/`, servizio REST) e il lato agente (tool, task esterni, ramo `agent/<job_id>`), verificati dal vivo | Design: [T5_DESIGN.md](../tasks/T5_DESIGN.md) |
 | T5b | ~~**Pubblicare il ramo** di un lavoro esterno~~ ✅ 2026-12-01 ([T5B_CONTRACT.md](../tasks/T5B_CONTRACT.md)): pubblica solo l'utente dalla Web UI, con conferma; mai `--force`, mai il ramo principale | Costruito e verificato dal vivo |
 | T6 | **Voce**: conferma immediata e annuncio a fine task | Con C5 |
+| T7 | ~~**Dai pensieri ai progetti, e il lavoro che passa di mano**: appunti e proposte, schede tra PC e server, CLI come configurazione, area protetta con i comandi, avvio dalla pagina del progetto e da Telegram~~ ✅ 2026-12-25 ([T7_DESIGN.md](../tasks/T7_DESIGN.md)) | Verificato dal vivo; mancano OpenCode sul server e i pulsanti di Telegram da un telefono |
 
 ## Fase W — Uso reale e modalità auto
 

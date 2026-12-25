@@ -1,7 +1,7 @@
 # T7.1, T7.2, T7.5 — Il lavoro che passa di mano: contratto
 
 **Data:** 25 dicembre 2026. Passi T7.1, T7.2 e T7.5 di [T7_DESIGN.md](T7_DESIGN.md), sopra T4a, T5a e T5b. L'area protetta ha un contratto suo: [T7_4_CONTRACT.md](T7_4_CONTRACT.md).
-**Stato:** in costruzione.
+**Stato:** costruito il 25 dicembre 2026 e provato con un [giro intero](#6-verifica) PC → server → PC.
 
 Un progetto ha una **scheda** e un **ramo**. Li lascio dal PC, li continua un agente sul server, li riprendo dal PC.
 
@@ -179,6 +179,8 @@ Le scritture usano l'`etag`: con un conflitto si rilegge e si riprova, fino a 3 
 | `take <slug>` | Aggiorna, porta il checkout sul ramo della scheda, scrive `holder: <macchina>`. Si ferma se la copia di lavoro ha modifiche |
 
 - La radice del workspace viene da `--workspace` o `HANDOVER_WORKSPACE`; il repository dei progetti da `--projects-repo` o `HANDOVER_PROJECTS_REPO`; il nome della macchina da `--machine`, `HANDOVER_MACHINE` o l'hostname.
+- I tre comandi aggiornano le schede prima di cercare il progetto: può essere nato altrove. Se il remoto non risponde, `status` mostra la copia locale e lo dice; gli altri due si fermano.
+- Una scheda che nasce da `leave` prende l'obiettivo da `brief.md`, o dal README se il brief è vuoto.
 - Mai `--force`, mai un commit sul ramo principale, mai `reset`. Se il ramo remoto è andato avanti si ferma e lo dice.
 - `leave` si ferma se fra i file nuovi c'è un nome da segreto (`.env`, `*.pem`, `*.key`, `id_*`): si aggiunge a `.gitignore` o si toglie.
 - Se `holder` è un'altra macchina, `take` e `leave` lo dicono e chiedono conferma.
@@ -186,4 +188,9 @@ Le scritture usano l'`etag`: con un conflitto si rilegge e si riprova, fino a 3 
 ## 6. Verifica (orchestratore)
 
 - **Gate:** suite del backend, del runner e della Web UI, lint, build.
-- **Dal vivo:** un giro intero su `agent-projects` o su un repository di prova: `leave` dal PC, «Continua» dalla Web UI con OpenCode, ramo pubblicato da solo con il repository approvato e fermo senza, `take` dal PC. Poi un avvio da Telegram, un doppio lavoro rifiutato, un progetto eliminato.
+- **Dal vivo (25/12/2026),** su questo repository e con un lavoro vero: sul PC i test, sul server il codice (agy, senza comandi).
+  - `leave` con tre test che falliscono; «Continua» parte dal ramo lasciato e legge la scheda; 79 secondi dopo il codice c'è e la scheda ha stato, passi e storia. Il ramo resta sul server.
+  - `take` prima della pubblicazione si rifiuta; dopo «Pubblica il ramo» riprende il lavoro, e i test passano tutti.
+  - Secondo giro con «Pubblica il ramo alla fine»: 33 secondi, ramo su origin. Un secondo lavoro sullo stesso ramo è rifiutato (`already_working`). Progetto eliminato.
+  - **Trovati e corretti:** il runner aggiornava le schede solo prima di scrivere, quindi un lavoro partiva da una scheda vecchia (ora legge una copia di 30 secondi al massimo, e all'avvio sempre quella del remoto: `?fresh=true`); lo script del PC non vedeva un progetto appena nato; due rifiuti non dicevano come uscirne.
+- **Provato solo dai test:** OpenCode sul server (là il modello locale non si raggiunge ancora), la pubblicazione da sola di un repository approvato (l'elenco lo riempie l'utente), i pulsanti di Telegram da un telefono.

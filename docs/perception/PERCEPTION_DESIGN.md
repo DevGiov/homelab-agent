@@ -19,7 +19,7 @@ Ogni passo scarta. Il modello grande lavora solo su ciò che è passato, a episo
 | Campo | Cosa |
 | :--- | :--- |
 | `id`, `source_id`, `at`, `until` | Chi e quando |
-| `kind` | `speech`, `event` (un sensore, una porta), `image`, `reading` (una misura) |
+| `kind` | `speech`, `event` (un sensore, una porta), `image`, `reading` (una misura), `message` (un'email: [MAIL_CONTRACT.md](MAIL_CONTRACT.md)) |
 | `text` | Le parole trascritte, o la descrizione dell'evento |
 | `data` | I campi strutturati dell'evento |
 | `speaker` | `user`, `other`, `unknown`: senza un riconoscimento vero è `unknown` |
