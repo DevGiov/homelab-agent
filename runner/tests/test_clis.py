@@ -37,7 +37,8 @@ def test_defaults_and_configuration_order(config_data):
 
 def test_every_key_is_read(config_data):
     cli = table(output="json", resume=True, sandbox=True, local=True, paths=["/opt/cli/bin", "~/tools"])
-    spec = parse({**config_data, "clis": {"open-code": cli}}).clis["open-code"]
+    model = {"url": "http://127.0.0.1:9/v1", "name": "m", "context": 1000}
+    spec = parse({**config_data, "clis": {"open-code": cli}, "model": model}).clis["open-code"]
     assert (spec.output, spec.resume, spec.sandbox, spec.local) == ("json", True, True, True)
     assert spec.paths == (Path("/opt/cli/bin"), Path.home() / "tools")
 
