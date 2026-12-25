@@ -1,6 +1,7 @@
 """I passi in fila: ricezione (limiti e regole), filtro, episodi, estrazione, conservazione, e il lavoratore che li muove.
 
-Un lavoratore solo: prima le osservazioni in attesa del filtro, poi un episodio alla volta, poi la ricerca dei progetti
+Un lavoratore solo: prima le caselle di posta da leggere (app.perception.mail, ogni tanti minuti), poi le osservazioni in
+attesa del filtro, poi un episodio alla volta, poi la ricerca dei progetti
 tra gli appunti (app.notes.suggest), che gira anche a percezione spenta. Le chiamate al modello hanno la precedenza più
 bassa (app.tasks.gate); l'estrazione e la ricerca aspettano anche che non ci siano turni in corso."""
 import logging
@@ -14,7 +15,7 @@ from typing import Any, Deque, Dict, List, Optional, Sequence
 from app.agent import background_gate
 from app.llm.providers import LLMUnavailableError
 from app.notes import suggest
-from app.perception import config, episodes, extraction, gate, limits, proposals, rules, sources, store
+from app.perception import config, episodes, extraction, gate, limits, mail, proposals, rules, sources, store
 from app.perception.contract import LOCAL_ZONE, Observation
 from app.security.flows import FlowDenied
 
@@ -48,42 +49,41 @@ def _now() -> datetime:
 
 # --- Ricezione ---------------------------------------------------------------------------------------
 
-def _receive(observation: Observation, now: datetime) -> str:
-    """Le regole su un'osservazione: `queued`, `discarded` o `duplicates` (id già ricevuto)."""
+def _receive(conn: sqlite3.Connection, observation: Observation, now: datetime) -> str:
+    """Le regole su un'osservazione: `queued`, `discarded` o `duplicates` (id già ricevuto). Chi chiama tiene `store.LOCK`."""
     received, at = store.stamp(now), store.stamp(observation.at)
-    with store.LOCK, store.connect() as conn:
-        if store.received(conn, observation):
-            store.count(conn, "repeated")
-            return "duplicates"
-        policy = sources.touch(conn, observation.source_id, received)
-        digest = rules.digest(observation)
-        duplicate = conn.execute(
-            "SELECT 1 FROM seen WHERE source_id = ? AND digest = ? AND at BETWEEN ? AND ?",
-            (observation.source_id, digest, store.stamp(observation.at - rules.DUPLICATE_WINDOW),
-             store.stamp(observation.at + rules.DUPLICATE_WINDOW))).fetchone() is not None
-        recent = conn.execute(
-            "SELECT COUNT(*) FROM seen WHERE source_id = ? AND kept = 1 AND at > ? AND at <= ?",
-            (observation.source_id, store.stamp(observation.at - rules.RATE_WINDOW), at)).fetchone()[0]
-        measure, previous = rules.measure_of(observation), None
-        if measure is not None:
-            row = conn.execute("SELECT value, passed_value, zone FROM readings WHERE source_id = ? AND name = ?",
-                               (observation.source_id, measure)).fetchone()
-            previous = rules.Reading(*row) if row else None
-        decision = rules.check(observation, policy, duplicate=duplicate, recent=recent, previous=previous)
-        if decision.reason == "not_requested":
-            digest = ""  # non ascoltata: la stessa frase chiesta subito dopo non è un doppione
-            store.count(conn, "mode_discarded")
-        conn.execute("INSERT INTO seen (id, source_id, at, received_at, digest, kept) VALUES (?, ?, ?, ?, ?, ?)",
-                     (observation.id, observation.source_id, at, received, digest, int(decision.keep)))
-        if decision.reading:
-            conn.execute("INSERT OR REPLACE INTO readings (source_id, name, value, passed_value, zone)"
-                         " VALUES (?, ?, ?, ?, ?)", (observation.source_id, decision.measure, decision.reading.value,
-                                                     decision.reading.passed_value, decision.reading.zone))
-        store.count(conn, "received")
-        if not decision.keep:
-            store.count(conn, "rules_discarded")
-            return "discarded"
-        store.add_observation(conn, observation, received)
+    if store.received(conn, observation):
+        store.count(conn, "repeated")
+        return "duplicates"
+    policy = sources.touch(conn, observation.source_id, received)
+    digest = rules.digest(observation)
+    duplicate = conn.execute(
+        "SELECT 1 FROM seen WHERE source_id = ? AND digest = ? AND at BETWEEN ? AND ?",
+        (observation.source_id, digest, store.stamp(observation.at - rules.DUPLICATE_WINDOW),
+         store.stamp(observation.at + rules.DUPLICATE_WINDOW))).fetchone() is not None
+    recent = conn.execute(
+        "SELECT COUNT(*) FROM seen WHERE source_id = ? AND kept = 1 AND at > ? AND at <= ?",
+        (observation.source_id, store.stamp(observation.at - rules.RATE_WINDOW), at)).fetchone()[0]
+    measure, previous = rules.measure_of(observation), None
+    if measure is not None:
+        row = conn.execute("SELECT value, passed_value, zone FROM readings WHERE source_id = ? AND name = ?",
+                           (observation.source_id, measure)).fetchone()
+        previous = rules.Reading(*row) if row else None
+    decision = rules.check(observation, policy, duplicate=duplicate, recent=recent, previous=previous)
+    if decision.reason == "not_requested":
+        digest = ""  # non ascoltata: la stessa frase chiesta subito dopo non è un doppione
+        store.count(conn, "mode_discarded")
+    conn.execute("INSERT INTO seen (id, source_id, at, received_at, digest, kept) VALUES (?, ?, ?, ?, ?, ?)",
+                 (observation.id, observation.source_id, at, received, digest, int(decision.keep)))
+    if decision.reading:
+        conn.execute("INSERT OR REPLACE INTO readings (source_id, name, value, passed_value, zone)"
+                     " VALUES (?, ?, ?, ?, ?)", (observation.source_id, decision.measure, decision.reading.value,
+                                                 decision.reading.passed_value, decision.reading.zone))
+    store.count(conn, "received")
+    if not decision.keep:
+        store.count(conn, "rules_discarded")
+        return "discarded"
+    store.add_observation(conn, observation, received)
     return "queued"
 
 
@@ -103,11 +103,20 @@ def ingest(observations: Sequence[Observation], now: Optional[datetime] = None, 
             new = {(o.source_id, o.id): o for o in timely if not store.received(conn, o)}
             limits.admit(conn, device_id, list(new.values()))
         for observation in sorted(timely, key=lambda o: o.at):
-            result[_receive(observation, now)] += 1
+            with store.connect() as conn:
+                outcome = _receive(conn, observation, now)
+            result[outcome] += 1
         with store.connect() as conn:
             store.count(conn, "out_of_time", result["out_of_time"])
     _wake.set()
     return result
+
+
+def check_mail(integration_ids: Sequence[str], now: Optional[datetime] = None) -> None:
+    """Un giro sulle caselle. I messaggi non passano dai limiti di ritmo di chi manda osservazioni (arrivano a blocchi);
+    la coda del filtro ha comunque il suo tetto, e la fonte spenta vale."""
+    mail.run(integration_ids, now or _now(), _receive, aborted=_stop.is_set)
+    _wake.set()
 
 
 # --- Filtro ------------------------------------------------------------------------------------------
@@ -130,7 +139,8 @@ def _gate_one(observation: Observation, now: datetime) -> None:
     else:
         store.delete_observation(observation.source_id, observation.id)
     # Il contesto del filtro solo ora: una che non si riesce a lavorare non deve entrare nel prompt di quelle dopo
-    _recent.setdefault(observation.source_id, deque(maxlen=gate.CONTEXT_SIZE)).append(observation)
+    if observation.kind != "message":  # un messaggio non è il contesto di un altro
+        _recent.setdefault(observation.source_id, deque(maxlen=gate.CONTEXT_SIZE)).append(observation)
     if not result.passed:
         with store.connect() as conn:
             store.count(conn, "gate_discarded")
@@ -153,8 +163,9 @@ def _extract_one(episode: Dict[str, Any], now: datetime) -> None:
             candidates, dropped = [], 0
         values = config.values()
         with store.LOCK, store.connect() as conn:
-            proposals.record(conn, candidates, episode["source_id"], now,
-                             alerts_per_day=values["alerts_per_day"], quiet_hours=values["quiet_hours"])
+            created = proposals.record(conn, candidates, episode["source_id"], now,
+                                       alerts_per_day=values["alerts_per_day"], quiet_hours=values["quiet_hours"])
+            mail.count_proposals(conn, episode["source_id"], created)
             episodes.finish(conn, episode["id"])
             store.count(conn, "extracted", int(bool(observations)))
             store.count(conn, "proposals_unsupported", dropped)
@@ -190,6 +201,10 @@ def process_next(now: Optional[datetime] = None) -> bool:
     now = now or _now()
     with _step_lock:
         if config.enabled():
+            mailboxes = mail.due(now)
+            if mailboxes:
+                check_mail(mailboxes, now)
+                return True
             if _perceive(now):
                 return True
         else:

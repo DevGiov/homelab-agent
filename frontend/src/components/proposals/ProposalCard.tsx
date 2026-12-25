@@ -30,6 +30,10 @@ function editsOf(proposal: Proposal, typed: Partial<Draft>): ProposalEdits {
   return edits;
 }
 
+/** «Da un'email di Mario: Riunione». Dopo i giorni di conservazione mittente e oggetto sono vuoti. */
+const mailLine = ({ from, subject }: NonNullable<Proposal['mail']>) =>
+  `Da un'email${from ? ` di ${from}` : ''}${subject ? `: ${subject}` : ''}`;
+
 interface ProposalCardProps {
   proposal: Proposal;
   source: string;
@@ -113,15 +117,16 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
 
       {notes.length > 0 && <NoteLines notes={notes} label="Dagli appunti" />}
       {proposal.reason && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">Perché: {proposal.reason}</p>}
+      {proposal.mail && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{mailLine(proposal.mail)}</p>}
       {proposal.quote && (
         <figure className="border-l-2 border-border pl-2">
-          <figcaption className="text-xs text-fg-muted">Parole ascoltate</figcaption>
+          <figcaption className="text-xs text-fg-muted">{proposal.mail ? "Parole dell'email" : 'Parole ascoltate'}</figcaption>
           <blockquote className="text-xs italic text-fg [overflow-wrap:anywhere]">«{proposal.quote}»</blockquote>
         </figure>
       )}
       <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
-        {/* Un progetto nasce dagli appunti, non da ciò che una fonte ha sentito */}
-        {[isProject ? '' : source, whenText(proposal.observed_at)].filter(Boolean).join(' · ')}
+        {/* Un progetto nasce dagli appunti, non da ciò che una fonte ha sentito; un'email ha già detto da chi viene */}
+        {[isProject || proposal.mail ? '' : source, whenText(proposal.observed_at)].filter(Boolean).join(' · ')}
       </p>
       {expiry && <p className="text-xs text-amber-300">{expiry}</p>}
 

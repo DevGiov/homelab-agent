@@ -41,6 +41,7 @@ def test_case_files_are_well_formed(suite):
         "gate": {"input", "keep"},
         "extraction": {"lines", "expected"},
         "suggest": {"notes", "projects", "expected"},
+        "mail": {"from", "subject", "body", "keep", "expected"},
     }[suite]
     assert all(required <= set(c) for c in cases)
     if suite == "multistep":

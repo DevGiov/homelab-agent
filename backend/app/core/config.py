@@ -197,6 +197,8 @@ class Settings(BaseSettings):
     # Avvisi che al giorno possono interrompere, e l'orario (di Roma) in cui nessuno interrompe
     perception_alerts_per_day: int = Field(default=3, alias="PERCEPTION_ALERTS_PER_DAY")
     perception_quiet_hours: str = Field(default="22:00-07:00", alias="PERCEPTION_QUIET_HOURS")
+    # Ogni quanti minuti si leggono le caselle di posta accese (app.perception.mail), da 5 a 240
+    perception_mail_minutes: int = Field(default=15, alias="PERCEPTION_MAIL_MINUTES")
 
     # --- Percorsi derivati da data_dir: non configurabili singolarmente ---
     @property

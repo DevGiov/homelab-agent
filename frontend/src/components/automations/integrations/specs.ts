@@ -28,22 +28,35 @@ export interface IntegrationSpec {
   testLabels: { success: string; failure: string };
   saveLabel: string;
   deleteTitle: string;
+  /** Avvertenza mostrata sotto i campi. */
+  note?: string;
   fields: FieldSpec[];
 }
 
-export const INTEGRATION_SPECS: IntegrationSpec[] = [
-  {
-    id: 'email_primary',
+/** La prima casella ha questo id; le altre uno casuale con lo stesso prefisso. */
+export const FIRST_MAILBOX_ID = 'email_primary';
+
+/** Id di una casella nuova. Non `randomUUID`, che le pagine servite in http non hanno. */
+export function newMailboxId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(4));
+  return `email_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** La card di una casella di posta: ogni casella è un'integrazione `email` a sé. */
+export function mailboxSpec(id: string, address?: string): IntegrationSpec {
+  return {
+    id,
     serviceType: 'email',
     name: (v) => `Email (${v.imap_user})`,
     title: 'Account Email (IMAP)',
-    subtitle: 'Per briefing giornalieri, triage e generazione bozze',
+    subtitle: address || 'Per briefing giornalieri, triage e generazione bozze',
     icon: Mail,
     iconClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
     statusLabels: { connected: 'Connesso', other: 'Da verificare' },
     testLabels: { success: 'Connessione Riuscita', failure: 'Errore Connessione' },
     saveLabel: 'Salva Credenziali',
     deleteTitle: 'Rimuovi account email',
+    note: 'Con Gmail serve una password per le app. Le caselle che accettano solo OAuth (Outlook.com) non sono supportate.',
     fields: [
       { key: 'imap_host', source: 'config', kind: 'text', label: 'Server IMAP', placeholder: 'imap.gmail.com o mail.example.com', required: true, cols: 2 },
       { key: 'imap_port', source: 'config', kind: 'number', label: 'Porta', required: true, defaultValue: 993, cols: 1 },
@@ -51,7 +64,11 @@ export const INTEGRATION_SPECS: IntegrationSpec[] = [
       { key: 'imap_password', source: 'secrets', kind: 'password', label: 'Password o App Password', placeholder: 'Inserisci password o mantieni attuale' },
       { key: 'imap_use_ssl', source: 'config', kind: 'checkbox', label: 'Usa crittografia SSL/TLS (consigliato porta 993)', defaultValue: true },
     ],
-  },
+  };
+}
+
+/** I servizi con una sola card; le caselle di posta vengono da `mailboxSpec`. */
+export const INTEGRATION_SPECS: IntegrationSpec[] = [
   {
     id: 'github_default',
     serviceType: 'github',

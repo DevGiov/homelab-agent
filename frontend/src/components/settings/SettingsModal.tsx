@@ -30,6 +30,10 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
     notifyModelCatalogChanged();
     onCloseModal();
   };
+  const openAutomations = () => {
+    onClose();
+    navigate(viewRoute('automations'));
+  };
   const titleId = useId();
   const baseId = useId();
   const [activeTab, setActiveTab] = useState<SettingsTab>(initialTab);
@@ -125,15 +129,10 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
           {activeTab === 'mcp' && <McpTab />}
           {activeTab === 'channels' && <ChannelsTab />}
           {activeTab === 'home' && (
-            <HomeTab
-              onOpenAutomations={() => {
-                onClose();
-                navigate(viewRoute('automations'));
-              }}
-            />
+            <HomeTab onOpenAutomations={openAutomations} />
           )}
           {activeTab === 'devices' && <DevicesTab />}
-          {activeTab === 'perception' && <PerceptionTab />}
+          {activeTab === 'perception' && <PerceptionTab onOpenAutomations={openAutomations} />}
           {activeTab === 'tasks' && <TaskTab />}
           {activeTab === 'memory' && <MemoryTab />}
           {activeTab === 'search' && <SearchTab />}

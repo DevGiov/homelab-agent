@@ -1,4 +1,5 @@
-"""La percezione (docs/perception/PERCEPTION_DESIGN.md): osservazioni in ingresso, proposte da decidere, fonti e stato.
+"""La percezione (docs/perception/PERCEPTION_DESIGN.md): osservazioni in ingresso, proposte da decidere, fonti, caselle di
+posta e stato.
 
 `POST /v1/observations` è l'unica route che anche un dispositivo può chiamare, con la sua chiave (`observation_sender`).
 Tutte le altre sono dell'utente, dietro `verify_api_key`."""
@@ -11,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.api.deps import api_key_header, bearer, calling_device, valid_api_key, verify_api_key
 from app.core.runtime_settings import SettingsError
 from app.devices.registry import Device
-from app.perception import config, limits, pipeline, proposals, sources
+from app.perception import config, limits, mail, pipeline, proposals, sources
 from app.perception.contract import MAX_ID, Observation, ObservationBatch
 
 router = APIRouter(tags=["perception"], dependencies=[Depends(verify_api_key)])
@@ -46,6 +47,9 @@ def _as_device(observation: Observation, device: Device) -> Observation:
 def post_observations(batch: ObservationBatch, device: Optional[Device] = Depends(observation_sender)) -> Dict[str, int]:
     """Fino a 100 osservazioni; un id già ricevuto non conta due volte. A percezione spenta: 409. Oltre i limiti di
     quantità (app.perception.limits): 429, 409 o 503, e del gruppo non resta nulla."""
+    # I messaggi li produce solo la lettura della posta: per loro non valgono ritmo, doppioni e orari di silenzio
+    if any(o.kind == "message" for o in batch.observations):
+        raise _error(422, "invalid_kind", "Il tipo «message» è della posta, che legge il server.")
     observations = batch.observations if device is None else [_as_device(o, device) for o in batch.observations]
     try:
         return pipeline.ingest(observations, device_id=device.id if device else None)
@@ -130,6 +134,44 @@ def patch_source(source_id: str, changes: SourceChanges) -> Dict[str, Any]:
     if source is None:
         raise _error(404, "not_found", "La fonte non esiste.")
     return source
+
+
+class MailboxChanges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[bool] = None
+    folder: Optional[str] = Field(default=None, max_length=200)
+    include_bulk: Optional[bool] = None
+
+
+def _mail(fn, *args):
+    try:
+        return fn(*args)
+    except mail.Refused as e:
+        raise _error(e.status, e.code, e.message) from None
+
+
+@router.get("/v1/perception/mail")
+def get_mail() -> Dict[str, Any]:
+    """Le caselle di posta, una per integrazione di tipo email (docs/perception/MAIL_CONTRACT.md)."""
+    return {"minutes": config.values()["mail_minutes"], "mailboxes": mail.boxes()}
+
+
+@router.patch("/v1/perception/mail/{integration_id}")
+def patch_mailbox(integration_id: str, changes: MailboxChanges) -> Dict[str, Any]:
+    """Accendere (o cambiare cartella a una accesa) prova la connessione: 409 `mail_unreachable` con il motivo."""
+    return _mail(mail.update, integration_id, changes.model_dump(exclude_none=True))
+
+
+@router.post("/v1/perception/mail/{integration_id}/check")
+def check_mailbox(integration_id: str) -> Dict[str, Any]:
+    """Un giro subito su questa casella; com'è andata sta in `error` e nei conteggi."""
+    if not config.enabled():
+        raise _error(409, "perception_disabled", "La percezione è spenta.")
+    if not _mail(mail.box, integration_id)["enabled"]:
+        raise _error(409, "mailbox_disabled", "Accendi la casella prima di leggerla.")
+    pipeline.check_mail([integration_id])
+    return _mail(mail.box, integration_id)
 
 
 @router.get("/v1/perception/status")

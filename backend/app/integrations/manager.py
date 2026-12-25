@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from app.automations.db import integrations as integrations_db
 from app.core.config import settings
+from app.integrations import imap
 from app.security.secret_box import decrypt_secrets, encrypt_secrets
 
 logger = logging.getLogger("integrations.manager")
@@ -120,11 +121,26 @@ class IntegrationManager:
         }
 
         integrations_db.save_integration(db_payload, db_path=self.db_path)
+        if existing and service_type == "email":
+            before = json.loads(existing.get("config_json") or "{}")
+            if any(before.get(k) != config_dict.get(k) for k in ("imap_host", "imap_user")):
+                # Un'altra casella: gli UID letti non le appartengono
+                from app.perception import mail
+                mail.reset_position(integration_id)
         return self.get_integration(integration_id, decrypt=False)
 
     def delete_integration(self, integration_id: str) -> bool:
-        """Elimina un'integrazione."""
-        return integrations_db.delete_integration(integration_id, db_path=self.db_path)
+        """Elimina un'integrazione, e con una casella di posta ciò che la percezione ne sapeva."""
+        deleted = integrations_db.delete_integration(integration_id, db_path=self.db_path)
+        if deleted:
+            from app.perception import mail
+            mail.forget(integration_id)
+        return deleted
+
+    def email_accounts(self) -> List[imap.Account]:
+        """Le caselle di posta, nell'ordine in cui sono state aggiunte."""
+        return [imap.account(i["id"], i["name"], i["config"], i["secrets"])
+                for i in self.list_integrations(service_type="email", decrypt=True)]
 
     def test_connection(self, integration_id: str) -> Dict[str, Any]:
         """Esegue il test di connessione in tempo reale per l'integrazione specificata."""
@@ -187,7 +203,7 @@ class IntegrationManager:
 
         try:
             if use_ssl:
-                mail = imaplib.IMAP4_SSL(host, port, timeout=10.0)
+                mail = imaplib.IMAP4_SSL(host, port, timeout=10.0, ssl_context=imap.tls_context())
             else:
                 mail = imaplib.IMAP4(host, port, timeout=10.0)
 
@@ -203,10 +219,13 @@ class IntegrationManager:
                 "message": f"Connessione IMAP a {host}:{port} riuscita! INBOX contiene {msg_count} messaggi.",
                 "inbox_count": msg_count,
             }
-        except imaplib.IMAP4.error as e:
-            return {"success": False, "error": f"Errore autenticazione IMAP: {str(e)}"}
+        # Frasi fisse: il testo del server può ripetere il nome dell'utente, e l'errore si salva
+        except imaplib.IMAP4.abort as e:
+            return {"success": False, "error": imap.describe(e)}
+        except (imaplib.IMAP4.error, ValueError):
+            return {"success": False, "error": imap.REFUSED}
         except Exception as e:
-            return {"success": False, "error": f"Impossibile raggiungere il server IMAP: {str(e)}"}
+            return {"success": False, "error": imap.describe(e)}
 
     def _test_github_connection(self, cfg: Dict[str, Any], sec: Dict[str, Any]) -> Dict[str, Any]:
         """Testa un token GitHub chiamando l'endpoint /user."""

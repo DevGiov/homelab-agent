@@ -1,11 +1,12 @@
-import React from 'react';
-import { Check, Key, RefreshCw, Shield } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, Key, Plus, RefreshCw, Shield } from 'lucide-react';
 import { useConfirm } from '../../../hooks/useConfirm';
 import type { Notify } from '../../../hooks/useFeedback';
 import { useIntegrations } from '../../../hooks/useIntegrations';
 import { ConfirmDialog } from '../../ConfirmDialog';
+import { touchButtonClass } from '../../settings/touchStyles';
 import { IntegrationForm } from './IntegrationForm';
-import { INTEGRATION_SPECS } from './specs';
+import { FIRST_MAILBOX_ID, INTEGRATION_SPECS, mailboxSpec, newMailboxId } from './specs';
 
 const GUARANTEES = [
   [
@@ -20,6 +21,35 @@ const GUARANTEES = [
 export const IntegrationsTab: React.FC<{ onFeedback: Notify }> = ({ onFeedback }) => {
   const { confirm, dialog } = useConfirm();
   const actions = useIntegrations(onFeedback, confirm);
+  // Le card di caselle aggiunte con il pulsante e non ancora salvate
+  const [drafts, setDrafts] = useState<string[]>([]);
+  const saved = actions.integrations.filter((i) => i.service_type === 'email').map((i) => i.id);
+  const open = [...new Set([...saved, ...drafts])];
+  const mailboxIds = open.length > 0 ? open : [FIRST_MAILBOX_ID];
+  const unsaved = mailboxIds.filter((id) => !saved.includes(id));
+
+  // Una casella salvata non è più una bozza: eliminandola, la sua card deve sparire
+  useEffect(() => {
+    setDrafts((prev) => {
+      const ids = actions.integrations.map((i) => i.id);
+      const rest = prev.filter((id) => !ids.includes(id));
+      return rest.length === prev.length ? prev : rest;
+    });
+  }, [actions.integrations]);
+
+  const card = (spec: ReturnType<typeof mailboxSpec>, onDiscard?: () => void) => {
+    const integration = actions.integrations.find((i) => i.id === spec.id);
+    // La key rimonta il form quando il backend restituisce dati nuovi, così i campi riflettono lo stato salvato
+    return (
+      <IntegrationForm
+        key={`${spec.id}:${integration?.updated_at ?? 'new'}`}
+        spec={spec}
+        integration={integration}
+        actions={actions}
+        onDiscard={onDiscard}
+      />
+    );
+  };
 
   return (
     <div className="stack-y-6">
@@ -48,11 +78,14 @@ export const IntegrationsTab: React.FC<{ onFeedback: Notify }> = ({ onFeedback }
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {INTEGRATION_SPECS.map((spec) => {
-          const integration = actions.integrations.find((i) => i.id === spec.id);
-          // La key rimonta il form quando il backend restituisce dati nuovi, così i campi riflettono lo stato salvato
-          return <IntegrationForm key={`${spec.id}:${integration?.updated_at ?? 'new'}`} spec={spec} integration={integration} actions={actions} />;
-        })}
+        {mailboxIds.map((id) =>
+          card(
+            mailboxSpec(id, actions.integrations.find((i) => i.id === id)?.config?.imap_user),
+            // L'unica card vuota resta: senza, non ci sarebbe dove scrivere la prima casella
+            unsaved.includes(id) && mailboxIds.length > 1 ? () => setDrafts(unsaved.filter((other) => other !== id)) : undefined
+          )
+        )}
+        {INTEGRATION_SPECS.map((spec) => card(spec))}
 
         <div className="p-5 rounded-2xl bg-panel border border-border flex flex-col justify-between stack-y-4 shadow-xs">
           <div className="stack-y-3">
@@ -78,6 +111,11 @@ export const IntegrationsTab: React.FC<{ onFeedback: Notify }> = ({ onFeedback }
           </div>
         </div>
       </div>
+
+      <button type="button" onClick={() => setDrafts([...unsaved, newMailboxId()])} className={touchButtonClass}>
+        <Plus size={14} />
+        Aggiungi una casella
+      </button>
     </div>
   );
 };

@@ -4,6 +4,7 @@
 - `retention_days`: per quanti giorni resta il testo passato dal filtro (e le proposte non accettate).
 - `alerts_per_day`: quanti avvisi al giorno possono interrompere.
 - `quiet_hours`: `HH:MM-HH:MM` (ora di Roma) in cui nessun avviso interrompe; vuoto = nessun orario.
+- `mail_minutes`: ogni quanti minuti si leggono le caselle di posta accese.
 """
 import re
 from typing import Any, Dict
@@ -14,6 +15,7 @@ from app.core.config import Settings
 SECTION_ID = "perception"
 MIN_RETENTION, MAX_RETENTION = 1, 90
 MAX_ALERTS = 20
+MIN_MAIL_MINUTES, MAX_MAIL_MINUTES = 5, 240
 _QUIET = re.compile(r"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
 
 
@@ -61,7 +63,8 @@ PERCEPTION = rs.Section(
     fields=(_field("enabled", _enabled),
             _field("retention_days", _integer("retention_days", MIN_RETENTION, MAX_RETENTION)),
             _field("alerts_per_day", _integer("alerts_per_day", 0, MAX_ALERTS)),
-            _field("quiet_hours", quiet_hours)),
+            _field("quiet_hours", quiet_hours),
+            _field("mail_minutes", _integer("mail_minutes", MIN_MAIL_MINUTES, MAX_MAIL_MINUTES))),
     apply=_apply,
 )
 

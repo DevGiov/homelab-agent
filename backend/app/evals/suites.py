@@ -10,6 +10,9 @@ Le suite `gate` ed `extraction` misurano i due passi della percezione (app.perce
 tra gli appunti (app.notes.suggest), con le loro chiamate: vanno sempre al provider locale, con il modello della valutazione
 (`--provider` per loro non conta).
 
+La suite `mail` misura la posta (app.perception.mail) con gli stessi due passi: ogni email passa dal filtro e, a parte,
+dall'estrazione.
+
 Un giudizio restituisce `Outcome`: superato o no, con una riga che spiega l'esito; `skipped` quando il caso
 non è valutabile in questo deploy (per esempio il tool atteso non è nel catalogo).
 """
@@ -285,6 +288,22 @@ def grade_extraction(case: Dict[str, Any], observations: List[Any], candidates: 
                "unsupported": float(unsupported), "score": round(right / total, 2) if total else 1.0}
     problems = [f"inventata: {c.type} «{c.title}» {c.date}".rstrip() for c in unused] + [f"persa: {x}" for x in lost]
     return Outcome(not problems, "; ".join(problems) or f"{right} giuste", metrics=metrics)
+
+
+def grade_mail(case: Dict[str, Any], observation: Any, passed: bool, categories: Iterable[str], failed: bool,
+               candidates: List[Any], unsupported: int = 0) -> Outcome:
+    """Le misure del filtro (`gate_lost`, `gate_noise_rate`) e quelle dell'estrazione, fatta su ogni email anche se il
+    filtro la scarterebbe. `delivered` sono le proposte inventate che arriverebbero davvero all'utente: il filtro le ha
+    fatte passare. Superato solo se vanno bene tutti e due i passi."""
+    kept = grade_gate(case, passed, categories, failed)
+    found = grade_extraction({"expected": [{"line": 1, **e} for e in case["expected"]]}, [observation], candidates,
+                             unsupported)
+    metrics = {f"gate_{name}" if name in ("lost", "noise", "noise_rate") else name: value
+               for name, value in kept.metrics.items()}
+    metrics.update(found.metrics)
+    metrics["delivered"] = found.metrics["invented"] if passed else 0.0
+    ok = kept.passed and found.passed
+    return Outcome(ok, f"filtro: {kept.detail}; estrazione: {found.detail}", metrics=metrics)
 
 
 # Un gruppo sbagliato vale il doppio di uno mancato (T7_3_CONTRACT, punto 7)
@@ -706,6 +725,17 @@ def run_extraction(case: Dict[str, Any], model: str) -> Outcome:
     return grade_extraction(case, observations, candidates, unsupported)
 
 
+def run_mail(case: Dict[str, Any], model: str) -> Outcome:
+    from app.perception import extraction, gate
+    from app.perception.contract import Observation
+
+    observation = Observation(id="eval-1", source_id="eval", at=case.get("at", "2026-10-15T09:00:00+02:00"),
+                              kind="message", text=case["body"], data={"from": case["from"], "subject": case["subject"]})
+    result = gate.classify(observation, model=model, role=roles.EVAL)
+    candidates, unsupported = extraction.extract([observation], model=model, role=roles.EVAL)
+    return grade_mail(case, observation, result.passed, result.categories, result.failed, candidates, unsupported)
+
+
 def run_suggest(case: Dict[str, Any], model: str) -> Outcome:
     from app.notes import suggest
 
@@ -728,4 +758,5 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "gate": run_gate,
     "extraction": run_extraction,
     "suggest": run_suggest,
+    "mail": run_mail,
 }

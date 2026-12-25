@@ -76,7 +76,7 @@ VIEW_TOOLS = {
     "note_add", "note_list",
 
     # Email & Briefing (Milestone M2 & M4)
-    "email_fetch_unread", "email_create_draft", "save_briefing_artifact", "save_artifact", "save_report",
+    "email_fetch_unread", "email_read", "email_create_draft", "save_briefing_artifact", "save_artifact", "save_report",
 
     # Automations & Loops (Inspection / Read-only)
     "list_automation_templates", "list_automations", "get_automation_details",
@@ -133,7 +133,8 @@ TOOL_CATEGORIES = {
     "project_set_plan": "projects.plan", "project_restore_plan": "projects.plan",
     "background_tasks": "tasks.read", "background_task_note": "tasks.write", "background_task_stop": "tasks.write",
     # Le altre letture: senza categoria un'azione conta come una traccia fuori dalla conversazione (`leaves_trace`)
-    "http_get": "web.read", "email_fetch_unread": "email.read", "get_storage_status": "proxmox.read",
+    "http_get": "web.read", "email_fetch_unread": "email.read", "email_read": "email.read",
+    "get_storage_status": "proxmox.read",
     "get_lxc_service_logs": "proxmox.read", "get_task_status": "proxmox.read", "get_task_log": "proxmox.read",
     "wait_for_container": "proxmox.read", "create_service_dry_run": "proxmox.read",
     "generate_agy_prompt_tool": "proxmox.read", "generate_host_agy_prompt": "proxmox.read",

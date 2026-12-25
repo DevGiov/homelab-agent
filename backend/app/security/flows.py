@@ -263,6 +263,7 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "knowledge_search": ToolFlow(Label.INTERNAL, note="l'etichetta vera è quella dei documenti trovati"),
     # Posta e calendario: privati; ciò che arriva da altri non è attendibile
     "email_fetch_unread": ToolFlow(Label.PRIVATE, True),
+    "email_read": ToolFlow(Label.PRIVATE, True),
     "email_create_draft": ToolFlow(Label.PRIVATE),
     "save_briefing_artifact": ToolFlow(Label.PUBLIC),
     "calendar_list_calendars": ToolFlow(Label.PRIVATE),
