@@ -47,11 +47,16 @@ const PUBLISHED_EXTERNAL = {
 const conflict = (code: string, extra: Record<string, unknown> = {}, status = 409) =>
   jsonResponse({ detail: { code, message: 'testo del backend', ...extra } }, status);
 
-function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; detail?: Record<string, unknown>; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null } = {}) {
+const branch = (name: string, ahead: number, behind: number) => ({ name, sha: 'abc1234', date: '2026-12-20T10:00:00+01:00', subject: `Lavoro su ${name}`, ahead, behind });
+const BRANCHES = { repo: 'hackathon/demo', default: 'main', fetched: true, fetch_error: null, branches: [branch('wip/studio/notifiche', 2, 1), branch('agent/j9', 1, 0)] };
+
+function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; detail?: Record<string, unknown>; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null; branches?: () => Response; approved?: string[] } = {}) {
   const onChanged = vi.fn();
   const backend = mockBackend({
     'GET /v1/executors': () => jsonResponse(opts.info ?? info()),
     'GET /v1/executors/repos': () => jsonResponse(REPOS),
+    'GET /v1/executors/branches': opts.branches ?? (() => jsonResponse(BRANCHES)),
+    'GET /v1/settings/executors': () => jsonResponse({ approved_repos: { value: opts.approved ?? [], source: 'default' } }),
     'POST /v1/tasks/external': opts.create ?? (() => jsonResponse(task('n', 'submitted', { executor: 'claude', repo: 'hackathon/demo' }), 201)),
     'GET /v1/tasks/t1': () => jsonResponse({ ...task('t1', 'completed'), events: [], ...opts.detail }),
     'POST /v1/tasks/t1/revert': () => jsonResponse(task('t1', 'completed')),
@@ -104,8 +109,12 @@ describe('TasksPanel: nuovo lavoro esterno', () => {
     setup();
     await openForm();
     expect(form().getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Code', 'Scegli un repository', 'progetti/agent-projects', 'hackathon/demo']);
+    // Senza repository non c'è ancora niente da cui partire né da pubblicare
+    expect(form().queryByLabelText('Parti da')).toBeNull();
+    expect(form().queryByLabelText('Pubblica il ramo alla fine')).toBeNull();
     fireEvent.change(form().getByLabelText('Cerca un repository'), { target: { value: 'hack' } });
-    expect(form().getAllByRole('option').map((o) => o.textContent)).toEqual(['Claude Code', 'hackathon/demo']);
+    const options = within(form().getByLabelText('Repository', { selector: 'select' })).getAllByRole('option');
+    expect(options.map((o) => o.textContent)).toEqual(['hackathon/demo']);
   });
 
   it('invia agente, repository e richiesta; senza conversazione thread_id è null; poi rilegge l\'elenco', async () => {
@@ -443,5 +452,152 @@ describe('TasksPanel: la riga di un task in generale', () => {
   it('un task che lavora mostra il passo in corso', async () => {
     setup({ tasks: [finished('working', { finished_at: null })] });
     expect((await screen.findByText(/In corso:/)).textContent).toContain('df -h');
+  });
+});
+
+describe('TasksPanel: ramo di partenza, pubblicazione e doppio lavoro', () => {
+  const chooseRepo = async (path = 'hackathon/demo') => {
+    fireEvent.change(form().getByLabelText('Repository', { selector: 'select' }), { target: { value: path } });
+    await form().findByRole('option', { name: 'wip/studio/notifiche (2 commit avanti, 1 indietro)' });
+  };
+  const write = () => fireEvent.change(form().getByLabelText('Richiesta'), { target: { value: 'Continua' } });
+  const start = () => fireEvent.click(form().getByRole('button', { name: /Avvia il lavoro/ }));
+
+  it('"Parti da" offre il ramo dichiarato e i rami del remoto; ramo e pubblicazione partono con la richiesta', async () => {
+    const { requests } = setup();
+    await openForm();
+    await chooseRepo();
+    const select = form().getByLabelText('Parti da') as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.text)).toEqual(['Ramo principale (main)', 'wip/studio/notifiche (2 commit avanti, 1 indietro)', 'agent/j9 (1 commit avanti)']);
+    expect(requests.find((r) => r.path === '/v1/executors/branches')!.search).toBe('?repo=hackathon%2Fdemo');
+    fireEvent.change(select, { target: { value: 'agent/j9' } });
+    fireEvent.click(form().getByLabelText('Pubblica il ramo alla fine'));
+    write();
+    start();
+    await waitFor(() => expect(posts(requests)).toHaveLength(1));
+    expect(posts(requests)[0].body).toEqual({ thread_id: null, cli: 'claude', repo: 'hackathon/demo', request: 'Continua', base_ref: 'agent/j9', publish: true });
+  });
+
+  it('cambiando repository ramo e pubblicazione si azzerano', async () => {
+    const { requests } = setup();
+    await openForm();
+    await chooseRepo();
+    fireEvent.change(form().getByLabelText('Parti da'), { target: { value: 'agent/j9' } });
+    fireEvent.click(form().getByLabelText('Pubblica il ramo alla fine'));
+    await chooseRepo('progetti/agent-projects');
+    expect((form().getByLabelText('Parti da') as HTMLSelectElement).value).toBe('');
+    expect((form().getByLabelText('Pubblica il ramo alla fine') as HTMLInputElement).checked).toBe(false);
+    write();
+    start();
+    await waitFor(() => expect(posts(requests)).toHaveLength(1));
+    expect(posts(requests)[0].body).toEqual({ thread_id: null, cli: 'claude', repo: 'progetti/agent-projects', request: 'Continua' });
+  });
+
+  it('per un repository approvato la casella è una frase e non si manda publish', async () => {
+    const { requests } = setup({ approved: ['hackathon/demo'] });
+    await openForm();
+    await chooseRepo();
+    expect(await form().findByText('Si pubblica da solo: il repository è fra quelli approvati.')).toBeTruthy();
+    expect(form().queryByLabelText('Pubblica il ramo alla fine')).toBeNull();
+    write();
+    start();
+    await waitFor(() => expect(posts(requests)).toHaveLength(1));
+    expect(posts(requests)[0].body.publish).toBeUndefined();
+  });
+
+  it('already_working: chiede conferma e reinvia con allow_double; con "Annulla" non parte niente', async () => {
+    let confirmed = false;
+    const { requests, onChanged } = setup({
+      create: (r) => (r.body.allow_double ? ((confirmed = true), jsonResponse(task('n', 'submitted'), 201)) : conflict('already_working', { can_override: true })),
+    });
+    await openForm();
+    await chooseRepo();
+    write();
+    start();
+    const dialog = () => within(screen.getByRole('alertdialog'));
+    await screen.findByRole('alertdialog');
+    expect(dialog().getByText(/Un agente sta già lavorando/)).toBeTruthy();
+    fireEvent.click(dialog().getByRole('button', { name: 'Annulla' }));
+    await waitFor(() => expect((form().getByRole('button', { name: /Avvia il lavoro/ }) as HTMLButtonElement).disabled).toBe(false));
+    expect(posts(requests)).toHaveLength(1);
+    expect(form().queryByRole('alert')).toBeNull();
+    start();
+    fireEvent.click(await screen.findByRole('button', { name: 'Avvia lo stesso' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(confirmed).toBe(true);
+    expect(posts(requests)).toHaveLength(3);
+    expect(posts(requests)[2].body.allow_double).toBe(true);
+    expect(posts(requests)[2].body.allow_exit).toBeUndefined();
+  });
+
+  it('uscita dei dati e doppio lavoro insieme: due conferme, l\'ultima richiesta ha tutti e due i sì', async () => {
+    const { requests, onChanged } = setup({
+      create: (r) =>
+        !r.body.allow_exit
+          ? conflict('flow_denied', { can_override: true, message: 'Ci sono dati interni.' })
+          : !r.body.allow_double
+            ? conflict('already_working', { can_override: true })
+            : jsonResponse(task('n', 'submitted'), 201),
+    });
+    await openForm();
+    await chooseRepo();
+    write();
+    start();
+    fireEvent.click(await screen.findByRole('button', { name: 'Invia lo stesso' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Avvia lo stesso' }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(posts(requests)[2].body).toMatchObject({ allow_exit: true, allow_double: true });
+  });
+
+  it('un errore del ramo sta accanto a "Parti da", uno dell\'agente accanto ad "Agente"', async () => {
+    let code = 'bad_base_ref';
+    setup({ create: () => conflict(code, {}, 422) });
+    await openForm();
+    await chooseRepo();
+    write();
+    start();
+    const alert = await form().findByRole('alert');
+    expect(alert.textContent).toBe('Il ramo di partenza non si trova: scegline un altro.');
+    expect(alert.parentElement!.contains(form().getByLabelText('Parti da'))).toBe(true);
+    code = 'offline_unsupported';
+    start();
+    await waitFor(() => expect(form().getByRole('alert').textContent).toContain('senza rete'));
+    expect(form().getByRole('alert').parentElement!.contains(form().getByLabelText('Agente'))).toBe(true);
+  });
+
+  it('dice quando il remoto non risponde e quando l\'elenco dei rami manca', async () => {
+    setup({ branches: () => jsonResponse({ ...BRANCHES, fetched: false, fetch_error: 'timeout' }) });
+    await openForm();
+    await chooseRepo();
+    expect(form().getByText(/Il remoto non risponde/)).toBeTruthy();
+    cleanup();
+    setup({ branches: () => conflict('runner_unreachable', {}, 502) });
+    await openForm();
+    fireEvent.change(form().getByLabelText('Repository', { selector: 'select' }), { target: { value: 'hackathon/demo' } });
+    expect((await form().findByRole('alert')).textContent).toBe('Elenco dei rami non disponibile. Il runner non risponde: controlla che sia acceso e raggiungibile.');
+  });
+
+  it('l\'agente proposto è l\'ultimo usato, se è ancora acceso', async () => {
+    const two = info({
+      clis: ['alfa', 'beta'].map((id) => ({ id, name: id.toUpperCase(), enabled: true, available: true, running: 0, today: 0, commands: false, local: false, resume: false })),
+    });
+    localStorage.setItem('externalTask.lastCli', 'beta');
+    setup({ info: two });
+    await openForm();
+    expect((form().getByLabelText('Agente') as HTMLSelectElement).value).toBe('beta');
+    cleanup();
+    localStorage.setItem('externalTask.lastCli', 'sparito');
+    setup({ info: two });
+    await openForm();
+    expect((form().getByLabelText('Agente') as HTMLSelectElement).value).toBe('alfa');
+  });
+
+  it('la riga di un lavoro dice da dove è partito e se si pubblica da solo', async () => {
+    setup({ tasks: [task('a', 'working', { executor: 'claude', base_ref: 'wip/studio/notifiche', publish: true }), task('b', 'completed', { executor: 'claude', publish: true })] });
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows[0].textContent).toContain('Partito da wip/studio/notifiche');
+    expect(rows[0].textContent).toContain('Alla fine il ramo si pubblica da solo.');
+    expect(rows[1].textContent).not.toContain('Partito da');
+    expect(rows[1].textContent).not.toContain('si pubblica da solo');
   });
 });

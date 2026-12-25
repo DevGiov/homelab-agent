@@ -33,22 +33,29 @@ interface TasksPanelProps {
   onChanged: () => void;
 }
 
-/** L'esito del lavoro esterno: ramo, modifiche (richiudibili) e test. */
+/** Il lavoro esterno: da dove è partito, se si pubblica da solo e, a fine lavoro, ramo, modifiche (richiudibili) e test. */
 export const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   const [open, setOpen] = useState(false);
   const ext = task.external;
-  if (!ext) return null;
-  const tests = ext.tests;
+  const selfPublish = !!task.publish && isActiveTask(task.status);
+  if (!ext && !task.base_ref && !selfPublish) return null;
+  const tests = ext?.tests;
   const testLine = !tests ? null : tests.timed_out ? 'Test oltre il tempo' : tests.exit_code === 0 ? 'Test passati' : `Test falliti (codice ${tests.exit_code})`;
   return (
     <div className="stack-y-1 text-xs">
-      {ext.branch && (
+      {task.base_ref && (
+        <p className="text-fg-muted [overflow-wrap:anywhere]">
+          Partito da <code className="font-mono text-fg">{task.base_ref}</code>
+        </p>
+      )}
+      {selfPublish && <p className="text-fg-muted">Alla fine il ramo si pubblica da solo.</p>}
+      {ext?.branch && (
         <p className="text-fg-muted [overflow-wrap:anywhere]">
           Ramo: <code className="font-mono text-fg">{ext.branch}</code>
           {ext.branch_deleted ? ' (eliminato)' : ''}
         </p>
       )}
-      {ext.diff_stat && (
+      {ext?.diff_stat && (
         <div>
           <button
             type="button"

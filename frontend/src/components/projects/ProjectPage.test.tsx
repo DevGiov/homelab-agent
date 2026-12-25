@@ -43,6 +43,7 @@ const INFO: ExecutorsInfo = {
   limits: {},
   runner: { reachable: true, error: null },
 };
+const BRANCHES = { repo: 'progetti/sito', default: 'dev', fetched: true, fetch_error: null, branches: [] };
 const REPOS = { repos: [{ path: 'hackathon/demo', branch: 'main', kind: 'own' }, { path: 'progetti/sito', branch: 'dev', kind: 'own' }] };
 
 const err = (code: string, extra: Record<string, unknown> = {}, status = 409) => jsonResponse({ detail: { code, message: 'testo del backend', ...extra } }, status);
@@ -77,6 +78,8 @@ function setup(opts: Opts = {}) {
       ...Object.fromEntries(Object.entries(opts.extra ?? {}).map(([k, h]) => [k, (r: RecordedRequest) => h(r)])),
       'GET /v1/executors': () => jsonResponse(opts.info ?? INFO),
       'GET /v1/executors/repos': () => jsonResponse(REPOS),
+      'GET /v1/executors/branches': () => jsonResponse(BRANCHES),
+      'GET /v1/settings/executors': () => jsonResponse({ approved_repos: { value: [], source: 'default' } }),
       'POST /v1/tasks/external': opts.external ?? (() => jsonResponse(task('n', 'submitted'), 201)),
     },
     [
