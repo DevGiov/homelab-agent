@@ -1,37 +1,55 @@
 """Registry per strumenti di gestione email e reportistica.
 
 Fornisce tool per:
-- Lettura email recenti/non lette (IMAP)
+- Lettura email recenti/non lette e di un messaggio intero (IMAP in sola lettura, tutte le caselle)
 - Creazione e salvataggio bozze (Draft) — Auto-send categoricamente DISABILITATO
 - Salvataggio di artefatti Markdown per briefing e report
 """
 
-import email
-import imaplib
 import logging
 import os
+import re
+import time
 import uuid
 from datetime import datetime, timezone
-from email.message import EmailMessage
-from email.policy import default as default_policy
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from app.automations.db import artifacts as artifacts_db
 from app.core.config import settings
+from app.integrations import imap, mail_text
+from app.integrations.manager import get_integration_manager
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.email")
 
+SNIPPET_CHARS = 200
+BODY_CHARS = 8000
+MAX_EMAILS = 100
+FETCH_SECONDS = 60.0  # per tutte le caselle insieme
+NOT_CONFIGURED = "Nessuna casella di posta configurata. L'utente la aggiunge da Automazioni > Integrazioni."
 
-def _snippet(msg: EmailMessage, limit: int = 200) -> str:
-    """L'inizio del testo: la parte semplice di un messaggio a più parti, senza gli allegati."""
-    part = msg.get_body(preferencelist=("plain", "html"))
+
+def _accounts() -> List[imap.Account]:
+    """Le caselle delle Integrazioni; senza, quella dell'ambiente."""
     try:
-        text = part.get_content() if part else ""
-    except (LookupError, ValueError):  # una codifica dichiarata che non esiste
-        text = ""
-    return " ".join(str(text).split())[:limit]
+        found = get_integration_manager().email_accounts()
+    except Exception as e:
+        logger.warning(f"Integrazioni non leggibili ({type(e).__name__})")
+        found = []
+    if found or not (os.getenv("IMAP_HOST") and os.getenv("IMAP_USER") and os.getenv("IMAP_PASSWORD")):
+        return found
+    return [imap.account("env", "Email (.env)", {"imap_host": os.getenv("IMAP_HOST"), "imap_user": os.getenv("IMAP_USER"),
+                                                 "imap_port": os.getenv("IMAP_PORT")},
+                         {"imap_password": os.getenv("IMAP_PASSWORD")})]
+
+
+def _chosen(accounts: List[imap.Account], wanted: str) -> List[imap.Account]:
+    return [a for a in accounts if not wanted.strip() or a.matches(wanted)]
+
+
+def _no_such(accounts: List[imap.Account]) -> str:
+    return f"Nessuna casella con quel nome. Caselle: {', '.join(a.name for a in accounts)}."
 
 
 class EmailRegistry(BaseToolRegistry):
@@ -48,7 +66,8 @@ class EmailRegistry(BaseToolRegistry):
         return [
             {
                 "name": "email_fetch_unread",
-                "description": "Recupera le email recenti o non lette dalla casella di posta dell'utente (IMAP).",
+                "description": "Recupera le email recenti o non lette dalle caselle di posta dell'utente (IMAP), senza "
+                               "segnarle come lette. Ogni email dice da quale casella viene (`account`) e ha un `id`.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -62,7 +81,26 @@ class EmailRegistry(BaseToolRegistry):
                             "description": "Se True recupera solo le non lette, altrimenti tutte le recenti",
                             "default": True,
                         },
+                        "account": {
+                            "type": "string",
+                            "description": "Nome o indirizzo della casella; senza, tutte",
+                        },
                     },
+                },
+            },
+            {
+                "name": "email_read",
+                "description": "Legge il testo di una email (al massimo 8000 caratteri), senza segnarla come letta.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "account": {
+                            "type": "string",
+                            "description": "Nome o indirizzo della casella (`account` di email_fetch_unread)",
+                        },
+                        "id": {"type": "string", "description": "L'`id` dell'email"},
+                    },
+                    "required": ["id"],
                 },
             },
             {
@@ -98,8 +136,11 @@ class EmailRegistry(BaseToolRegistry):
         if tool_name == "email_fetch_unread":
             return self._fetch_unread(
                 max_emails=int(args.get("max_emails", 20)),
-                unread_only=bool(args.get("unread_only", True))
+                unread_only=bool(args.get("unread_only", True)),
+                account=str(args.get("account") or ""),
             )
+        elif tool_name == "email_read":
+            return self._read(account=str(args.get("account") or ""), email_id=str(args.get("id") or "").strip())
         elif tool_name == "email_create_draft":
             return self._create_draft(
                 to=str(args.get("to", "")),
@@ -117,72 +158,76 @@ class EmailRegistry(BaseToolRegistry):
         else:
             return {"error": f"Tool '{tool_name}' non gestito da {self.name}"}
 
-    def _fetch_unread(self, max_emails: int = 20, unread_only: bool = True) -> Dict[str, Any]:
-        """Legge la casella con le credenziali delle Integrazioni o dell'ambiente; senza, lo dice."""
-        try:
-            from app.integrations.manager import get_integration_manager
-            creds = get_integration_manager().get_active_credentials("email") or {}
-        except Exception:
-            creds = {}
-
-        imap_host = creds.get("imap_host") or os.getenv("IMAP_HOST")
-        imap_user = creds.get("imap_user") or os.getenv("IMAP_USER")
-        imap_pass = creds.get("imap_password") or os.getenv("IMAP_PASSWORD")
-        imap_port = int(creds.get("imap_port") or os.getenv("IMAP_PORT", "993"))
-        imap_use_ssl = bool(creds.get("imap_use_ssl", True))
-
-        if imap_host and imap_user and imap_pass:
+    def _fetch_unread(self, max_emails: int = 20, unread_only: bool = True, account: str = "") -> Dict[str, Any]:
+        """Le email di tutte le caselle (o di `account`), dalla più recente. Una casella che non risponde non ferma le
+        altre: il suo errore sta in `errors`."""
+        accounts = _accounts()
+        if not accounts:
+            # Mai email di esempio: il modello le racconterebbe come vere
+            return {"error": NOT_CONFIGURED, "emails": [], "count": 0, "source": "not_configured"}
+        chosen = _chosen(accounts, account)
+        if not chosen:
+            return {"error": _no_such(accounts), "emails": [], "count": 0, "source": "unknown_account"}
+        limit = max(1, min(max_emails, MAX_EMAILS))
+        deadline = time.monotonic() + FETCH_SECONDS
+        found, errors = [], []  # found: (data, email)
+        for box in chosen:
             try:
-                logger.info(f"Connessione IMAP a {imap_host}:{imap_port} per utente {imap_user} (ssl={imap_use_ssl})...")
-                if imap_use_ssl:
-                    mail = imaplib.IMAP4_SSL(imap_host, imap_port, timeout=12.0)
-                else:
-                    mail = imaplib.IMAP4(imap_host, imap_port, timeout=12.0)
+                with imap.examine(box, "INBOX", max(deadline - time.monotonic(), 1.0)) as folder:
+                    for uid in reversed(folder.search("UNSEEN" if unread_only else "ALL")[-limit:]):
+                        fetched = folder.fetch(uid)
+                        message = mail_text.read(fetched.raw, SNIPPET_CHARS) if fetched else None
+                        if message:
+                            at = message.date or fetched.received
+                            found.append((at.timestamp() if at else 0.0, {
+                                "id": str(uid),
+                                "account": box.name,
+                                "from": message.sender or "Sconosciuto",
+                                "subject": message.subject or "(Nessun oggetto)",
+                                "date": message.date_text,
+                                "body_snippet": " ".join(message.text.split()),
+                                "unread": not fetched.seen,
+                            }))
+            except imap.MailError as e:
+                logger.warning(f"Casella '{box.id}' non letta: {e}")
+                errors.append({"account": box.name, "error": str(e)})
+        emails = [item for _, item in sorted(found, key=lambda pair: pair[0], reverse=True)][:limit]
+        result: Dict[str, Any] = {"emails": emails, "count": len(emails), "source": "imap"}
+        if errors:
+            result["errors"] = errors
+            if len(errors) == len(chosen) and not emails:
+                reasons = "; ".join(f"{e['account']}: {e['error']}" for e in errors)
+                result.update(error=f"Errore connessione IMAP ({reasons}). Verifica la tab 'Integrazioni'.",
+                              source="imap_failed")
+        if not emails and "error" not in result:
+            result["message"] = "Nessuna email trovata con i criteri specificati."
+        return result
 
-                mail.login(imap_user, imap_pass)
-                mail.select("INBOX", readonly=True)  # leggere un'email da qui non la segna come letta
-                search_criteria = "UNSEEN" if unread_only else "ALL"
-                status, data = mail.search(None, search_criteria)
-                if status == "OK" and data[0]:
-                    mail_ids = data[0].split()
-                    mail_ids = mail_ids[-max_emails:]  # ultime N email
-                    results = []
-                    for mid in reversed(mail_ids):
-                        status, msg_data = mail.fetch(mid, "(RFC822)")
-                        if status == "OK":
-                            raw_email = msg_data[0][1]
-                            msg = email.message_from_bytes(raw_email, policy=default_policy)
-                            results.append({
-                                "id": mid.decode("utf-8", errors="ignore"),
-                                "from": msg.get("From", "Sconosciuto"),
-                                "subject": msg.get("Subject", "(Nessun oggetto)"),
-                                "date": msg.get("Date", ""),
-                                "body_snippet": _snippet(msg),
-                                "unread": True,
-                            })
-                    mail.close()
-                    mail.logout()
-                    return {"emails": results, "count": len(results), "source": "imap"}
-                else:
-                    mail.close()
-                    mail.logout()
-                    return {"emails": [], "count": 0, "source": "imap", "message": "Nessuna email trovata con i criteri specificati."}
-            except Exception as e:
-                logger.warning(f"Connessione IMAP fallita ({e}).")
-                return {
-                    "error": f"Errore connessione IMAP ({e}). Verifica host, porta e credenziali nella tab 'Integrazioni'.",
-                    "emails": [],
-                    "count": 0,
-                    "source": "imap_failed",
-                }
-
-        # Mai email di esempio: il modello le racconterebbe come vere
-        return {
-            "error": "Nessuna casella di posta configurata. L'utente la aggiunge da Automazioni > Integrazioni.",
-            "emails": [],
-            "count": 0,
-            "source": "not_configured",
-        }
+    def _read(self, account: str, email_id: str) -> Dict[str, Any]:
+        """Il testo di un messaggio. L'id è l'UID: solo cifre, perché finisce in un comando."""
+        if not re.fullmatch(r"[0-9]{1,10}", email_id):
+            return {"error": "L'id di una email è il numero dato da email_fetch_unread."}
+        accounts = _accounts()
+        if not accounts:
+            return {"error": NOT_CONFIGURED}
+        chosen = _chosen(accounts, account)
+        if len(chosen) != 1:
+            if not chosen:
+                return {"error": _no_such(accounts)}
+            return {"error": f"Indica la casella (`account`): {', '.join(a.name for a in chosen)}."}
+        box = chosen[0]
+        try:
+            with imap.examine(box, "INBOX") as folder:
+                fetched = folder.fetch(int(email_id))
+        except imap.MailError as e:
+            logger.warning(f"Casella '{box.id}' non letta: {e}")
+            return {"error": str(e)}
+        message = mail_text.read(fetched.raw, BODY_CHARS) if fetched else None
+        if message is None:
+            return {"error": "Email non trovata o illeggibile."}
+        return {"id": email_id, "account": box.name, "from": message.sender or "Sconosciuto",
+                "subject": message.subject or "(Nessun oggetto)", "date": message.date_text, "body": message.text,
+                "attachments": list(message.attachments), "source": "imap"}
 
     def _create_draft(self, to: str, subject: str, body: str, reply_to_id: Optional[str] = None) -> Dict[str, Any]:
         """Registra la bozza localmente garantendo che NON venga eseguito alcun invio automatico."""
