@@ -51,13 +51,14 @@ embed-model: ## Scarica il modello di embedding in FASTEMBED_CACHE_PATH (rete so
 test: embed-model ## pytest (backend, runner) + Vitest (frontend); ARGS va a pytest: make test ARGS="tests/test_x.py -q"
 	cd backend && .venv/bin/python -m pytest $(ARGS)
 	$(BACKEND_VENV)/bin/python -m pytest runner/tests -q
+	$(BACKEND_VENV)/bin/python -m pytest tools/tests -q
 	$(BACKEND_VENV)/bin/python -m pytest tts -q -p no:cacheprovider
 	cd frontend && npm test
 
 lint: ## Ruff (backend, runner) + oxlint (frontend)
 	cd backend && .venv/bin/python -m ruff check .
 	$(BACKEND_VENV)/bin/python -m ruff check runner
-	$(BACKEND_VENV)/bin/python -m ruff check --config runner/ruff.toml tts
+	$(BACKEND_VENV)/bin/python -m ruff check --config runner/ruff.toml tts tools
 	cd frontend && npm run lint
 
 test-container: ## Esegue pytest nel container di test isolato
