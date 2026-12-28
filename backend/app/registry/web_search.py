@@ -4,7 +4,7 @@ import urllib.error
 from typing import Any, Dict, List
 
 from app.registry.base import BaseToolRegistry
-from app.registry.search_content import readable_page
+from app.registry.search_content import has_readable_text, is_antibot_page, readable_page
 from app.registry.web_search_service import (
     execute_search,
     search_with_fallback,
@@ -133,6 +133,9 @@ class WebSearchRegistry(BaseToolRegistry):
         base = {"status": res.status, "url": url}
         if res.final_url != url:
             base["final_url"] = res.final_url
+        if is_antibot_page(res.status, res.headers, text):
+            return {**base, "error": f"La pagina è protetta da un controllo anti-bot (HTTP {res.status}) e da qui non si "
+                                     "legge: non riprovare lo stesso indirizzo, cerca un'altra fonte."}
         if res.status >= 400:
             return {**base, "error": f"Errore HTTP {res.status}", "content": text[:2000]}
         content_type = next((v for k, v in res.headers.items() if k.lower() == "content-type"), "")
@@ -142,5 +145,9 @@ class WebSearchRegistry(BaseToolRegistry):
             except ValueError:
                 pass
         if "html" in content_type.lower() and args.get("raw") is not True:
-            return {**base, "content": readable_page(text)}
+            page = {**base, "content": readable_page(text)}
+            if not has_readable_text(text):
+                page["note"] = ("La pagina non ha testo leggibile: di solito è disegnata con JavaScript, che qui non si "
+                                "esegue. Non dire di averla letta: cerca un'altra fonte.")
+            return page
         return {**base, "content": text}

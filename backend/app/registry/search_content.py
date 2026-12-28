@@ -2,7 +2,7 @@ import copy
 import logging
 import os
 import re
-from typing import List
+from typing import List, Mapping, Tuple
 from urllib.parse import urljoin
 
 import requests
@@ -66,9 +66,8 @@ def _extract_code_blocks(soup: BeautifulSoup) -> List[str]:
 _BLOCKS = ["p", "div", "section", "article", "main", "header", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table",
            "tr", "pre", "blockquote", "dt", "dd", "figcaption", "br"]
 
-def readable_page(html: str) -> str:
-    """Il testo di una pagina HTML, un blocco per riga, con il titolo in cima: senza script, stili e menu. Gli script di una
-    pagina pubblica sono la gran parte dei caratteri, e le chiavi pubbliche che contengono sembrano segreti."""
+def _page_parts(html: str) -> Tuple[str, List[str]]:
+    """Titolo e righe di testo di una pagina HTML: senza script, stili e menu."""
     soup = BeautifulSoup(html, "html.parser")
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
     # Tutto il documento, non solo `body`: con un tag chiuso male il testo finisce fuori
@@ -79,8 +78,40 @@ def readable_page(html: str) -> str:
         block.insert_after("\n")
     for cell in soup.find_all(["td", "th"]):
         cell.append(" | ")
-    lines = [title, *(re.sub(r"\s+", " ", line).strip(" |") for line in soup.get_text().splitlines())]
-    return "\n".join(line for line in lines if line)
+    lines = (re.sub(r"\s+", " ", line).strip(" |") for line in soup.get_text().splitlines())
+    return title, [line for line in lines if line]
+
+
+def readable_page(html: str) -> str:
+    """Il testo di una pagina HTML, un blocco per riga, con il titolo in cima. Gli script di una pagina pubblica sono la
+    gran parte dei caratteri, e le chiavi pubbliche che contengono sembrano segreti."""
+    title, lines = _page_parts(html)
+    return "\n".join(line for line in (title, *lines) if line)
+
+
+# Sotto questi caratteri, titolo escluso, una pagina con degli script è disegnata da quelli ("Loading...")
+_SCRIPTED_PAGE_CHARS = 80
+
+
+def has_readable_text(html: str) -> bool:
+    """False se la pagina non ha testo oltre al titolo, o quasi nessuno e degli script che dovrebbero disegnarlo."""
+    size = sum(len(line) for line in _page_parts(html)[1])
+    return size >= _SCRIPTED_PAGE_CHARS or (size > 0 and "<script" not in html.lower())
+
+
+_CHALLENGE_STATUS = (403, 429, 503)
+_CHALLENGE_TITLE = re.compile(r"<title[^>]*>\s*(just a moment|attention required|checking your browser|ddos-guard)",
+                              re.IGNORECASE)
+
+
+def is_antibot_page(status: int, headers: Mapping[str, str], html: str) -> bool:
+    """La pagina di un controllo anti-bot (Cloudflare e simili) al posto di quella chiesta: un formato noto."""
+    if status not in _CHALLENGE_STATUS:
+        return False
+    mitigated = next((v for k, v in headers.items() if k.lower() == "cf-mitigated"), "")
+    return mitigated.lower() == "challenge" or bool(_CHALLENGE_TITLE.search(html))
+
+
 
 def _empty_result(url: str, error: str = "") -> dict:
     return {
