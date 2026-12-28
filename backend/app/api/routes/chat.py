@@ -11,7 +11,7 @@ from app.agent.stream_session import (
     iter_sse,
 )
 from app.api.agent_runner import run_agent_flow, run_agent_flow_stream, stop_turn, turn_selection
-from app.api.deps import rate_limited, verify_api_key
+from app.api.deps import rate_limited, stops_listening, verify_api_key
 from app.api.schemas import (
     ChatRequest,
     ChatResponse,
@@ -104,7 +104,7 @@ async def thread_stream_endpoint(thread_id: str, request: Request):
         return StreamingResponse(empty_gen(), media_type="text/event-stream", headers=SSE_HEADERS)
 
     # Lo snapshot `sync` porta tutto lo stato accumulato (anche la modalità, `null` finché il router non decide)
-    return StreamingResponse(iter_sse(sess, request.is_disconnected, snapshot_always=True, label=thread_id),
+    return StreamingResponse(iter_sse(sess, stops_listening(request), snapshot_always=True, label=thread_id),
                              media_type="text/event-stream", headers=SSE_HEADERS)
 
 @router.post("/v1/chat/stop", dependencies=[Depends(verify_api_key)])

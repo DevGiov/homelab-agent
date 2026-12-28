@@ -1,7 +1,8 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
@@ -51,6 +52,8 @@ api = FastAPI(
     description="Personal assistant: LangGraph agent with MCP tools, SQLite memory and checkpoints",
     version="1.0",
     lifespan=lifespan,
+    # L'elenco delle API si vede solo in sviluppo: lì non passa nessun controllo di accesso
+    **({} if settings.allow_insecure else {"docs_url": None, "redoc_url": None, "openapi_url": None}),
 )
 
 # --- Fase 0.1: CORS ristretto alle origini configurate ---
@@ -86,7 +89,37 @@ class SafeAnswers:
         await self.app(scope, receive, with_headers)
 
 
+class BodyLimit:
+    """Il corpo si legge prima di sapere chi chiama: oltre il limite ci si ferma, senza tenerlo in memoria."""
+
+    MAX_BYTES = 64 * 1024 * 1024  # poco più di quanto passa il proxy del frontend
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        declared = next((value for name, value in scope["headers"] if name == b"content-length"), b"0")
+        if not declared.isdigit() or int(declared) > self.MAX_BYTES:
+            await JSONResponse({"detail": "Richiesta troppo grande."}, status_code=413)(scope, receive, send)
+            return
+        seen = 0
+
+        async def limited():
+            nonlocal seen
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > self.MAX_BYTES:
+                raise HTTPException(status_code=413, detail="Richiesta troppo grande.")
+            return message
+
+        await self.app(scope, limited, send)
+
+
 api.add_middleware(SafeAnswers)
+api.add_middleware(BodyLimit)
 api.state.limiter = limiter
 api.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 

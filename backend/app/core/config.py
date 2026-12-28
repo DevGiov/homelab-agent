@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # --- Sicurezza (Fase 0) ---
     api_secret_key: str = Field(default="", alias="API_SECRET_KEY")
     allow_insecure: bool = Field(default=False, alias="ALLOW_INSECURE")
+    # Dopo aver creato il primo utente: la chiave dell'installazione non apre più niente, nemmeno se `users.db` si perde
+    login_required: bool = Field(default=False, alias="LOGIN_REQUIRED")
     cors_origins: str = Field(
         default="http://localhost:5173,http://localhost:4173",
         alias="CORS_ORIGINS",

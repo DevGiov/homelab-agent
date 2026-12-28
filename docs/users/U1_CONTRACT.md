@@ -18,9 +18,9 @@ Il perché è in [USERS_DESIGN.md](USERS_DESIGN.md), sezione 3. Qui cosa il back
 | `GET /open` | | 204 se non esiste un utente, 401 se esiste. La usa nginx |
 | `GET /me` | | `{login, session_id, user: {id, name} \| null}`; `login: false` finché non esiste un utente |
 | `POST /setup` | `{name, password}` | 201 `{user}` e il cookie; 409 `exists`. Vuole ancora la chiave |
-| `POST /login` | `{name, password}` | 200 `{user}` e il cookie; 401 `wrong_credentials`; 429 `wait` con `Retry-After` |
+| `POST /login` | `{name, password}` | 200 `{user}` e il cookie; 401 `wrong_credentials`; 429 `wait` o `busy` con `Retry-After` |
 | `POST /logout` | | 204 |
-| `POST /password` | `{current, new}` | 204, e chiude le altre sessioni; 401 `wrong_credentials`; 429 `wait` |
+| `POST /password` | `{current, new, revoke_keys?}` | 204: chiude le altre sessioni e rinnova il cookie di questa; con `revoke_keys` toglie anche le chiavi; 401 `wrong_credentials`; 429 `wait` o `busy` |
 | `GET /sessions` | | `{sessions: [{id, client, created_at, last_used_at, current}]}`; `client` è lo user agent |
 | `DELETE /sessions` | | 204: tutte tranne questa |
 | `DELETE /sessions/{id}` | | 204; 404 |

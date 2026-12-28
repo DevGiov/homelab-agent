@@ -12,6 +12,7 @@ from app.users import store
 from app.users.store import User
 
 COOKIE = "agent_session"
+KNOWN_COOKIE = "agent_browser"  # non fa entrare: vedi store.remember_browser
 MISSING = "Serve un accesso: entra dalla pagina di login."
 FOREIGN = "Richiesta da un'altra pagina rifiutata."
 _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -19,14 +20,18 @@ _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 @dataclass(frozen=True)
 class Caller:
-    """`user` è None finché nessuno ha creato un accesso. `session_id` c'è solo per chi entra dal browser."""
+    """`user` è None finché nessuno ha creato un accesso. `session_id` c'è solo per chi entra dal browser, `key_id` per chi
+    usa una chiave con nome."""
     user: Optional[User] = None
     session_id: Optional[str] = None
+    key_id: Optional[str] = None
 
     def revoked(self) -> Optional[str]:
         """Perché chi è entrato così non può più continuare, o None. Per ciò che dura, come una chiamata."""
         if self.session_id:
             return None if store.session_open(self.session_id) else "La sessione è finita: entra di nuovo."
+        if self.key_id:
+            return None if store.key_exists(self.key_id) else "La chiave è stata revocata."
         return "Ora serve un accesso: ricarica la pagina." if self.user is None and store.active() else None
 
 
@@ -59,8 +64,8 @@ def identify(conn: HTTPConnection, key: Optional[str]) -> Caller:
         if valid_installation_key(key):
             return Caller()
         raise Refused(401, "unauthorized", "Invalid or missing X-API-Key header")
-    if key and (user := store.key_user(key)):
-        return Caller(user)
+    if key and (found := store.key_user(key)):
+        return Caller(found[0], key_id=found[1])
     token = conn.cookies.get(COOKIE)
     found = store.session_user(token) if token else None
     if found is None:

@@ -1,6 +1,7 @@
-"""Quanto aspettare dopo troppe password sbagliate, per nome. In memoria: un riavvio lo azzera.
+"""Quanto aspettare dopo troppe password sbagliate. In memoria: un riavvio lo azzera.
 
-Per nome e non per indirizzo: dietro il proxy tutti hanno lo stesso indirizzo, e quello dichiarato si può inventare."""
+Si conta per nome e non per indirizzo: dietro il proxy tutti hanno lo stesso indirizzo, e quello dichiarato si può inventare.
+Chi chiama può aggiungere altro alla chiave, per dare un conto a parte a un browser che era già entrato."""
 import threading
 import time
 from collections import OrderedDict
@@ -17,10 +18,10 @@ _lock = threading.Lock()
 _failures: "OrderedDict[str, Tuple[int, float, float]]" = OrderedDict()
 
 
-def attempt(name: str) -> int:
+def attempt(key: str) -> int:
     """Prima di controllare una password: i secondi da aspettare, o 0. Il tentativo si conta già qui come sbagliato, così
     molte richieste insieme non passano prima che la prima finisca; `succeeded` lo toglie."""
-    key, now = name.casefold(), time.monotonic()
+    now = time.monotonic()
     with _lock:
         count, until, last = _failures.get(key, (0, 0.0, now))
         if now < until:
@@ -31,14 +32,15 @@ def attempt(name: str) -> int:
         wait = min(FIRST_WAIT_S * 2 ** min(count - FREE, 10), MAX_WAIT_S) if count >= FREE else 0
         _failures[key] = (count, now + wait, now)
         _failures.move_to_end(key)
-        while len(_failures) > _MAX_NAMES:
-            _failures.popitem(last=False)
+        if len(_failures) > _MAX_NAMES:
+            # Prima chi non sta aspettando: molti nomi inventati non devono togliere l'attesa a quello vero
+            del _failures[next((k for k, (_, wait_until, _) in _failures.items() if wait_until <= now), next(iter(_failures)))]
         return 0
 
 
-def succeeded(name: str) -> None:
+def succeeded(key: str) -> None:
     with _lock:
-        _failures.pop(name.casefold(), None)
+        _failures.pop(key, None)
 
 
 def reset() -> None:

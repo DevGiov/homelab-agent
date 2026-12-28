@@ -1,11 +1,13 @@
 """Login (docs/users/USERS_DESIGN.md, 3): attivazione, sessioni, chiavi con nome, tentativi, richieste da altre pagine."""
+import asyncio
+import contextlib
 import sqlite3
 from datetime import timedelta
 
 import pytest
 from fastapi.routing import APIRoute, APIWebSocketRoute
 from fastapi.testclient import TestClient
-from starlette.requests import HTTPConnection
+from starlette.requests import HTTPConnection, Request
 
 from app.api.main import api
 from app.core.config import settings
@@ -161,6 +163,93 @@ def test_too_many_wrong_passwords_wait(owner, monkeypatch):
     assert login(client, "sbagliata!!").status_code == 401 and login(client).status_code == 200
 
 
+def test_the_owner_is_not_locked_out_by_somebody_else(owner):
+    """Chi sbaglia apposta sul nome del proprietario blocca chi non è mai entrato, non un browser conosciuto."""
+    known = browser()
+    login(known)
+    known.post("/v1/auth/logout")
+    stranger = browser()
+    assert [login(stranger, "sbagliata!!").status_code for _ in range(6)][-1] == 429
+    assert login(browser()).status_code == 429
+    assert login(known).status_code == 200
+    body = {"current": PASSWORD, "new": "un'altra frase lunga"}
+    assert owner.post("/v1/auth/password", json=body).status_code == 204
+    assert login(browser(), body["new"]).status_code == 200  # la password nuova riparte da zero
+    # Un cookie inventato non dà un conto nuovo
+    guesses = [login(browser(Cookie=f"{auth.KNOWN_COOKIE}=inventato{i}"), "sbagliata!!").status_code for i in range(6)]
+    assert guesses[-1] == 429
+
+
+def test_many_names_do_not_take_the_wait_away(monkeypatch):
+    monkeypatch.setattr(throttle, "_MAX_NAMES", 20)
+    for _ in range(5):
+        throttle.attempt("ada")
+    for i in range(100):
+        throttle.attempt(f"nome{i}")
+    assert throttle.attempt("ada") > 0 and len(throttle._failures) <= 20
+
+
+def test_many_logins_together_do_not_hold_the_app(owner, monkeypatch):
+    """Oltre i posti si risponde subito, senza contare un errore e senza calcolare niente."""
+    monkeypatch.setattr(passwords, "matches", lambda *a: pytest.fail("calcolata"))
+    with contextlib.ExitStack() as taken:
+        for _ in range(6):
+            taken.enter_context(passwords.place())
+        res = login(browser())
+    assert res.status_code == 429 and res.json()["detail"]["code"] == "busy" and res.headers["Retry-After"]
+    assert not throttle._failures
+
+
+def test_login_required_holds_without_users(monkeypatch):
+    """`LOGIN_REQUIRED` sta fuori dai dati: un database degli utenti perso non riapre tutto."""
+    monkeypatch.setattr(settings, "login_required", True)
+    client = browser(**{"X-API-Key": KEY})
+    assert client.get("/v1/auth/open").status_code == 401
+    assert client.get("/v1/threads").status_code == 401
+    assert client.post("/v1/auth/setup", json={"name": "Eva", "password": PASSWORD}).status_code == 401
+
+
+@pytest.mark.parametrize("how", ["session", "key"])
+def test_a_stream_stops_when_the_access_is_closed(owner, monkeypatch, how):
+    from app.api import deps
+    monkeypatch.setattr(deps, "REVOKED_EVERY_S", 0)
+    if how == "key":
+        made = owner.post("/v1/auth/keys", json={"name": "script"}).json()
+        headers, close = {"x-api-key": made["value"]}, lambda: owner.delete(f"/v1/auth/keys/{made['key']['id']}")
+    else:
+        headers, close = {"cookie": f"{auth.COOKIE}={owner.cookies[auth.COOKIE]}"}, lambda: owner.post("/v1/auth/logout")
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    async def listen():
+        request = Request({"type": "http", "method": "GET", "path": "/", "state": {}, "query_string": b"",
+                           "headers": [(k.encode(), v.encode()) for k, v in headers.items()]}, receive)
+        deps.current_caller(request, headers.get("x-api-key"))
+        stops = deps.stops_listening(request)
+        before = await stops()
+        await asyncio.to_thread(close)
+        return before, await stops()
+
+    assert asyncio.run(listen()) == (False, True)
+
+
+@pytest.mark.parametrize("module, name", [("chat", "thread_stream_endpoint"), ("tasks", "task_stream")])
+def test_the_streams_ask_if_they_must_stop(module, name):
+    import importlib
+    import inspect
+    source = inspect.getsource(getattr(importlib.import_module(f"app.api.routes.{module}"), name))
+    assert "stops_listening(request)" in source
+
+
+def test_a_huge_body_is_refused_before_it_is_read(monkeypatch):
+    from app.api import main
+    monkeypatch.setattr(main.BodyLimit, "MAX_BYTES", 1000)
+    client = browser()
+    assert client.post("/v1/auth/login", content=b"x" * 2000).status_code == 413
+    assert client.post("/v1/auth/login", content=(b"x" * 500 for _ in range(4))).status_code == 413  # senza dire quanto
+
+
 def test_a_foreign_page_cannot_act_with_the_cookie(owner):
     token = owner.cookies[auth.COOKIE]
     for origin in ("https://altrove.example", "null", None):
@@ -197,10 +286,18 @@ def test_nothing_readable_is_stored(owner):
 def test_a_new_password_closes_the_other_sessions(owner):
     other = browser()
     login(other)
+    token = owner.cookies[auth.COOKIE]
     body = {"current": PASSWORD, "new": "un'altra frase lunga"}
     assert owner.post("/v1/auth/password", json={**body, "current": "sbagliata!!"}).status_code == 401
     assert owner.post("/v1/auth/password", json=body).status_code == 204
     assert owner.get("/v1/threads").status_code == 200 and other.get("/v1/threads").status_code == 401
+    assert browser(Cookie=f"{auth.COOKIE}={token}").get("/v1/threads").status_code == 401  # una copia del cookie di prima
+    key = owner.post("/v1/auth/keys", json={"name": "script"}).json()["value"]
+    script = TestClient(api, headers={"X-API-Key": key})
+    assert owner.post("/v1/auth/password", json={"current": body["new"], "new": PASSWORD}).status_code == 204
+    assert script.get("/v1/threads").status_code == 200  # le chiavi restano, se non si chiede altro
+    assert owner.post("/v1/auth/password", json={**body, "revoke_keys": True}).status_code == 204
+    assert script.get("/v1/threads").status_code == 401
     assert login(browser()).status_code == 401 and login(browser(), body["new"]).status_code == 200
 
 
@@ -281,11 +378,15 @@ def test_a_call_ends_with_its_session(owner, monkeypatch):
 
 def test_reset_from_the_container(owner, monkeypatch, capsys):
     from app.users import __main__ as cli
+    old_key = owner.post("/v1/auth/keys", json={"name": "vecchia"}).json()["value"]
     monkeypatch.setattr("sys.argv", ["users", "reset", "ada"])
     monkeypatch.setattr(cli.getpass, "getpass", lambda _: "rimessa da dentro")
     assert cli.main() == 0
     assert owner.get("/v1/threads").status_code == 401
     assert login(browser(), "rimessa da dentro").status_code == 200
+    assert TestClient(api, headers={"X-API-Key": old_key}).get("/v1/threads").status_code == 401
+    monkeypatch.setattr("sys.argv", ["users", "create", "Eva"])
+    assert cli.main() == 1  # un utente c'è già
     monkeypatch.setattr("sys.argv", ["users", "key", "Ada", "diagnosi"])
     capsys.readouterr()
     assert cli.main() == 0

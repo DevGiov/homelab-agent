@@ -10,7 +10,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, StringConstraints
 
 from app.agent.stream_session import SSE_HEADERS, iter_sse
-from app.api.deps import verify_api_key
+from app.api.deps import stops_listening, verify_api_key
 from app.executors import service
 from app.executors.service import ExecutorError
 from app.tasks import store
@@ -89,7 +89,7 @@ async def task_stream(task_id: str, request: Request):
             yield "data: [DONE]\n\n"
         return StreamingResponse(once(), media_type="text/event-stream", headers=SSE_HEADERS)
 
-    return StreamingResponse(iter_sse(sess, request.is_disconnected, snapshot_always=True, label=task_id),
+    return StreamingResponse(iter_sse(sess, stops_listening(request), snapshot_always=True, label=task_id),
                              media_type="text/event-stream", headers=SSE_HEADERS)
 
 

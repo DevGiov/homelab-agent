@@ -24,17 +24,18 @@ Regola per tutte e tre: **ciò che non è dichiarato è negato**. Una route nuov
 **Attivazione.** Finché non esiste un utente, l'app funziona come oggi e in Impostazioni c'è «Crea il tuo accesso». Creato il primo utente, che è l'amministratore, il login vale per tutti da subito. Nessuno resta fuori per un aggiornamento.
 
 **Dopo l'attivazione:**
-- `API_SECRET_KEY` non apre più niente: resta solo la chiave di cifratura. `/config.json` non la serve più, e il contenitore del frontend non la riceve.
+- `API_SECRET_KEY` non apre più niente: resta solo la chiave di cifratura. `/config.json` non la serve più. Il contenitore del frontend la riceve ancora, perché prima dell'attivazione serve.
+- `LOGIN_REQUIRED=1` nel `.env` fissa la regola fuori dai dati: senza, un `users.db` perso o ripristinato da una copia vecchia riaprirebbe tutto con la chiave di prima.
 - Gli script usano **chiavi con nome**, create e revocate dalle impostazioni, mostrate una volta e salvate come impronta.
 - Dispositivi, webhook delle automazioni e `GET /v1/health` restano come sono.
 
-**Sessione.** Un cookie `HttpOnly`, `SameSite=Strict`, `Secure` quando la pagina è in https. Il valore è casuale (256 bit), nel database c'è solo l'impronta. Dura 30 giorni dall'ultimo uso, 90 in tutto. Le impostazioni elencano le sessioni aperte, con «Esci» per una o per tutte. Cambiare la password chiude le altre.
+**Sessione.** Un cookie `HttpOnly`, `SameSite=Strict`, `Secure` quando la pagina è in https. Il valore è casuale (256 bit), nel database c'è solo l'impronta. Dura 30 giorni dall'ultimo uso, 90 in tutto. Le impostazioni elencano le sessioni aperte, con «Esci» per una o per tutte. Cambiare la password chiude le altre e rinnova questa. Uno stream o una chiamata aperti si fermano entro pochi secondi da quando la sessione, o la chiave, viene chiusa.
 
-**Password.** `scrypt` della libreria standard, con sale per utente e parametri salvati nella riga. Almeno 10 caratteri, nessun'altra regola. Dopo 5 errori sullo stesso nome si aspetta (30 s, poi il doppio, fino a 15 minuti); un nome che non esiste costa lo stesso tempo e dà la stessa risposta.
+**Password.** `scrypt` della libreria standard, con sale per utente e parametri salvati nella riga. Almeno 10 caratteri, nessun'altra regola. Dopo 5 errori sullo stesso nome si aspetta (30 s, poi il doppio, fino a 15 minuti); un nome che non esiste costa lo stesso tempo e dà la stessa risposta. Un browser da cui si è già entrati (un secondo cookie, che da solo non fa entrare) e una sessione aperta hanno un conto loro: chi sbaglia apposta sul nome del proprietario non chiude fuori lui. Più di sei password da controllare insieme: si risponde subito di riprovare.
 
 **Richieste da altri siti.** Ogni richiesta che cambia qualcosa, e ogni WebSocket, con il cookie deve avere un `Origin` uguale all'indirizzo della pagina o tra le origini configurate.
 
-**Emergenza.** Chi può entrare nel contenitore può rimettere una password: `python -m app.users reset <nome>`. Nessuna domanda segreta e nessuna email.
+**Emergenza.** Chi può entrare nel contenitore può rimettere una password con `python -m app.users reset <nome>`, che chiude tutte le sessioni e revoca le chiavi; `create <nome>` crea il primo utente quando non ce n'è nessuno. Nessuna domanda segreta e nessuna email.
 
 **Dopo: l'identità unica.** Un utente ha una o più identità (`local`, poi `oidc`): Pocket ID, se si installa, diventa un altro modo di entrare nello stesso utente, e i suoi gruppi possono assegnare il ruolo. L'accesso locale resta per le emergenze.
 
@@ -126,3 +127,20 @@ Finché la fase 3 non c'è, gli altri ruoli non hanno i tool di memoria, calenda
 | 2c | Tool Minecraft con argomenti legati al giocatore | Un giocatore non può agire su un altro |
 | 3 | Dati personali per gli altri utenti | Due utenti con memoria propria |
 | 4 | Pocket ID come secondo modo di entrare | Disattivare un utente lì gli chiude l'accesso qui |
+
+## 10. Revisione della fase 1 (28/12/2026)
+
+Una revisione indipendente non ha trovato un modo di entrare. Ha provato otto difetti, corretti e coperti da test:
+
+| Difetto | Correzione |
+| :--- | :--- |
+| Cento login insieme fermavano tutta l'app | Due calcoli alla volta, quattro in attesa, gli altri riprovano |
+| Chiunque in rete poteva tenere fuori il proprietario sbagliando la sua password | Conto separato per i browser conosciuti e per le sessioni; una password nuova riparte da zero |
+| Un `users.db` perso riapriva tutto | `LOGIN_REQUIRED` |
+| Dopo un furto, le chiavi e una copia del cookie sopravvivevano al cambio di password | Cookie rinnovato, chiavi revocabili; `reset` le revoca sempre |
+| Uno stream aperto continuava dopo la chiusura della sessione | Si ricontrolla ogni 5 secondi |
+| Molti nomi inventati azzeravano l'attesa | Chi aspetta non si dimentica |
+| Un corpo enorme si leggeva prima del controllo di accesso | Limite di 64 MB |
+| Elenco delle API visibile, app incorniciabile da altri servizi | Spento fuori dallo sviluppo; `frame-ancestors 'self'` |
+
+Resta: `GET /v1/models/events` non si ferma alla chiusura della sessione. Dice solo i nomi dei modelli e il loro stato.

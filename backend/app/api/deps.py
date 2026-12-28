@@ -1,7 +1,9 @@
 """Dipendenze condivise dai router: chi chiama (app.users.auth) e rate limiting."""
-from typing import Optional
+import asyncio
+import time
+from typing import Awaitable, Callable, Optional
 
-from fastapi import Depends, HTTPException, Security
+from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -35,7 +37,8 @@ def calling_device(credentials: Optional[HTTPAuthorizationCredentials] = Securit
 def current_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header)) -> Caller:
     """Chi chiama: una sessione, una chiave con nome o, finché non esiste un utente, la chiave dell'installazione."""
     try:
-        return user_auth.identify(conn, x_api_key)
+        conn.state.caller = user_auth.identify(conn, x_api_key)
+        return conn.state.caller
     except user_auth.Refused as e:
         raise HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message}) from None
 
@@ -43,6 +46,26 @@ def current_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api
 def verify_api_key(caller: Caller = Depends(current_caller)) -> Caller:
     """La dipendenza dei router: senza un accesso valido non si passa."""
     return caller
+
+
+REVOKED_EVERY_S = 5.0
+
+
+def stops_listening(request: Request) -> Callable[[], Awaitable[bool]]:
+    """Per uno stream: il client se n'è andato, o la sua sessione (o chiave) è stata chiusa mentre ascoltava."""
+    caller: Optional[Caller] = getattr(request.state, "caller", None)
+    checked = time.monotonic()
+
+    async def stops() -> bool:
+        nonlocal checked
+        if await request.is_disconnected():
+            return True
+        if caller is None or time.monotonic() - checked < REVOKED_EVERY_S:
+            return False
+        checked = time.monotonic()
+        return await asyncio.to_thread(caller.revoked) is not None
+
+    return stops
 
 
 def login_if_any(conn: HTTPConnection) -> None:

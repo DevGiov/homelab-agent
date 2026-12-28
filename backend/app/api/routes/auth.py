@@ -66,6 +66,7 @@ class Login(_Body):
 class PasswordChange(_Body):
     current: AnyPassword
     new: NewPassword
+    revoke_keys: bool = False
 
 
 class KeyRequest(_Body):
@@ -93,8 +94,10 @@ def _https(request: Request) -> bool:
 
 def _enter(request: Request, response: Response, user: store.User) -> Dict[str, Any]:
     client = clean_text(request.headers.get("user-agent", ""))[:200]
-    response.set_cookie(auth.COOKIE, store.open_session(user.id, client), max_age=int(store.SESSION_MAX.total_seconds()),
-                        httponly=True, samesite="strict", secure=_https(request), path="/v1")
+    for name, value, lasts in ((auth.COOKIE, store.open_session(user.id, client), store.SESSION_MAX),
+                               (auth.KNOWN_COOKIE, store.remember_browser(user.id), store.KNOWN_MAX)):
+        response.set_cookie(name, value, max_age=int(lasts.total_seconds()), httponly=True, samesite="strict",
+                            secure=_https(request), path="/v1")
     return {"user": {"id": user.id, "name": user.name}}
 
 
@@ -137,21 +140,35 @@ def setup(body: Setup, request: Request, response: Response) -> Dict[str, Any]:
     return _enter(request, response, user)
 
 
-def _check_password(name: str, password: str) -> store.User:
-    """L'utente, o 401 senza dire se è il nome o la password. Oltre i tentativi liberi: 429."""
-    if wait := throttle.attempt(name):
-        raise _error(429, "wait", f"Troppi tentativi: riprova tra {wait} secondi.", {"Retry-After": str(wait)})
-    user = store.by_name(name)
-    if not passwords.matches(password, user.password_hash if user else passwords.nobody()) or user is None:
+def _count_of(name: str, user: Optional[store.User], own: str) -> str:
+    """Il conto su cui cade un errore. Chi sbaglia apposta sul nome del proprietario non deve chiudere fuori lui: un browser
+    da cui è già entrato, e una sessione aperta, hanno un conto loro. Una password nuova (anche da `python -m app.users
+    reset`) riparte da zero."""
+    return "\n".join((name.casefold(), user.password_changed_at if user else "", own))
+
+
+def _check_password(name: str, password: str, *, browser: str = "", session: str = "") -> store.User:
+    """L'utente, o 401 senza dire se è il nome o la password. Oltre i tentativi liberi, o con troppi login insieme: 429."""
+    try:
+        with passwords.place():
+            user = store.by_name(name)
+            own = session or (browser if user and browser and store.knows_browser(user.id, browser) else "")
+            count = _count_of(name, user, own)
+            if wait := throttle.attempt(count):
+                raise _error(429, "wait", f"Troppi tentativi: riprova tra {wait} secondi.", {"Retry-After": str(wait)})
+            right = passwords.matches(password, user.password_hash if user else passwords.nobody())
+    except passwords.Busy:
+        raise _error(429, "busy", "Troppi accessi insieme: riprova tra qualche secondo.", {"Retry-After": "3"}) from None
+    if not right or user is None:
         _log("login_failed", known=user is not None)
         raise _error(401, "wrong_credentials", WRONG)
-    throttle.succeeded(name)
+    throttle.succeeded(count)
     return user
 
 
 @router.post("/login", dependencies=[Depends(_refuse_foreign)])
 def login(body: Login, request: Request, response: Response) -> Dict[str, Any]:
-    user = _check_password(clean_text(body.name), body.password)
+    user = _check_password(clean_text(body.name), body.password, browser=request.cookies.get(auth.KNOWN_COOKIE, ""))
     _log("login", name=user.name)
     return _enter(request, response, user)
 
@@ -163,9 +180,11 @@ def logout(response: Response, caller: Caller = Depends(in_browser)) -> None:
 
 
 @router.post("/password", status_code=204)
-def change_password(body: PasswordChange, caller: Caller = Depends(in_browser)) -> None:
-    _check_password(caller.user.name, body.current)
-    store.set_password(caller.user.id, body.new, keep_session=caller.session_id)
+def change_password(body: PasswordChange, request: Request, response: Response, caller: Caller = Depends(in_browser)) -> None:
+    """Chiude tutte le sessioni e ne apre una nuova per questo browser: una copia del cookie di prima non vale più."""
+    _check_password(caller.user.name, body.current, session=caller.session_id)
+    store.set_password(caller.user.id, body.new, revoke_keys=body.revoke_keys)
+    _enter(request, response, caller.user)
     _log("password_change", name=caller.user.name)
 
 

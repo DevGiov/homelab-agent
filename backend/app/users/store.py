@@ -14,6 +14,7 @@ from app.users import passwords
 
 SESSION_IDLE = timedelta(days=30)
 SESSION_MAX = timedelta(days=90)
+KNOWN_MAX = timedelta(days=365)
 _TOUCH_EVERY = timedelta(minutes=10)  # quanto spesso si aggiorna l'ultimo uso
 
 
@@ -64,6 +65,11 @@ def init_db() -> None:
                 last_used_at TEXT,
                 UNIQUE (user_id, name)
             );
+            CREATE TABLE IF NOT EXISTS known_browsers (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_at TEXT NOT NULL
+            );
         """)
 
 
@@ -87,7 +93,10 @@ def _user(row: Optional[sqlite3.Row]) -> Optional[User]:
 # --- Utenti ---
 
 def active() -> bool:
-    """Esiste almeno un utente: da quel momento si entra solo con un accesso."""
+    """Si entra solo con un accesso: esiste almeno un utente, o lo vuole `LOGIN_REQUIRED` (che sta fuori dai dati, e quindi
+    vale anche se `users.db` si perde o torna da una copia di prima)."""
+    if settings.login_required:
+        return True
     with closing(_connect()) as conn:
         return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
 
@@ -110,12 +119,31 @@ def create_first(name: str, password: str) -> User:
     return user
 
 
-def set_password(user_id: str, password: str, keep_session: Optional[str] = None) -> None:
-    """La password nuova chiude tutte le sessioni, tranne quella di chi la sta cambiando."""
+def set_password(user_id: str, password: str, *, revoke_keys: bool = False) -> None:
+    """La password nuova chiude tutte le sessioni e fa dimenticare i browser conosciuti; con `revoke_keys` toglie anche le
+    chiavi con nome."""
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?",
-                     (passwords.hash_password(password), _iso(_now()), user_id))
-        conn.execute("DELETE FROM sessions WHERE user_id = ? AND id IS NOT ?", (user_id, keep_session))
+                     (passwords.hash_password(password), _now().isoformat(), user_id))
+        for table in ("sessions", "known_browsers", *(["access_keys"] if revoke_keys else [])):
+            conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+
+
+# --- Browser da cui si è già entrati ---
+
+def remember_browser(user_id: str) -> str:
+    """Il valore del cookie di un browser che conosce la password. Non fa entrare: dà solo un conto a parte agli errori."""
+    token, now = secrets.token_urlsafe(32), _now()
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM known_browsers WHERE created_at <= ?", (_iso(now - KNOWN_MAX),))
+        conn.execute("INSERT INTO known_browsers VALUES (?, ?, ?)", (_digest(token), user_id, _iso(now)))
+    return token
+
+
+def knows_browser(user_id: str, token: str) -> bool:
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT 1 FROM known_browsers WHERE token_hash = ? AND user_id = ? AND created_at > ?",
+                            (_digest(token), user_id, _iso(_now() - KNOWN_MAX))).fetchone() is not None
 
 
 # --- Sessioni ---
@@ -186,7 +214,8 @@ def create_key(user_id: str, name: str) -> Tuple[Dict[str, Any], str]:
     return row, value
 
 
-def key_user(value: str) -> Optional[User]:
+def key_user(value: str) -> Optional[Tuple[User, str]]:
+    """L'utente e l'id della chiave, o None."""
     now = _now()
     with closing(_connect()) as conn, conn:
         row = conn.execute("SELECT id, user_id, last_used_at FROM access_keys WHERE key_hash = ?", (_digest(value),)).fetchone()
@@ -194,7 +223,13 @@ def key_user(value: str) -> Optional[User]:
             return None
         if not row["last_used_at"] or row["last_used_at"] <= _iso(now - _TOUCH_EVERY):
             conn.execute("UPDATE access_keys SET last_used_at = ? WHERE id = ?", (_iso(now), row["id"]))
-        return _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone())
+        user = _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone())
+        return (user, row["id"]) if user else None
+
+
+def key_exists(key_id: str) -> bool:
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT 1 FROM access_keys WHERE id = ?", (key_id,)).fetchone() is not None
 
 
 def list_keys(user_id: str) -> List[Dict[str, Any]]:

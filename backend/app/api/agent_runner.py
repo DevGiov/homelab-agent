@@ -34,7 +34,7 @@ from app.agent.stream_session import (
     remove_session,
 )
 from app.agent.turn_resume import meta_of, resume_checkpoint
-from app.api.deps import refuse_incognito
+from app.api.deps import refuse_incognito, stops_listening
 from app.api.schemas import (
     ChatResponse,
 )
@@ -810,6 +810,6 @@ def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optio
 
     # Il turno è già partito: lo snapshot c'è solo se ha già prodotto qualcosa (modalità, ragionamento, testo...)
     return StreamingResponse(
-        iter_sse(sess, request.is_disconnected if request is not None else never_disconnected,
+        iter_sse(sess, stops_listening(request) if request is not None else never_disconnected,
                  snapshot_always=False, label=sess.thread_id),
         media_type="text/event-stream", headers=SSE_HEADERS)
