@@ -24,6 +24,8 @@ class ModelConfig:
     name: str
     context: int
     max_output: int
+    follow_loaded: bool = True  # a job takes the model the server has loaded now, if it can use it
+    min_context: int = 32768  # under this a loaded model is not taken
 
 
 def _table(raw: object, name: str, known: tuple[str, ...]) -> dict:
@@ -57,10 +59,14 @@ def parse_sandbox(raw: object) -> SandboxConfig:
 
 
 def parse_model(raw: object) -> ModelConfig:
-    data = _table(raw, "model", ("url", "name", "context", "max_output"))
+    data = _table(raw, "model", ("url", "name", "context", "max_output", "follow_loaded", "min_context"))
     url, name = data.get("url"), data.get("name")
     if not isinstance(url, str) or not _URL.fullmatch(url):
         raise ValueError("model.url deve essere l'indirizzo http(s) del server, con il suo percorso (per esempio .../v1)")
     if not isinstance(name, str) or not name.strip():
         raise ValueError("manca model.name")
-    return ModelConfig(url.rstrip("/"), name.strip(), _positive(data, "model", "context"), _positive(data, "model", "max_output", 32000))
+    follow = data.get("follow_loaded", ModelConfig.follow_loaded)
+    if not isinstance(follow, bool):
+        raise ValueError("model.follow_loaded deve essere true o false")
+    return ModelConfig(url.rstrip("/"), name.strip(), _positive(data, "model", "context"), _positive(data, "model", "max_output", 32000),
+                       follow, _positive(data, "model", "min_context", ModelConfig.min_context))

@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import gateway, harvest, sandbox
 from .config import Config
+from .sandbox_config import ModelConfig
 
 log = logging.getLogger("agent_runner")
 
@@ -23,10 +24,11 @@ CACHE_CAP_MIB = 2048  # the downloads of a repository: over this they are thrown
 
 
 class Workplace:
-    """`git_file` is the `.git` of the new worktree. `tell` receives a line for the events of the job. Open it before the first
-    command, close it when the job ends."""
+    """`git_file` is the `.git` of the new worktree. `tell` receives a line for the events of the job. `model` is the one chosen
+    for this job, None for a CLI that is not `local`. Open it before the first command, close it when the job ends."""
 
-    def __init__(self, config: Config, job: dict, worktree: Path, git_file: str, tell: Callable[[str], None]) -> None:
+    def __init__(self, config: Config, job: dict, worktree: Path, git_file: str, tell: Callable[[str], None],
+                 model: ModelConfig | None = None) -> None:
         self.config, self.worktree, self.git_file = config, worktree, git_file
         self.job_id = job["id"]
         self.spec = config.clis[job["cli"]]
@@ -34,7 +36,6 @@ class Workplace:
         self.count = 0
         self.unit: str | None = None  # the scope of the last command
         offline = bool(job["offline"])
-        model = config.model if self.spec.local else None
         read_only = [self.spec.wrapper] if self.spec.sandbox else []
         project = config.projects_repo / job["project"] if job["project"] and config.projects_repo else None
         if project:

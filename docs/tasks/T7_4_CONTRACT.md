@@ -65,10 +65,20 @@ url = "http://model-server:8080/v1"
 name = "nome-del-modello"
 context = 131072
 max_output = 32000
+follow_loaded = true         # un lavoro prende il modello caricato adesso, se è adatto
+min_context = 32768
 ```
 
 - L'area serve a ogni job, anche solo per leggere le modifiche: se non si apre, il runner non parte e dice perché.
 - Una CLI con `local = true` vuole `[model]`.
+
+### 4.1 Quale modello (28/12/2026)
+
+L'utente: in OpenCode deve essere usato il profilo caricato in quel momento, salvo scelta diversa. Il server tiene un modello grande alla volta, quindi chiederne un altro scarica quello con cui si sta parlando.
+
+- Si sceglie all'inizio del job, una volta: quello chiesto (`model` di `POST /jobs`), altrimenti quello caricato (con `follow_loaded`), altrimenti `name`. Le regole di quando un modello è adatto e da dove viene il suo contesto sono nel [README del runner](../../runner/README.md#il-modello-di-un-job).
+- Il passaggio verso il modello continua a decidere il nome: è quello scelto per il job, e l'area non ne può chiedere un altro. `max_output` non supera un quarto del contesto.
+- Con un server che non dice cosa ha caricato (nessuna route `/running`) vale `name`, come prima.
 
 ## 5. OpenCode
 
