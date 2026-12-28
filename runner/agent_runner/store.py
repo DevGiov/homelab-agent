@@ -15,7 +15,8 @@ TERMINAL = ("completed", "failed", "canceled")
 # Columns added to `jobs` after the first version: a database from before gets them at start, with NULL (`offline`: 0)
 # for its old jobs
 ADDED_COLUMNS = {"published_at": "TEXT", "base_used": "TEXT", "base_date": "TEXT", "fetched": "INTEGER",
-                 "fetch_error": "TEXT", "left_out": "INTEGER", "project": "TEXT", "offline": "INTEGER NOT NULL DEFAULT 0"}
+                 "fetch_error": "TEXT", "left_out": "INTEGER", "project": "TEXT", "offline": "INTEGER NOT NULL DEFAULT 0",
+                 "model": "TEXT"}
 STATUSES = ("submitted", "working", *TERMINAL)
 
 SCHEMA = """
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     fetch_error TEXT,
     left_out INTEGER,
     project TEXT,
-    offline INTEGER NOT NULL DEFAULT 0
+    offline INTEGER NOT NULL DEFAULT 0,
+    model TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, seq);
 CREATE INDEX IF NOT EXISTS jobs_day ON jobs (cli, day);

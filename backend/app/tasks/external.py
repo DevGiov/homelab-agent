@@ -135,8 +135,10 @@ def result_text(task: Dict[str, Any], job: Dict[str, Any], published: Optional[D
     changes = (f"**Modifiche** sul ramo `{branch}`, {how}:\n```\n{stat}\n```{why}"
                if result.get("changed_paths") or stat else NO_CHANGES)
     start = "".join(f"{line}\n\n" for line in (base_line(job), *base_warnings(job)) if line)
+    model = f", con il modello `{job['model']}`" if job.get("model") else ""
     return (f"**{clis.name(task['executor'])}** ha finito su `{task['repo']}` in "
-            f"{_seconds(result.get('seconds'))}.\n\n{start}{report}\n\n{changes}\n**Test:** {_tests_line(result.get('tests'))}")
+            f"{_seconds(result.get('seconds'))}{model}.\n\n{start}{report}\n\n{changes}\n"
+            f"**Test:** {_tests_line(result.get('tests'))}")
 
 
 NOTE_WITHHELD = "Nota salvata, ma l'esecutore non la riceve: {reason} La troverai in fondo al risultato."
@@ -304,7 +306,7 @@ class ExternalWorker:
         offline = above and (entry is None or entry.commands or entry.local)
         try:
             created = rc.create_job(cli, task["repo"], brief, minutes, base_ref=task.get("base_ref"),
-                                    project=task.get("project"), offline=offline)
+                                    project=task.get("project"), offline=offline, model=task.get("model"))
         except client.RunnerError as e:
             raise ExternalFailure(f"il runner non ha preso il lavoro: {e}") from None
         job_id = created["job_id"]
@@ -434,7 +436,7 @@ class ExternalWorker:
         tests = result.get("tests")
         store.add_event(task_id, "job_result", {
             "diff_stat": result.get("diff_stat"), "changed_paths": result.get("changed_paths") or [],
-            "commit": result.get("commit"), "seconds": result.get("seconds"),
+            "commit": result.get("commit"), "seconds": result.get("seconds"), "model": job.get("model"),
             "tests": {k: tests.get(k) for k in ("command", "exit_code", "timed_out")} if tests else None})
         if result.get("commit") and result.get("changed_paths"):
             task = store.get(task_id)

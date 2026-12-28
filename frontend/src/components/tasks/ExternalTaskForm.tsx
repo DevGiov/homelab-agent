@@ -14,12 +14,13 @@ import {
 import type { TaskSummary } from '../../api/tasks';
 import { useApprovedRepos, useBranches } from '../../hooks/useBranches';
 import { useConfirm } from '../../hooks/useConfirm';
+import { useModels } from '../../hooks/useModels';
 import { branchOption } from '../../utils/branchLabels';
 import { readLastCli, readLastRepo, saveLastCli, saveLastRepo } from '../../utils/externalPrefs';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { inputClass, labelClass } from '../settings/providers/providerStyles';
 import { saveButtonClass, secondaryButtonClass } from '../settings/channels/channelStyles';
-import { BaseField, CliField, FieldError, PublishField } from './StartFields';
+import { BaseField, CliField, FieldError, ModelField, PublishField } from './StartFields';
 
 interface Props {
   info: ExecutorsInfo;
@@ -36,7 +37,7 @@ interface Props {
   defaultRepo?: string | null;
 }
 
-/** Modulo "Nuovo lavoro esterno": agente, repository (con ricerca), ramo di partenza, richiesta e pubblicazione. */
+/** Modulo "Nuovo lavoro esterno": agente (e modello, se è in casa), repository (con ricerca), ramo di partenza, richiesta e pubblicazione. */
 export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, onCancel, project, defaultRepo, isolated, clean }) => {
   const id = useId();
   const { confirm, dialog } = useConfirm();
@@ -44,6 +45,11 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
   const [cli, setCli] = useState<string>(readLastCli);
   // L'ultimo usato, se è ancora acceso; altrimenti il primo
   const chosenCli = clis.some((c) => c.id === cli) ? cli : clis[0]?.id ?? '';
+  // Il modello si sceglie solo per una CLI che ce l'ha in casa
+  const local = clis.some((c) => c.id === chosenCli && c.local);
+  const models = useModels(local);
+  const [model, setModel] = useState('');
+  const chosenModel = local && models.data?.models.some((m) => m.name === model) ? model : '';
   const [repos, setRepos] = useState<ExecutorRepo[] | null>(null);
   const [reposError, setReposError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
@@ -96,6 +102,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
             ...(project ? { project } : {}),
             ...(baseRef ? { base_ref: baseRef } : {}),
             ...(wantsPublish ? { publish: true } : {}),
+            ...(chosenModel ? { model: chosenModel } : {}),
             ...flags,
             ...(isolated ? { isolated } : {}),
             ...(clean ? { clean } : {}),
@@ -124,6 +131,7 @@ export const ExternalTaskForm: React.FC<Props> = ({ info, threadId, onCreated, o
     >
       <ConfirmDialog {...dialog} />
       <CliField clis={clis} value={chosenCli} onChange={setCli} disabled={busy} error={errorFor('cli')} />
+      {local && <ModelField models={models} value={chosenModel} onChange={setModel} disabled={busy} error={errorFor('model')} />}
 
       <div className="stack-y-1">
         <label htmlFor={`${id}-filter`} className={labelClass}>

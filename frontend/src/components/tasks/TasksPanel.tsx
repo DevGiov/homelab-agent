@@ -39,7 +39,9 @@ export const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
   const [open, setOpen] = useState(false);
   const ext = task.external;
   const selfPublish = !!task.publish && isActiveTask(task.status);
-  if (!ext && !task.base_ref && !selfPublish) return null;
+  // Quello usato, a lavoro finito; prima, quello chiesto
+  const model = ext?.model ?? task.model;
+  if (!ext && !task.base_ref && !model && !selfPublish) return null;
   const tests = ext?.tests;
   const testLine = !tests ? null : tests.timed_out ? 'Test oltre il tempo' : tests.exit_code === 0 ? 'Test passati' : `Test falliti (codice ${tests.exit_code})`;
   return (
@@ -47,6 +49,11 @@ export const ExternalInfo: React.FC<{ task: TaskSummary }> = ({ task }) => {
       {task.base_ref && (
         <p className="text-fg-muted [overflow-wrap:anywhere]">
           Partito da <code className="font-mono text-fg">{task.base_ref}</code>
+        </p>
+      )}
+      {model && (
+        <p className="text-fg-muted [overflow-wrap:anywhere]">
+          Modello: <code className="font-mono text-fg">{model}</code>
         </p>
       )}
       {selfPublish && <p className="text-fg-muted">Alla fine il ramo si pubblica da solo.</p>}

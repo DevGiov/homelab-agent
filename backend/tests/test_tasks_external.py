@@ -76,6 +76,8 @@ class FakeRunner:
         self.base = {}  # da dove parte il job (T5A 1.1): vuoto, come un runner di prima
         self.publish_error = None  # (status, code): il runner rifiuta la pubblicazione
         self.remote_delete_error = None  # il ramo remoto non si elimina (il locale sì)
+        self.models = {"models": [], "default": None, "in_use": None}  # `GET /models`
+        self.models_error = None  # (status, code)
 
     # --- il lato del runner ----------------------------------------------------------------------
 
@@ -105,6 +107,8 @@ class FakeRunner:
                 return self._error(*self.branches_error)
             return httpx.Response(200, json={"repo": body["repo"], "default": "main", "fetched": True,
                                              "fetch_error": None, "branches": self.branches})
+        if (method, path) == ("GET", "/models"):
+            return self._error(*self.models_error) if self.models_error else httpx.Response(200, json=self.models)
         if (method, path) == ("GET", "/repos"):
             return httpx.Response(200, json={"repos": self.repos})
         if (method, path) == ("POST", "/jobs"):
@@ -113,7 +117,7 @@ class FakeRunner:
                    "minutes": (body.get("limits") or {}).get("minutes"), "branch": f"agent/{job_id}",
                    "branch_deleted": False, "brief": body["brief"], "result": None, "notes": [], "events": [],
                    "base_ref": body.get("base_ref"), "project": body.get("project"), "offline": body.get("offline", False),
-                   "base_sha": "abc", **self.base}
+                   "model": body.get("model"), "base_sha": "abc", **self.base}
             self.jobs[job_id] = job
             self._event(job, "worktree", {"path": f"/runs/{job_id}", "branch": job["branch"], "base_sha": "abc", **self.base})
             self._event(job, "invocation", {"number": 1, "kind": "brief", "resume": None, "minutes": 45})
@@ -567,7 +571,7 @@ def test_a_completed_job_becomes_a_message_with_diff_and_tests_and_an_effect(cli
     summary = store.summary(store.get(task_id))
     assert summary["current_step"] == "Claude Code al lavoro"
     assert summary["external"] == {"job_id": job["job_id"], "branch": job["branch"], "diff_stat": None,
-                                   "changed_paths": None, "commit": None, "tests": None, "seconds": None,
+                                   "changed_paths": None, "commit": None, "tests": None, "seconds": None, "model": None,
                                    "branch_deleted": False, "published": None}
 
     on.complete(job["job_id"])
@@ -583,7 +587,7 @@ def test_a_completed_job_becomes_a_message_with_diff_and_tests_and_an_effect(cli
     assert summary["external"] == {
         "job_id": job["job_id"], "branch": job["branch"], "diff_stat": DIFF_STAT, "changed_paths": ["backend/app/x.py"],
         "commit": "c0ffee1", "tests": {"command": ["make", "test"], "exit_code": 0, "timed_out": False},
-        "seconds": 65.4, "branch_deleted": False, "published": None}
+        "seconds": 65.4, "model": None, "branch_deleted": False, "published": None}
     assert summary["effects"] == {"total": 1, "reversible": 1}
     [effect] = events(task_id, "effect")
     assert effect == {"tool": "start_external_task", "args": {"job_id": job["job_id"]},

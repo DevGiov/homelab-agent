@@ -222,6 +222,7 @@ export interface ContinueRequest extends StartFlags {
   request?: string;
   base_ref?: string;
   publish?: boolean;
+  model?: string;
 }
 
 export const continueProject = (slug: string, body: ContinueRequest): Promise<TaskSummary> => http.post(`${projectPath(slug)}/continue`, body);

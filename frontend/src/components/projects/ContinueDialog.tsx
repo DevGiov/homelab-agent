@@ -7,12 +7,13 @@ import { CONTINUE_REQUEST, continueProject, projectErrorMessage, type ProjectDet
 import { useApprovedRepos, type BranchesState } from '../../hooks/useBranches';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useModalFocus } from '../../hooks/useModalFocus';
+import { useModels } from '../../hooks/useModels';
 import { branchOption } from '../../utils/branchLabels';
 import { readLastCli, saveLastCli } from '../../utils/externalPrefs';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { saveButtonClass, secondaryButtonClass } from '../settings/channels/channelStyles';
 import { inputClass, labelClass } from '../settings/providers/providerStyles';
-import { BaseField, CliField, FieldError, PublishField } from '../tasks/StartFields';
+import { BaseField, CliField, FieldError, ModelField, PublishField } from '../tasks/StartFields';
 
 /** I rami che l'elenco del remoto contiene: un altro ramo della scheda non si può controllare da qui. */
 const LISTED_PREFIX = /^(wip|agent)\//;
@@ -36,6 +37,11 @@ export const ContinueDialog: React.FC<Props> = ({ project, info, branches, from,
   const clis = useMemo(() => info.clis.filter((c) => c.enabled && c.available), [info]);
   const [cli, setCli] = useState<string>(readLastCli);
   const chosenCli = clis.some((c) => c.id === cli) ? cli : clis[0]?.id ?? '';
+  // Il modello si sceglie solo per una CLI che ce l'ha in casa
+  const local = clis.some((c) => c.id === chosenCli && c.local);
+  const models = useModels(local);
+  const [model, setModel] = useState('');
+  const chosenModel = local && models.data?.models.some((m) => m.name === model) ? model : '';
   const [request, setRequest] = useState(CONTINUE_REQUEST);
   const [picked, setPicked] = useState<string | null>(from);
   const [publish, setPublish] = useState(false);
@@ -74,6 +80,7 @@ export const ContinueDialog: React.FC<Props> = ({ project, info, branches, from,
             ...(request.trim() ? { request: request.trim() } : {}),
             ...(baseRef ? { base_ref: baseRef } : {}),
             ...(publish && !approved ? { publish: true } : {}),
+            ...(chosenModel ? { model: chosenModel } : {}),
             ...flags,
           }),
         confirm,
@@ -124,6 +131,7 @@ export const ContinueDialog: React.FC<Props> = ({ project, info, branches, from,
           className="stack-y-3"
         >
           <CliField clis={clis} value={chosenCli} onChange={setCli} disabled={busy} error={errorFor('cli')} />
+          {local && <ModelField models={models} value={chosenModel} onChange={setModel} disabled={busy} error={errorFor('model')} />}
           <div className="stack-y-1">
             <label htmlFor={`${id}-request`} className={labelClass}>
               Richiesta

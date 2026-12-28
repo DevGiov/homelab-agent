@@ -50,6 +50,7 @@ class Continue(BaseModel):
     publish: bool = False
     allow_exit: bool = False
     allow_double: bool = False
+    model: Optional[str] = None  # il modello di una CLI con il modello in casa (T7_4_CONTRACT, 4.1)
 
 
 class FileWrite(BaseModel):
@@ -101,7 +102,7 @@ def continue_project(slug: str, body: Continue):
     errori di `POST /v1/tasks/external`."""
     try:
         return service.continue_project(slug, body.cli, body.request, body.base_ref, body.publish, body.allow_exit,
-                                        body.allow_double)
+                                        body.allow_double, model=body.model)
     except ExecutorError as e:
         _raise(e)
 

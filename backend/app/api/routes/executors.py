@@ -25,6 +25,13 @@ def get_repos():
         raise HTTPException(status_code=e.status, detail=e.detail) from e
 
 
+@router.get("/v1/executors/models", dependencies=[Depends(verify_api_key)])
+def get_models():
+    """I modelli per le CLI con il modello in casa: `{"models": [{name, context, loaded, configured}], "default", "in_use",
+    "reason"}`. Con il runner spento o senza il server dei modelli l'elenco è vuoto e `reason` dice perché."""
+    return service.models()
+
+
 @router.get("/v1/executors/branches", dependencies=[Depends(verify_api_key)])
 def get_branches(repo: str):
     """I rami `wip/` e `agent/` di un repository, come li dà il runner: `{"repo", "default", "fetched", "fetch_error",
