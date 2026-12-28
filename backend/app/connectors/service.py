@@ -15,7 +15,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, DefaultDict, Dict, List, Mapping, Optional, Tuple, Union
 
-from app.connectors import registry, store
+from app.connectors import history, registry, store
 from app.connectors.base import (
     CONFIRM,
     FREE,
@@ -30,6 +30,7 @@ from app.connectors.base import (
     ThingError,
 )
 from app.connectors.store import Entry
+from app.core.local_time import local_iso
 from app.security.flows import Label
 
 logger = logging.getLogger("connectors")
@@ -48,6 +49,7 @@ READ_BACK_DELAY = 0.5
 # Lo stesso comando di nuovo entro questo tempo non riparte: due richieste insieme sono una sola azione
 REPEAT_SECONDS = 10.0
 MEMBERS_SHOWN = 5
+MAX_HISTORY_THINGS = 5
 
 _RANK = {FREE: 0, CONFIRM: 1, PROTECTED: 2}
 
@@ -276,6 +278,47 @@ def read_thing(qualified_id: Any) -> Tuple[Dict[str, Any], Label]:
     if recall_destination() is not None:
         return {**shown, "withheld": WITHHELD}, Label.INTERNAL
     return {**shown, **_state(thing.resource.reading)}, Label.PRIVATE
+
+
+def read_history(ids: List[Any], frm: Any, to: Any = None, per: Any = None) -> Tuple[Dict[str, Any], Label]:
+    """Lo storico di una o più cose e la sua etichetta, con le regole di `read_thing`."""
+    from app.agent.llm_calls import recall_destination
+
+    span = history.period(frm, to, per)
+    wanted = list(dict.fromkeys(str(i).strip() for i in ids))
+    if len(wanted) > MAX_HISTORY_THINGS:
+        raise ThingError(f"Al massimo {MAX_HISTORY_THINGS} cose per volta.")
+    found = [find(i) for i in wanted]  # tutte scelte dall'utente, prima di chiedere lo storico di una
+    cap = history.MAX_ROWS // len(found)
+    label, things = Label.INTERNAL, []
+    for thing in found:
+        shown: Dict[str, Any] = {"id": thing.id, "name": thing.resource.name, "area": thing.resource.area,
+                                 "kind": thing.resource.kind_label}
+        things.append(shown)
+        if thing.private and recall_destination() is not None:
+            shown["withheld"] = WITHHELD
+            continue
+        if thing.private:
+            label = Label.PRIVATE
+        try:
+            data = thing.connector.history(thing.resource.id, span)
+        except ThingError as e:
+            shown["error"] = str(e)
+            continue
+        shown["unit"] = data.unit
+        if data.counter:
+            shown["total_change"] = round(sum(values["change"] for _, values in data.rows), 3)
+        shown["rows"] = [{"start": local_iso(start.isoformat()), **values} for start, values in data.rows[-cap:]]
+        if not data.rows:
+            shown["note"] = "Nessun dato in questo periodo: la cronologia dettagliata si conserva solo per pochi giorni."
+        elif len(data.rows) > cap:
+            shown["note"] = (f"Ci sono solo le ultime {cap} righe di {len(data.rows)}: per il resto usa `per` = day o un "
+                             "periodo più corto.")
+    result = {"from": local_iso(span.start.isoformat()), "to": local_iso(span.end.isoformat()), "per": span.per,
+              "things": things}
+    if span.clipped:
+        result["note"] = f"Periodo accorciato: al massimo {history.MAX_DAYS[span.per]} giorni per `per` = {span.per}."
+    return result, label
 
 
 def _state(reading: Reading) -> Dict[str, Any]:

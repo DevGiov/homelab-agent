@@ -9,10 +9,14 @@ livello si propone e quali azioni ha. Un tipo che non c'è si propone «Protetto
 per capire che cos'è una cosa.
 """
 import json
+import math
 import re
 import socket
-from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple, Union
+from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
+from urllib.parse import quote
 
 import httpx
 from websockets.exceptions import WebSocketException
@@ -26,17 +30,22 @@ from app.connectors.base import (
     Action,
     ChoiceValue,
     ConnectorError,
+    History,
     NumberValue,
     OutcomeUnknown,
     Reading,
     Resource,
+    ThingError,
     clean_name,
 )
+from app.connectors.history import Period, summarize
 
 CONNECT_TIMEOUT = 3.0
 READ_TIMEOUT = 5.0
 # Un comando risponde quando il servizio ha finito: una serratura o una radio lenta possono metterci di più
 ACT_TIMEOUT = 10.0
+# Mesi di statistiche, o giorni di cronologia di un sensore che cambia di continuo
+HISTORY_TIMEOUT = 20.0
 MAX_WS_MESSAGE = 32 * 1024 * 1024  # il registro delle entità di un impianto grande arriva in un solo messaggio
 
 _ENTITY_ID = re.compile(r"^[a-z0-9_]+\.[a-z0-9_]+$")
@@ -133,6 +142,25 @@ def _hvac_modes(attrs: Mapping[str, Any]) -> Optional[ChoiceValue]:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _number(state: Any) -> Optional[float]:
+    try:
+        value = float(state)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _utc(instant: datetime) -> str:
+    return instant.astimezone(timezone.utc).isoformat()
+
+
+def _instant(value: Any) -> datetime:
+    """Un istante di Home Assistant: millisecondi dall'epoca (statistiche) o testo ISO con il fuso."""
+    if _is_number(value):
+        return datetime.fromtimestamp(value / 1000, tz=timezone.utc).astimezone()
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone()
 
 
 _SET_TEMPERATURE = Action("set_temperature", "Imposta la temperatura", confirmed_by="temperature")
@@ -269,6 +297,57 @@ class HomeAssistantConnector:
             raise ConnectorError(UNEXPECTED)
         return _reading(resource_id.split(".", 1)[0], raw)
 
+    def history(self, resource_id: str, span: Period) -> History:
+        """Le statistiche di Home Assistant (API WebSocket del registratore); se non ce ne sono (un'entità senza
+        `state_class`, un comando che non c'è) la cronologia degli stati, che dura pochi giorni."""
+        raw = self._get(f"/api/states/{self._checked(resource_id)}")
+        attrs = raw.get("attributes") or {} if isinstance(raw, dict) else {}
+        unit = clean_name(attrs.get("unit_of_measurement"), "")
+        state_class = attrs.get("state_class")
+        counter = state_class in ("total", "total_increasing")
+        try:
+            rows = self._statistics(resource_id, span, counter)
+        except ConnectorError:
+            rows = ()
+        if rows:
+            return History(counter, rows, unit)
+        return replace(summarize(self._samples(resource_id, span), span, state_class), unit=unit)
+
+    def _statistics(self, resource_id: str, span: Period, counter: bool) -> Tuple[Tuple[datetime, Dict[str, float]], ...]:
+        keys = ("change",) if counter else ("min", "mean", "max")
+        with self._websocket(UNREACHABLE) as ws:
+            ws.send(json.dumps({"id": 1, "type": "recorder/statistics_during_period", "statistic_ids": [resource_id],
+                                "start_time": _utc(span.start), "end_time": _utc(span.end), "period": span.per,
+                                "types": list(keys)}))
+            answer = self._receive(ws, "result", HISTORY_TIMEOUT)
+            rows = []
+            # Un comando rifiutato non ha `result`: come un'entità senza statistiche
+            for item in (answer.get("result") or {}).get(resource_id, []):
+                values = {k: round(item[k], 3) for k in keys if _is_number(item.get(k))}
+                if values:
+                    rows.append((_instant(item["start"]), values))
+        return tuple(rows)
+
+    def _samples(self, resource_id: str, span: Period) -> List[Tuple[datetime, Optional[float]]]:
+        """La cronologia degli stati come (da quando, valore); None dove lo stato non è un numero."""
+        # `end_time`: senza, Home Assistant dà un giorno solo dall'inizio
+        params = {"filter_entity_id": resource_id, "end_time": _utc(span.end), "minimal_response": "", "no_attributes": ""}
+        try:
+            found = self._request("GET", f"/api/history/period/{quote(_utc(span.start))}", params=params,
+                                  timeout=HISTORY_TIMEOUT).json()
+            samples, words = [], set()
+            for item in (found[0] if found else []):
+                value = _number(item.get("state"))
+                if value is None:
+                    words.add(item.get("state"))
+                when = _instant(item.get("last_changed") or item.get("last_updated"))
+                samples.append((max(when, span.start), value))
+        except (KeyError, TypeError, AttributeError, ValueError, IndexError) as e:
+            raise ConnectorError(UNEXPECTED) from e
+        if words - {"unavailable", "unknown"} and all(value is None for _, value in samples):
+            raise ThingError("Questa cosa non ha valori numerici: lo storico c'è solo per le misure e i contatori.")
+        return samples
+
     def act(self, resource_id: str, action_id: str, value: Any = None) -> None:
         domain = self._checked(resource_id).split(".", 1)[0]
         op = next((o for o in _OPS.get(domain, ()) if o.action.id == action_id), None)
@@ -297,13 +376,15 @@ class HomeAssistantConnector:
         except ValueError as e:
             raise ConnectorError(UNEXPECTED) from e
 
-    def _request(self, method: str, path: str, *, timeout: float, json: Any = None) -> httpx.Response:
+    def _request(self, method: str, path: str, *, timeout: float, json: Any = None,
+                 params: Optional[Mapping[str, str]] = None) -> httpx.Response:
         """Una richiesta, senza seguire i reindirizzamenti (il token andrebbe a un altro indirizzo) né i proxy
         dell'ambiente. Gli errori non portano il testo dell'eccezione, che contiene l'indirizzo."""
         base, token = self._access()
         try:
             with httpx.Client(timeout=httpx.Timeout(timeout, connect=CONNECT_TIMEOUT), trust_env=False) as client:
-                response = client.request(method, f"{base}{path}", json=json, headers={"Authorization": f"Bearer {token}"})
+                response = client.request(method, f"{base}{path}", json=json, params=params,
+                                          headers={"Authorization": f"Bearer {token}"})
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
             raise ConnectorError(UNREACHABLE) from e
         except httpx.HTTPError as e:
@@ -320,8 +401,9 @@ class HomeAssistantConnector:
             raise ConnectorError(f"Home Assistant ha rifiutato la richiesta (HTTP {response.status_code}).")
         return response
 
-    def _registries(self) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-        """(nome di ogni area, dispositivi per id, entità registrate per `entity_id`)."""
+    @contextmanager
+    def _websocket(self, failed: str) -> Iterator[Any]:
+        """La connessione WebSocket già autenticata. `failed`: il messaggio se non riesce."""
         base, token = self._access()
         try:
             # Con un socket già aperto la libreria non segue reindirizzamenti: il token andrebbe a un altro indirizzo
@@ -330,24 +412,29 @@ class HomeAssistantConnector:
                 self._receive(ws, "auth_required")
                 ws.send(json.dumps({"type": "auth", "access_token": token}))
                 self._receive(ws, "auth_ok")
-                found = {}
-                for number, name in enumerate(_REGISTRIES, 1):
-                    ws.send(json.dumps({"id": number, "type": f"config/{name}_registry/list"}))
-                    answer = self._receive(ws, "result")
-                    if not answer.get("success"):
-                        raise ConnectorError(UNAUTHORIZED)
-                    found[name] = answer["result"]
-            return ({a["area_id"]: clean_name(a.get("name"), a["area_id"]) for a in found["area"]},
-                    {d["id"]: d for d in found["device"]}, {e["entity_id"]: e for e in found["entity"]})
+                yield ws
         except (OSError, WebSocketException) as e:
-            raise ConnectorError("Home Assistant non dà l'elenco delle aree: la connessione WebSocket (`/api/websocket`) "
-                                 "non riesce.") from e
+            raise ConnectorError(failed) from e
         except (KeyError, TypeError, AttributeError, ValueError) as e:
             raise ConnectorError(UNEXPECTED) from e
 
+    def _registries(self) -> Tuple[Dict[str, str], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+        """(nome di ogni area, dispositivi per id, entità registrate per `entity_id`)."""
+        with self._websocket("Home Assistant non dà l'elenco delle aree: la connessione WebSocket (`/api/websocket`) "
+                             "non riesce.") as ws:
+            found = {}
+            for number, name in enumerate(_REGISTRIES, 1):
+                ws.send(json.dumps({"id": number, "type": f"config/{name}_registry/list"}))
+                answer = self._receive(ws, "result")
+                if not answer.get("success"):
+                    raise ConnectorError(UNAUTHORIZED)
+                found[name] = answer["result"]
+            return ({a["area_id"]: clean_name(a.get("name"), a["area_id"]) for a in found["area"]},
+                    {d["id"]: d for d in found["device"]}, {e["entity_id"]: e for e in found["entity"]})
+
     @staticmethod
-    def _receive(ws: Any, wanted: str) -> Dict[str, Any]:
-        message = json.loads(ws.recv(timeout=READ_TIMEOUT))
+    def _receive(ws: Any, wanted: str, timeout: float = READ_TIMEOUT) -> Dict[str, Any]:
+        message = json.loads(ws.recv(timeout=timeout))
         if message.get("type") == "auth_invalid":
             raise ConnectorError(UNAUTHORIZED)
         if message.get("type") != wanted:

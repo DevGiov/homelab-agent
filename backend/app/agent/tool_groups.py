@@ -60,7 +60,7 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "calendar": "calendar events, calendars and reminders at a day or time: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
-    "things": "real-world things the user connected (house, devices, systems): list them, read their state, act on them",
+    "things": "real-world things the user connected (house, devices, systems): list them, read their state and its history (consumption, temperatures over past days), act on them",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
