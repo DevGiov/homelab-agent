@@ -97,7 +97,7 @@ Un'app minima, sui dispositivi veri. Ognuna può cambiare il disegno.
 
 | # | Scelta | Consiglio |
 | :--- | :--- | :--- |
-| 1 | Installare gli strumenti Android sul computer (circa 5 GB) e collegare i due dispositivi | Sì: senza M0 il resto è teoria |
+| 1 | Attivare la modalità sviluppatore su telefono e orologio e collegarli una volta al computer (gli strumenti Android ci sono già) | Sì: senza M0 il resto è teoria |
 | 2 | Partire da M1 mentre si preparano i dispositivi | Sì |
 | 3 | Quanto audio tenere sull'orologio | 1 GB, 7 giorni |
 | 4 | Account Apple | Gratuito per provare; a pagamento solo se l'app si usa davvero |
