@@ -157,6 +157,30 @@ def test_the_command_may_carry_the_bot_name_and_blank_messages_are_ignored(env):
     assert len(env.channel.sent) == 1 and env.current_graph.states == []
 
 
+@pytest.mark.parametrize("command", ["/nuova", "/new", "/clear", "/Clear", "/new@mio_bot"])
+def test_new_and_clear_open_a_new_conversation_like_nuova(env, command):
+    env.say("uno")
+    first = env.thread()
+    env.say(command)
+    assert env.channel.texts()[-1] == "Conversazione nuova aperta." and env.thread() != first
+    assert len(env.current_graph.states) == 1
+    assert len(thread_store.get_thread_messages(first)) == 2  # non si cancella niente
+
+
+@pytest.mark.parametrize("text", ["/reset", "/compact", "/clear tutto", "/model@mio_bot qwen", "/che_cosa\nsai fare"])
+def test_an_unknown_command_gets_the_list_and_not_the_model(env, text):
+    env.say(text)
+    assert env.channel.texts() == [hub_module.UNKNOWN_COMMAND]
+    assert all(c in hub_module.UNKNOWN_COMMAND for c in ("/nuova", "/new", "/clear", "/stop", "/link", "/note", "/task", "/projects"))
+    assert env.current_graph.states == []
+
+
+@pytest.mark.parametrize("text", ["/etc/hosts non si legge", "/ e basta", "prova /new", "//new"])
+def test_a_path_or_a_slash_in_a_sentence_is_a_message(env, text):
+    env.say(text)
+    assert [s["task"] for s in env.current_graph.states] == [text]
+
+
 def test_the_user_message_may_carry_images(env):
     env.say("guarda", images=("data:image/png;base64,AA",))
     assert env.current_graph.states[0]["images"] == ["data:image/png;base64,AA"]

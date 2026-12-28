@@ -313,6 +313,19 @@ describe('App: una URL per ogni conversazione', () => {
     expect(document.title).toBe('Nuova conversazione · Assistente');
   });
 
+  it.each(['/new', '/clear'])('%s nel campo apre una conversazione nuova senza mandare né cancellare niente', async (command) => {
+    const { requests } = setupBackend();
+    await renderAt('/c/thr-1');
+    await screen.findByText('Messaggio di thr-1');
+    const box = screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: command } });
+    fireEvent.keyDown(box, { key: 'Enter' });
+    await waitFor(() => expect(here()).toBe('/'));
+    expect(screen.queryByText('Messaggio di thr-1')).toBeNull();
+    expect(box.value).toBe('');
+    expect(requests.filter((r) => r.method === 'POST' || r.method === 'DELETE')).toEqual([]);
+  });
+
   it('al primo messaggio la conversazione nuova prende il suo id al posto di /', async () => {
     const { requests } = setupBackend();
     await renderAt('/');
