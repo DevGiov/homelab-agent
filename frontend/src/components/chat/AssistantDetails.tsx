@@ -1,23 +1,18 @@
 import React from 'react';
 import { Globe, AlertTriangle, Lock } from 'lucide-react';
-import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
-import { pendingApproval } from '../../utils/approvalCard';
 import { fallbackNotice } from '../../utils/chatMessages';
 import { ExecutionTraceViewer } from '../ExecutionTraceViewer';
-import { InlineApprovalCard } from '../InlineApprovalCard';
 import { PlanViewer } from '../PlanViewer';
 
 interface AssistantDetailsProps {
   message: FormattedMessage;
-  threadId: string | null;
   isLoading: boolean;
   onExecutePlan: (summary: string) => void;
   /** Presente se la risposta si può rigenerare con il provider di ripiego. */
   onAnswerLocally?: () => void;
   /** Rifà la risposta con il provider da cui il turno ha ripiegato, dopo una conferma. */
   onRedo?: () => void;
-  onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
 }
 
 /** Avviso dei ricordi pertinenti che il provider del turno non poteva ricevere (SENSITIVITY_DESIGN 9.7). */
@@ -35,17 +30,14 @@ function domainOf(url: string): string {
   }
 }
 
-/** Viste inline sotto la risposta: piano, approvazione, trace di esecuzione, avvisi di ripiego al modello locale e fonti web. */
+/** Viste inline sotto la risposta: piano, trace di esecuzione, avvisi di ripiego al modello locale e fonti web. */
 export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
   message: msg,
-  threadId,
   isLoading,
   onExecutePlan,
-  onApprovalResolved,
   onAnswerLocally,
   onRedo,
 }) => {
-  const approval = pendingApproval(msg);
   const sources = msg.web_prefetch?.sources ?? [];
   const fallbacks = msg.fallbacks ?? [];
   const withheld = msg.memory_withheld;
@@ -60,17 +52,6 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
           // I `nodes` con il loro stato ci sono solo per un piano in esecuzione o eseguito: non si fa ripartire
           onExecutePlan={msg.plan_structure?.nodes ? undefined : onExecutePlan}
           isLoading={isLoading}
-        />
-      )}
-
-      {approval && (
-        <InlineApprovalCard
-          {...approval}
-          threadId={threadId}
-          isResolvedInitially={msg.approval_resolved}
-          resolvedActionInitially={msg.approval_action}
-          // Il messaggio non si muta: chi ha lo stato (useChat) segna la scheda decisa
-          onResolved={(action, res) => onApprovalResolved?.(approval.requestId, action, res)}
         />
       )}
 

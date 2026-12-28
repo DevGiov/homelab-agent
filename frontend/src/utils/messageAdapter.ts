@@ -46,6 +46,7 @@ export function adaptChatResponseToMessage(
     command_prefix: response.command_prefix,
     risk_reason: response.risk_reason,
     expires_at: response.expires_at,
+    question: response.question,
     auto_review: response.auto_review,
     security_mode: response.security_mode,
     sensitivity: response.sensitivity,
@@ -55,5 +56,6 @@ export function adaptChatResponseToMessage(
     task_id: response.task_id ?? response.task?.task_id,
     // Solo se vero: cambiando versione del messaggio la riga non deve sparire
     ...(response.incognito_lost ? { incognito_lost: true } : {}),
+    ...(response.replaces_message_id ? { replaces_message_id: response.replaces_message_id } : {}),
   };
 }

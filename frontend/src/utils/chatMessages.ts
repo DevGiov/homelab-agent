@@ -12,6 +12,7 @@ import type {
   StreamSnapshot,
   WebPrefetchData,
 } from '../api/chat';
+import { approvalRequest } from './approvalCard';
 import { adaptChatResponseToMessage } from './messageAdapter';
 
 /** Contenuto del pannello diagnostica: riflette l'ultima risposta dell'assistente. */
@@ -189,14 +190,30 @@ export function webPrefetchFromEvent(
   return current;
 }
 
-/** Dallo storico: una richiesta di approvazione seguita da altri messaggi è già stata decisa (o è superata). */
+/**
+ * Dallo storico, per una richiesta di cui il server non dice lo stato (`approval_state`): se è seguita da altri messaggi
+ * è già stata decisa (o è superata).
+ */
 export function markResolvedApprovals(messages: FormattedMessage[]): FormattedMessage[] {
-  return messages.map((m, i) => (m.approval_required && i < messages.length - 1 ? { ...m, approval_resolved: true } : m));
+  return messages.map((m, i) => (m.approval_required && !m.approval_state && i < messages.length - 1 ? { ...m, approval_resolved: true } : m));
 }
 
 /** La richiesta di approvazione `requestId` sta in questo messaggio (nei suoi campi o in un passo della trace). */
 const hasApprovalRequest = (m: FormattedMessage, requestId: string) =>
-  m.request_id === requestId || Boolean(m.execution_trace?.some((t) => t.request_id === requestId));
+  m.request_id === requestId || m.approval_state?.request_id === requestId || Boolean(m.execution_trace?.some((t) => t.request_id === requestId));
+
+/**
+ * La risposta di un turno ripreso ha preso il posto della richiesta (`replaces_message_id`): la richiesta esce dall'elenco e
+ * la risposta ne prende l'id. La richiesta si riconosce dall'id salvato, o da `requestId` se è arrivata in streaming a
+ * questa pagina, che le ha dato un id suo.
+ */
+export function takeRequestPlace(messages: FormattedMessage[], requestId?: string): FormattedMessage[] {
+  const answer = messages.find((m) => m.replaces_message_id);
+  if (!answer) return messages;
+  const { replaces_message_id: replaced, ...rest } = answer;
+  const isRequest = (m: FormattedMessage) => m.id === replaced || Boolean(requestId && approvalRequest(m)?.requestId === requestId);
+  return messages.flatMap((m) => (m === answer ? [{ ...rest, id: replaced! }] : isRequest(m) ? [] : [m]));
+}
 
 /** Segna decisa la scheda di approvazione `requestId` (da un'altra scheda, dal pannello o dalla scheda stessa): nuovo stato, nessuna mutazione. */
 export function markApprovalResolved(messages: FormattedMessage[], requestId: string, action: string): FormattedMessage[] {

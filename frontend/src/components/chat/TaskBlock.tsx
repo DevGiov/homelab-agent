@@ -4,13 +4,13 @@ import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import { approvalOutcome, approvalWhat, isPendingApproval, OUTCOME_LABELS, taskBlockLine, type TaskBlockData } from '../../utils/taskBlocks';
+import { outcomeOfAction } from '../../utils/approvalCard';
 import { ChatMessage, type MessageActions } from './ChatMessage';
 import { TaskCard } from './TaskCard';
 import { TaskDetailsLink } from './TaskDetailsLink';
 
 interface TaskBlockProps {
   block: TaskBlockData;
-  threadId: string | null;
   /** L'ultimo messaggio del blocco è l'ultimo della conversazione. */
   isLast: boolean;
   isLoading: boolean;
@@ -20,18 +20,16 @@ interface TaskBlockProps {
   editDefaults: { mode: AgentMode | 'auto'; model: ModelRef | null };
 }
 
-/** Con la decisione presa in questa pagina (la riga del task non è ancora riletta) l'esito è quello della scheda. */
-const LOCAL_ACTIONS: Record<string, string> = { approve: 'approved', approve_thread: 'approved', approve_always: 'approved', deny: 'denied' };
-
 /** Una richiesta già decisa, nel dettaglio di un blocco chiuso: che cosa chiedeva e com'è andata. */
 export const ApprovalRow: React.FC<{ message: FormattedMessage; outcome: string | null }> = ({ message, outcome }) => {
-  const decided = outcome ?? (message.approval_action ? LOCAL_ACTIONS[message.approval_action] ?? null : null);
+  const decided = outcome ?? (message.approval_action ? outcomeOfAction(message.approval_action) : null);
+  const what = approvalWhat(message);
   const Icon = decided === 'approved' ? ShieldCheck : ShieldAlert;
   return (
     <p className="flex items-start gap-1.5 text-xs text-fg-muted [overflow-wrap:anywhere]" data-testid="approval-row">
       <Icon size={12} className="shrink-0 mt-0.5 text-accent-text" aria-hidden="true" />
       <span>
-        Approvazione: <span className="font-mono text-fg">{approvalWhat(message)}</span>
+        Approvazione: <span className={what.question ? 'text-fg' : 'font-mono text-fg'}>{what.text}</span>
         {decided && <> — {OUTCOME_LABELS[decided] ?? decided}</>}
       </span>
     </p>
@@ -44,14 +42,14 @@ export const ApprovalRow: React.FC<{ message: FormattedMessage; outcome: string 
  * sopra ("In background · 3 passi · 27 s · 1 approvazione") che apre la scheda, le approvazioni con il loro esito e i passi.
  * Nessun messaggio si cancella: è la vista.
  */
-export const TaskBlock: React.FC<TaskBlockProps> = ({ block, threadId, isLast, isLoading, isPaused, actions, models, editDefaults }) => {
+export const TaskBlock: React.FC<TaskBlockProps> = ({ block, isLast, isLoading, isPaused, actions, models, editDefaults }) => {
   const [open, setOpen] = useState(false);
   const { summary, result } = block;
   const pending = block.approvals.filter((m) => isPendingApproval(m, block));
   const decided = block.approvals.filter((m) => !pending.includes(m));
   // Lo stato salvato nel messaggio di presa in carico è quello di allora: la riga del task, riletta con la cronologia, è più recente
   const card: FormattedMessage = summary && block.card.task ? { ...block.card, task: { ...block.card.task, status: summary.status } } : block.card;
-  const common = { threadId, isLoading, isPaused, actions, models, editDefaults };
+  const common = { isLoading, isPaused, actions, models, editDefaults };
 
   return (
     <div className="stack-y-3 sm:stack-y-4 min-w-0" data-testid="task-block" data-task-id={block.taskId}>

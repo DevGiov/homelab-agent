@@ -1,11 +1,12 @@
-import React from 'react';
-import { Check, CheckCircle, Shield, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { Check, CheckCircle, MessageSquare, Shield, Trash2, X } from 'lucide-react';
 import {
   clearExpiredAutomationApprovals,
   deleteAutomationApproval,
   resolveAutomationApproval,
   type AutomationApprovalItem,
 } from '../../api/automationRuns';
+import type { ApprovalAction, ResolveApprovalResponse } from '../../api/approvals';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useOnceCountdown } from '../../hooks/useOnceCountdown';
 import { clock } from '../../utils/clock';
@@ -20,15 +21,27 @@ interface ApprovalsTabProps {
   approvals: AutomationApprovalItem[];
   notify: Notify;
   reload: () => void;
+  /** Apre la conversazione di una richiesta nata in chat. */
+  onOpenConversation?: (threadId: string) => void;
+  /** La richiesta di una chat è stata decisa da qui: la conversazione aperta riprende. */
+  onApprovalResolved?: (requestId: string, action: ApprovalAction, res: ResolveApprovalResponse) => void;
 }
+
+/** La conversazione di una richiesta che non è di una run (`run_id` è l'id del thread). */
+const chatThreadOf = (apr: AutomationApprovalItem): string | null =>
+  apr.step_run_id || apr.run_id === 'chat_session' ? null : apr.run_id;
 
 interface ApprovalEntryProps {
   apr: AutomationApprovalItem;
+  /** La decisione è partita: non se ne manda un'altra. */
+  busy: boolean;
   onResolve: (action: 'approve' | 'deny') => void;
   onRemove: () => void;
+  onOpenConversation?: (threadId: string) => void;
 }
 
-const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, onResolve, onRemove }) => {
+const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, busy, onResolve, onRemove, onOpenConversation }) => {
+  const threadId = chatThreadOf(apr);
   const isWorkflow = Boolean(apr.step_run_id);
   const isThing = isThingApproval(apr.tool_name, apr.command_prefix);
   const { secondsLeft } = useOnceCountdown({
@@ -49,7 +62,9 @@ const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, onResolve, onRemove 
           </span>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h4 className="text-xs font-bold text-fg">{isThing ? 'Azione da confermare' : `Azione Richiesta: ${apr.tool_name}`}</h4>
+              <h4 className="text-xs font-bold text-fg [overflow-wrap:anywhere]">
+                {apr.question && !isThing ? apr.question : isThing ? 'Azione da confermare' : `Azione Richiesta: ${apr.tool_name}`}
+              </h4>
               <span
                 className={`px-2 py-0.5 rounded-sm text-xs font-semibold border ${
                   isWorkflow ? 'bg-accent/15 text-accent-text border-accent/30' : 'bg-sky-500/15 text-sky-300 border-sky-500/30'
@@ -69,18 +84,29 @@ const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, onResolve, onRemove 
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {threadId && onOpenConversation && (
+            <button
+              type="button"
+              onClick={() => onOpenConversation(threadId)}
+              className="px-3 py-1.5 min-h-10 md:min-h-0 rounded-lg border border-border text-xs font-medium text-accent-text flex items-center gap-1 hover:border-accent transition cursor-pointer"
+            >
+              <MessageSquare size={14} aria-hidden="true" /> Apri la chat
+            </button>
+          )}
           {!expired && (
             <>
               <button
                 onClick={() => onResolve('approve')}
-                className={`px-3 py-1.5 ${STATUS_BUTTON.success} rounded-lg text-xs font-medium flex items-center gap-1 shadow-xs transition`}
+                disabled={busy}
+                className={`px-3 py-1.5 min-h-10 md:min-h-0 ${STATUS_BUTTON.success} rounded-lg text-xs font-medium flex items-center gap-1 shadow-xs transition disabled:opacity-50 cursor-pointer`}
               >
                 <Check size={14} /> Approva ed Esegui
               </button>
               <button
                 onClick={() => onResolve('deny')}
-                className={`px-3 py-1.5 ${STATUS_BUTTON.danger} rounded-lg text-xs font-medium flex items-center gap-1 transition`}
+                disabled={busy}
+                className={`px-3 py-1.5 min-h-10 md:min-h-0 ${STATUS_BUTTON.danger} rounded-lg text-xs font-medium flex items-center gap-1 transition disabled:opacity-50 cursor-pointer`}
               >
                 <X size={14} /> Nega
               </button>
@@ -119,22 +145,32 @@ const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, onResolve, onRemove 
   );
 };
 
-export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, reload }) => {
+export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, reload, onOpenConversation, onApprovalResolved }) => {
   const { confirm, dialog } = useConfirm();
+  const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const attempt = async (action: () => Promise<string>, failure: string) => {
     try {
       notify('success', await action());
-      reload();
     } catch (err) {
       notify('error', `${failure}: ${formatApiError(err)}`);
     }
+    // Anche dopo un errore: la richiesta può essere già stata decisa o scaduta, e l'elenco lo deve dire
+    reload();
   };
 
-  const resolve = (apr: AutomationApprovalItem, action: 'approve' | 'deny') =>
-    attempt(async () => {
-      await resolveAutomationApproval(apr.run_id, apr.request_id, action);
+  const resolve = async (apr: AutomationApprovalItem, action: 'approve' | 'deny') => {
+    setBusy((ids) => new Set(ids).add(apr.request_id));
+    await attempt(async () => {
+      const res = await resolveAutomationApproval(apr.run_id, apr.request_id, action);
+      // Di una chat risponde come la strada della chat: il turno riprende, e la risposta arriva nella conversazione
+      if (chatThreadOf(apr)) {
+        onApprovalResolved?.(apr.request_id, action, res);
+        return `Richiesta ${action === 'approve' ? 'approvata' : 'negata'}${res.resumed ? ': il seguito arriva nella chat' : ''}.`;
+      }
       return `Richiesta ${action === 'approve' ? 'approvata ed eseguita' : 'negata'} con successo.`;
     }, 'Errore risoluzione');
+    setBusy((ids) => new Set([...ids].filter((id) => id !== apr.request_id)));
+  };
 
   const remove = async (requestId: string) => {
     if (!(await confirm({ message: 'Sei sicuro di voler eliminare questa richiesta di approvazione?' }))) return;
@@ -176,7 +212,14 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, r
       ) : (
         <div className="stack-y-3">
           {approvals.map((apr) => (
-            <ApprovalEntry key={apr.request_id} apr={apr} onResolve={(action) => resolve(apr, action)} onRemove={() => remove(apr.request_id)} />
+            <ApprovalEntry
+              key={apr.request_id}
+              apr={apr}
+              busy={busy.has(apr.request_id)}
+              onResolve={(action) => resolve(apr, action)}
+              onRemove={() => remove(apr.request_id)}
+              onOpenConversation={onOpenConversation}
+            />
           ))}
         </div>
       )}

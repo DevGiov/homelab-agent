@@ -1,19 +1,20 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
-import { ArrowDown, Bot, Sparkles } from 'lucide-react';
+import { ArrowDown, ArrowUp, Bot, Sparkles } from 'lucide-react';
 import type { AgentMode, FormattedMessage } from '../../api/chat';
 import type { ModelRef } from '../../api/providers';
 import type { TaskSummary } from '../../api/tasks';
 import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import type { CompactionNote as Note } from '../../api/threadContext';
+import { useOffscreen } from '../../hooks/useOffscreen';
 import { useStickToBottom } from '../../hooks/useStickToBottom';
 import { ChatMessage, type MessageActions } from './ChatMessage';
 import { CompactionNote } from './CompactionNote';
 import { QueuedMessages } from './QueuedMessages';
 import { TaskBlock } from './TaskBlock';
 import { ThinkingIndicator } from './ThinkingIndicator';
-import { pendingApproval } from '../../utils/approvalCard';
-import { groupTaskMessages } from '../../utils/taskBlocks';
+import { approvalDecision, approvalRequest } from '../../utils/approvalCard';
+import { groupTaskMessages, isPendingApproval, type ChatItem } from '../../utils/taskBlocks';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 import { placeCompactions } from '../../utils/compactionPlacement';
 import { useAssistantName } from '../../hooks/useAssistantName';
@@ -35,6 +36,22 @@ interface MessageListProps {
   onRemoveQueued?: (queueId: string) => void;
   /** I ripiegamenti nel riassunto (W23): ognuno si mostra subito dopo il messaggio che era l'ultimo in quel momento. */
   compactions?: Note[];
+}
+
+/** Le richieste che aspettano l'utente, nell'ordine in cui si vedono, e se ognuna è l'ultimo messaggio. */
+function waitingRequests(items: ChatItem[], total: number): Array<{ requestId: string; last: boolean }> {
+  return items.flatMap((item) => {
+    const messages =
+      item.kind === 'task'
+        ? item.block.approvals.filter((m) => isPendingApproval(m, item.block))
+        : item.message.sender === 'assistant' && !approvalDecision(item.message)
+          ? [item.message]
+          : [];
+    return messages.flatMap((m) => {
+      const requestId = approvalRequest(m)?.requestId;
+      return requestId ? [{ requestId, last: item.index === total - 1 }] : [];
+    });
+  });
 }
 
 const EmptyState = () => {
@@ -70,7 +87,7 @@ export const MessageList: React.FC<MessageListProps> = ({
   onRemoveQueued,
   compactions = [],
 }) => {
-  const { scroller, content, away, toBottom } = useStickToBottom<HTMLElement>();
+  const { scroller, content, away, toBottom, release } = useStickToBottom<HTMLElement>();
   const items = useMemo(() => groupTaskMessages(messages, taskSummaries), [messages, taskSummaries]);
 
   const notes = useMemo(() => placeCompactions(messages, items, compactions), [messages, items, compactions]);
@@ -84,8 +101,20 @@ export const MessageList: React.FC<MessageListProps> = ({
     if (before.threadId !== threadId || (written > before.written && !inCall)) toBottom();
   }, [threadId, written, inCall, toBottom]);
 
-  const last = messages[messages.length - 1];
-  const needsAnswer = Boolean(last && !last.approval_resolved && pendingApproval(last));
+  const waiting = waitingRequests(items, messages.length);
+  const needsAnswer = waiting.some((w) => w.last);
+  // Una richiesta più in alto (l'utente ha scritto altro): finché non è in vista, un pulsante ci porta
+  const higher = waiting.filter((w) => !w.last).at(-1)?.requestId ?? null;
+  const higherSelector = higher ? `[data-approval="${higher.replace(/["\\]/g, '\\$&')}"]` : null;
+  const higherHidden = useOffscreen(scroller, higherSelector, messages);
+  const jumpUp = !needsAnswer && higherSelector !== null && higherHidden;
+  const goToRequest = () => {
+    const card = scroller.current?.querySelector<HTMLElement>(higherSelector!);
+    if (!card) return;
+    release();
+    card.scrollIntoView({ block: 'center' });
+    card.focus({ preventScroll: true });
+  };
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
@@ -105,7 +134,6 @@ export const MessageList: React.FC<MessageListProps> = ({
           <TaskBlock
             key={`task:${item.block.taskId}`}
             block={item.block}
-            threadId={threadId}
             isLast={item.index === messages.length - 1}
             isLoading={isLoading}
             isPaused={isPaused}
@@ -117,7 +145,6 @@ export const MessageList: React.FC<MessageListProps> = ({
           <ChatMessage
             key={item.message.id}
             message={item.message}
-            threadId={threadId}
             isLast={item.index === messages.length - 1}
             isLoading={isLoading}
             isPaused={isPaused}
@@ -162,16 +189,16 @@ export const MessageList: React.FC<MessageListProps> = ({
       </div>
     </section>
 
-    {away && messages.length > 0 && (
+    {(jumpUp || (away && messages.length > 0)) && (
       <button
         type="button"
-        onClick={toBottom}
-        className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 min-h-10 rounded-full border px-4 text-xs font-medium shadow-lg cursor-pointer ${
-          needsAnswer ? `${STATUS_BUTTON.warning} border-transparent` : 'bg-panel border-border text-fg hover:border-accent'
+        onClick={jumpUp ? goToRequest : toBottom}
+        className={`absolute bottom-3 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1.5 min-h-10 rounded-full border px-4 text-xs font-medium whitespace-nowrap shadow-lg cursor-pointer ${
+          needsAnswer || jumpUp ? `${STATUS_BUTTON.warning} border-transparent` : 'bg-panel border-border text-fg hover:border-accent'
         }`}
       >
-        <ArrowDown size={14} aria-hidden="true" />
-        {needsAnswer ? 'Serve una conferma' : 'Ultimi messaggi'}
+        {jumpUp ? <ArrowUp size={14} aria-hidden="true" /> : <ArrowDown size={14} aria-hidden="true" />}
+        {needsAnswer || jumpUp ? 'Serve una conferma' : 'Ultimi messaggi'}
       </button>
     )}
     </div>

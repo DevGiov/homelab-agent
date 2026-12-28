@@ -7,7 +7,9 @@ import {
   finalizeMessage,
   hasText,
   markApprovalResolved,
+  markResolvedApprovals,
   mirrorToVersion,
+  takeRequestPlace,
   waitLabel,
   webPrefetchFromEvent,
 } from './chatMessages';
@@ -121,5 +123,33 @@ describe('waitLabel e hasText', () => {
     expect(hasText('  \n ')).toBe(false);
     expect(hasText(undefined)).toBe(false);
     expect(hasText(' a ')).toBe(true);
+  });
+});
+
+describe('approvazioni: la risposta al posto della richiesta', () => {
+  const msg = (id: string, extra: Partial<FormattedMessage> = {}): FormattedMessage => ({ id, sender: 'assistant', content: id, timestamp: '10:00', ...extra });
+  const ids = (messages: FormattedMessage[]) => messages.map((m) => [m.id, m.content]);
+
+  it('la richiesta con quell\'id esce e la risposta ne prende il posto e l\'id', () => {
+    const after = takeRequestPlace([msg('m1', { approval_required: true, request_id: 'apr_1' }), msg('res', { replaces_message_id: 'm1' })], 'apr_1');
+    expect(ids(after)).toEqual([['m1', 'res']]);
+    expect(after[0].replaces_message_id).toBeUndefined();
+  });
+
+  it('arrivata in streaming con un id suo, si riconosce dal request_id; un\'altra richiesta resta', () => {
+    const other = msg('m0', { approval_required: true, request_id: 'apr_0' });
+    const local = msg('ast_9', { approval_required: true, request_id: 'apr_1' });
+    expect(ids(takeRequestPlace([other, local, msg('res', { replaces_message_id: 'm1' })], 'apr_1'))).toEqual([['m0', 'm0'], ['m1', 'res']]);
+  });
+
+  it('senza replaces_message_id non cambia niente', () => {
+    const messages = [msg('m1', { approval_required: true, request_id: 'apr_1' }), msg('res')];
+    expect(takeRequestPlace(messages, 'apr_1')).toBe(messages);
+  });
+
+  it('con lo stato del server la posizione non dice niente', () => {
+    const state = { request_id: 'apr_1', status: 'pending' as const, question: 'Scarico?' };
+    const [first] = markResolvedApprovals([msg('m1', { approval_required: true, approval_state: state }), msg('m2')]);
+    expect(first.approval_resolved).toBeUndefined();
   });
 });

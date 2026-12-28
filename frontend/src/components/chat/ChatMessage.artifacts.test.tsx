@@ -37,7 +37,6 @@ const renderMessage = (msg: FormattedMessage) =>
   render(
     <ChatMessage
       message={msg}
-      threadId="t1"
       isLast={false}
       isLoading={false}
       isPaused={false}

@@ -31,6 +31,8 @@ const PendingEntry: React.FC<PendingEntryProps> = ({ item, busy, expanded, onTog
   const isNet = Boolean(item.command_prefix?.startsWith('net:'));
   const isFlow = Boolean(item.command_prefix?.startsWith('flow:'));
   const isThing = isThingApproval(item.tool_name, item.command_prefix);
+  // La domanda è una frase e va a capo; il nome di un tool resta su una riga
+  const plainTitle = Boolean(item.question) && !isThing;
   // Cosa protetta: solo sì o no, finché c'è tempo
   const { secondsLeft } = useOnceCountdown({ requestId: item.request_id, commandPrefix: item.command_prefix, ageSeconds: item.age_seconds });
   const once = secondsLeft !== null;
@@ -40,8 +42,8 @@ const PendingEntry: React.FC<PendingEntryProps> = ({ item, busy, expanded, onTog
     <div className="bg-amber-500/5 border border-amber-500/30 rounded-lg p-2.5 stack-y-2">
       <div className="flex items-center justify-between gap-2">
         <button onClick={onToggle} aria-expanded={expanded} className="flex-1 text-left min-w-0 cursor-pointer" title="Dettagli richiesta">
-          <div className="text-xs font-mono font-semibold text-amber-300 truncate">
-            {isThing ? 'Azione da confermare' : item.tool_name}
+          <div className={`text-xs font-semibold text-amber-300 ${plainTitle ? '[overflow-wrap:anywhere]' : 'font-mono truncate'}`}>
+            {isThing ? 'Azione da confermare' : item.question || item.tool_name}
           </div>
           {isThing && item.command_preview && (
             <div className="text-xs font-semibold text-fg mt-0.5 [overflow-wrap:anywhere]">{item.command_preview}</div>
@@ -77,11 +79,11 @@ const PendingEntry: React.FC<PendingEntryProps> = ({ item, busy, expanded, onTog
         {expired ? (
           <span role="status" className="shrink-0 text-xs font-semibold text-amber-200">Scaduta</span>
         ) : (
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
             <button
               onClick={() => onResolve('approve')}
               disabled={busy}
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 transition text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 min-h-10 md:min-h-0 rounded-md bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 hover:bg-emerald-600/30 transition text-xs font-semibold disabled:opacity-50 cursor-pointer"
               title="Approva per una sola esecuzione"
             >
               <Check size={11} />
@@ -91,7 +93,7 @@ const PendingEntry: React.FC<PendingEntryProps> = ({ item, busy, expanded, onTog
               <button
                 onClick={() => onResolve('approve_always')}
                 disabled={busy}
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-600/25 border border-emerald-500/60 text-emerald-200 hover:bg-emerald-600/30 transition text-xs font-bold disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-1 px-2 py-1 min-h-10 md:min-h-0 rounded-md bg-emerald-600/25 border border-emerald-500/60 text-emerald-200 hover:bg-emerald-600/30 transition text-xs font-bold disabled:opacity-50 cursor-pointer"
                 title={
                   isNet
                     ? "Aggiungi l'host alla lista degli host ammessi"
@@ -105,7 +107,7 @@ const PendingEntry: React.FC<PendingEntryProps> = ({ item, busy, expanded, onTog
             <button
               onClick={() => onResolve('deny')}
               disabled={busy}
-              className="flex items-center gap-1 px-2 py-1 rounded-md bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30 transition text-xs font-semibold disabled:opacity-50 cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 min-h-10 md:min-h-0 rounded-md bg-rose-600/20 border border-rose-500/40 text-rose-300 hover:bg-rose-600/30 transition text-xs font-semibold disabled:opacity-50 cursor-pointer"
               title="Rifiuta richiesta"
             >
               <X size={11} />

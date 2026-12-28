@@ -643,9 +643,9 @@ def _overdue(request_id):
     approvals.get_approval_request(request_id).created_at -= approvals.APPROVAL_TTL_SECONDS + 5
 
 
-def test_the_approval_of_a_task_lasts_one_hour(world, thread, monkeypatch):
+def test_the_approval_of_a_task_lasts_one_day(world, thread, monkeypatch):
     task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
-    assert approvals.APPROVAL_TTL_SECONDS == 3600 and approvals.get_approval_request(request_id).ttl_seconds == 3600
+    assert approvals.APPROVAL_TTL_SECONDS == 24 * 3600 == approvals.get_approval_request(request_id).ttl_seconds
     approval = [e for e in store.events(task_id) if e["type"] == "approval"][0]
     assert approval["data"]["expires_at"] and manager_module.get_manager().expire_waiting() == []
     assert store.get(task_id)["status"] == "input_required"

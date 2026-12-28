@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AutoReview } from '../../api/security';
 import { InlineApprovalCard } from '../InlineApprovalCard';
@@ -56,8 +56,10 @@ describe('parere del revisore sulla scheda di approvazione', () => {
 
   it('la scheda di approvazione lo mostra solo se la richiesta lo porta', () => {
     const { rerender } = render(<InlineApprovalCard requestId="apr_1" toolName="http_get" riskReason="Host non ammesso" autoReview={review()} />);
+    expect(screen.queryByTestId('auto-review')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Dettagli' }));
     expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore avrebbe: approvato');
-    expect(screen.getByText('Host non ammesso')).toBeTruthy();
+    expect(screen.getByTestId('approval-reason').textContent).toBe('Host non ammesso');
     rerender(<InlineApprovalCard requestId="apr_1" toolName="http_get" riskReason="Host non ammesso" />);
     expect(screen.queryByTestId('auto-review')).toBeNull();
   });

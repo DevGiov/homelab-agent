@@ -2,7 +2,7 @@
 import logging
 import sqlite3
 import time
-from typing import List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel
@@ -22,6 +22,8 @@ from app.channels import call_audio
 from app.core.config import settings
 from app.memory import chat_modes, forget, thread_store
 from app.notes import store as notes_store
+from app.security import approvals
+from app.security.approval_question import question
 from app.tasks import store as task_store
 from app.tasks.manager import KEY_PREFIX as TASK_KEY_PREFIX
 from app.tasks.manager import is_task_key
@@ -124,6 +126,16 @@ def _thread_task_summaries(thread_id: str, messages: list) -> list:
     return [task_store.summary(t) for t in tasks.values()]
 
 
+def _with_approval_state(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Accanto a ogni richiesta di approvazione, com'è adesso: lo sa il server, non la posizione del messaggio."""
+    for message in messages:
+        step = thread_store.request_step(message.get("execution_trace")) if message.get("sender") == "assistant" else None
+        if step is not None:
+            message["approval_state"] = {**approvals.state_of(step["request_id"]), "question": step.get("question") or question(
+                step.get("tool_name") or "", step.get("args"), step.get("command_preview"))}
+    return messages
+
+
 @router.get("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def get_thread(thread_id: str):
     try:
@@ -135,7 +147,7 @@ async def get_thread(thread_id: str):
 
         # Turno e coda letti insieme, prima dei messaggi (agent_runner.thread_state)
         sess, queued = agent_runner.thread_state(thread_id)
-        stored_messages = thread_store.get_thread_messages(thread_id)
+        stored_messages = _with_approval_state(thread_store.get_thread_messages(thread_id))
 
         # Sessione attiva: lo stato in tempo reale non è ancora nello store
         is_active = sess is not None and sess.is_active()

@@ -12,7 +12,6 @@ const renderMessage = (msg: FormattedMessage, isLoading = true) =>
   render(
     <ChatMessage
       message={msg}
-      threadId="t1"
       isLast
       isLoading={isLoading}
       isPaused={false}

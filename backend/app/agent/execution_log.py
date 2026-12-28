@@ -18,6 +18,7 @@ from app.agent.tool_catalog import extract_output_var, get_tool_catalog
 from app.llm import roles
 from app.registry.manager import get_registry_manager
 from app.security import approvals, auto_review, flows
+from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import Provenance
 
@@ -69,6 +70,8 @@ class ExecutionLog:
         self.undone_effects: List[int] = []
         # Il revisore della modalità auto ha approvato ({reason, class}) o rifiutato ({reason, class}) il passo
         self.auto_approved: Optional[Dict[str, Any]] = None
+        # La scelta dell'utente sulla richiesta del passo ({action, at})
+        self.user_decision: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> dict:
         out = {
@@ -85,6 +88,8 @@ class ExecutionLog:
         }
         if self.auto_approved:
             out["auto_approved"] = self.auto_approved
+        if self.user_decision:
+            out["user_decision"] = self.user_decision
         return out
 
     @classmethod
@@ -96,7 +101,7 @@ class ExecutionLog:
         entry.timestamp_end = datetime.fromisoformat(data["timestamp_end"]) if data.get("timestamp_end") else None
         entry.rollback_executed, entry.rollback_error = data.get("rollback_executed", False), data.get("rollback_error")
         entry.effects = data.get("effects")
-        entry.auto_approved = data.get("auto_approved")
+        entry.auto_approved, entry.user_decision = data.get("auto_approved"), data.get("user_decision")
         return entry
 
 
@@ -412,6 +417,7 @@ class _PlanRun:
             "risk_reason": guard.get("risk_reason"),
             "expires_at": guard.get("expires_at"),
             "auto_review": guard.get("auto_review"),
+            "question": question(log.tool_name, log.args, guard.get("command_preview")),
         }
         log_dicts = [log.to_dict() for log in self.execution_log]
         log_dicts[-1].update(approval)
@@ -487,6 +493,7 @@ class _PlanRun:
         self._publish_plan()
 
         summary = self._summary(step, log_entry)
+        log_entry.user_decision = approvals.user_decision(request_id, approved)
         if not approved:
             emit_step("end", step_id, log_entry.tool_name, summary, ok=False, arguments=log_entry.args, tag=self.tag)
             self.has_error = True

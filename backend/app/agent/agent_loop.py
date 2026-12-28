@@ -69,6 +69,7 @@ from app.memory import chat_modes
 from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
 from app.security import approvals, auto_review, detectors, flows, policy
+from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import AUTOMATION_INPUT_ORIGIN, Provenance, guarded_spans
 
@@ -439,6 +440,7 @@ class AgentLoop:
                                              "result": {"denied": True}, "error": "Rifiutato dall'utente"})
                 self._note(f"Step {step_id}: the user DENIED the call to '{tool_name}' with arguments {arguments}: it was not executed. "
                            "Do not try it again. Continue without it if you can, otherwise tell the user what is done and what is missing.")
+            self.execution_trace[-1]["user_decision"] = approvals.user_decision(request_id, approved)
         finally:
             self._call_id = None
         return self._react_guarded(step_id + 1)
@@ -1279,6 +1281,7 @@ class AgentLoop:
             "expires_at": res.get("expires_at"),
             # La decisione del revisore della modalità auto, se la richiesta è passata da lui (W15, 12.6)
             "auto_review": res.get("auto_review"),
+            "question": question(tool_name, arguments, res.get("command_preview")),
         }
         if approval["request_id"]:
             turn_checkpoints.save(approval["request_id"], self.checkpoint_kind, self.checkpoint(

@@ -29,6 +29,7 @@ import {
 } from '../api/threads';
 import type { ResolveApprovalResponse } from '../api/approvals';
 import type { TaskSummary } from '../api/tasks';
+import { approvalRequest } from '../utils/approvalCard';
 import { sendErrorMessage } from '../utils/error';
 import {
   applySnapshot,
@@ -42,6 +43,7 @@ import {
   markResolvedApprovals,
   mirrorToVersion,
   nowTime,
+  takeRequestPlace,
   webPrefetchFromEvent,
   withApproval,
   withFallback,
@@ -328,16 +330,20 @@ export function useChat(
     [noteQueuedNext]
   );
 
-  /** Handler di un turno che riempie il messaggio `update` e lo chiude con il `final`. */
+  /**
+   * Handler di un turno che riempie il messaggio `update` e lo chiude con il `final`. `resumedRequestId`: il turno riprende
+   * dopo quella richiesta, e il `final` può dire che la risposta ne prende il posto.
+   */
   const turnHandlers = useCallback(
-    (threadId: string, update: MessageUpdate, query: string): StreamHandlers => ({
+    (threadId: string, update: MessageUpdate, query: string, resumedRequestId?: string): StreamHandlers => ({
       ...liveHandlers(update, query),
       onFinal: (response) => {
         finishTurn(threadId, response);
         update((m) => finalizeMessage(response, m.id, m.reasoning_content));
+        if (response.replaces_message_id) updateThread(threadId, (msgs) => takeRequestPlace(msgs, resumedRequestId));
       },
     }),
-    [liveHandlers, finishTurn]
+    [liveHandlers, finishTurn, updateThread]
   );
 
   const endFollow = useCallback((threadId: string, follow: Follow) => {
@@ -382,10 +388,10 @@ export function useChat(
   const liveMessageFor = useCallback(
     (threadId: string, details: ThreadDetails, messages: FormattedMessage[]): MessageUpdate => {
       setIsPaused(Boolean(details.is_paused));
-      // Il seguito di un turno sospeso su un'approvazione è un messaggio nuovo, non quello con la richiesta
-      // Se l'ultimo messaggio è dell'utente (un messaggio della coda appena partito) il turno è nuovo
+      // Il seguito di un turno sospeso su un'approvazione è un messaggio nuovo, non quello con la richiesta: ne prende il
+      // posto al `final`. Se l'ultimo messaggio è dell'utente (un messaggio della coda appena partito) il turno è nuovo
       const last = messages[messages.length - 1];
-      const reuse = last?.sender === 'assistant' && !last.approval_required;
+      const reuse = last?.sender === 'assistant' && !approvalRequest(last);
       const assistantMsgId = reuse ? last.id : `ast_live_${threadId}`;
       if (!reuse) {
         setDiagnostics({});
@@ -870,6 +876,12 @@ export function useChat(
         metrics: undefined,
         fallbacks: undefined,
         memory_withheld: undefined,
+        approval_required: undefined,
+        request_id: undefined,
+        approval_state: undefined,
+        approval_resolved: undefined,
+        approval_action: undefined,
+        question: undefined,
         isError: false,
         versionIndex,
         versions,
@@ -1003,7 +1015,7 @@ export function useChat(
         try {
           await followTurn(threadId, (signal, follow) => {
             follow.update = update;
-            return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '')), signal);
+            return attachToThreadStream(threadId, follow.track(turnHandlers(threadId, update, '', requestId)), signal);
           });
         } catch (err) {
           console.error('Errore nello stream della ripresa:', err);

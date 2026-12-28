@@ -11,7 +11,9 @@ import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import ReasoningBlock from '../ReasoningBlock';
 import { STATUS_FILL } from '../../theme/statusFill';
+import { approvalRequest } from '../../utils/approvalCard';
 import { hasText, providerRedo, waitLabel, type ProviderRedo } from '../../utils/chatMessages';
+import { ApprovalMessage } from './ApprovalMessage';
 import { AssistantDetails } from './AssistantDetails';
 import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
@@ -31,7 +33,7 @@ export interface MessageActions {
   onSwitchVersion?: (messageId: string, index: number) => void;
   onApprovalResolved?: (requestId: string, action: string, res?: ResolveApprovalResponse) => void;
   onInspect?: (messageId: string) => void;
-  /** Una scheda ha visto finire il suo task, o fermarsi su un'approvazione: la conversazione rilegge la cronologia. */
+  /** La conversazione rilegge la cronologia: un task finito o fermo su un'approvazione, o una richiesta decisa altrove. */
   onTaskFinished?: () => void;
   /** Legge un messaggio ad alta voce, o smette se è quello in lettura. Assente = il server non ha una voce. */
   onSpeak?: (message: FormattedMessage) => void;
@@ -40,7 +42,6 @@ export interface MessageActions {
 
 interface ChatMessageProps {
   message: FormattedMessage;
-  threadId: string | null;
   /** Ultimo messaggio della conversazione, quello eventualmente in generazione. */
   isLast: boolean;
   isLoading: boolean;
@@ -66,7 +67,6 @@ const avatarClass = (msg: FormattedMessage) =>
 
 export const ChatMessage: React.FC<ChatMessageProps> = ({
   message: msg,
-  threadId,
   isLast,
   isLoading,
   isPaused,
@@ -84,6 +84,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const isWaiting = isGenerating && !hasText(msg.content) && !hasReasoning;
   // La riconnessione o il tool in corso, nell'indicatore di attesa; col testo già arrivato, in una riga sotto
   const activity = isGenerating ? waitLabel(msg) : null;
+  const request = isUser ? null : approvalRequest(msg);
+
+  if (request) {
+    return <ApprovalMessage message={msg} request={request} isLoading={isLoading} isGenerating={isGenerating} actions={actions} />;
+  }
 
   const userContent = isEditing ? (
     <PromptEditor
@@ -186,10 +191,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
               {!isWaiting && <MessageArtifacts trace={msg.execution_trace} />}
               <AssistantDetails
                 message={msg}
-                threadId={threadId}
                 isLoading={isLoading}
                 onExecutePlan={actions.onExecutePlan}
-                onApprovalResolved={actions.onApprovalResolved}
                 onAnswerLocally={
                   actions.onAnswerLocally && msg.memory_withheld?.local_provider
                     ? () => actions.onAnswerLocally?.(msg.id, msg.memory_withheld!.local_provider!)

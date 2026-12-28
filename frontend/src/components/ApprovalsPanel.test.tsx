@@ -34,6 +34,13 @@ describe('ApprovalsPanel', () => {
     await waitFor(() => expect(onResolved).toHaveBeenCalledWith('apr_7', 'deny', expect.objectContaining({ status: 'denied' })));
   });
 
+  it('il titolo è la domanda in parole semplici, se il server la manda', async () => {
+    mockBackend({ 'GET /v1/approvals': () => jsonResponse({ pending: [{ ...pending, question: 'Riavvio il contenitore demo?' }] }) });
+    render(<ApprovalsPanel threadId="t1" />);
+    expect(await screen.findByText('Riavvio il contenitore demo?')).toBeTruthy();
+    expect(screen.queryByText('restart_demo')).toBeNull();
+  });
+
   it('mostra il parere del revisore della richiesta in attesa', async () => {
     mockBackend({
       'GET /v1/approvals': () =>

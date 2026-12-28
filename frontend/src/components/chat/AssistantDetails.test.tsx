@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FormattedMessage } from '../../api/chat';
-import { jsonResponse, mockBackend } from '../../test/backend';
 import { AssistantDetails } from './AssistantDetails';
 
 const message = (extra: Partial<FormattedMessage> = {}): FormattedMessage => ({
@@ -13,7 +12,7 @@ const message = (extra: Partial<FormattedMessage> = {}): FormattedMessage => ({
 });
 
 const renderDetails = (msg: FormattedMessage) =>
-  render(<AssistantDetails message={msg} threadId="t1" isLoading={false} onExecutePlan={() => {}} />);
+  render(<AssistantDetails message={msg} isLoading={false} onExecutePlan={() => {}} />);
 
 afterEach(cleanup);
 
@@ -47,7 +46,7 @@ describe('AssistantDetails — ricordi esclusi (SENSITIVITY_DESIGN 9.7)', () => 
   it('avvisa dei ricordi pertinenti esclusi e rigenera in locale', () => {
     const onAnswerLocally = vi.fn();
     render(
-      <AssistantDetails message={message({ memory_withheld: withheld })} threadId="t1" isLoading={false} onExecutePlan={() => {}} onAnswerLocally={onAnswerLocally} />
+      <AssistantDetails message={message({ memory_withheld: withheld })} isLoading={false} onExecutePlan={() => {}} onAnswerLocally={onAnswerLocally} />
     );
     expect(screen.getByTestId('memory-withheld').textContent).toContain('2 ricordi pertinenti sono rimasti fuori');
     fireEvent.click(screen.getByRole('button', { name: 'Rispondi in locale' }));
@@ -63,49 +62,6 @@ describe('AssistantDetails — ricordi esclusi (SENSITIVITY_DESIGN 9.7)', () => 
     renderDetails(message({ memory_withheld: withheld }));
     expect(screen.getByTestId('memory-withheld')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Rispondi in locale' })).toBeNull();
-  });
-});
-
-describe('AssistantDetails — approvazione', () => {
-  it('decidere la scheda avvisa chi ha lo stato col request_id e non muta il messaggio', async () => {
-    mockBackend({ 'POST /v1/approvals/apr_1/resolve': () => jsonResponse({ request_id: 'apr_1', status: 'approved' }) });
-    const onApprovalResolved = vi.fn();
-    const msg = Object.freeze(message({ approval_required: true, request_id: 'apr_1', tool_used: 'list_demo_widgets' }));
-    render(<AssistantDetails message={msg} threadId="t1" isLoading={false} onExecutePlan={() => {}} onApprovalResolved={onApprovalResolved} />);
-
-    fireEvent.click(screen.getByText('Sì (Una volta)'));
-    await vi.waitFor(() => expect(onApprovalResolved).toHaveBeenCalledTimes(1));
-
-    expect(onApprovalResolved).toHaveBeenCalledWith('apr_1', 'approve', expect.objectContaining({ status: 'approved' }));
-    expect(msg.approval_resolved).toBeUndefined();
-    expect(msg.approval_action).toBeUndefined();
-  });
-
-  it('se il messaggio viene segnato deciso da fuori (pannello laterale) la scheda mostra l\'esito', () => {
-    const open = message({ approval_required: true, request_id: 'apr_1', tool_used: 'list_demo_widgets' });
-    const { rerender } = render(<AssistantDetails message={open} threadId="t1" isLoading={false} onExecutePlan={() => {}} />);
-    expect(screen.queryByText(/Tool autorizzato ed eseguito/)).toBeNull();
-
-    rerender(<AssistantDetails message={{ ...open, approval_resolved: true, approval_action: 'approve' }} threadId="t1" isLoading={false} onExecutePlan={() => {}} />);
-    expect(screen.getByText(/Tool autorizzato ed eseguito/)).toBeTruthy();
-  });
-});
-
-describe('AssistantDetails: parere del revisore', () => {
-  const review = { decision: 'ask' as const, reason: 'Comando che modifica il container.', phase: 'on' as const, class: 'shell_write' };
-
-  it('la scheda di approvazione mostra il parere del messaggio', () => {
-    renderDetails(message({ approval_required: true, request_id: 'apr_9', tool_used: 'exec_lxc_command', auto_review: review }));
-    expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore chiede a te: Comando che modifica il container.');
-  });
-
-  it('o quello del passo della trace che chiede la conferma', () => {
-    renderDetails(
-      message({
-        execution_trace: [{ step_id: 1, tool_name: 'exec_lxc_command', approval_required: true, request_id: 'apr_10', auto_review: { ...review, phase: 'shadow', decision: 'deny' } }],
-      })
-    );
-    expect(screen.getByTestId('auto-review').textContent).toContain('Il revisore avrebbe: rifiutato — Comando che modifica il container.');
   });
 });
 
