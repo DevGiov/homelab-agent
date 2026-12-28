@@ -9,7 +9,8 @@ descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal ca
 (`RouteDecision.tool_groups`); nessuna lista di parole chiave. `narrowed_names` ne fa l'elenco dei tool da inviare:
 
 - i tool dei gruppi scelti;
-- il nucleo (`CORE_TOOLS`): la lettura della memoria, sempre disponibile;
+- il nucleo (`CORE_TOOLS`): la lettura della memoria e la scrittura di un appunto, sempre disponibili (senza `note_add` una
+  richiesta di annotare diventa una ricerca in memoria, e l'appunto va perso);
 - i tool usati nei passi recenti del thread (`recent_tools`) e quelli nominati nella richiesta (confronto esatto di
   identificatori, non di significato);
 - i tool che non appartengono a nessun gruppo (un registry sconosciuto non si nasconde mai).
@@ -31,8 +32,9 @@ from typing import Any, Collection, Dict, Iterable, List, Optional, Sequence, Se
 
 logger = logging.getLogger("tool_groups")
 
-# Lettura della memoria: sempre inviata (descrizioni brevi, e la richiesta può dipendere da ciò che l'utente ha detto prima)
-CORE_TOOLS = ("recall_memory", "search_conversations", "knowledge_search")
+# Sempre inviati (descrizioni brevi): la lettura della memoria, perché la richiesta può dipendere da ciò che l'utente ha
+# detto prima, e l'appunto, che l'utente chiede in qualsiasi discorso
+CORE_TOOLS = ("recall_memory", "search_conversations", "knowledge_search", "note_add")
 # Il tool che il modello chiama quando quelli ricevuti non bastano: c'è solo con l'elenco ridotto
 REQUEST_MORE_TOOLS = "request_more_tools"
 REQUEST_MORE_TOOLS_DEFINITION: Dict[str, Any] = {"type": "function", "function": {
@@ -55,11 +57,11 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "vision": "look at an image",
     "email": "read unread email, create drafts, save briefings",
     "automations": "create, inspect, update and run recurring automations",
-    "calendar": "calendar events and calendars: list, create, update, delete, check availability",
+    "calendar": "calendar events, calendars and reminders at a day or time: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, systems): list them, read their state, act on them",
-    "notes": "the user's notes: write one when asked to, list them",
+    "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)

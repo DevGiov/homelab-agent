@@ -13,5 +13,7 @@
   {"id": "chat-smalltalk", "input": "Oggi sono stanco, è stata una giornata lunga", "expected_mode": "chat", "expect_web": false},
   {"id": "plan-migration", "input": "Progetta la migrazione di tutti i servizi dal vecchio nodo a un nuovo nodo Proxmox con downtime minimo", "expected_mode": "plan"},
   {"id": "plan-new-service", "input": "Pianifica in più fasi la messa in produzione di un nuovo servizio Nextcloud: container, IP, DNS, proxy e backup", "expected_mode": "plan"},
-  {"id": "act-note", "input": "Appuntati che vorrei rifare gli scaffali della cantina", "expected_mode": "act", "expect_web": false}
+  {"id": "act-note", "input": "Appuntati che vorrei rifare gli scaffali della cantina", "expected_mode": "act", "expect_web": false},
+  {"id": "act-remind-no-time", "input": "Ricordami che voglio aggiungere la funzionalità mappe all'agent", "expected_mode": "act", "expect_web": false},
+  {"id": "act-remind-time", "input": "Ricordami domani alle 9 di chiamare il commercialista", "expected_mode": "act", "expect_web": false}
 ]

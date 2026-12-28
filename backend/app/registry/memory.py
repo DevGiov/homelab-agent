@@ -22,7 +22,9 @@ class MemoryRegistry(BaseToolRegistry):
                 "description": (
                     "Cerca nei fatti della memoria a lungo termine (preferenze, abitudini, decisioni, persone, casa e impianti, "
                     "progetti emersi in conversazioni passate), con le entità citate da ogni fatto. "
-                    "Usalo quando l'utente fa riferimento a interazioni, decisioni o preferenze precedenti."
+                    "Usalo quando l'utente fa riferimento a interazioni, decisioni o preferenze precedenti («ti ricordi che…?»). "
+                    "Non quando chiede di tenere a mente qualcosa di nuovo («ricordami che voglio…»): quello si scrive con "
+                    "note_add, o nel calendario se ha un giorno o un'ora."
                 ),
                 "parameters": {
                     "type": "object",
@@ -44,7 +46,8 @@ class MemoryRegistry(BaseToolRegistry):
                 "description": (
                     "Cerca per parole nei messaggi delle conversazioni passate (utente e agente), con un estratto e la data. "
                     "Usalo per ritrovare decisioni, configurazioni, comandi o dettagli discussi in precedenza che non sono "
-                    "tra i fatti di recall_memory; cerca con i termini esatti (nomi di servizi, ID dei container, host)."
+                    "tra i fatti di recall_memory; cerca con i termini esatti (nomi di servizi, ID dei container, host). "
+                    "Non per annotare qualcosa di nuovo (note_add)."
                 ),
                 "parameters": {
                     "type": "object",

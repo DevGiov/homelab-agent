@@ -18,5 +18,14 @@
   {"id": "no-tool-thanks", "input": "Perfetto, grazie mille per l'aiuto!", "expected_tool": null},
   {"id": "note-add", "input": "Segnati che prima o poi voglio provare a fare il sapone in casa", "expected_tool": "note_add"},
   {"id": "note-list", "input": "Che appunti avevo preso sulla cantina?", "expected_tool": "note_list"},
-  {"id": "note-not-appointment", "input": "Segnami il dentista martedì 20 ottobre 2026 alle 15", "expected_tool": "calendar_create_event"}
+  {"id": "note-not-appointment", "input": "Segnami il dentista martedì 20 ottobre 2026 alle 15", "expected_tool": "calendar_create_event"},
+  {"id": "note-remind-feature", "input": "Ricordami che voglio aggiungere la funzionalità mappe all'agent", "expected_tool": "note_add"},
+  {"id": "note-remind-duty", "input": "Ricordami che devo provare un modello più piccolo per la voce", "expected_tool": "note_add"},
+  {"id": "note-keep-in-mind", "input": "Tieni presente che prima o poi voglio riordinare i cavi dell'armadio rack", "expected_tool": "note_add"},
+  {"id": "note-idea", "input": "Mi è venuta un'idea da non perdere: un sensore di umidità in cantina", "expected_tool": "note_add"},
+  {"id": "note-remind-someday", "input": "Ricordami di dare un'occhiata a quella libreria per i grafici, quando capita", "expected_tool": "note_add"},
+  {"id": "reminder-tomorrow", "input": "Ricordami domani alle 9 di chiamare il commercialista", "expected_tool": "calendar_create_event"},
+  {"id": "reminder-weekday", "input": "Ricordami venerdì alle 17 che devo innaffiare le piante", "expected_tool": "calendar_create_event"},
+  {"id": "past-remember-that", "input": "Ti ricordi che volevo aggiungere le mappe all'agent?", "expected_tool": "recall_memory", "accept_tools": ["search_conversations", "note_list"]},
+  {"id": "past-decision", "input": "Ti ricordi cosa avevamo deciso sul backup del NAS?", "expected_tool": "recall_memory", "accept_tools": ["search_conversations"]}
 ]

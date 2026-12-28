@@ -113,6 +113,15 @@ def test_every_group_chosen_sends_everything(manager):
     assert _narrow(["mcp:proxmox-mcp", "mcp:scout", "web", "memory", "calendar", "projects"], manager) is None
 
 
+def test_a_note_can_be_written_whatever_the_router_chose(manager):
+    """«Ricordami che voglio…»: senza `note_add` tra i tool il modello cercava in memoria e l'appunto andava perso."""
+    with_notes = {**BY_REGISTRY, "notes": [_tool("note_add"), _tool("note_list")]}
+    manager.get_tools_by_registry.side_effect = lambda registries: {r: with_notes[r] for r in registries if r in with_notes}
+    tools = [t for group in with_notes.values() for t in group]
+    names = narrowed_names(tools, [], manager=manager, allowed_registries=list(with_notes))
+    assert "note_add" in names and "note_list" not in names
+
+
 def test_an_empty_choice_keeps_only_the_core(manager):
     assert _narrow([], manager) == ["recall_memory", "search_conversations", "knowledge_search"]
 
