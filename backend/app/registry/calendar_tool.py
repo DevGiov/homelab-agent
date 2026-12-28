@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from app.calendar import db as calendar_db
 from app.calendar import labels as calendar_labels
+from app.core.local_time import localized
 from app.registry.base import BaseToolRegistry
 
 logger = logging.getLogger("registry.calendar")
@@ -40,10 +41,22 @@ LABEL_EVENTS_MAX = 500
 UNKNOWN_IDS_SHOWN = 20
 
 
+def _local_time(value: Any) -> Any:
+    """L'inizio o la fine di un evento come li scrive il calendario: ora locale senza fuso. Un istante con il fuso (scritto
+    con `Z` o con lo scarto) si converte; il resto resta com'è."""
+    try:
+        parsed = datetime.fromisoformat(value) if isinstance(value, str) and len(value) > 10 else None
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.tzinfo is None:
+        return value
+    return parsed.astimezone().replace(tzinfo=None).isoformat()
+
+
 def compact_event(ev: Dict[str, Any]) -> Dict[str, Any]:
     """L'evento come lo legge il modello: senza colori, id doppi, campi di sincronizzazione. I campi vuoti mancano."""
-    out: Dict[str, Any] = {"uid": ev["uid"], "summary": ev.get("summary"), "start": ev.get("dtstart"),
-                           "end": ev.get("dtend"), "all_day": bool(ev.get("all_day"))}
+    out: Dict[str, Any] = {"uid": ev["uid"], "summary": ev.get("summary"), "start": _local_time(ev.get("dtstart")),
+                           "end": _local_time(ev.get("dtend")), "all_day": bool(ev.get("all_day"))}
     if ev.get("location"):
         out["location"] = ev["location"]
     label = ev.get("label")
@@ -481,7 +494,7 @@ class CalendarRegistry(BaseToolRegistry):
         return {
             "status": "success",
             "count": len(cals),
-            "calendars": cals,
+            "calendars": localized(cals),
             "labels": [{"id": lab["id"], "name": lab["name"], "color": lab["color"]} for lab in calendar_labels.list_labels()],
         }
 
@@ -658,7 +671,7 @@ class CalendarRegistry(BaseToolRegistry):
         })
         return {
             "status": "created",
-            "calendar": cal,
+            "calendar": localized(cal),
             "message": f"Calendario '{name}' creato con successo (ID: {cal['id']})."
         }
 
@@ -677,7 +690,7 @@ class CalendarRegistry(BaseToolRegistry):
         cal = calendar_db.update_calendar(target_id, updates)
         return {
             "status": "updated",
-            "calendar": cal,
+            "calendar": localized(cal),
             "message": f"Calendario '{target_id}' aggiornato con successo."
         }
 
@@ -724,7 +737,7 @@ class CalendarRegistry(BaseToolRegistry):
         sync_res = calendar_sync.fetch_and_sync_ical_feed(url, calendar_id=cal["id"])
         return {
             "status": "success",
-            "calendar": calendar_db.get_calendar(cal["id"]),
+            "calendar": localized(calendar_db.get_calendar(cal["id"])),
             "synced_events": sync_res.get("synced_count", 0),
             "message": f"Feed importato con successo nel calendario '{name}': {sync_res.get('synced_count', 0)} eventi sincronizzati."
         }
@@ -786,7 +799,8 @@ class CalendarRegistry(BaseToolRegistry):
         if not ev:
             return {"status": "not_found", "error": f"Evento {uid} non trovato"}
 
-        return {"status": "success", "event": ev}
+        times = {key: _local_time(ev.get(key)) for key in ("dtstart", "dtend")}
+        return localized({"status": "success", "event": {**ev, **times}})
 
     def _create_single_event(self, item: Dict[str, Any]) -> Dict[str, Any]:
         summary = item.get("summary") or item.get("title") or "Nuovo Evento"
@@ -857,7 +871,7 @@ class CalendarRegistry(BaseToolRegistry):
         return {
             "status": "created",
             "uid": uid,
-            "event": created,
+            "event": localized(created),
             "summary": summary,
             "dtstart": dtstart,
             "dtend": dtend,

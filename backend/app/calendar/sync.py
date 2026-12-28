@@ -8,9 +8,11 @@ Supporta:
 """
 
 import logging
+import re
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone, tzinfo
 from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.calendar import db as calendar_db
 
@@ -75,11 +77,11 @@ def parse_ical_text(ical_content: str) -> List[Dict[str, Any]]:
         elif key_name == "LOCATION":
             current_event["location"] = clean_v
         elif key_name == "DTSTART":
-            current_event["dtstart"] = _parse_ical_datetime(clean_v)
+            current_event["dtstart"] = _parse_ical_datetime(clean_v, key_part)
             if "VALUE=DATE" in key_part:
                 current_event["all_day"] = True
         elif key_name == "DTEND":
-            current_event["dtend"] = _parse_ical_datetime(clean_v)
+            current_event["dtend"] = _parse_ical_datetime(clean_v, key_part)
         elif key_name == "STATUS":
             current_event["status"] = clean_v.lower()
         elif key_name == "CATEGORIES":
@@ -88,13 +90,30 @@ def parse_ical_text(ical_content: str) -> List[Dict[str, Any]]:
     return events
 
 
-def _parse_ical_datetime(dt_str: str) -> str:
-    """Converte date iCal (es. 20260925T110000Z o 20260925) nel formato ISO 8601 YYYY-MM-DDTHH:MM:SS."""
+def _ical_zone(dt_str: str, params: str) -> Optional[tzinfo]:
+    """Il fuso di un'ora iCal: `Z` è UTC, `TZID=...` è quello indicato. None: ora locale (o un fuso che non si conosce)."""
+    if dt_str.strip().endswith("Z"):
+        return timezone.utc
+    name = re.search(r"TZID=\"?([^;:\"]+)", params)
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name.group(1))
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def _parse_ical_datetime(dt_str: str, params: str = "") -> str:
+    """Converte date iCal (es. 20260925T110000Z o 20260925) nel formato del calendario: ISO 8601 YYYY-MM-DDTHH:MM:SS, ora
+    locale senza fuso. `params`: la parte del campo prima dei due punti."""
     clean = dt_str.replace("Z", "").strip()
     if "T" in clean:
         # Formato YYYYMMDDTHHMMSS
         try:
             dt = datetime.strptime(clean, "%Y%m%dT%H%M%S")
+            zone = _ical_zone(dt_str, params)
+            if zone is not None:
+                dt = dt.replace(tzinfo=zone).astimezone().replace(tzinfo=None)
             return dt.isoformat()
         except Exception:
             return dt_str

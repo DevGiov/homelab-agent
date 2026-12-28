@@ -182,9 +182,11 @@ def hybrid_search(
     return [(i, scores[i]) for i in ordered[:k]]
 
 
-def search_messages(query: str, *, k: int = 8, thread_id: Optional[str] = None) -> List[Dict[str, str]]:
+def search_messages(query: str, *, k: int = 8, thread_id: Optional[str] = None,
+                    exclude: Optional[Tuple[str, str]] = None) -> List[Dict[str, str]]:
     """Messaggi che contengono le parole della query, dal più pertinente, con un estratto e il titolo del thread. Quelli
-    di una conversazione isolata si trovano solo da lei (`chat_modes.visible`), anche se chiesta per id."""
+    di una conversazione isolata si trovano solo da lei (`chat_modes.visible`), anche se chiesta per id. `exclude`: il
+    messaggio (conversazione, id) che non si cerca. `date` è UTC, al minuto."""
     match = fts_query(query)
     if not match:
         return []
@@ -198,6 +200,9 @@ def search_messages(query: str, *, k: int = 8, thread_id: Optional[str] = None) 
         sql += " AND f.thread_id = ?"
         params.append(thread_id)
     # Prima del LIMIT: i messaggi esclusi non devono togliere posto agli altri
+    if exclude:
+        sql += " AND NOT (f.thread_id = ? AND f.message_id = ?)"
+        params += list(exclude)
     hidden = [t for t in chat_modes.isolated_threads() if not chat_modes.visible(t)]
     if hidden:
         sql += f" AND f.thread_id NOT IN ({','.join('?' * len(hidden))})"

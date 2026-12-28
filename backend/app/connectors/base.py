@@ -6,6 +6,7 @@ tabella dell'utente (`store`), e la applicano `service` e `guard`.
 """
 import math
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple, Union
 
 FREE, CONFIRM, PRIVATE, PROTECTED = "free", "confirm", "private", "protected"
@@ -95,6 +96,15 @@ class Reading:
 
 
 @dataclass(frozen=True)
+class History:
+    """Lo storico di una risorsa: per ogni ora o giorno (l'istante in cui comincia) i suoi numeri. Di un contatore
+    `change`, altrimenti `min`, `mean`, `max`."""
+    counter: bool
+    rows: Tuple[Tuple[datetime, Mapping[str, float]], ...]
+    unit: str = ""
+
+
+@dataclass(frozen=True)
 class Resource:
     """Una cosa di un servizio, com'è adesso.
 
@@ -126,6 +136,9 @@ class Connector(Protocol):
         """Tutte le risorse del servizio, lette adesso."""
 
     def read(self, resource_id: str) -> Reading: ...
+
+    def history(self, resource_id: str, span: Any) -> History:
+        """I numeri della risorsa nel periodo (`history.Period`). `ThingError` se non ne ha."""
 
     def act(self, resource_id: str, action_id: str, value: Any = None) -> None:
         """Manda il comando. `ConnectorError` se non è partito, `OutcomeUnknown` se non si sa com'è finito."""

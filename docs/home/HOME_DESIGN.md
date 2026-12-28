@@ -43,7 +43,7 @@ class Connector(Protocol):
 
 Il connettore **non decide** cosa è permesso. Lo dice una tabella dell'utente: risorsa → livello e azioni ammesse. Una risorsa che non è in tabella non esiste per il modello: né nell'elenco né se la nomina (la risposta è quella di un id inventato, e il servizio non viene interrogato). Lo stesso vale per un'azione non ammessa.
 
-I tool sono tre, uguali per ogni connettore: `things_list` (cosa c'è, con il livello), `things_read`, `things_act(id, action, value?)`. Un id è `<connettore>/<risorsa>`. Con la tabella vuota i tool non ci sono; in modalità `ask` ci sono solo i primi due.
+I tool sono tre, uguali per ogni connettore: `things_list` (cosa c'è, con il livello), `things_read(id, from?, to?, per?, other_ids?)`, `things_act(id, action, value?)`. Un id è `<connettore>/<risorsa>`. Con la tabella vuota i tool non ci sono; in modalità `ask` ci sono solo i primi due.
 
 **Azioni.** Hanno un effetto che non dipende dallo stato: `toggle` non esiste. Un valore ha estremi o un elenco, dati dal servizio, e si controlla prima di chiedere la conferma. Mai testo libero.
 
@@ -90,6 +90,8 @@ Lo stato che cambia prima del «Sì» non cambia l'azione: «Apri» resta «apri
 - Stati e comandi passano dall'API REST. Aree e identità no: `/api/template` è solo per amministratori, quindi si leggono dall'API WebSocket (`/api/websocket`, `config/*_registry/list`). Un proxy davanti a Home Assistant deve lasciarla passare: senza, il connettore non elenca niente.
 - Tempi brevi (3 s per collegarsi, 5 s per leggere, 10 s per un comando). Un servizio spento è un messaggio, mai un'eccezione. Nessun reindirizzamento seguito: il token andrebbe altrove.
 - Dei dettagli escono solo unità, temperature, umidità, posizione di un'apertura, batteria e attività: non coordinate, indirizzi o titoli.
+- **Storico** (`things_read` con `from`; `per` = `hour` o `day`, di base `hour` fino a due giorni). Stesse regole della lettura di adesso: stessi livelli, stessa etichetta, un dato privato non va a un modello che non lo può ricevere, nessuna conferma. Fino a 5 cose insieme e 200 righe in tutto (le più recenti), ore locali, l'unità del servizio. Si leggono le statistiche del registratore (WebSocket `recorder/statistics_during_period`): media, minimo e massimo, o per un contatore (`state_class` total e total_increasing) quanto è cresciuto, con il totale del periodo. Senza statistiche si riassume la cronologia degli stati (`/api/history/period`, sempre con `end_time`), che Home Assistant tiene per pochi giorni. Il periodo più lungo è di 31 giorni per ora e 400 per giorno. Uno stato che non è un numero non ha storico; nemmeno gli attributi (la temperatura di un climatizzatore): si legge il sensore.
+  Lo storico sta negli argomenti di `things_read` e non in un tool suo: ne eredita la classificazione in `security/`.
 - Non gestito: un allarme o una serratura che vogliono un **codice** (il codice è un segreto e non passa dal modello), le immagini del videocitofono.
 
 ## 5. Interfaccia

@@ -32,6 +32,11 @@ class FakeHome:
         self.act_status = 200
         self.act_delay = 0.0
         self.redirect_to: Optional[str] = None
+        # Il registratore: statistiche per entità (come le dà il WebSocket) e cronologia degli stati (REST)
+        self.statistics: Dict[str, List[Dict[str, Any]]] = {}
+        self.statistics_fail = False
+        self.history: Dict[str, List[Dict[str, Any]]] = {}
+        self.queries: List[Dict[str, Any]] = []
         self.app = self._build()
         self._sock = socket.socket()
         self._sock.bind(("127.0.0.1", 0))
@@ -91,6 +96,15 @@ class FakeHome:
                 return JSONResponse({"message": "no"}, 401)
             return self.states.get(entity_id) or JSONResponse({"message": "no"}, 404)
 
+        @app.get("/api/history/period/{start}")
+        def history(start: str, request: Request):
+            if refused(request):
+                return JSONResponse({"message": "no"}, 401)
+            params = dict(request.query_params)
+            self.queries.append({"type": "history", "start": start, **params})
+            found = self.history.get(params.get("filter_entity_id"))
+            return [found] if found else []
+
         @app.post("/api/services/{domain}/{service}")
         def call(domain: str, service: str, body: Dict[str, Any], request: Request):
             if refused(request):
@@ -117,6 +131,15 @@ class FakeHome:
             try:
                 while True:
                     message = await ws.receive_json()
+                    if message["type"] == "recorder/statistics_during_period":
+                        self.queries.append(message)
+                        if self.statistics_fail == "closed":
+                            return await ws.close()
+                        found = {i: self.statistics[i] for i in message["statistic_ids"] if i in self.statistics}
+                        refused_command = {"success": False, "error": {"code": "unknown_command"}}
+                        await ws.send_json({"id": message["id"], "type": "result",
+                                            **(refused_command if self.statistics_fail else {"success": True, "result": found})})
+                        continue
                     name = message["type"].removeprefix("config/").removesuffix("_registry/list")
                     await ws.send_json({"id": message["id"], "type": "result", "success": True, "result": lists[name]})
             except Exception:

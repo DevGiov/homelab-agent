@@ -33,7 +33,7 @@ import httpx
 
 from app.channels import hearing, render, threads, voice
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
-from app.channels.hub import GONE, ChannelHub
+from app.channels.hub import COMMANDS_HELP, GONE, ChannelHub
 from app.core import image_utils, runtime_settings
 from app.security.flows import Label, tag_of
 
@@ -57,13 +57,7 @@ FORWARD_FIELDS = ("forward_origin", "forward_from", "forward_from_chat", "forwar
 STYLE_HINT = ("Rispondi in una chat di Telegram, letta spesso dal telefono: vai al punto, con paragrafi brevi; "
               "evita le tabelle larghe.")
 
-START_TEXT = ("Ciao! Scrivimi o mandami una foto e ti risponde l'agente.\n"
-              "/nuova apre una conversazione nuova\n"
-              "/stop ferma il turno in corso\n"
-              "/link dà il link alla conversazione nell'app\n"
-              "/note <testo> salva un appunto\n"
-              "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota\n"
-              "/projects mostra i progetti e li fa continuare da un agente")
+START_TEXT = f"Ciao! Scrivimi o mandami una foto e ti risponde l'agente.\n{COMMANDS_HELP}"
 START_VOICE_LINE = "Leggo anche le note vocali."
 READS = "Per ora leggo solo messaggi di testo e foto."
 READS_WITH_VOICE = "Per ora leggo solo messaggi di testo, foto e note vocali."

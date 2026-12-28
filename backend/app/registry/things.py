@@ -24,8 +24,19 @@ _DEFINITIONS: List[Dict[str, Any]] = [
     },
     {
         "name": guard.READ,
-        "description": "Lo stato di adesso di una cosa, con i suoi dettagli (temperatura, posizione...).",
-        "parameters": {"type": "object", "properties": {"id": _ID}, "required": ["id"]},
+        "description": "Lo stato di adesso di una cosa, con i suoi dettagli (temperatura, posizione...). Con `from` dà "
+                       "invece lo storico di un periodo (consumi, temperature... degli ultimi giorni), per ora o per giorno: "
+                       "media, minimo e massimo di una misura, o di quanto è cresciuto un contatore di energia.",
+        "parameters": {"type": "object", "properties": {
+            "id": _ID,
+            "from": {"type": "string", "description": "Inizio dello storico, ora locale: AAAA-MM-GG o AAAA-MM-GGTHH:MM. "
+                                                      "Senza, si legge lo stato di adesso."},
+            "to": {"type": "string", "description": "Fine dello storico (di base adesso); una data da sola comprende tutto "
+                                                    "quel giorno."},
+            "per": {"type": "string", "enum": ["hour", "day"], "description": "Di base `hour` fino a due giorni, poi `day`."},
+            "other_ids": {"type": "array", "items": {"type": "string"},
+                          "description": "Solo per lo storico: altre cose (al massimo 4) sullo stesso periodo."},
+        }, "required": ["id"]},
     },
     {
         "name": guard.ACT,
@@ -57,6 +68,10 @@ class ThingsReadRegistry(BaseToolRegistry):
         try:
             if tool_name == guard.LIST:
                 result = service.list_things()
+            elif tool_name == guard.READ and any(args.get(k) for k in ("from", "to", "per", "other_ids")):
+                others = args.get("other_ids") or []
+                ids = [args.get("id"), *(others if isinstance(others, list) else [others])]
+                result, label = service.read_history(ids, args.get("from"), args.get("to"), args.get("per"))
             elif tool_name == guard.READ:
                 result, label = service.read_thing(args.get("id"))
             elif tool_name == guard.ACT and tool_name in self._tools:

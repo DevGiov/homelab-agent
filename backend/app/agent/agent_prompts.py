@@ -29,11 +29,21 @@ RICH_ANSWER_RULE = (
 
 
 TIME_FORMAT = "%A %d %B %Y, %H:%M"
+# Prima di quest'ora chi scrive non è ancora andato a dormire: «domani» di solito è il giorno appena cominciato
+NIGHT_END_HOUR = 5
 
 
-def current_time() -> str:
-    """Data e ora del turno, al minuto: calcolata una volta e ripetuta identica in tutte le chiamate del turno."""
-    return datetime.now().strftime(TIME_FORMAT)
+def current_time(now: Optional[datetime] = None) -> str:
+    """Data e ora del turno, al minuto, con lo scarto da UTC come le ore dei risultati dei tool (app.core.local_time):
+    calcolata una volta e ripetuta identica in tutte le chiamate del turno."""
+    now = (now or datetime.now()).astimezone()
+    offset = now.strftime("%z")
+    text = f"{now.strftime(TIME_FORMAT)} (UTC{offset[:3]}:{offset[3:]})"
+    if now.hour >= NIGHT_END_HOUR:
+        return text
+    return (f"{text}\nIt is night and the user has probably not slept yet: «domani»/\"tomorrow\" most likely means the day "
+            f"that is about to begin, {now.strftime('%A %d %B %Y')}. In your answer, state the date you understood, with the "
+            "day of the week.")
 
 
 def _turn_context(now: str, memory_context: Optional[str]) -> str:
