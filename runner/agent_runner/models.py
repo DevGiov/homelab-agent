@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import re
 
 import httpx
 
@@ -33,6 +34,7 @@ class Server:
 
     listed: dict[str, dict] | None
     loaded: tuple[str, ...]
+    windows: dict[str, int] = dataclasses.field(default_factory=dict)  # of the loaded ones, from their command line
 
 
 async def _get(client: httpx.AsyncClient, url: str) -> object:
@@ -49,25 +51,48 @@ def _listed(said: object) -> dict[str, dict] | None:
     entries = said.get("data") if isinstance(said, dict) else None
     if not isinstance(entries, list):
         return None
-    return {entry["id"]: entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("id"), str)}
+    return {entry["id"]: entry for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and _here(entry)}
 
 
-def _loaded(said: object) -> tuple[str, ...]:
-    """`running` of llama-swap: the names of the models loaded or loading, the ready ones first. Another server has no such
-    route, and then nothing is known to be loaded."""
+def _here(entry: dict) -> bool:
+    """Not a model llama-swap forwards to somebody else (`peer`): a local CLI may work on private data."""
+    said: object = entry
+    for key in ("meta", "llamaswap"):
+        said = said.get(key) if isinstance(said, dict) else None
+    return not isinstance(said, dict) or (said.get("type") in (None, "model") and "peerID" not in said)
+
+
+def _running(said: object) -> list[dict]:
+    """`running` of llama-swap: the models loaded or loading, the ready ones first. Another server has no such route, and
+    then nothing is known to be loaded."""
     running = said.get("running") if isinstance(said, dict) else None
-    if not isinstance(running, list):
-        return ()
-    found = [(entry["state"], entry["model"]) for entry in running
-             if isinstance(entry, dict) and isinstance(entry.get("model"), str) and entry.get("state") in LOADED_STATES]
-    return tuple(name for state, name in sorted(found, key=lambda item: LOADED_STATES.index(item[0])))
+    found = [entry for entry in running if isinstance(entry, dict) and isinstance(entry.get("model"), str)
+             and entry.get("state") in LOADED_STATES] if isinstance(running, list) else []
+    return sorted(found, key=lambda entry: LOADED_STATES.index(entry["state"]))
+
+
+def _option(command: str, *names: str) -> int | None:
+    found = re.findall(rf"(?:^|\s)(?:{'|'.join(names)})[\s=]+(\d{{1,9}})(?=\s|$)", command)
+    return int(found[-1]) if found else None
+
+
+def window_of(command: object) -> int | None:
+    """The window of one request to a `llama-server`, from the command it was started with: most profiles do not declare it
+    in the list. The context is shared among the parallel requests. None: not said, or left to the model."""
+    if not isinstance(command, str):
+        return None
+    context, parallel = _option(command, "-c", "--ctx-size"), _option(command, "-np", "--parallel")
+    return (context // max(1, parallel or 1)) or None if context else None
 
 
 async def ask(config: ModelConfig) -> Server:
     root = config.url.removesuffix("/v1")  # `running` belongs to llama-swap, not to the OpenAI API
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, trust_env=False) as client:
         listed, running = await asyncio.gather(_get(client, config.url + "/models"), _get(client, root + "/running"))
-    return Server(_listed(listed), _loaded(running))
+    loaded = _running(running)
+    windows = {entry["model"]: window for entry in loaded if (window := window_of(entry.get("cmd")))}
+    return Server(_listed(listed), tuple(entry["model"] for entry in loaded), windows)
 
 
 def resident(entry: dict) -> bool:
@@ -81,14 +106,14 @@ def resident(entry: dict) -> bool:
 
 
 def context_of(config: ModelConfig, server: Server, name: str) -> int | None:
-    """The context window the server declares for `name`; else the configured one, which speaks of the configured model
-    only. None: not known."""
+    """The context window the server declares for `name`; else the one it was started with, if it is loaded; else the
+    configured one, which speaks of the configured model only. None: not known."""
     entry = (server.listed or {}).get(name, {})
     for key in ("context_length", "context_window"):
         value = entry.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return value
-    return config.context if name == config.name else None
+    return server.windows.get(name) or (config.context if name == config.name else None)
 
 
 def fits(config: ModelConfig, server: Server, name: str) -> bool:

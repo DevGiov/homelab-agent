@@ -321,3 +321,33 @@ def test_the_two_keys_of_the_table() -> None:
 def test_bad_values_of_the_two_keys(keys: dict) -> None:
     with pytest.raises(ValueError, match="model\\."):
         parse_model({"url": "http://x:8080/v1", "name": "m", "context": 1, **keys})
+
+
+# ── the window of a profile that does not declare it ───────────────────────────
+
+
+@pytest.mark.parametrize(("command", "window"), [
+    ("/opt/llama-server --port 1 -m /m/a-c 4096.gguf -c 65536 --jinja", 65536),
+    ("llama-server --ctx-size=131072 --parallel 2", 65536),
+    ("llama-server -c 0", None), ("llama-server --cache-ram 4096 -ctk q8_0", None), ("ssh host start", None), (None, None)])
+def test_the_window_is_read_from_the_command(command: str | None, window: int | None) -> None:
+    assert models.window_of(command) == window
+
+
+def test_a_loaded_profile_without_a_declared_window_is_followed(app, server: Server) -> None:
+    server.models.append(entry("quiet-30b"))
+    server.running = [{"model": "quiet-30b", "state": "ready", "cmd": "llama-server -c 49152 --jinja"}]
+    with app() as client:
+        assert client.get("/models").json()["default"] == "quiet-30b"
+        server.running[0]["cmd"] = "llama-server -c 8192"  # too small for a job
+        assert client.get("/models").json()["default"] == CONFIGURED
+
+
+@pytest.mark.parametrize("said", [{"type": "peer"}, {"peerID": "cloud"}])
+def test_a_model_of_somebody_else_is_not_offered(app, server: Server, said: dict) -> None:
+    server.models.append({**entry("cloud-1t", context_length=200_000), "meta": {"llamaswap": said}})
+    server.load("cloud-1t")
+    with app() as client:
+        said = client.get("/models").json()
+        assert said["default"] == CONFIGURED and "cloud-1t" not in [m["name"] for m in said["models"]]
+        assert client.post("/jobs", json={"cli": "coder", "repo": "proj", "brief": "x", "model": "cloud-1t"}).status_code == 422

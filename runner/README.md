@@ -95,10 +95,10 @@ I comandi di una CLI con `sandbox = true`, e i comandi di test di tutte, girano 
 Un server come llama-swap tiene caricato un modello grande alla volta: un job che ne chiede un altro scarica quello che qualcuno sta usando. All'inizio di un job di una CLI con `local = true` il runner sceglie, una volta sola:
 
 1. quello chiesto dal job (`model` di `POST /jobs`);
-2. altrimenti, con `follow_loaded`, quello che il server ha caricato adesso (`GET <radice>/running` di llama-swap, radice = `url` senza `/v1`; stato `ready` o `starting`), se è adatto: è in `GET <url>/models`, il suo contesto si conosce ed è di almeno `min_context`, e non è un modello di servizio che resta accanto agli altri (`meta.llamaswap.watchdog.persistent`, o con una scheda sua, `watchdog.gpu`). Fra più adatti, `name`; altrimenti uno `ready` prima di uno `starting`;
+2. altrimenti, con `follow_loaded`, quello che il server ha caricato adesso (`GET <radice>/running` di llama-swap, radice = `url` senza `/v1`; stato `ready` o `starting`), se è adatto: è in `GET <url>/models`, il suo contesto si conosce ed è di almeno `min_context`, e non è un modello di servizio che resta accanto agli altri (`meta.llamaswap.watchdog.persistent`, o con una scheda sua, `watchdog.gpu`) né uno che il server inoltra ad altri (`peer`: non compare mai nell'elenco). Fra più adatti, `name`; altrimenti uno `ready` prima di uno `starting`;
 3. altrimenti `name`. È anche il caso di un server senza `/running`, o che non risponde in 3 secondi.
 
-Il contesto è `context_length` o `context_window` della voce in `/models`; se manca vale `context` per il modello `name`, e `min_context` per un altro chiesto dal job. Il nome scelto è nel campo `model` del job, passa all'area (`MODEL_NAME`, `MODEL_CONTEXT`, `MODEL_MAX_OUTPUT`) e il passaggio verso il modello lo scrive in ogni richiesta. Un job ripreso da una nota tiene il suo.
+Il contesto è `context_length` o `context_window` della voce in `/models`; se manca e il modello è caricato, si legge dal comando con cui è partito (`cmd` di `/running`: `-c`, diviso per `-np`); altrimenti vale `context` per il modello `name`, e `min_context` per un altro chiesto dal job. Il nome scelto è nel campo `model` del job, passa all'area (`MODEL_NAME`, `MODEL_CONTEXT`, `MODEL_MAX_OUTPUT`) e il passaggio verso il modello lo scrive in ogni richiesta. Un job ripreso da una nota tiene il suo.
 
 **OpenCode** gira con `wrappers/opencode-run`:
 
