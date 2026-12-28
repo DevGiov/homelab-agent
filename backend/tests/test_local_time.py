@@ -179,3 +179,11 @@ def test_automation_times_are_local():
         with patch.object(registry, method, return_value=stamped):
             shown = registry.execute_tool(tool, {"automation_id": "a"})
         assert shown["items"][0]["last_run_at"] == "2026-12-28T18:00+01:00"
+
+
+@pytest.mark.parametrize("hour, minute, night", [(0, 0, True), (3, 46, True), (4, 59, True), (5, 0, False), (23, 59, False)])
+def test_only_at_night_the_time_says_which_day_tomorrow_is(hour, minute, night):
+    told = agent_prompts.current_time(datetime(2026, 12, 25, hour, minute))
+    assert told.startswith("Friday 25 December 2026, ")
+    assert ("«domani»" in told and "Friday 25 December 2026. In your answer" in told) is night
+    assert len(told.splitlines()) == (2 if night else 1)
