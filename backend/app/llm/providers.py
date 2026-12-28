@@ -103,8 +103,8 @@ def _failed(reason: str, kind: Optional[str] = None, **extra: Any) -> Dict[str, 
 GPU_MEMORY_REASON = "gpu-memory"
 
 
-# Chi chiama per queste fasi non scrive nei log ciò che passa (`log_output` False): sono parole ascoltate
-_QUIET_ROLES = frozenset({roles.HEARING, roles.GATE, roles.EXTRACT})
+# Chi chiama per queste fasi non scrive nei log ciò che passa (`log_output` False): sono parole ascoltate, o la risposta
+_QUIET_ROLES = frozenset({roles.HEARING, roles.GATE, roles.EXTRACT, roles.REPAIR})
 
 
 def _quiet_call() -> bool:

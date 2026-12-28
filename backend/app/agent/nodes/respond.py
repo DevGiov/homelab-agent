@@ -3,10 +3,11 @@ import logging
 import threading
 from typing import Any
 
-from app.agent import background_gate
+from app.agent import answer_repair, background_gate
 from app.agent.procedure_distillation import distill
 from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var, turn_stopped
+from app.channels.base import VOICE
 from app.llm import providers
 from app.memory import chat_modes
 from app.memory.episodes import remember_episode
@@ -158,6 +159,12 @@ def respond_node(state: AgentState) -> AgentState:
             formatted = f"[Mode: {mode.upper()}]\n{direct_ans}"
 
     incognito = state.get("incognito", False)
+
+    # Caratteri di un'altra scrittura nella risposta scritta: a voce non si corregge, e nemmeno ciò che non è una risposta
+    if state.get("channel") != VOICE and not (state.get("error") or state.get("approval_required") or turn_stopped()):
+        formatted = answer_repair.repair(formatted, request=task, sources=answer_repair.sources_of(state),
+                                         tag=flows.join(state.get("tag")), model=state.get("model"))
+        state = {**state, "final_response": formatted}
 
     if not incognito:
         # Un turno sospeso su un'approvazione diventa un episodio quando finisce. Il turno che crea un task ha modalità
