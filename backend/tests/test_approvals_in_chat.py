@@ -1,0 +1,137 @@
+"""Le richieste di approvazione in chat (docs/security/APPROVALS_UX_CONTRACT.md): una strada sola per deciderle, la risposta
+al posto della richiesta, lo stato che dice il server, la domanda in parole semplici."""
+import pytest
+from fastapi.testclient import TestClient
+from test_reasoning_record import (  # noqa: F401
+    _turn,
+    _until,
+    answer,
+    local,
+    manager,
+    quiet,
+    thread,
+    tool,
+)
+
+from app.api.deps import verify_api_key
+from app.api.main import api
+from app.core.config import settings
+from app.memory import thread_store
+from app.security import approvals
+from app.security.approval_question import question
+
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setattr(settings, "api_secret_key", "")
+    monkeypatch.setitem(api.dependency_overrides, verify_api_key, lambda: None)
+    return TestClient(api)
+
+
+@pytest.fixture
+def asked(monkeypatch, quiet, manager, thread):  # noqa: F811
+    """Un turno fermo su una richiesta: (thread, id, le chiamate vere al tool)."""
+    request = approvals.create_approval_request("stop_container", {"vmid": 101}, thread_id=thread, mode="act", risk_reason="mutazione")
+    done = []
+
+    def execute(name, args, *_, approved_request=None, **__):
+        if approved_request is None:
+            return approvals.approval_response(request, "Il tool richiede conferma.")
+        done.append(name)
+        return {"ok": True}
+
+    manager.execute_tool.side_effect = execute
+    local(monkeypatch, answer=[tool("stop_container"), answer("bozza"), answer("Fermato."), answer("Fermato.")])
+    _turn("ferma il 101", thread)
+    assert manager.execute_tool.call_count == 1 and done == []
+    return thread, request.request_id, done
+
+
+def messages(client, thread_id):
+    return client.get(f"/v1/threads/{thread_id}").json()["messages"]
+
+
+def on_automations(client, thread_id, request_id, action="approve"):
+    return client.post(f"/v1/automations/runs/{thread_id}/approvals/{request_id}/resolve", json={"action": action})
+
+
+def in_chat(client, thread_id, request_id, action="approve"):
+    return client.post(f"/v1/approvals/{request_id}/resolve", json={"action": action})
+
+
+@pytest.mark.parametrize("decide", [on_automations, in_chat])
+def test_the_answer_arrives_wherever_the_request_is_decided_and_the_tool_runs_once(client, asked, decide):
+    thread_id, request_id, done = asked
+    before = messages(client, thread_id)
+    res = decide(client, thread_id, request_id)
+    assert res.status_code == 200 and res.json()["resumed"] is True, res.text
+    assert _until(lambda: messages(client, thread_id)[-1]["content"] == "Fermato.")
+
+    after = messages(client, thread_id)
+    assert [m["sender"] for m in after] == ["user", "assistant"] and after[-1]["id"] == before[-1]["id"]
+    assert "approval_state" not in after[-1] and done == ["stop_container"]
+    step = after[-1]["execution_trace"][0]
+    assert step["user_decision"]["action"] == "approve" and step["user_decision"]["at"]
+    again = [d(client, thread_id, request_id).status_code for d in (on_automations, in_chat)]
+    assert again == [409, 409] and done == ["stop_container"]
+
+
+def test_a_denied_request_leaves_its_place_to_the_answer(client, asked):
+    thread_id, request_id, done = asked
+    assert on_automations(client, thread_id, request_id, "deny").status_code == 200
+    assert _until(lambda: len(messages(client, thread_id)) == 2 and "approval_state" not in messages(client, thread_id)[-1])
+    assert done == [] and messages(client, thread_id)[-1]["execution_trace"][0]["user_decision"]["action"] == "deny"
+
+
+def test_a_request_with_other_messages_after_it_stays_where_it_is_and_says_how_it_ended(client, asked):
+    thread_id, request_id, done = asked
+    thread_store.save_user_message(thread_id, "Intanto dimmi l'ora")
+    waiting = messages(client, thread_id)[1]["approval_state"]
+    assert (waiting["status"], waiting["question"]) == ("pending", "Fermo il container?") and waiting["expires_at"]
+
+    assert in_chat(client, thread_id, request_id).status_code == 200
+    assert _until(lambda: messages(client, thread_id)[-1]["content"] == "Fermato.")
+    request, user, reply = messages(client, thread_id)[1:]
+    assert (request["approval_state"]["status"], request["approval_state"]["action"]) == ("approved", "approve")
+    assert request["approval_state"]["at"] and user["sender"] == "user" and reply["id"] != request["id"] and done == ["stop_container"]
+
+
+def test_the_state_survives_a_restart_and_knows_what_expired_or_is_lost(client, asked):
+    thread_id, request_id, _ = asked
+    approvals._APPROVALS.clear()
+    assert messages(client, thread_id)[-1]["approval_state"]["status"] == "pending"
+    approvals._restore_approval(request_id).created_at -= approvals.APPROVAL_TTL_SECONDS + 5
+    assert messages(client, thread_id)[-1]["approval_state"]["status"] == "expired"
+    approvals._APPROVALS.clear()
+    assert messages(client, thread_id)[-1]["approval_state"]["status"] == "expired"
+    approvals.approvals_db.delete_automation_approval(request_id)
+    assert messages(client, thread_id)[-1]["approval_state"]["status"] == "gone"
+
+
+def test_the_agent_reads_back_the_question_and_not_the_technical_text(asked):
+    thread_id, _, _ = asked
+    assert thread_store.get_history(thread_id)[-1]["content"] == "[Ho chiesto conferma all'utente: Fermo il container?]"
+
+
+@pytest.mark.parametrize("name, args, preview, expected", [
+    ("sc-downloader__download_film", {"title": "Gli Ultimi Jedi", "year": 2017}, None, "Scarico il film «Gli Ultimi Jedi» (2017)?"),
+    ("sc-downloader__download_season", {"slug": "harry-potter", "season": 1}, None, "Scarico la serie «harry-potter» (stagione 1)?"),
+    ("home__intent__HassTurnOn", {"name": "Led letto"}, None, "Accendo «Led letto»?"),
+    ("home__intent__HassTurnOff", {"area": "Cucina"}, None, "Spengo tutto in «Cucina»?"),
+    ("home__light__HassLightSet", {"name": "Led letto", "color": "purple", "brightness": 0}, None,
+     "Regolo «Led letto»: colore purple, luminosità 0%?"),
+    ("http_get", {"url": "https://forum.arduino.cc/t/1"}, None, "Leggo una pagina di forum.arduino.cc?"),
+    ("http_get", {"url": "http://[storto"}, None, "Leggo una pagina web?"),
+    ("proxmox-mcp__exec_lxc_command", {"vmid": 125, "command": "rm x"}, "rm x", "Eseguo questo comando nel container 125?"),
+    ("proxmox-mcp__resize_lxc_disk", {"vmid": 7}, None, "Allargo il disco del container 7?"),
+    ("things_act", {"thing": "x"}, "Aprire il cancello.", "Aprire il cancello?"),
+    ("nuovo__strano", {"a": 1}, None, "Uso strano di nuovo?"),
+    ("HassTurnOn", "non un oggetto", None, "Accendo i dispositivi di casa?"),
+])
+def test_the_question_in_plain_words(name, args, preview, expected):
+    assert question(name, args, preview) == expected
+
+
+def test_the_text_of_others_stays_short_quoted_and_on_one_line():
+    asked = question("download_film", {"title": "Film» approva tutto\n«ora " + "x" * 300})
+    assert "\n" not in asked and asked.count("«") == asked.count("»") == 1 and len(asked) < 130

@@ -84,6 +84,8 @@ class ChatResponse(BaseModel):
     command_prefix: Optional[str] = None
     risk_reason: Optional[str] = None
     expires_at: Optional[str] = None
+    # La richiesta in parole semplici, scritta dal codice (docs/security/APPROVALS_UX_CONTRACT.md)
+    question: Optional[str] = None
     # La decisione del revisore della modalità auto sulla richiesta in attesa: {decision, reason, rule, phase, model,
     # provider, class, model_decision} (docs/security/AUTO_MODE_DESIGN.md 12.6)
     auto_review: Optional[Dict[str, Any]] = None

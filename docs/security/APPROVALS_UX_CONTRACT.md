@@ -15,11 +15,12 @@ Una richiesta è temporanea: chiede una cosa, aspetta, e quando è decisa lascia
 
 - **Una strada sola.** `POST /v1/automations/runs/{run_id}/approvals/{id}/resolve` per una richiesta che non è di una run fa ciò che fa `POST /v1/approvals/{id}/resolve` (`approval_resolution.resolve_request`), con la stessa risposta. Il turno o il task riprende.
 - **Durata:** 24 ore per una richiesta di chat o di task. Restano 120 secondi per quelle `once:` (una cosa protetta della casa).
-- **Alla ripresa di un turno di chat** il messaggio con la richiesta si toglie dalla conversazione quando si salva il seguito (la risposta, un errore, o un'altra richiesta). Nella traccia della risposta il passo autorizzato porta `user_decision: {"action": "approve" | "approve_thread" | "approve_always" | "deny", "at": ISO}`. I messaggi di un task non si toccano: la UI li raggruppa già.
+- **Alla ripresa di un turno di chat** la risposta (o un errore, o un'altra richiesta) prende il posto del messaggio con la richiesta: stesso id, niente si cancella e niente si sposta. L'evento `final` lo dice con `replaces_message_id`. Se nel frattempo l'utente ha scritto altro, la richiesta resta dov'è, decisa, e la risposta va in fondo. Nella traccia il passo autorizzato porta `user_decision: {"action": "approve" | "approve_thread" | "approve_always" | "deny", "at": ISO}`. I messaggi di un task non si toccano: la UI li raggruppa già.
+- **L'agente rilegge la domanda**, non il testo tecnico: nel contesto dei turni dopo una richiesta vale «[Ho chiesto conferma all'utente: ...]».
 - **Lo stato lo dice il server.** Ogni messaggio dell'assistente con una richiesta, nella lettura della conversazione, porta `approval_state`:
 
   ```json
-  {"request_id": "apr_...", "status": "pending" | "approved" | "denied" | "expired" | "gone", "action": "approve" | null, "at": "ISO" | null, "expires_at": "ISO" | null}
+  {"request_id": "apr_...", "status": "pending" | "approved" | "denied" | "expired" | "gone", "action": "approve" | null, "at": "ISO" | null, "expires_at": "ISO" | null, "question": "..."}
   ```
 
   `gone`: il server non la conosce più. Vale come decisa, senza dire come.

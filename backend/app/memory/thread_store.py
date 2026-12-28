@@ -684,6 +684,40 @@ def _active_content(content: str, versions_json: Optional[str], version_index: O
     return content
 
 
+def request_step(trace: Any) -> Optional[Dict[str, Any]]:
+    """Il passo di una traccia che chiede un'approvazione: l'ultimo, perché lì il turno si è fermato."""
+    if isinstance(trace, str):
+        try:
+            trace = json.loads(trace)
+        except ValueError:
+            return None
+    last = trace[-1] if isinstance(trace, list) and trace else None
+    return last if isinstance(last, dict) and last.get("approval_required") and last.get("request_id") else None
+
+
+def last_request_message(thread_id: str, request_id: str) -> Optional[str]:
+    """L'id dell'ultimo messaggio della conversazione, se è quello che chiede l'approvazione `request_id`."""
+    conn = _get_conn()
+    try:
+        row = conn.execute("SELECT message_id, sender, execution_trace_json, task_id FROM thread_messages WHERE thread_id = ?"
+                           " ORDER BY rowid DESC LIMIT 1", (thread_id,)).fetchone()
+    finally:
+        conn.close()
+    if not row or row[1] != "assistant" or row[3]:
+        return None
+    step = request_step(row[2])
+    return row[0] if step and step["request_id"] == request_id else None
+
+
+def _request_note(trace_json: Optional[str]) -> Optional[str]:
+    """Come l'agente rilegge una sua richiesta di approvazione: la domanda, senza id e motivi tecnici."""
+    step = request_step(trace_json) if trace_json and '"approval_required"' in trace_json else None
+    if step is None:
+        return None
+    from app.security.approval_question import question
+    return f"[Ho chiesto conferma all'utente: {step.get('question') or question(step.get('tool_name') or '', step.get('args'), step.get('command_preview'))}]"
+
+
 def get_history(thread_id: str) -> List[Dict[str, Any]]:
     """La conversazione come la vede l'agente: ruolo, testo della versione attiva, modalità, tool e data di
     creazione (UTC). Esclude i messaggi vuoti e gli errori."""
@@ -692,7 +726,8 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     conn = _get_conn()
     try:
         rows = conn.execute("""
-            SELECT sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json
+            SELECT sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json,
+                   execution_trace_json
             FROM thread_messages
             WHERE thread_id = ? AND COALESCE(is_error, 0) = 0
             ORDER BY rowid ASC
@@ -700,8 +735,8 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     finally:
         conn.close()
     history = []
-    for sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json in rows:
-        text = _active_content(content, versions_json, version_index).strip()
+    for sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json, trace_json in rows:
+        text = _request_note(trace_json) or _active_content(content, versions_json, version_index).strip()
         if text:
             # `untrusted`: la risposta è stata scritta dopo aver letto contenuto non attendibile (pagine web, email)
             history.append({"role": sender, "content": text, "mode": mode, "tool_used": tool_used, "created_at": created_at,

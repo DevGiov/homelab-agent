@@ -47,31 +47,9 @@ async def resolve_approval(
         # Verifica se si tratta di una vera run di automazione o di una richiesta originata da chat/guardrails
         run_dict = runs_db.get_run(run_id, db_path=settings.automations_db_path)
         if not run_dict:
-            # Risoluzione per approvazioni di sessione Chat (guardrails)
-            from app.registry.manager import get_registry_manager
-
-            # 1. Risolvi in memoria e sul database (con i permessi); scaduta o già decisa: 404/409/410 come in chat
-            req = approvals.resolve_approval(
-                request_id=approval_id, action=body.action, resolved_by=body.resolved_by
-            )
-            if req is None or req.status == "expired":
-                raise _closed_error(approval_id)
-
-            # 2. Se approvata ed è presente nel tool manager per esecuzione immediata
-            if body.action.lower() in ("approve", "approved", "true"):
-                try:
-                    get_registry_manager().execute_approved_tool(approval_id)
-                except Exception as ex:
-                    logger.warning(f"Esecuzione tool chat approvato '{approval_id}' non riuscita o già gestita: {ex}")
-
-            norm_status = "approved" if body.action.lower() in ("approve", "approved", "true") else "denied"
-            return {
-                "status": norm_status,
-                "run_id": run_id,
-                "approval_id": approval_id,
-                "type": "chat_approval",
-                "message": f"Approvazione chat '{approval_id}' ({norm_status}) elaborata con successo."
-            }
+            # Una richiesta di chat o di un task: la stessa strada della chat, così il turno riprende e la risposta arriva
+            from app.api.approval_resolution import resolve_request
+            return await asyncio.to_thread(resolve_request, approval_id, body.action, body.resolved_by)
 
         if sync:
             # Uno step agentico può durare minuti: fuori dall'event loop, che deve restare libero per le altre richieste
