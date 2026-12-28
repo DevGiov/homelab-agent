@@ -12,7 +12,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import base, gitops, harvest, sandbox
+from . import base, gitops, harvest, models, sandbox
 from .config import Config
 from .repos import ManifestError, declared_branch
 from .store import Store, now
@@ -299,7 +299,14 @@ class Runner:
         self.event(job_id, "worktree", {"path": str(worktree), "branch": job["branch"], **found,
                                         "fetched": fetched, "fetch_error": fetch_error})
 
-        run.place = self.workplace(self.config, job, worktree, sandbox.read_git_file(worktree), lambda line: self._refusal(run, line))
+        model = None
+        if self.config.clis[job["cli"]].local:
+            assert self.config.model  # a CLI with `local` wants `[model]`
+            # Once per job: the notes that resume it find the same model, whatever the server loads meanwhile
+            model = await models.choose(self.config.model, job["model"])
+            self.store.update(job_id, model=model.name)
+        run.place = self.workplace(self.config, job, worktree, sandbox.read_git_file(worktree),
+                                   lambda line: self._refusal(run, line), model)
         guard = asyncio.create_task(self._guard_disk(run))
         try:
             await run.place.open()

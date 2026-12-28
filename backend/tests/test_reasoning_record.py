@@ -219,7 +219,9 @@ def test_a_turn_resumed_after_an_approval_keeps_the_phases_done_before(monkeypat
     assert levels(_saved(thread)) == {"select": "low"}
 
     agent_runner.start_turn_resume(turn_checkpoints.load(request.request_id), request.request_id, True)
-    reasoning = _saved(thread, count=2)
+    # La risposta prende il posto della richiesta: resta un messaggio solo
+    assert _until(lambda: thread_store.get_thread_messages(thread)[-1]["content"] == "Fermato.")
+    reasoning = _saved(thread)
     assert levels(reasoning) == {"select": "low", "answer": "medium"}
     assert (reasoning["difficulty"], reasoning["choice"]) == ("hard", "low")
     assert phase(reasoning, "select")["tokens"] == 10

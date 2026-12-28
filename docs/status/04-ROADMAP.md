@@ -208,6 +208,16 @@ Il lavoro nato dall'uso reale dell'utente dopo il 6/12/2026: diagnosi, piani e c
 
 Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02-ISSUES.md). Aperti oggi (secondo i documenti 10 e 11): la sandbox Firecracker (ISS-73, fuori da questo repository), le schede per i progressi di download, e il video, rinviato per decisione.
 
+## Fase M — Telefono, orologio e altri utenti
+
+| Gruppo | Cosa | Stato |
+| :--- | :--- | :--- |
+| U1 | Login: sessioni, chiavi con nome, un amministratore | In corso il 28/12/2026 ([USERS_DESIGN.md](../users/USERS_DESIGN.md)) |
+| U2–U4 | Ruoli, proprietario delle conversazioni, dati personali per utente, identità unica | Disegno |
+| M0–M5 | App Android, orologio, interfacce generate, registratore, iOS | Disegno ([MOBILE_DESIGN.md](../mobile/MOBILE_DESIGN.md)) |
+| X1 | Mappe: itinerari con più tappe, punti di interesse, risultati su una mappa in chat | Chiesto il 28/12/2026, da disegnare |
+| X2 | In chiamata, capire quando chi parla non si rivolge all'agente | Osservato nell'uso reale, da disegnare |
+
 ## Storico
 
 | Periodo | Contenuto |

@@ -20,7 +20,7 @@ from test_projects import (
 )
 from test_tasks import INTERNAL, _until, thread, world
 
-from app.agent import execution_log, tool_groups, turn_resume
+from app.agent import execution_log, mode_router, tool_groups, turn_resume
 from app.agent.mode_policy import get_mode_policy
 from app.agent.nodes import delegate
 from app.api import agent_runner
@@ -31,6 +31,7 @@ from app.notes import service, store
 from app.projects import store as pstore
 from app.registry import notes_tool
 from app.registry.manager import ToolRegistryManager
+from app.registry.memory import MemoryRegistry
 from app.security import approvals, flows
 from app.security.flows import Label
 
@@ -307,6 +308,14 @@ def test_both_tools_reach_the_model_in_their_group(mode):
     mapping = tool_groups.tool_to_group(manager, get_mode_policy(mode).allowed_registries)
     assert mapping["note_add"] == mapping["note_list"] == "notes"
     assert "notes" in tool_groups.REGISTRY_DESCRIPTIONS
+
+
+def test_a_reminder_without_a_time_is_described_as_a_note_and_not_as_a_memory_search():
+    """Il modello sceglie dalle descrizioni: «ricordami che voglio…» annotava niente e cercava in memoria."""
+    tools = {t["name"]: t["description"] for t in notes_tool.NotesRegistry().get_tools() + MemoryRegistry().get_tools()}
+    assert "è un appunto da scrivere" in tools["note_add"] and "usa il calendario" in tools["note_add"]
+    assert "note_add" in tools["recall_memory"] and "note_add" in tools["search_conversations"]
+    assert "- Notes:" in mode_router.get_dynamic_capabilities_summary(force_refresh=True)
 
 
 def test_in_a_call_noting_something_stays_in_the_turn():

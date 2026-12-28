@@ -51,6 +51,8 @@ export interface AutomationApprovalItem {
   command_prefix?: string | null;
   risk_reason?: string;
   auto_review?: AutoReview | null;
+  /** La richiesta in parole semplici. */
+  question?: string;
   status: string;
   created_at: string;
   expires_at?: string | null;

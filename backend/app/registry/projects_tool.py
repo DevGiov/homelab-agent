@@ -19,6 +19,7 @@ com'era, `project_restore_plan` rimette il piano di prima.
 import logging
 from typing import Any, Dict, List
 
+from app.core.local_time import localized
 from app.executors import clis
 from app.memory import chat_modes
 from app.projects import names, plan, service
@@ -156,11 +157,11 @@ class ProjectsRegistry(BaseToolRegistry):
     def execute_tool(self, tool_name: str, args: Dict[str, Any]) -> Any:
         try:
             if tool_name == LIST:
-                return self._list()
+                return localized(self._list())
             if tool_name == READ:
-                return self._read(args)
+                return localized(self._read(args))
             if tool_name == CREATE:
-                return self._create(args)
+                return localized(self._create(args))
             if tool_name == WRITE:
                 return self._write(args)
             if tool_name == SET_PHASE:

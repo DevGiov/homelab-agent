@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ExecutorsInfo } from '../../api/executors';
+import type { ExecutorModels, ExecutorsInfo } from '../../api/executors';
 import type { TaskSummary } from '../../api/tasks';
 import { jsonResponse, mockBackend, type RecordedRequest } from '../../test/backend';
 import { TasksPanel } from './TasksPanel';
@@ -32,6 +32,25 @@ const info = (extra: Partial<ExecutorsInfo> = {}): ExecutorsInfo => ({
 
 const REPOS = { repos: [{ path: 'progetti/agent-projects', branch: 'main', kind: 'own' }, { path: 'hackathon/demo', branch: 'main', kind: 'own' }] };
 
+const MODELS: ExecutorModels = {
+  models: [
+    { name: 'big-32b', context: 131072, loaded: true, configured: false },
+    { name: 'base-70b', context: 65536, loaded: false, configured: true },
+  ],
+  default: 'big-32b',
+  in_use: 'big-32b',
+  reason: null,
+};
+
+/** Una CLI con il modello in casa, prima di quella di sempre. */
+const withLocal = () =>
+  info({
+    clis: [
+      { id: 'opencode', name: 'OpenCode', enabled: true, available: true, running: 0, today: 0, commands: true, local: true, resume: true },
+      { id: 'claude', name: 'Claude Code', enabled: true, available: true, running: 0, today: 1, commands: false, local: false, resume: false },
+    ],
+  });
+
 const PUBLISHED = { remote: 'https://github.com/acme/widgets.git', compare_url: 'https://github.com/acme/widgets/compare/abc...agent/j1?expand=1', at: '2026-12-01T11:00:00+00:00' };
 const PUBLISHED_EXTERNAL = {
   job_id: 'j1',
@@ -50,12 +69,13 @@ const conflict = (code: string, extra: Record<string, unknown> = {}, status = 40
 const branch = (name: string, ahead: number, behind: number) => ({ name, sha: 'abc1234', date: '2026-12-20T10:00:00+01:00', subject: `Lavoro su ${name}`, ahead, behind });
 const BRANCHES = { repo: 'hackathon/demo', default: 'main', fetched: true, fetch_error: null, branches: [branch('wip/studio/notifiche', 2, 1), branch('agent/j9', 1, 0)] };
 
-function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; detail?: Record<string, unknown>; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null; branches?: () => Response; approved?: string[] } = {}) {
+function setup(opts: { info?: ExecutorsInfo; tasks?: TaskSummary[]; detail?: Record<string, unknown>; create?: (r: RecordedRequest) => Response; publish?: (r: RecordedRequest) => Response; threadId?: string | null; branches?: () => Response; approved?: string[]; models?: ExecutorModels } = {}) {
   const onChanged = vi.fn();
   const backend = mockBackend({
     'GET /v1/executors': () => jsonResponse(opts.info ?? info()),
     'GET /v1/executors/repos': () => jsonResponse(REPOS),
     'GET /v1/executors/branches': opts.branches ?? (() => jsonResponse(BRANCHES)),
+    'GET /v1/executors/models': () => jsonResponse(opts.models ?? MODELS),
     'GET /v1/settings/executors': () => jsonResponse({ approved_repos: { value: opts.approved ?? [], source: 'default' } }),
     'POST /v1/tasks/external': opts.create ?? (() => jsonResponse(task('n', 'submitted', { executor: 'claude', repo: 'hackathon/demo' }), 201)),
     'GET /v1/tasks/t1': () => jsonResponse({ ...task('t1', 'completed'), events: [], ...opts.detail }),
@@ -605,5 +625,95 @@ describe('TasksPanel: ramo di partenza, pubblicazione e doppio lavoro', () => {
     expect(rows[0].textContent).toContain('Alla fine il ramo si pubblica da solo.');
     expect(rows[1].textContent).not.toContain('Partito da');
     expect(rows[1].textContent).not.toContain('si pubblica da solo');
+  });
+});
+
+describe('TasksPanel: il modello di una CLI in casa', () => {
+  const chooseRepo = () => fireEvent.change(form().getByLabelText('Repository', { selector: 'select' }), { target: { value: 'hackathon/demo' } });
+  const modelSelect = () => form().getByLabelText('Modello') as HTMLSelectElement;
+  const loaded = () => form().findByRole('option', { name: 'base-70b · 64K' });
+  const send = async (requests: RecordedRequest[]) => {
+    chooseRepo();
+    fireEvent.change(form().getByLabelText('Richiesta'), { target: { value: 'Continua' } });
+    fireEvent.click(form().getByRole('button', { name: /Avvia il lavoro/ }));
+    await waitFor(() => expect(posts(requests)).toHaveLength(1));
+    return posts(requests)[0].body;
+  };
+  const WARNING = 'Caricarlo scarica quello in uso: circa un minuto.';
+
+  it('propone quello caricato e poi l\'elenco con il contesto; senza scelta non manda un modello', async () => {
+    const { requests } = setup({ info: withLocal() });
+    await openForm();
+    await loaded();
+    expect(Array.from(modelSelect().options).map((o) => o.text)).toEqual(['Quello caricato adesso (big-32b)', 'big-32b · 128K', 'base-70b · 64K']);
+    expect(modelSelect().value).toBe('');
+    expect(form().queryByText(WARNING)).toBeNull();
+    expect(await send(requests)).toEqual({ thread_id: null, cli: 'opencode', repo: 'hackathon/demo', request: 'Continua' });
+  });
+
+  it('scegliendo un modello non caricato avvisa, e lo manda con la richiesta', async () => {
+    const { requests } = setup({ info: withLocal() });
+    await openForm();
+    await loaded();
+    fireEvent.change(modelSelect(), { target: { value: 'big-32b' } });
+    expect(form().queryByText(WARNING)).toBeNull();
+    fireEvent.change(modelSelect(), { target: { value: 'base-70b' } });
+    expect(form().getByText(WARNING)).toBeTruthy();
+    expect(await send(requests)).toMatchObject({ cli: 'opencode', model: 'base-70b' });
+  });
+
+  it('senza niente di caricato il predefinito non è «caricato» e non c\'è niente da scaricare', async () => {
+    const idle = { ...MODELS, models: MODELS.models.map((m) => ({ ...m, loaded: false })), default: 'base-70b', in_use: null };
+    setup({ info: withLocal(), models: idle });
+    await openForm();
+    await loaded();
+    expect(modelSelect().options[0].text).toBe('Quello predefinito (base-70b)');
+    fireEvent.change(modelSelect(), { target: { value: 'big-32b' } });
+    expect(form().queryByText(WARNING)).toBeNull();
+  });
+
+  it('avvisa anche senza scelta, se il predefinito non è quello in uso', async () => {
+    setup({ info: withLocal(), models: { ...MODELS, default: 'base-70b', in_use: 'altro', models: MODELS.models.map((m) => ({ ...m, loaded: false })) } });
+    await openForm();
+    await loaded();
+    expect(form().getByText(WARNING)).toBeTruthy();
+  });
+
+  it('per le altre CLI il campo non c\'è e l\'elenco non si chiede; tornando a una locale si rilegge', async () => {
+    const { requests } = setup({ info: withLocal() });
+    const asked = () => requests.filter((r) => r.path === '/v1/executors/models').length;
+    await openForm();
+    await loaded();
+    fireEvent.change(modelSelect(), { target: { value: 'base-70b' } });
+    fireEvent.change(form().getByLabelText('Agente'), { target: { value: 'claude' } });
+    expect(form().queryByLabelText('Modello')).toBeNull();
+    expect(asked()).toBe(1);
+    fireEvent.change(form().getByLabelText('Agente'), { target: { value: 'opencode' } });
+    await loaded();
+    expect(asked()).toBe(2);
+    fireEvent.change(form().getByLabelText('Agente'), { target: { value: 'claude' } });
+    expect(await send(requests)).toEqual({ thread_id: null, cli: 'claude', repo: 'hackathon/demo', request: 'Continua' });
+  });
+
+  it('senza l\'elenco dice perché e il lavoro parte lo stesso', async () => {
+    const { requests } = setup({ info: withLocal(), models: { models: [], default: null, in_use: null, reason: 'Il runner non risponde.' } });
+    await openForm();
+    expect(await form().findByText('Elenco dei modelli non disponibile. Il runner non risponde.')).toBeTruthy();
+    expect(Array.from(modelSelect().options).map((o) => o.text)).toEqual(['Lo sceglie il runner']);
+    expect(await send(requests)).toEqual({ thread_id: null, cli: 'opencode', repo: 'hackathon/demo', request: 'Continua' });
+  });
+
+  it('la riga di un lavoro dice il modello chiesto e poi quello usato', async () => {
+    setup({
+      tasks: [
+        task('a', 'working', { executor: 'opencode', model: 'base-70b' }),
+        task('b', 'completed', { executor: 'opencode', model: null, external: { ...PUBLISHED_EXTERNAL, model: 'big-32b' } }),
+        task('c', 'completed', { executor: 'claude' }),
+      ],
+    });
+    const rows = await screen.findAllByRole('listitem');
+    expect(rows[0].textContent).toContain('Modello: base-70b');
+    expect(rows[1].textContent).toContain('Modello: big-32b');
+    expect(rows[2].textContent).not.toContain('Modello');
   });
 });

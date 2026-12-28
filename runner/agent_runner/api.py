@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, base, gitops
+from . import __version__, base, gitops, models
 from .config import Config
 from .projects import ProjectError, Projects, has_project
 from .repos import ManifestError, list_repos
@@ -40,6 +40,7 @@ class JobRequest(BaseModel):
     limits: Limits | None = None
     project: str | None = None  # the slug of a project: the protected area shows its folder, read only
     offline: bool = False  # in the protected area, no network but the model
+    model: str | None = Field(default=None, min_length=1, max_length=200)  # of a CLI with `local`
 
 
 class ProjectCreate(BaseModel):
@@ -69,7 +70,7 @@ def summary(job: dict) -> dict:
     keys = (
         "id", "cli", "repo", "status", "reason", "minutes", "base_ref", "base_sha", "branch", "branch_deleted",
         "test_command", "session_id", "created_at", "started_at", "finished_at", "published_at",
-        "base_used", "base_date", "fetched", "fetch_error", "left_out", "project", "offline",
+        "base_used", "base_date", "fetched", "fetch_error", "left_out", "project", "offline", "model",
     )
     out = {key: job[key] for key in keys}
     out["job_id"] = out.pop("id")
@@ -159,6 +160,16 @@ def create_app(config: Config, workplace: type[Workplace] = Workplace) -> FastAP
             "projects_repo": str(config.projects_repo.relative_to(config.workspace_root)) if config.projects_repo else None,
         }
 
+    @app.get("/models", dependencies=auth)
+    async def local_models() -> dict:
+        """The models a CLI with `local` can use."""
+        if config.model is None:
+            return {"models": [], "default": None, "in_use": None}
+        server = await models.ask(config.model)
+        if server.listed is None:
+            raise error(503, "models_unavailable", "il server dei modelli non risponde")
+        return models.offered(config.model, server)
+
     @app.get("/repos", dependencies=auth)
     async def repos() -> dict:
         try:
@@ -189,6 +200,14 @@ def create_app(config: Config, workplace: type[Workplace] = Workplace) -> FastAP
             raise error(422, "cli_unavailable", f"il wrapper di {body.cli} non è eseguibile")
         if body.offline and not spec.sandbox:
             raise error(422, "offline_unsupported", f"offline vale solo per una CLI con sandbox: {body.cli} non lo è")
+        if body.model is not None:
+            if not spec.local:
+                raise error(422, "model_unsupported", f"il modello si sceglie solo per una CLI con local: {body.cli} non lo è")
+            assert config.model  # a CLI with `local` wants `[model]`
+            try:
+                models.check(config.model, await models.ask(config.model), body.model)
+            except models.Unusable as err:
+                raise error(err.status, err.code, str(err)) from None
         repo = await validate_repo(body.repo)
         if body.test_command is not None:
             allowed = [list(cmd) for cmd in config.test_commands.get(repo, ())]
@@ -222,7 +241,7 @@ def create_app(config: Config, workplace: type[Workplace] = Workplace) -> FastAP
             "id": job_id, "cli": body.cli, "repo": str(repo.relative_to(config.workspace_root)), "brief": body.brief,
             "base_ref": body.base_ref, "test_command": body.test_command, "minutes": minutes,
             "status": "submitted", "day": day, "created_at": now(), "branch": f"agent/{job_id}",
-            "project": body.project, "offline": body.offline,
+            "project": body.project, "offline": body.offline, "model": body.model,
         })
         store.add_event(job_id, "status", {"status": "submitted"})
         runner.schedule()

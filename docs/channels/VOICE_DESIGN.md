@@ -266,4 +266,60 @@ La voce della chiamata, scelta dall'utente il 23/12/2026: Piper `paola-medium`.
 | V2b ✅ | La chiamata senza lavori lunghi | sotto i 4 s dalla fine della frase alla voce: 2,8-3,8 s senza strumenti |
 | V3 ✅ | Delega e annunci nella chiamata | un controllo dei container e una ricerca lunga avviati, interrogati e annunciati parlando |
 | Ascolto ✅ | Controllo delle parole, server di ascolto, lunghezza secondo la richiesta | dalle chiamate vere del 24/12: [sezione 5](#5-ciò-che-si-è-sentito-24122026) |
+| Audio ✅ | Scelta di microfono e uscita in chiamata, [sezione 8](#8-microfono-e-uscita-nella-chiamata-28122026) | in Chromium con dispositivi finti; resta l'iPhone |
 | Dopo | L'ascolto misurato sulla voce dell'utente; eco e telefono con lo schermo spento | provata dall'utente |
+
+## 8. Microfono e uscita nella chiamata (28/12/2026)
+
+In chiamata su iPhone la voce esce dall'auricolare, come in una telefonata, e non si potevano scegliere microfono e uscita.
+
+**Decisione.** La pagina offre la scelta che il browser permette, guardando quali funzioni ci sono, senza provare chiamate. Il codice:
+[`audioRoute.ts`](../../frontend/src/utils/audioRoute.ts) (che cosa si elenca e si può scegliere), [`callAudio.ts`](../../frontend/src/utils/callAudio.ts),
+[`useCallAudio.ts`](../../frontend/src/hooks/useCallAudio.ts), e il pannello «Audio» della barra della chiamata.
+
+La voce ha due percorsi: **diretto** (l'uscita dell'`AudioContext`, com'era) ed **elemento** (l'`AudioContext` scrive in un flusso suonato da un `<audio>`, l'unico
+su cui Firefox e iPhone lasciano scegliere l'uscita).
+
+Le righe sulle piattaforme vengono da documentazione letta il 28/12/2026, non da prove sugli apparecchi: vanno intese come probabili.
+
+| Piattaforma | Microfono | Uscita | Percorso |
+| :--- | :--- | :--- | :--- |
+| Chrome ed Edge sul computer (110+) | elenco | elenco, con `AudioContext.setSinkId` | diretto |
+| Firefox sul computer (116+) | elenco | elenco, con `setSinkId` dell'elemento | elemento |
+| Safari sul computer | elenco | non offerta | diretto |
+| Chrome su Android | elenco («Speakerphone», cuffie, Bluetooth): sposta anche l'uscita | non c'è | diretto |
+| iPhone e iPad, iOS 26 | elenco | elenco dopo il permesso del microfono | elemento se le uscite sono elencate; togliendo «Prova l'altoparlante» si torna al diretto, e si ricorda |
+| iPhone e iPad, iOS 18.4-18.x | elenco | di solito non elencata | diretto; «Prova l'altoparlante» passa all'elemento |
+| iPhone e iPad prima di iOS 18.4 | elenco | non c'è | diretto; «Prova l'altoparlante» passa all'elemento |
+
+- **L'uscita si mostra con almeno due voci**, con i nomi del sistema (sono nella lingua del telefono: non si cercano per nome). Altrimenti c'è una riga che dice come fare.
+- **`setSinkId` su iPhone parte solo da un tocco**, senza attese davanti: fuori può restare disattivato per tutta la pagina. L'elemento si crea e parte al tocco che avvia la chiamata, anche quando
+  non serve ancora. Alla prima chiamata dopo un caricamento le uscite non si conoscono al tocco: l'uscita ricordata si applica dalla chiamata successiva.
+- **`echoCancellation` resta attivo** (spento manda la voce all'auricolare) e **silenziare resta `track.enabled`** (richiudere il microfono cambia il percorso).
+- **Cambiare microfono** non tocca né la chiamata né il worklet, e resta silenziato se lo era. Se il nuovo non si apre resta quello di prima; se quello in uso si stacca si passa al predefinito con un avviso.
+- **La scelta si ricorda** nel browser (`call_audio`); un dispositivo che non c'è più si ignora.
+- **«Dettagli»** nel pannello dà un testo da copiare: piattaforma, browser, percorso, dispositivi (tipo e nome, senza identificativi), scelte, frequenze, ultimo errore.
+- **Scartato:** un collegamento `RTCPeerConnection` in locale per far passare la voce dal percorso delle telefonate.
+
+**Provato** in Chromium headless con dispositivi finti, sui due percorsi: cambio di microfono con il silenziamento, sospendi, riprendi, butta, chiusura. Tempi tra la chiamata al metodo e il
+suono preso all'uscita delle voci (percorso diretto) o dall'elemento, mediane di 7 giri, ripetute 5 volte con la macchina carica:
+
+| | Sospensione | Ripresa | Scarto | Avvio |
+| :--- | :--- | :--- | :--- | :--- |
+| Diretto | 20-33 ms | 8-11 ms | 28-29 ms | 5-21 ms |
+| Elemento | 24-25 ms | 8-10 ms | 26-29 ms | 13-45 ms |
+
+Sospensione, ripresa e scarto sono uguali. L'avvio oscilla molto tra un giro e l'altro (0-50 ms su entrambi i percorsi): in 3 prove su 5 le mediane coincidono, in 2 l'elemento parte 25-40 ms dopo.
+La misura si ferma prima della scheda audio: il ritardo che l'elemento aggiunge su un apparecchio vero non è misurato. Il percorso diretto è quello di prima.
+
+**Da controllare su un iPhone vero** (nessuno è stato provato):
+
+1. In chiamata, da dove esce la voce all'inizio; in «Audio», se compare «Uscita» e con quali nomi.
+2. Se scegliendo l'altoparlante la voce ci passa davvero, e tornando all'altra voce torna indietro.
+3. Se «Uscita» non c'è: se «Prova l'altoparlante» sposta la voce, e se togliendolo torna come prima.
+4. Con l'altoparlante, se l'agente si interrompe da solo sentendo la propria voce.
+5. Se parlare sopra ferma la voce in fretta come prima, e se la risposta arriva con lo stesso ritardo.
+6. Con una cassa o delle cuffie Bluetooth: se compaiono, se si possono scegliere, e che cosa succede spegnendole.
+7. Cambiando microfono in chiamata: se la chiamata continua, se l'uscita resta, se il silenziamento resta.
+8. Dopo una telefonata arrivata o lo schermo spento: se voce e microfono ripartono.
+9. Dopo aver ricaricato la pagina: se la seconda chiamata riprende la scelta fatta.

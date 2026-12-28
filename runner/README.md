@@ -86,8 +86,19 @@ I comandi di una CLI con `sandbox = true`, e i comandi di test di tutte, girano 
 | `[sandbox]` | `memory_mib`, `max_processes` | 2048, 512 | Tetti di ogni comando |
 | | `domains` | PyPI, npm | Host da cui si scaricano pacchetti: nomi completi, porta 443 |
 | | `paths` | `[]` | Cartelle di programmi, in sola lettura e nel `PATH`, per tutti (per esempio Node o uv fuori da `/usr`) |
-| `[model]` | `url`, `name` | – | Il modello delle CLI con `local = true`: l'indirizzo fino a `/v1`, e il nome che il runner scrive in ogni richiesta |
-| | `context`, `max_output` | –, 32000 | I limiti che la CLI conosce |
+| `[model]` | `url`, `name` | – | Il modello delle CLI con `local = true`: l'indirizzo fino a `/v1`, e il nome da usare quando non se ne [sceglie un altro](#il-modello-di-un-job) |
+| | `context`, `max_output` | –, 32000 | I limiti che la CLI conosce. `context` vale per il modello `name`, se il server non ne dichiara uno; `max_output` non supera mai un quarto del contesto del modello usato |
+| | `follow_loaded`, `min_context` | `true`, 32768 | [Il modello di un job](#il-modello-di-un-job) |
+
+#### Il modello di un job
+
+Un server come llama-swap tiene caricato un modello grande alla volta: un job che ne chiede un altro scarica quello che qualcuno sta usando. All'inizio di un job di una CLI con `local = true` il runner sceglie, una volta sola:
+
+1. quello chiesto dal job (`model` di `POST /jobs`);
+2. altrimenti, con `follow_loaded`, quello che il server ha caricato adesso (`GET <radice>/running` di llama-swap, radice = `url` senza `/v1`; stato `ready` o `starting`), se è adatto: è in `GET <url>/models`, il suo contesto si conosce ed è di almeno `min_context`, e non è un modello di servizio che resta accanto agli altri (`meta.llamaswap.watchdog.persistent`, o con una scheda sua, `watchdog.gpu`) né uno che il server inoltra ad altri (`peer`: non compare mai nell'elenco). Fra più adatti, `name`; altrimenti uno `ready` prima di uno `starting`;
+3. altrimenti `name`. È anche il caso di un server senza `/running`, o che non risponde in 3 secondi.
+
+Il contesto è `context_length` o `context_window` della voce in `/models`; se manca e il modello è caricato, si legge dal comando con cui è partito (`cmd` di `/running`: `-c`, diviso per `-np`); altrimenti vale `context` per il modello `name`, e `min_context` per un altro chiesto dal job. Il nome scelto è nel campo `model` del job, passa all'area (`MODEL_NAME`, `MODEL_CONTEXT`, `MODEL_MAX_OUTPUT`) e il passaggio verso il modello lo scrive in ogni richiesta. Un job ripreso da una nota tiene il suo.
 
 **OpenCode** gira con `wrappers/opencode-run`:
 
@@ -114,7 +125,8 @@ Tutte le rotte tranne `/health` vogliono il token nell'header `X-Runner-Token` (
 | `GET /info` | `{clis: [{id, name, commands, resume, local, available}], limits, jobs_today, projects_repo}`. `commands` è `sandbox`; `available` è `false` se il wrapper non è un file eseguibile |
 | `GET /repos` | `{repos: [{path, branch, kind}]}` da `workspace.toml`: mai i `clone`, sotto `work/` solo quelli in `allow_work` |
 | `GET /branches?repo=` | I [rami di lavoro](#i-rami-di-lavoro) di un repository |
-| `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}, project?, offline?}` → 202 `{job_id, status}` |
+| `GET /models` | I modelli che un job di una CLI con `local` può chiedere: `{models: [{name, context, loaded, configured}], default, in_use}`, i caricati per primi. `default` è quello di un job senza `model` adesso, `in_use` il modello grande caricato (o `null`). Senza `[model]` l'elenco è vuoto; 503 `models_unavailable` se il server non risponde |
+| `POST /jobs` | `{cli, repo, brief, base_ref?, test_command?, limits?: {minutes}, project?, offline?, model?}` → 202 `{job_id, status}` |
 | `GET /jobs?status=` | Elenco dei job (i più recenti prima) |
 | `GET /jobs/{id}` | Riepilogo, brief, risultato, note ed eventi |
 | `GET /jobs/{id}/stream` | Eventi SSE (`id:` è l'id dell'evento; `Last-Event-ID` riprende da lì). Alla fine un evento `job` con il riepilogo, poi la chiusura; un job già finito manda solo quello |
@@ -131,7 +143,8 @@ Controlli di `POST /jobs`:
 - `base_ref` deve essere un ramo (locale o di `origin`), un tag o un commit del repository; se non si trova, il runner fa un `fetch` e ricontrolla (422 `bad_base_ref`); `limits.minutes` oltre il tetto dà 422 `limit_too_high`; una CLI non configurata 422 `unknown_cli`, una con il wrapper non eseguibile 422 `cli_unavailable`.
 - `project` è lo slug di un [progetto](#i-progetti): la sua cartella deve esserci (422 `project_not_found`, anche senza `projects_repo`). L'area protetta la mostra in sola lettura.
 - `offline` (default `false`): nell'area protetta, niente rete tranne il modello. Per una CLI senza `sandbox`: 422 `offline_unsupported`.
-- `project` e `offline` compaiono nel riepilogo del job.
+- `model` solo per una CLI con `local` (altrimenti 422 `model_unsupported`). Il modello `name` della configurazione è sempre accettato; un altro deve essere in `GET /models`: 422 `unknown_model` se il server non l'ha, 422 `model_not_usable` se è di servizio o sotto `min_context`, 503 `models_unavailable` se il server non risponde.
+- `project`, `offline` e `model` compaiono nel riepilogo del job (`model` è `null` per una CLI non `local`, e finché un job senza richiesta è in coda).
 - Oltre il tetto giornaliero della CLI: 429 `daily_limit`. I job oltre i tetti di parallelismo restano `submitted`.
 
 Stati: `submitted`, `working`, `completed`, `failed`, `canceled`. Eventi: `status`, `fetch_failed`, `worktree`, `invocation`, `output`, `invocation_end`, `note`, `cancel`, `tests`, `tests_end`, `published`, `branch_deleted`.

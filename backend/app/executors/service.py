@@ -30,6 +30,7 @@ TITLE_REQUEST = 60
 # Un ramo o un commit, come li accetta il runner (runner/agent_runner/gitops.py)
 _BASE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@^~{}-]*$")
 MAX_BASE_REF = 200
+MAX_MODEL = 200
 # I file che il sito del repository esegue quando riceve un ramo, con i suoi segreti: un ramo che li cambia lo pubblica una
 # persona, dopo averli guardati
 CI_FILES = (".github/", ".gitlab-ci.yml", ".gitea/", ".forgejo/", ".circleci/", ".woodpecker", "azure-pipelines.yml",
@@ -85,20 +86,26 @@ def _cli(cli: str) -> clis.Cli:
 
 
 def _check(cli: str, repo: str, tag: flows.Tag, allow_exit: bool, project: Optional[str] = None,
-           base_ref: Optional[str] = None) -> Optional[Dict[str, Any]]:
+           base_ref: Optional[str] = None, model: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """I controlli di 5.1, nell'ordine della tabella. Restituisce i dati dell'evento `exit_confirmed` se l'utente ha
     confermato un'uscita che altrimenti sarebbe negata. `project`: lo slug del progetto del task, che deve esistere
-    (T4A_CONTRACT, punto 6). `base_ref`: qui se ne guarda solo la forma, che il commit ci sia lo dice il runner."""
+    (T4A_CONTRACT, punto 6). `base_ref`, `model`: qui se ne guarda solo la forma, che il commit e il modello ci siano lo dice
+    il runner. Un modello si chiede solo a una CLI che ha il modello in casa."""
     from app.projects import service as projects_service
 
     snap = snapshot()
     if project and not projects_service.known(project):
         raise ExecutorError(422, "unknown_project", f"Il progetto '{project}' non esiste.")
-    name = _cli(cli).name
+    entry = _cli(cli)
+    name = entry.name
     if cli in snap.value("disabled_clis"):
         raise ExecutorError(422, "cli_disabled", f"{name} è spento nelle impostazioni.")
     if base_ref and (len(base_ref) > MAX_BASE_REF or ".." in base_ref or not _BASE_REF.match(base_ref)):
         raise ExecutorError(422, "bad_base_ref", "Il ramo di partenza non è un nome valido.")
+    if model and not entry.local:
+        raise ExecutorError(422, "model_unsupported", f"{name} usa il suo modello: non se ne sceglie un altro.")
+    if model and (len(model) > MAX_MODEL or not model.isprintable()):
+        raise ExecutorError(422, "bad_model", "Il modello non è un nome valido.")
     repos = runner_call(lambda c: c.repos())
     if repo not in {r.get("path") for r in repos}:
         raise ExecutorError(422, "unknown_repo", f"Il repository '{repo}' non è fra quelli del runner.")
@@ -132,22 +139,26 @@ def _refuse_double(thread_id: str, repo: str, base_ref: Optional[str], project: 
 def create(thread_id: str, cli: str, repo: str, request: str, tag: flows.Tag, allow_exit: bool,
            exit_tag: Optional[flows.Tag] = None, project: Optional[str] = None,
            project_item: Optional[str] = None, base_ref: Optional[str] = None, publish: bool = False,
-           allow_double: bool = False, channel: Optional[str] = None, chat: Optional[str] = None) -> Dict[str, Any]:
+           allow_double: bool = False, channel: Optional[str] = None, chat: Optional[str] = None,
+           model: Optional[str] = None) -> Dict[str, Any]:
     """Valida e crea il task `submitted` (non lo fa partire: chi chiama salva i suoi messaggi e poi chiama `schedule`).
     `tag` è l'etichetta del task; `exit_tag` (se diverso) quella che si controlla per l'uscita verso l'esecutore;
     `project`: lo slug del progetto del task; `project_item`: il lavoro del suo piano (T4B_CONTRACT). `base_ref`,
-    `publish`, `allow_double`: T7_1_CONTRACT 3.3. `channel`, `chat`: il canale da cui parte, che ne riceve l'esito."""
+    `publish`, `allow_double`: T7_1_CONTRACT 3.3. `channel`, `chat`: il canale da cui parte, che ne riceve l'esito.
+    `model`: il modello chiesto per una CLI con il modello in casa; senza, lo sceglie il runner all'avvio del job."""
     from app.tasks import manager
 
     project = (project or "").strip() or None
     base_ref = (base_ref or "").strip() or None
-    confirmed = _check(cli, repo, exit_tag or tag, allow_exit, project, base_ref)
+    model = (model or "").strip() or None
+    confirmed = _check(cli, repo, exit_tag or tag, allow_exit, project, base_ref, model)
     options = {"channel": channel, "channel_chat": chat} if channel else {}
     with _CREATE_LOCK:
         if not allow_double:
             _refuse_double(thread_id, repo, base_ref, project)
         task = manager.create_task(thread_id, request, "act", options, tag.to_dict(), executor=cli, repo=repo,
-                                   project=project, project_item=project_item, base_ref=base_ref, publish=publish)
+                                   project=project, project_item=project_item, base_ref=base_ref, publish=publish,
+                                   model=model)
     if confirmed:
         store.add_event(task["task_id"], "exit_confirmed", confirmed)
     return task
@@ -157,7 +168,7 @@ def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, 
                    project: Optional[str] = None, isolated: Optional[bool] = None,
                    clean: Optional[bool] = None, base_ref: Optional[str] = None, publish: bool = False,
                    allow_double: bool = False, channel: Optional[str] = None,
-                   chat: Optional[str] = None) -> Dict[str, Any]:
+                   chat: Optional[str] = None, model: Optional[str] = None) -> Dict[str, Any]:
     """`POST /v1/tasks/external`: il `TaskSummary` del task nato, con il messaggio dell'utente nella conversazione.
     `isolated`, `clean`: le modalità della conversazione, salvate prima di tutto; None le lascia. Il lavoro chiesto da
     un'isolata è un atto dell'utente: non chiede un'altra conferma. In incognito 409 `incognito`."""
@@ -175,7 +186,7 @@ def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, 
     # verso un esecutore esterno un segreto non può mai
     exit_tag = flows.join(tag, detectors.tag_for(request, "messaggio", kinds=("secret",)))
     task = create(thread_id, cli, repo, request, tag, allow_exit, exit_tag, project, base_ref=base_ref, publish=publish,
-                  allow_double=allow_double, channel=channel, chat=chat)
+                  allow_double=allow_double, channel=channel, chat=chat, model=model)
     name = clis.name(cli)
     thread_store.save_user_message(thread_id, f"[{name} · {repo}] {request}",
                                    user_msg_id=f"user_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}",
@@ -260,6 +271,21 @@ def branches(repo: str) -> Dict[str, Any]:
         if e.status in (403, 404, 422) and e.code:  # il runner dice cosa non va nel repository
             raise ExecutorError(e.status, e.code, str(e)) from None
         raise ExecutorError(502, "runner_unreachable", str(e)) from None
+
+
+def models() -> Dict[str, Any]:
+    """`GET /v1/executors/models`: i modelli per le CLI con il modello in casa, come li dà il runner. Non è mai un errore: se
+    non si possono sapere, l'elenco è vuoto e `reason` dice perché (il lavoro si avvia lo stesso, il modello lo sceglie il
+    runner)."""
+    empty: Dict[str, Any] = {"models": [], "default": None, "in_use": None}
+    if not ready(runtime_settings.snapshot("executors")):
+        return {**empty, "reason": "Gli agenti esterni non sono attivi."}
+    try:
+        answer = client.from_settings().models()
+    except client.RunnerError as e:
+        return {**empty, "reason": str(e)}
+    return {"models": answer.get("models") or [], "default": answer.get("default"), "in_use": answer.get("in_use"),
+            "reason": None}
 
 
 def conversation() -> Optional[str]:

@@ -212,7 +212,8 @@ beforeEach(() => {
   FakeSocket.all = [];
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal('MediaRecorder', class {});
-  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { mediaDevices: { getUserMedia: vi.fn() } }));
+  // Un oggetto piano: i getter di jsdom (`userAgent`) rifiutano un prototipo ereditato
+  vi.stubGlobal('navigator', { userAgent: 'jsdom', mediaDevices: { getUserMedia: vi.fn() } });
 });
 afterEach(cleanup);
 

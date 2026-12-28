@@ -30,9 +30,19 @@ interface AutomationsViewProps {
   /** L'artefatto è stato preso in carico: la URL torna a quella della vista. */
   onClearInitialArtifact?: () => void;
   onOpenMobileSidebar?: () => void;
+  /** "Apri la chat" di una richiesta di approvazione. */
+  onOpenConversation?: (threadId: string) => void;
+  /** Una richiesta di chat decisa dalla pagina. */
+  onApprovalResolved?: React.ComponentProps<typeof ApprovalsTab>['onApprovalResolved'];
 }
 
-export const AutomationsView: React.FC<AutomationsViewProps> = ({ initialArtifactId = null, onClearInitialArtifact, onOpenMobileSidebar }) => {
+export const AutomationsView: React.FC<AutomationsViewProps> = ({
+  initialArtifactId = null,
+  onClearInitialArtifact,
+  onOpenMobileSidebar,
+  onOpenConversation,
+  onApprovalResolved,
+}) => {
   const { feedback, notify } = useFeedback();
   const data = useAutomationsData(notify);
   const { confirm, dialog } = useConfirm();
@@ -202,7 +212,15 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({ initialArtifac
             <RunsTab runs={data.runs} runActions={runActions} onInspect={inspectRun} onOpenArtifacts={() => openArtifacts(null)} />
           )}
 
-          {activeTab === 'approvals' && <ApprovalsTab approvals={data.approvals} notify={notify} reload={data.reload} />}
+          {activeTab === 'approvals' && (
+            <ApprovalsTab
+              approvals={data.approvals}
+              notify={notify}
+              reload={data.reload}
+              onOpenConversation={onOpenConversation}
+              onApprovalResolved={onApprovalResolved}
+            />
+          )}
 
           {activeTab === 'templates' && (
             <TemplatesTab

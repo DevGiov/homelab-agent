@@ -643,9 +643,9 @@ def _overdue(request_id):
     approvals.get_approval_request(request_id).created_at -= approvals.APPROVAL_TTL_SECONDS + 5
 
 
-def test_the_approval_of_a_task_lasts_one_hour(world, thread, monkeypatch):
+def test_the_approval_of_a_task_lasts_one_day(world, thread, monkeypatch):
     task_id, request_id, _ = _waiting_task(world, thread, monkeypatch)
-    assert approvals.APPROVAL_TTL_SECONDS == 3600 and approvals.get_approval_request(request_id).ttl_seconds == 3600
+    assert approvals.APPROVAL_TTL_SECONDS == 24 * 3600 == approvals.get_approval_request(request_id).ttl_seconds
     approval = [e for e in store.events(task_id) if e["type"] == "approval"][0]
     assert approval["data"]["expires_at"] and manager_module.get_manager().expire_waiting() == []
     assert store.get(task_id)["status"] == "input_required"
@@ -926,7 +926,7 @@ def test_the_lists_the_stream_of_a_task_that_is_not_running_and_the_thread_detai
     assert set(active[0]) == {"task_id", "thread_id", "request", "mode", "status", "status_reason", "cancel_requested",
                               "provider", "created_at", "started_at", "finished_at", "steps_done", "current_step",
                               "reverted_at", "revert_done", "effects", "approvals", "executor", "repo", "project", "project_item",
-                              "external", "base_ref", "publish"}
+                              "external", "base_ref", "publish", "model"}
     assert active[0]["reverted_at"] is None and active[0]["effects"] == {"total": 0, "reversible": 0}
     assert active[0]["executor"] is None and active[0]["repo"] is None and active[0]["external"] is None
     assert active[0]["project"] is None

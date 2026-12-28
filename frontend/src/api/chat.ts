@@ -1,3 +1,4 @@
+import type { ApprovalAction } from './approvals';
 import type { AutoApproved, AutoReview } from './security';
 import { apiUrl, errorFromResponse, fetchWithKey, http } from './http';
 import { readSseEvents } from './sse';
@@ -64,6 +65,23 @@ export interface ChatRequest {
   provider_grant?: FallbackReason[];
 }
 
+/** Com'è adesso la richiesta di un messaggio, secondo il server. `gone`: non la conosce più, vale come decisa. */
+export interface ApprovalState {
+  request_id: string;
+  status: 'pending' | 'approved' | 'denied' | 'expired' | 'gone';
+  action?: ApprovalAction | null;
+  at?: string | null;
+  expires_at?: string | null;
+  /** La domanda in parole semplici. */
+  question?: string | null;
+}
+
+/** La scelta dell'utente sul passo che una richiesta aveva fermato. */
+export interface UserDecision {
+  action: ApprovalAction;
+  at?: string | null;
+}
+
 export interface ExecutionTraceItem {
   step_id?: number | string;
   tool_name: string;
@@ -83,6 +101,10 @@ export interface ExecutionTraceItem {
   command_preview?: string;
   command_prefix?: string;
   risk_reason?: string;
+  /** La richiesta in parole semplici: "Accendo Led letto?". */
+  question?: string;
+  /** Il passo che era in attesa è stato autorizzato o rifiutato dall'utente. */
+  user_decision?: UserDecision | null;
   /** Scadenza ISO della richiesta di approvazione. */
   expires_at?: string;
   /** Parere del revisore della modalità Auto su questa richiesta. */
@@ -180,6 +202,9 @@ export interface ChatResponse {
   risk_reason?: string;
   /** Scadenza ISO della richiesta di approvazione, mostrata sulla scheda. */
   expires_at?: string;
+  question?: string;
+  /** La risposta di un turno ripreso ha preso il posto (e l'id) del messaggio con la richiesta. */
+  replaces_message_id?: string | null;
   auto_review?: AutoReview | null;
   security_mode?: SecurityMode;
   /** Sensibilità del turno: etichetta, non attendibilità e motivi. */
@@ -223,6 +248,10 @@ export interface MessageVersion {
   risk_reason?: string;
   expires_at?: string;
   auto_review?: AutoReview | null;
+  question?: string;
+  /** Lo stato della richiesta letto con la cronologia; assente in incognito e nei messaggi di questa pagina. */
+  approval_state?: ApprovalState;
+  /** Decisa da questa pagina (la cronologia non è ancora riletta). */
   approval_resolved?: boolean;
   approval_action?: string;
   security_mode?: SecurityMode;
@@ -245,6 +274,8 @@ export interface FormattedMessage extends MessageVersion {
   unsent?: boolean;
   /** Prima di questa risposta l'agente in incognito ha perso i messaggi. */
   incognito_lost?: boolean;
+  /** Solo fra il `final` e il riordino dei messaggi: la richiesta di cui questa risposta prende il posto. */
+  replaces_message_id?: string;
   /** Solo mentre il turno è in corso: il passo di un tool che sta girando (evento `step`). */
   liveStep?: { tool?: string; summary?: string };
   /** Solo mentre il turno è in corso: l'ultima nota di avanzamento del modello (evento `progress`). */
@@ -307,6 +338,7 @@ export interface ApprovalRequest {
   risk_reason?: string;
   expires_at?: string;
   auto_review?: AutoReview | null;
+  question?: string;
 }
 
 /** Il piano in esecuzione (evento `plan`), con lo stato dei passi in `plan_structure.nodes`. */
@@ -406,8 +438,13 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         handlers.onQueued?.({ thread_id: event.thread_id, queue_id: event.queue_id, position: event.position });
         break;
       case 'final':
-        // Il backend mette `queued_next` sull'evento, accanto a `response` (T0_CONTRACT.md)
-        handlers.onFinal?.(event.queued_next === undefined ? event.response : { ...event.response, queued_next: Boolean(event.queued_next) });
+        // Il backend mette `queued_next` (T0_CONTRACT.md) e `replaces_message_id` (APPROVALS_UX_CONTRACT.md) sull'evento,
+        // accanto a `response`
+        handlers.onFinal?.({
+          ...event.response,
+          ...(event.queued_next === undefined ? {} : { queued_next: Boolean(event.queued_next) }),
+          ...(event.replaces_message_id ? { replaces_message_id: event.replaces_message_id } : {}),
+        });
         break;
       case 'error':
         throw new StreamError(event.error || 'Errore durante la generazione');

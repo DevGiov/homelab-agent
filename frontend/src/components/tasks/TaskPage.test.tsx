@@ -211,14 +211,21 @@ describe('TaskPage', () => {
         { id: 5, ts: '2026-12-14T10:00:05Z', type: 'approval', data: { request_id: 'req_1', message_id: 'p1' } },
       ],
     });
-    backend(() => waiting, [...messages.slice(0, 2), approvalMessage]);
+    backend(() => waiting, [...messages.slice(0, 2), approvalMessage], {
+      'POST /v1/approvals/req_1/resolve': () => jsonResponse({ request_id: 'req_1', status: 'approved', resumed: true }),
+    });
     render(<TaskPage taskId="tsk_a" />);
     const approval = await screen.findByTestId('timeline-approval');
-    expect(await within(approval).findByRole('button', { name: /Sì \(Una volta\)/ })).toBeTruthy();
+    expect(await within(approval).findByRole('button', { name: 'Sì' })).toBeTruthy();
     const items = screen.getByRole('list', { name: 'Cronologia del task' }).children;
     // Il passo che aspetta è segnato, e la richiesta viene dopo di lui
     expect(items[1].getAttribute('data-state')).toBe('waiting');
     expect(items[2]).toBe(approval);
+
+    // Premuto Sì resta la riga, con la scelta, anche mentre il registro del task non la riporta ancora
+    fireEvent.click(within(approval).getByRole('button', { name: 'Sì' }));
+    expect(await within(approval).findByRole('button', { name: /^Autorizzato:/ })).toBeTruthy();
+    expect(within(approval).queryByRole('button', { name: 'No' })).toBeNull();
   });
 
   it('un\'approvazione decisa mostra l\'esito, senza pulsanti', async () => {
@@ -234,7 +241,7 @@ describe('TaskPage', () => {
     const row = await screen.findByTestId('approval-row');
     expect(row.textContent).toContain('stop 101');
     expect(row.textContent).toContain('rifiutata');
-    expect(screen.queryByRole('button', { name: /Sì \(Una volta\)/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sì' })).toBeNull();
   });
 
   it('un task fallito: nessun passo "in corso", il passo rimasto aperto è interrotto, c\'è l\'errore come risultato', async () => {

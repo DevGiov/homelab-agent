@@ -50,6 +50,25 @@ export interface ExecutorBranches {
   branches: ExecutorBranch[];
 }
 
+/** Un modello per le CLI con il modello in casa. */
+export interface ExecutorModel {
+  name: string;
+  /** La finestra di contesto, in token. */
+  context: number;
+  loaded: boolean;
+  configured: boolean;
+}
+
+export interface ExecutorModels {
+  models: ExecutorModel[];
+  /** Quello di un lavoro che non ne chiede uno, adesso. */
+  default: string | null;
+  /** Il modello grande caricato sul server: chiederne un altro lo scarica. */
+  in_use: string | null;
+  /** Perché l'elenco non si può sapere. */
+  reason: string | null;
+}
+
 export interface ExternalTaskRequest {
   thread_id: string | null;
   cli: string;
@@ -62,6 +81,8 @@ export interface ExternalTaskRequest {
   base_ref?: string;
   /** L'autorizzazione a pubblicare il ramo alla fine. */
   publish?: boolean;
+  /** Il modello, solo per una CLI con il modello in casa; senza, lo sceglie il runner. */
+  model?: string;
   /** Conferma di un secondo lavoro sullo stesso ramo o progetto. */
   allow_double?: boolean;
   /** Le modalità della conversazione da cui parte: il backend le salva con il lavoro. */
@@ -74,6 +95,7 @@ export const EXTERNAL_REQUEST_MAX = 8000;
 export const getExecutors = (): Promise<ExecutorsInfo> => http.get('/executors');
 export const getExecutorRepos = (): Promise<{ repos: ExecutorRepo[] }> => http.get('/executors/repos');
 export const getExecutorBranches = (repo: string): Promise<ExecutorBranches> => http.get('/executors/branches', { repo });
+export const getExecutorModels = (): Promise<ExecutorModels> => http.get('/executors/models');
 export const createExternalTask = (body: ExternalTaskRequest): Promise<TaskSummary> => http.post('/tasks/external', body);
 
 /** Errori del 409/502 dell'esecutore esterno, in italiano; `null` se il codice non è noto. */
@@ -87,12 +109,14 @@ export const EXTERNAL_ERROR_MESSAGES: Record<string, string> = {
   project_not_found: 'Il progetto non esiste più: aggiorna la pagina.',
   bad_base_ref: 'Il ramo di partenza non si trova: scegline un altro.',
   offline_unsupported: 'Questo lavoro va fatto senza rete, e questo agente non lo sa fare: scegline un altro.',
+  model_unsupported: 'Questo agente usa il suo modello: non se ne sceglie un altro.',
+  bad_model: 'Il modello non è un nome valido: scegline un altro.',
   already_working: 'Un agente sta già lavorando su questo ramo o su questo progetto.',
   no_code_repo: 'Il progetto non ha un repository di codice: collegalo nella pagina del progetto.',
 };
 
 /** Il controllo vicino a cui mostrare un errore dell'avvio. */
-export type StartField = 'cli' | 'repo' | 'base' | 'form';
+export type StartField = 'cli' | 'repo' | 'base' | 'model' | 'form';
 
 const ERROR_FIELDS: Record<string, StartField> = {
   bad_base_ref: 'base',
@@ -100,6 +124,8 @@ const ERROR_FIELDS: Record<string, StartField> = {
   cli_disabled: 'cli',
   daily_limit: 'cli',
   offline_unsupported: 'cli',
+  model_unsupported: 'model',
+  bad_model: 'model',
 };
 
 export const startErrorField = (err: unknown): StartField => ERROR_FIELDS[errorCode(err) ?? ''] ?? 'form';

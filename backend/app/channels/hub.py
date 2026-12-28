@@ -52,7 +52,18 @@ EXIT_TOOL_NAME = "channel_delivery"
 REVEAL_TTL_SECONDS = 600
 MAX_PENDING = 100
 
-_COMMAND = re.compile(r"^/(nuova|stop|link|task|projects)(?:@\w+)?$")
+_COMMAND = re.compile(r"^/(nuova|new|clear|stop|link|task|projects)(?:@\w+)?$", re.IGNORECASE)
+# Un testo scritto che comincia come un comando (`/nome`, anche con altro dopo) e non lo è: si risponde con l'elenco invece
+# di mandarlo al modello. Un percorso (`/etc/hosts`) non ci sta
+_COMMAND_SHAPE = re.compile(r"^/[A-Za-z0-9_]+(?:@\w+)?(?:\s|$)")
+# L'elenco per il saluto del canale e per un comando sconosciuto
+COMMANDS_HELP = ("/nuova (anche /new e /clear) apre una conversazione nuova\n"
+                 "/stop ferma il turno in corso\n"
+                 "/link dà il link alla conversazione nell'app\n"
+                 "/note <testo> salva un appunto\n"
+                 "/task elenca i task attivi; rispondi a un messaggio di un task per aggiungergli una nota\n"
+                 "/projects mostra i progetti e li fa continuare da un agente")
+UNKNOWN_COMMAND = f"Comando non riconosciuto. I comandi:\n{COMMANDS_HELP}"
 # `/note <testo>` salva un appunto senza modello né turno; il testo può andare su più righe
 _NOTE = re.compile(r"^/note(?:@\w+)?(?:\s+(.*))?$", re.DOTALL)
 NOTE_USAGE = "Scrivi l'appunto dopo il comando: /note <testo>"
@@ -228,11 +239,14 @@ class ChannelHub:
         typed = not (message.forwarded or message.images)
         command = _COMMAND.match(text) if typed else None
         if command:
-            self._command(channel, chat_id, command.group(1))
+            self._command(channel, chat_id, command.group(1).lower())
             return
         note = _NOTE.match(text) if typed else None
         if note:
             self._save_note(channel, chat_id, note.group(1) or "")
+            return
+        if typed and _COMMAND_SHAPE.match(text):
+            self._reply(channel, chat_id, UNKNOWN_COMMAND)
             return
         if not text and not message.images:
             return
@@ -308,7 +322,7 @@ class ChannelHub:
         return False
 
     def _command(self, channel: Channel, chat_id: str, name: str) -> None:
-        if name == "nuova":
+        if name in ("nuova", "new", "clear"):
             threads.new_thread(channel.id, chat_id)
             self._reply(channel, chat_id, "Conversazione nuova aperta.")
         elif name == "stop":

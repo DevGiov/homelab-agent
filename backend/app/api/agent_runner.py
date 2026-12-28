@@ -108,6 +108,7 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         command_prefix=final_state.get("command_prefix"),
         risk_reason=final_state.get("risk_reason"),
         expires_at=final_state.get("expires_at"),
+        question=_question(final_state),
         auto_review=final_state.get("auto_review"),
         security_mode=final_state.get("security_mode", security_mode),
         sensitivity=flows.join(final_state.get("tag")).to_dict(),
@@ -116,6 +117,14 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         task=final_state.get("delegated_task"),
         incognito_lost=sess.incognito_lost or None,
     )
+
+
+def _question(state: Dict[str, Any]) -> Optional[str]:
+    """La domanda della richiesta che ha sospeso il turno: sta nel passo della traccia che la porta."""
+    if not state.get("approval_required"):
+        return None
+    trace = state.get("execution_trace") or []
+    return next((step.get("question") for step in reversed(trace) if isinstance(step, dict) and step.get("approval_required")), None)
 
 
 def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivity: Optional[str], incognito: bool) -> Tag:
@@ -397,6 +406,8 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
         if _turn_in_progress(thread_id):
             raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
         turn_checkpoints.delete(request_id)
+        # La risposta prende il posto della richiesta, se nel frattempo l'utente non ha scritto altro
+        replaces = None if incognito else thread_store.last_request_message(thread_id, request_id)
         sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
         sess.provider_grant = provider_grant.grant(provider, meta.get("provider_grant"))
         _begin_turn(thread_id, sess, incognito)
@@ -417,11 +428,12 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
                          "model": model, "incognito": incognito, "security_mode": security_mode, **result}
                 state.update(respond_node(state))
             resp = _chat_response(state, thread_id, mode, provider, model, security_mode, sess)
-            _save_answer(thread_id, sess, resp)
-            sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(thread_id) > 0})
+            _save_answer(thread_id, sess, resp, replaces)
+            sess.put({"type": "final", "response": resp.model_dump(), "queued_next": queued_count(thread_id) > 0,
+                      **({"replaces_message_id": replaces} if replaces else {})})
         except Exception as e:
             logger.error(f"Ripresa del turno dopo l'approvazione '{request_id}' non riuscita: {e}", exc_info=True)
-            _save_note(thread_id, sess, {"response": f"[Errore durante la ripresa: {str(e)}]", "error": True})
+            _save_note(thread_id, sess, {"response": f"[Errore durante la ripresa: {str(e)}]", "error": True}, replaces)
             sess.put({"type": "error", "error": str(e)})
         finally:
             sess.put(None)
@@ -763,16 +775,16 @@ def stop_turn(thread_id: str) -> bool:
         return True
 
 
-def _save_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> bool:
+def _save_answer(thread_id: str, sess: StreamSession, resp: ChatResponse, replaces: Optional[str] = None) -> bool:
     """La risposta di un turno finito nella conversazione, se si conserva; True se è una risposta intera. Di un turno fermato
     a metà il testo già scritto, con la sua etichetta, va nel messaggio della nota: chi interrompe spesso chiede proprio di
-    quello («qual era il secondo?»)."""
+    quello («qual era il secondo?»). `replaces`: il messaggio della richiesta di approvazione di cui la risposta prende il posto."""
     with _thread_lock(thread_id):  # `stop_turn` e `forget_thread` possono essere ancora a metà
         _incognito_answer(thread_id, sess, resp)
         if not sess.keep:
             return False
         if not sess.is_stopped():
-            thread_store.save_assistant_message(thread_id, resp.model_dump())
+            thread_store.save_assistant_message(thread_id, resp.model_dump(), ast_msg_id=replaces)
             return True
         text = (resp.response or "").strip()
         if text and not resp.isError and text != INTERRUPTED_NOTE and sess.stop_note_id:
@@ -781,10 +793,10 @@ def _save_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -> boo
         return False
 
 
-def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any]) -> None:
+def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any], replaces: Optional[str] = None) -> None:
     with _thread_lock(thread_id):
         if sess.keep and not sess.is_stopped():
-            thread_store.save_assistant_message(thread_id, data)
+            thread_store.save_assistant_message(thread_id, data, ast_msg_id=replaces)
 
 
 def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None):

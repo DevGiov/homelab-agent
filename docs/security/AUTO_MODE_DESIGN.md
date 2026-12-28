@@ -248,3 +248,20 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
 - Trace steps: `auto_approved: {reason, class}`.
 - `GET /v1/settings/auto_mode`: the fields `phase`, `classes`, `rules`, `max_auto_per_turn`, `max_auto_per_run`, `denials_before_asking`, `timeout_s` (each `{value, source}`), and `status.catalog: [{id, label, description, locked, default}]`.
 - `GET /v1/security/auto-decisions?hours=` (default 168): `{hours, summary: {reviewed, approved, denied, asked, by_class: {<class>: {reviewed, approved, denied, asked}}}, comparison: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [{request_id, created_at, tool_name, thread_id, preview, status, class, phase, decision, reason, rule, model, model_decision, user_decision}]}`. `shadow` counts the shadow-phase requests the user answered; a reviewer `ask` counts as compared but neither agreeing nor disagreeing.
+
+## 14. Fewer questions, from real use (proposal, 2026-12-28)
+
+From 24 to 28 December, in `auto`, about 17 questions reached the user. All were approved. Four causes explain all of them:
+
+| Cause | Example | Proposed change | Where |
+| :--- | :--- | :--- | :--- |
+| The MCP server of the house has no classification, so it may receive only `public` data | «Turn on the light» in a conversation with personal data | Classify it: results `private`, arguments up to `private` (it is on the LAN) | Settings, no code |
+| Its light and TV tools are `destructive` by annotation | Every light, every volume change | Set those tools to «Libero» | Settings, no code |
+| The reviewer asks for a web page whose address came from a search | Opening the first result | Allow a `GET` without asking when the exact address is in a **public** result of the same turn, and the turn holds no private data that the address could carry | Code: a rule before the reviewer |
+| The words of an action come from a result of the same server that runs it (`untrusted_args`, locked) | Download of the film just found by the same server's search | Not foreign when every untrusted word comes from a result **of that same MCP server**: the action goes to the reviewer as `light_write` instead of always asking | Code: provenance per source server |
+
+**What does not change:** deletions, commands, messages to other people, protected things of the house, secrets, and words that come from the web, mail or another server keep asking.
+
+**Risk of the last rule:** a server can suggest what to do with itself. It already executes the action, so it gains nothing it did not have; the reviewer still sees the request of the user.
+
+Both code rules start in shadow for a few days: they record what they would have allowed, and the user sees the list before they are switched on.

@@ -77,5 +77,8 @@ export function useStickToBottom<T extends HTMLElement>() {
   // Prima che il browser disegni: il testo nuovo compare già alla sua altezza
   useLayoutEffect(keep);
 
-  return { scroller, content, away, toBottom };
+  /** Chi porta la vista più su di proposito: il testo che arriva non la riporta in fondo. */
+  const release = useCallback(() => follow(false), [follow]);
+
+  return { scroller, content, away, toBottom, release };
 }

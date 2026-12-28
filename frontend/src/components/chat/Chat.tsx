@@ -88,6 +88,8 @@ interface ChatProps {
   onTaskFinished?: () => void;
   /** In una chiamata è partito il turno di una frase: la conversazione, nuova o già aperta, va mostrata. */
   onCallTurn?: (threadId: string, words: string) => void;
+  /** Apre una conversazione nuova e vuota (`/new` e `/clear`), come il pulsante "Nuova conversazione". */
+  onNewThread?: () => void;
   /** "Nuova chat dal riepilogo": la conversazione creata va aperta. */
   onOpenNewThread?: (threadId: string, title: string) => void;
 }
@@ -127,6 +129,7 @@ export const Chat: React.FC<ChatProps> = ({
   onTaskFinished,
   onCallTurn,
   onOpenNewThread,
+  onNewThread,
 }) => {
   const models = useModelCatalog();
   const options = useChatOptions(currentThreadId, models.startModel, threadModel);
@@ -218,6 +221,7 @@ export const Chat: React.FC<ChatProps> = ({
       },
       say: (help) => notify('success', help),
       note: takeNote,
+      newChat: () => onNewThread?.(),
     });
   // Etichetta mostrata: il livello scelto, unito a quella dell'ultima risposta (motivi compresi)
   const levelTag = conversation.level === 'public'

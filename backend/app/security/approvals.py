@@ -18,10 +18,11 @@ from typing import Any, Dict, List, Optional
 from app.automations.db import approvals as approvals_db
 from app.devices import origin
 from app.security import permissions
+from app.security.approval_question import question
 
 logger = logging.getLogger("approvals")
 
-APPROVAL_TTL_SECONDS = 3600  # un'ora: una scheda di chat o di task resta decidibile oltre i pochi secondi del turno
+APPROVAL_TTL_SECONDS = 24 * 3600  # un giorno: una richiesta fatta di notte si decide la mattina dopo
 RUN_APPROVAL_TTL_SECONDS = 24 * 3600  # una run può partire di notte: la decisione arriva quando l'utente c'è
 
 # Una richiesta che vale per una sola esecuzione, chiesta ogni volta (le cose protette, app.connectors.guard). Il segno è
@@ -67,6 +68,8 @@ class ApprovalRequest:
     bound_to: Optional[str] = None
     approved_at: Optional[float] = None
     used: bool = False
+    # Con quale scelta l'utente l'ha decisa (approve, approve_thread, approve_always, deny). Solo in memoria: per la traccia
+    decision: Optional[str] = None
 
 
 # Chi ha risolto una richiesta decisa dal revisore della modalità auto (resolved_by)
@@ -255,6 +258,7 @@ def approval_response(req: ApprovalRequest, message: str, *, security_mode: Opti
         "command_prefix": command_prefix or req.command_prefix,
         "risk_reason": req.risk_reason,
         "expires_at": _expires_at_iso(req),
+        "question": question(req.tool_name, req.arguments, req.command_preview),
         "message": f"{message} ID richiesta: '{req.request_id}'.",
     }
     if security_mode:
@@ -493,6 +497,33 @@ def closed_approval(request_id: str) -> Dict[str, Any]:
     return {"code": "not_found", "message": f"Richiesta '{request_id}' non trovata"}
 
 
+def state_of(request_id: str) -> Dict[str, Any]:
+    """Com'è adesso una richiesta, per chi rilegge la conversazione: `pending`, `approved`, `denied`, `expired`, o `gone` se
+    non se ne sa più niente. Una oltre la scadenza si segna scaduta qui."""
+    expire_if_past_deadline(request_id)
+    with _approval_lock:
+        req = _APPROVALS.get(request_id)
+    try:
+        row = approvals_db.get_automation_approval(request_id) or {}
+    except Exception as e:
+        logger.warning(f"Lettura approval '{request_id}' non riuscita: {e}")
+        row = {}
+    status = req.status if req is not None else row.get("status")
+    if status == REVIEWING:
+        status = "pending"
+    known = status in ("pending", "approved", "denied", "expired")
+    return {"request_id": request_id, "status": status if known else "gone",
+            "action": (req.decision if req is not None else None) or {"approved": "approve", "denied": "deny"}.get(status),
+            "at": _iso_or_none(_parse_utc(row.get("resolved_at"))),
+            "expires_at": _expires_at_iso(req) if req is not None else _iso_or_none(_parse_utc(row.get("expires_at")))}
+
+
+def user_decision(request_id: str, approved: bool) -> Dict[str, Any]:
+    """La scelta dell'utente, per il passo della traccia che ha autorizzato o rifiutato."""
+    state = state_of(request_id)
+    return {"action": state["action"] or ("approve" if approved else "deny"), "at": state["at"]}
+
+
 def expire_if_overdue(row: Dict[str, Any]) -> bool:
     """True se la riga pending ha superato la sua expires_at: la segna expired (database e memoria)."""
     deadline = _parse_utc(row.get("expires_at"))
@@ -573,7 +604,7 @@ def resolve_approval(
         normalized_action = str(action).lower().strip()
         if normalized_action in _DENY_ACTIONS:
             req.status = "denied"
-            req.resolved_by = resolved_by
+            req.resolved_by, req.decision = resolved_by, "deny"
             try:
                 approvals_db.resolve_automation_approval(request_id, "deny", resolved_by=resolved_by)
             except Exception:
@@ -590,7 +621,7 @@ def resolve_approval(
         if req.tool_name in ALWAYS_ASK:
             normalized_action = "approve"  # nessun permesso, nemmeno per l'uscita di dati della stessa scheda
         req.status = "approved"
-        req.resolved_by = resolved_by
+        req.resolved_by, req.decision = resolved_by, "approve"
         req.approved_at = time.time()
         try:
             approvals_db.resolve_automation_approval(request_id, "approve", resolved_by=resolved_by)
@@ -610,6 +641,9 @@ def resolve_approval(
             permissions.grant_permission(req.tool_name, "thread", thread_id=req.thread_id,
                                          command_prefix=req.flow_capability, created_by=resolved_by)
             logger.info(f"Approval {request_id}: uscita di dati '{req.flow_capability}' autorizzata per il thread")
+
+        if normalized_action in ("approve_thread", "approve_always", "always"):
+            req.decision = "approve_thread" if normalized_action == "approve_thread" else "approve_always"
 
         if normalized_action == "approve_thread" and req.thread_id:
             permissions.grant_permission(req.tool_name, "thread", thread_id=req.thread_id, command_prefix=req.command_prefix, created_by=resolved_by)
@@ -656,6 +690,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                 "command_preview": req.command_preview,
                 "risk_reason": req.risk_reason,
                 "command_prefix": req.command_prefix,
+                "question": question(req.tool_name, req.arguments, req.command_preview),
                 "age_seconds": int(now - req.created_at),
                 "auto_review": req.auto_review,
             })
@@ -680,6 +715,7 @@ def get_pending_approvals(thread_id: Optional[str] = None) -> List[Dict[str, Any
                         "command_preview": d.get("command_preview"),
                         "risk_reason": d.get("risk_reason"),
                         "command_prefix": d.get("command_prefix"),
+                        "question": question(d.get("tool_name") or "", d.get("arguments"), d.get("command_preview")),
                         "age_seconds": int(now - (_parse_utc(d.get("created_at")) or now)),
                         "auto_review": d.get("auto_review"),
                     })

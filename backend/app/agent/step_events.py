@@ -24,6 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from app.agent.stream_session import current_session_var
 from app.core.text_utils import clean_synthesis_content
 from app.security import detectors, flows
+from app.security.approval_question import question
 from app.security.flows import Destination, Label, Tag
 
 SUMMARY_MAX = 160
@@ -121,6 +122,7 @@ def emit_approval(tool: str, arguments: Mapping[str, Any], message: str, request
     if sess is not None:
         keys = ("request_id", "command_preview", "command_prefix", "risk_reason", "expires_at", "auto_review")
         sess.put({"type": "approval_required", "tool_name": tool, "arguments": dict(arguments), "message": message,
+                  "question": question(tool, arguments, request.get("command_preview")),
                   **{key: request.get(key) for key in keys}})
 
 

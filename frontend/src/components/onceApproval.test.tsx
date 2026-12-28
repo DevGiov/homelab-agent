@@ -46,8 +46,8 @@ function card(requestId: string, { age = 0, pending = true, ...props }: Partial<
   return { ...backend, element, ...render(element) };
 }
 
-const yes = () => screen.queryByRole('button', { name: 'Sì (Una volta)' });
-const no = () => screen.queryByRole('button', { name: 'No (Rifiuta)' });
+const yes = () => screen.queryByRole('button', { name: 'Sì' });
+const no = () => screen.queryByRole('button', { name: 'No' });
 const countdown = () => screen.queryByRole('timer')?.textContent ?? null;
 
 describe('scheda di un lavoro per un agente esterno', () => {
@@ -56,7 +56,7 @@ describe('scheda di un lavoro per un agente esterno', () => {
     await pass(0);
     expect(yes()).not.toBeNull();
     expect(no()).not.toBeNull();
-    expect(screen.queryByRole('button', { name: /in questa chat|sempre/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Altro|questa chat|sempre/ })).toBeNull();
   });
 });
 
@@ -76,7 +76,8 @@ describe('scheda di una cosa protetta', () => {
     await pass(0);
     expect(yes()).toBeTruthy();
     expect(no()).toBeTruthy();
-    expect(screen.queryByText(/in questa chat/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Altro' })).toBeNull();
+    expect(screen.queryByText(/questa chat/)).toBeNull();
     expect(screen.queryByText(/sempre/)).toBeNull();
   });
 
@@ -156,20 +157,34 @@ describe('scheda di una cosa protetta', () => {
     expect(no()).toBeNull();
   });
 
-  it('confermata: il conto sparisce', async () => {
+  it('confermata: il conto sparisce e resta la riga', async () => {
     card('apr_done', {}, () => jsonResponse({ request_id: 'apr_done', status: 'approved' }));
     await pass(0);
     fireEvent.click(yes()!);
     await pass(0);
     expect(countdown()).toBeNull();
-    expect(screen.getByRole('status').textContent).toContain('vale per questa sola volta');
+    const row = screen.getByRole('button', { name: `Autorizzato: ${SENTENCE}` });
+    fireEvent.click(row);
+    expect(screen.getByText('Confermata: vale per questa sola volta.')).toBeTruthy();
+  });
+
+  it('decisa dal server: una riga, senza conto e senza chiedere', async () => {
+    const { requests } = card('apr_past', { decision: { outcome: 'expired' } });
+    await pass(0);
+    expect(screen.getByTestId('approval-decided').textContent).toBe(`Scaduta: ${SENTENCE}`);
+    expect(countdown()).toBeNull();
+    expect(requests).toHaveLength(0);
   });
 
   it('una cosa «Con conferma» ha le quattro scelte, senza il nome tecnico del permesso', async () => {
     const { requests } = card('apr_confirm', { commandPrefix: 'thing:home_assistant/switch.forno#turn_on', expiresAt: at(3600) });
     await pass(0);
-    expect(screen.getByRole('button', { name: 'Sì, in questa chat' })).toBeTruthy();
+    expect(yes()).toBeTruthy();
+    expect(no()).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Altro' }));
+    expect(screen.getByRole('button', { name: 'Sì, per questa chat' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Sì, sempre' })).toBeTruthy();
+    expect(document.body.textContent).not.toContain('thing:');
     expect(countdown()).toBeNull();
     expect(requests).toHaveLength(0);
   });

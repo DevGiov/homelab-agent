@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from app.automations.db import artifacts as artifacts_db
 from app.core.config import settings
+from app.core.local_time import local_iso
 from app.integrations import imap, mail_text
 from app.integrations.manager import get_integration_manager
 from app.registry.base import BaseToolRegistry
@@ -184,7 +185,7 @@ class EmailRegistry(BaseToolRegistry):
                                 "account": box.name,
                                 "from": message.sender or "Sconosciuto",
                                 "subject": message.subject or "(Nessun oggetto)",
-                                "date": message.date_text,
+                                "date": local_iso(message.date) or message.date_text,
                                 "body_snippet": " ".join(message.text.split()),
                                 "unread": not fetched.seen,
                             }))
@@ -226,7 +227,8 @@ class EmailRegistry(BaseToolRegistry):
         if message is None:
             return {"error": "Email non trovata o illeggibile."}
         return {"id": email_id, "account": box.name, "from": message.sender or "Sconosciuto",
-                "subject": message.subject or "(Nessun oggetto)", "date": message.date_text, "body": message.text,
+                "subject": message.subject or "(Nessun oggetto)", "date": local_iso(message.date) or message.date_text,
+                "body": message.text,
                 "attachments": list(message.attachments), "source": "imap"}
 
     def _create_draft(self, to: str, subject: str, body: str, reply_to_id: Optional[str] = None) -> Dict[str, Any]:

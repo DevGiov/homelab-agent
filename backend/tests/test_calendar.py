@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
@@ -47,8 +48,9 @@ END:VCALENDAR"""
         self.assertEqual(ev["description"], "Intervista con HR")
         self.assertEqual(ev["location"], "Google Meet")
         self.assertEqual(ev["external_uid"], "test-uid-123@google.com")
-        self.assertEqual(ev["dtstart"], "2026-10-15T09:00:00")
-        self.assertEqual(ev["dtend"], "2026-10-15T10:00:00")
+        # Un'ora con la Z è in UTC: si salva nell'ora locale, come gli eventi scritti qui
+        local = [datetime(2026, 10, 15, h, tzinfo=timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S") for h in (9, 10)]
+        self.assertEqual([ev["dtstart"], ev["dtend"]], local)
 
 
 class TestCalendarAPI(unittest.TestCase):

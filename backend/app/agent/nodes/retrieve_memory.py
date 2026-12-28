@@ -32,6 +32,7 @@ from app.agent.state import AgentState
 from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_groups import TASKS_GROUP
 from app.channels.base import VOICE
+from app.core.local_time import local_date
 from app.llm import roles
 from app.memory import chat_modes, context_config, episodes, facts, incognito_store, procedures, profile, thread_store
 from app.memory.recall_relevance import RecallJudge
@@ -289,7 +290,7 @@ def _facts_block(header: str, recalled: List[Dict[str, Any]]) -> str:
     pagina web e finita in un fatto non deve tornare al modello come se la dicesse la memoria. Il tag del turno non
     cambia: le autorizzazioni già date per le uscite restano valide (design 9.5)."""
     def line(fact: Dict[str, Any]) -> str:
-        return f"- [{(fact['created_at'] or '')[:10]}] {fact['content']}"
+        return f"- [{local_date(fact['created_at'])}] {fact['content']}"
 
     trusted = [line(f) for f in recalled if not f.get("untrusted")]
     untrusted = [escape_guard_delimiters(line(f)) for f in recalled if f.get("untrusted")]
@@ -399,7 +400,7 @@ def _past_executions(task: str, policy: MemoryPolicy, destination: Optional[Dest
         return "", flows.PUBLIC_TAG
     tag = flows.join(*(t for _, t in admitted))
     return ("### Esecuzioni simili passate (tool usati ed esito):\n"
-            + "\n".join(f"- [{(e['created_at'] or '')[:10]}] {e['content']}" for e, _ in admitted)), tag
+            + "\n".join(f"- [{local_date(e['created_at'])}] {e['content']}" for e, _ in admitted)), tag
 
 
 def _plan_templates(task: str, policy: MemoryPolicy, destination: Optional[Destination] = None,

@@ -19,6 +19,7 @@ from app.automations.db import artifacts as artifacts_db
 from app.automations.db import definitions as definitions_db
 from app.automations.models import AutomationDefinition
 from app.core.config import settings
+from app.core.local_time import localized
 from app.registry.base import BaseToolRegistry, current_thread_var
 
 logger = logging.getLogger("registry.automations")
@@ -356,9 +357,9 @@ class AutomationRegistry(BaseToolRegistry):
             return self._list_templates()
         elif tool_name == "list_automations":
             enabled_only = args.get("enabled_only", False)
-            return self._list_automations(enabled_only=enabled_only)
+            return localized(self._list_automations(enabled_only=enabled_only))
         elif tool_name == "get_automation_details":
-            return self._get_details(args.get("automation_id", ""))
+            return localized(self._get_details(args.get("automation_id", "")))
         elif tool_name == "create_automation_from_template":
             return self._create_from_template(
                 template_id=args.get("template_id", ""),

@@ -10,6 +10,7 @@ from app.security.flows import PUBLIC_TAG
 GUARD = {"approval_required": True, "request_id": "apr_sync", "message": "Confermi?", "command_preview": "pct stop 1",
          "command_prefix": "pct stop", "risk_reason": "mutazione", "expires_at": "2030-01-01T00:00:00+00:00"}
 PENDING = {"tool_name": "stop_container", "arguments": {"vmid": 1}, "message": "Confermi?", "request_id": "apr_sync",
+           "question": "Fermo il container 1?",
            "command_preview": "pct stop 1", "command_prefix": "pct stop", "risk_reason": "mutazione",
            "expires_at": "2030-01-01T00:00:00+00:00", "auto_review": None}
 

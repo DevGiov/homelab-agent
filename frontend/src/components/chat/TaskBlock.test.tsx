@@ -127,7 +127,7 @@ describe('MessageList: un blocco per richiesta in background', () => {
     expect(row.textContent).toContain('stop 101');
     expect(row.textContent).toContain('approvata');
     // L'approvazione già decisa non ha più i pulsanti
-    expect(screen.queryByRole('button', { name: /Sì \(Una volta\)/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Sì' })).toBeNull();
     // L'elenco dei passi è aperto e porta la nota del modello
     expect(await screen.findByText('Elenco le note')).toBeTruthy();
     expect(screen.getByTestId('step-note').textContent).toBe('Guardo le note.');
@@ -161,10 +161,27 @@ describe('MessageList: un blocco per richiesta in background', () => {
     renderList([user('u1', 'Riordina le note'), card, approvalMessage('p1', 'req_1')], [waiting]);
 
     const block = screen.getByTestId('task-block');
-    expect(within(block).getByText('Confermi lo stop del container 101?')).toBeTruthy();
-    expect(within(block).getByRole('button', { name: /Sì \(Una volta\)/ })).toBeTruthy();
+    // La scheda compatta di ogni richiesta, anche di un task: il testo del messaggio non si mostra
+    expect(within(block).queryByText('Confermi lo stop del container 101?')).toBeNull();
+    expect(within(block).getByTestId('approval-question').textContent).toBe('Uso stop_container?');
+    expect(within(block).getByRole('button', { name: 'Sì' })).toBeTruthy();
     // La scheda del task sta sotto l'approvazione
-    expect(block.textContent!.indexOf('Confermi lo stop del container 101?')).toBeLessThan(block.textContent!.indexOf('Ci penso io'));
+    expect(block.textContent!.indexOf('Uso stop_container?')).toBeLessThan(block.textContent!.indexOf('Ci penso io'));
+  });
+
+  it('decisa per il server (`approval_state`): non è più in cima, anche se il registro del task non lo sa ancora', () => {
+    backend(detail({ status: 'working' }));
+    const decided = { ...approvalMessage('p1', 'req_1'), approval_state: { request_id: 'req_1', status: 'denied' as const, question: 'Fermo il container 101?' } };
+    renderList([card, decided], [summary({ status: 'working', finished_at: null, approvals: [{ request_id: 'req_1', message_id: 'p1', decision: null }] })]);
+    expect(screen.queryByRole('button', { name: 'Sì' })).toBeNull();
+  });
+
+  it('nel dettaglio di un blocco chiuso la richiesta si legge con la sua domanda, con l\'esito del server', () => {
+    backend(detail());
+    const decided = { ...approvalMessage('p1', 'req_1'), approval_state: { request_id: 'req_1', status: 'gone' as const, question: 'Fermo il container 101?' } };
+    renderList([card, decided, result], [summary()]);
+    fireEvent.click(screen.getByRole('button', { name: /^In background/ }));
+    expect(screen.getByTestId('approval-row').textContent).toBe('Approvazione: Fermo il container 101 — chiusa');
   });
 
   it('un\'approvazione scaduta o decisa non è più in cima: il task finito ha il suo risultato e la sua riga', () => {

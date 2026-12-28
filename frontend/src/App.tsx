@@ -140,6 +140,13 @@ function MainLayout() {
     navigate({ view: 'chat', threadId });
   };
 
+  // Il pulsante "Nuova conversazione" e i comandi `/new` e `/clear`
+  const startNewThread = () => {
+    setThreadError(null);
+    navigate(HOME);
+    setIsMobileSidebarOpen(false);
+  };
+
   // La conversazione nata da una proposta non è ancora nell'elenco di questa pagina: lo si rilegge prima di aprirla, o la
   // URL di una conversazione sconosciuta tornerebbe alla pagina iniziale
   const openListedThread = async (threadId: string) => {
@@ -236,11 +243,7 @@ function MainLayout() {
             openThread(id);
             setIsMobileSidebarOpen(false);
           }}
-          onNewThread={() => {
-            setThreadError(null);
-            navigate(HOME);
-            setIsMobileSidebarOpen(false);
-          }}
+          onNewThread={startNewThread}
           onDeleteThread={deleteThread}
           onDeleteAllThreads={deleteAllThreads}
           onRefresh={() => {
@@ -266,6 +269,7 @@ function MainLayout() {
         <h1 className="sr-only">{appName}</h1>
         {currentView === 'chat' ? (
           <Chat
+            onNewThread={startNewThread}
             currentThreadId={currentThreadId}
             currentThreadTitle={threadTitle}
             threadLevel={threadLevel}
@@ -321,6 +325,15 @@ function MainLayout() {
               initialArtifactId={route.view === 'automations' ? route.artifactId ?? null : null}
               onClearInitialArtifact={() => navigate(viewRoute('automations'), { replace: true })}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+              onOpenConversation={(threadId) => {
+                // Quella già aperta non si ricarica da sola tornandoci
+                if (threadId === currentThreadId) void loadThreadHistory(threadId);
+                void openListedThread(threadId);
+              }}
+              onApprovalResolved={(requestId, action, res) => {
+                // Solo la conversazione aperta va fatta riprendere qui: le altre si rileggono quando si aprono
+                if (res.thread_id === currentThreadId) void handleApprovalResolved(requestId, action, res);
+              }}
             />
           </LazyBoundary>
         ) : currentView === 'proposals' ? (

@@ -89,7 +89,8 @@ export const TaskPage: React.FC<TaskPageProps> = ({ taskId, onOpenMobileSidebar 
   const models = useModelCatalog();
   const cliName = useCliName();
   const [messages, setMessages] = useState<FormattedMessage[]>([]);
-  const [resolved, setResolved] = useState<ReadonlySet<string>>(new Set());
+  // Le scelte fatte da questa pagina, finché la conversazione non si rilegge
+  const [resolved, setResolved] = useState<ReadonlyMap<string, string>>(new Map());
   const [reverting, setReverting] = useState(false);
   const active = !!task && isActiveTask(status);
   const now = useNow(active);
@@ -185,18 +186,18 @@ export const TaskPage: React.FC<TaskPageProps> = ({ taskId, onOpenMobileSidebar 
       if (!message) return <p className="text-xs text-amber-300">In attesa della tua approvazione.</p>;
       return (
         <ChatMessage
-          message={{ ...message, approval_resolved: resolved.has(item.requestId) }}
-          threadId={task.thread_id}
+          message={resolved.has(item.requestId) ? { ...message, approval_resolved: true, approval_action: resolved.get(item.requestId) } : message}
           isLast={false}
           isLoading={false}
           isPaused={false}
           actions={{
             onExecutePlan: () => {},
             onOpenImage: () => {},
-            onApprovalResolved: (requestId) => {
-              setResolved((prev) => new Set(prev).add(requestId));
+            onApprovalResolved: (requestId, action) => {
+              setResolved((prev) => new Map(prev).set(requestId, action));
               void refresh();
             },
+            onTaskFinished: () => void refresh(),
           }}
           models={models}
           editDefaults={{ mode: 'auto', model: null }}
@@ -280,7 +281,6 @@ export const TaskPage: React.FC<TaskPageProps> = ({ taskId, onOpenMobileSidebar 
             {result ? (
               <ChatMessage
                 message={result}
-                threadId={task.thread_id}
                 isLast={false}
                 isLoading={false}
                 isPaused={false}

@@ -1,10 +1,34 @@
 """Registry 'memory': ricerca nei fatti della memoria a lungo termine, nelle conversazioni passate e nella knowledge base;
 proposte di procedure, che entrano in uso solo dopo l'approvazione dell'utente."""
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
-from app.memory import chat_modes, facts, hybrid_search, procedures
-from app.registry.base import BaseToolRegistry
+from app.core.local_time import local_iso
+from app.memory import chat_modes, facts, hybrid_search, procedures, thread_store
+from app.registry.base import BaseToolRegistry, current_thread_var
 from app.security import flows
+
+
+def _turn_message() -> Optional[Tuple[str, str]]:
+    """(conversazione, id) del messaggio a cui il turno sta rispondendo. È già nel contesto: trovato dalla ricerca, il
+    modello lo prendeva per uno di un'altra volta. Per un lavoro in background è il messaggio che lo ha chiesto."""
+    from app.agent.stream_session import current_session_var  # stream_session arriva qui passando dall'audit log
+    from app.tasks import manager, store
+
+    session = current_session_var.get()
+    key = current_thread_var.get() or getattr(session, "thread_id", None)
+    if not key:
+        return None
+    if manager.is_task_key(key):
+        task = store.get(key[len(manager.KEY_PREFIX):])
+        text = task["request"] if task else None
+    else:
+        text = session.task if session else None
+    # Senza il testo del turno non si esclude niente: l'ultimo messaggio potrebbe essere di un'altra volta
+    if not text:
+        return None
+    conversation = chat_modes.conversation_of(key)
+    message_id = thread_store.last_user_message_id(conversation, text)
+    return (conversation, message_id) if message_id else None
 
 
 class MemoryRegistry(BaseToolRegistry):
@@ -22,7 +46,9 @@ class MemoryRegistry(BaseToolRegistry):
                 "description": (
                     "Cerca nei fatti della memoria a lungo termine (preferenze, abitudini, decisioni, persone, casa e impianti, "
                     "progetti emersi in conversazioni passate), con le entità citate da ogni fatto. "
-                    "Usalo quando l'utente fa riferimento a interazioni, decisioni o preferenze precedenti."
+                    "Usalo quando l'utente fa riferimento a interazioni, decisioni o preferenze precedenti («ti ricordi che…?»). "
+                    "Non quando chiede di tenere a mente qualcosa di nuovo («ricordami che voglio…»): quello si scrive con "
+                    "note_add, o nel calendario se ha un giorno o un'ora."
                 ),
                 "parameters": {
                     "type": "object",
@@ -44,7 +70,8 @@ class MemoryRegistry(BaseToolRegistry):
                 "description": (
                     "Cerca per parole nei messaggi delle conversazioni passate (utente e agente), con un estratto e la data. "
                     "Usalo per ritrovare decisioni, configurazioni, comandi o dettagli discussi in precedenza che non sono "
-                    "tra i fatti di recall_memory; cerca con i termini esatti (nomi di servizi, ID dei container, host)."
+                    "tra i fatti di recall_memory; cerca con i termini esatti (nomi di servizi, ID dei container, host). "
+                    "Non per annotare qualcosa di nuovo (note_add)."
                 ),
                 "parameters": {
                     "type": "object",
@@ -135,7 +162,7 @@ class MemoryRegistry(BaseToolRegistry):
                 "entities": [e["name"] for e in f["entities"]],
                 "score": f["score"],
                 "thread_id": f["thread_id"],
-                "created_at": f["created_at"],
+                "created_at": local_iso(f["created_at"]),
                 "sensitivity": tag.label.key,
             }
             # Per la verifica delle uscite (flows.verifiable_result, design 9.9): un fatto nato da contenuto esterno o
@@ -168,10 +195,10 @@ class MemoryRegistry(BaseToolRegistry):
         query = args.get("query", "")
         if not query:
             return {"error": "Parametro 'query' mancante."}
-        results = hybrid_search.search_messages(query, k=8, thread_id=args.get("thread_id"))
+        results = hybrid_search.search_messages(query, k=8, thread_id=args.get("thread_id"), exclude=_turn_message())
         if not results:
             return {"results": [], "note": "Nessun messaggio con queste parole nelle conversazioni passate."}
-        return {"results": results}
+        return {"results": [{**r, "date": local_iso(r["date"])} for r in results]}
 
     def _knowledge_search(self, args: Dict[str, Any]) -> Any:
         """Ricerca nella knowledge base documentale (Fase 2.3)."""

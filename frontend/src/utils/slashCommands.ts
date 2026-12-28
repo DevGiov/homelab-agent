@@ -11,6 +11,8 @@ export interface SlashContext {
   say: (text: string) => void;
   /** Salva un appunto (senza testo dice come si usa). `false` = non è andata, e il testo resta nel campo. */
   note: (text: string) => Promise<boolean>;
+  /** Apre una conversazione nuova, come il pulsante "Nuova conversazione": non cancella niente. */
+  newChat: () => void;
 }
 
 export interface SlashCommand {
@@ -37,6 +39,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     help: "salva il testo tra gli appunti, senza mandarlo all'assistente",
     keepsText: true,
     run: (ctx, text) => ctx.note(text),
+  },
+  {
+    name: 'new',
+    help: 'apre una nuova conversazione (quella di prima resta nell\'elenco)',
+    run: (ctx) => ctx.newChat(),
+  },
+  {
+    name: 'clear',
+    help: 'come /new: comincia da capo, senza cancellare niente',
+    run: (ctx) => ctx.newChat(),
   },
   {
     name: 'help',

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { findSlashCommand, helpText, runSlashCommand, SLASH_COMMANDS, type SlashCommand } from './slashCommands';
 
-const ctx = () => ({ compact: vi.fn(), say: vi.fn(), note: vi.fn().mockResolvedValue(true) });
+const ctx = () => ({ compact: vi.fn(), say: vi.fn(), note: vi.fn().mockResolvedValue(true), newChat: vi.fn() });
 
 describe('comandi con la barra', () => {
   it('i nomi sono in inglese e senza la barra: /compact è registrato, /compatta no', () => {
@@ -69,5 +69,23 @@ describe('comandi con la barra', () => {
 
   it('/help elenca anche /note con il suo argomento', () => {
     expect(helpText()).toContain('/note <testo> salva');
+  });
+
+  it.each(['/new', '/clear', ' /Clear '])('"%s" apre una nuova conversazione e non va al modello', (text) => {
+    const c = ctx();
+    expect(runSlashCommand(text, c)).toBe(true);
+    expect(c.newChat).toHaveBeenCalledTimes(1);
+    expect(c.compact).not.toHaveBeenCalled();
+  });
+
+  it.each(['/new chat sul meteo', '/clear tutto'])('"%s" ha del testo dopo: è un messaggio', (text) => {
+    const c = ctx();
+    expect(runSlashCommand(text, c)).toBe(false);
+    expect(c.newChat).not.toHaveBeenCalled();
+  });
+
+  it('/help elenca anche /new e /clear', () => {
+    expect(helpText()).toContain('/new ');
+    expect(helpText()).toContain('/clear ');
   });
 });

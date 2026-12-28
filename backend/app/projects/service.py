@@ -544,6 +544,8 @@ def card_job_finished(task_id: str, report: str = "") -> None:
     completed = task["status"] == task_store.COMPLETED
     private = _keeps_private(task, report if completed else "")
     name, commit = clis.name(task["executor"]), external.get("commit")
+    if external.get("model"):  # di una CLI con il modello in casa: quale ha usato
+        name = f"{name} (modello {external['model']})"
 
     def change(card: cards.Card) -> cards.Card:
         now = _now()
@@ -621,7 +623,8 @@ def _starting_branch(row: Dict[str, Any]) -> Optional[str]:
 
 def continue_project(slug: str, cli: str, request: Optional[str] = None, base_ref: Optional[str] = None,
                      publish: bool = False, allow_exit: bool = False, allow_double: bool = False,
-                     channel: Optional[str] = None, chat: Optional[str] = None) -> Dict[str, Any]:
+                     channel: Optional[str] = None, chat: Optional[str] = None,
+                     model: Optional[str] = None) -> Dict[str, Any]:
     """`POST /v1/projects/{slug}/continue`: un lavoro esterno sul repository di codice del progetto, nella sua
     conversazione. Il `TaskSummary`; 409 `no_code_repo`, gli altri rifiuti come un lavoro esterno."""
     from app.projects import execution
@@ -632,7 +635,7 @@ def continue_project(slug: str, cli: str, request: Optional[str] = None, base_re
     base_ref = (base_ref or "").strip() or _starting_branch(row)
     return executors.create_from_ui(execution.ensure_thread(slug), cli, row["code_repo"],
                                     (request or "").strip() or CONTINUE_REQUEST, allow_exit, slug, base_ref=base_ref,
-                                    publish=publish, allow_double=allow_double, channel=channel, chat=chat)
+                                    publish=publish, allow_double=allow_double, channel=channel, chat=chat, model=model)
 
 
 def delete(slug: str) -> Dict[str, Any]:

@@ -6,6 +6,7 @@ di dati nati altrove, e a un provider che non può riceverli dice solo quanti so
 """
 from typing import Any, Dict, List
 
+from app.core.local_time import local_date
 from app.devices import origin
 from app.memory import chat_modes
 from app.notes import service, store
@@ -24,9 +25,12 @@ class NotesRegistry(BaseToolRegistry):
     def get_tools(self) -> List[Dict[str, Any]]:
         return [{
             "name": ADD,
-            "description": "Segna un appunto (un'idea, un proposito, qualcosa su cui tornare). Solo se l'utente chiede di "
-                           "annotare («segnatelo», «appuntati che…»). Non per i fatti su di lui (la memoria si riempie da "
-                           "sola) né per appuntamenti, scadenze o promemoria a un'ora (calendario).",
+            "description": "Segna un appunto: un'idea, un proposito, qualcosa che l'utente vuole fare o su cui tornare. Quando "
+                           "chiede di annotarlo o di tenerlo a mente («segnatelo», «appuntati che…», «ricordami che voglio…»): "
+                           "«ricordami che» seguito da un proposito, senza un giorno né un'ora, è un appunto da scrivere, non "
+                           "qualcosa da cercare in memoria. Con un giorno o un'ora («ricordami domani alle 9 di…») e per "
+                           "appuntamenti e scadenze usa il calendario. Non per le domande su ciò che è già stato detto («ti "
+                           "ricordi che…?») né per i fatti su di lui (la memoria si riempie da sola).",
             "parameters": {"type": "object", "properties": {
                 "text": {"type": "string", "description": "L'appunto in una frase che si capisce da sola, senza la "
                                                           "conversazione."}},
@@ -73,7 +77,7 @@ class NotesRegistry(BaseToolRegistry):
             if destination is not None and not flows.can_flow(service.tag(note), destination).allowed:
                 withheld += 1
                 continue
-            item = {"id": note["id"], "text": note["text"], "date": note["created_at"][:10], "sensitivity": note["label"]}
+            item = {"id": note["id"], "text": note["text"], "date": local_date(note["created_at"]), "sensitivity": note["label"]}
             if note["untrusted"]:
                 item["untrusted"] = True
             notes.append(item)

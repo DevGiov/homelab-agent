@@ -19,6 +19,8 @@ WRITE_TIMEOUT = 15.0
 PUBLISH_TIMEOUT = 70.0
 # L'elenco dei rami fa prima un fetch dal remoto (T7_1_CONTRACT, 2.3)
 BRANCHES_TIMEOUT = 45.0
+# L'elenco dei modelli lo chiede al server dei modelli, che ha 3 s per rispondere (T7_4_CONTRACT, 4.1)
+MODELS_TIMEOUT = 5.0
 # Una scrittura nel repository dei progetti fa pull, commit e push (20 s + 30 s al massimo, T4A_CONTRACT 1.4)
 PROJECT_WRITE_TIMEOUT = 60.0
 
@@ -81,10 +83,16 @@ class RunnerClient:
         """I rami `wip/` e `agent/` di `origin`, con quanto distano da quello di default (T7_1_CONTRACT, 2.3)."""
         return self._call("GET", f"/branches?repo={quote(repo, safe='')}", BRANCHES_TIMEOUT)
 
+    def models(self) -> Dict[str, Any]:
+        """I modelli che un lavoro di una CLI con il modello in casa può chiedere: `models` (`name`, `context`, `loaded`,
+        `configured`), `default` (quello di un lavoro senza richiesta) e `in_use` (il modello grande caricato)."""
+        return self._call("GET", "/models", MODELS_TIMEOUT)
+
     def create_job(self, cli: str, repo: str, brief: str, minutes: Optional[int] = None, base_ref: Optional[str] = None,
-                   project: Optional[str] = None, offline: bool = False) -> Dict[str, Any]:
+                   project: Optional[str] = None, offline: bool = False, model: Optional[str] = None) -> Dict[str, Any]:
         """`base_ref`: il ramo da cui partire; `project`: lo slug del progetto, la cui cartella l'area protetta mostra;
-        `offline`: nell'area protetta niente rete tranne il modello."""
+        `offline`: nell'area protetta niente rete tranne il modello; `model`: il modello di una CLI con il modello in casa
+        (senza, lo sceglie il runner)."""
         body: Dict[str, Any] = {"cli": cli, "repo": repo, "brief": brief}
         if base_ref:
             body["base_ref"] = base_ref
@@ -92,6 +100,8 @@ class RunnerClient:
             body["project"] = project
         if offline:
             body["offline"] = True
+        if model:
+            body["model"] = model
         if minutes:
             body["limits"] = {"minutes": minutes}
         return self._call("POST", "/jobs", WRITE_TIMEOUT, body)
