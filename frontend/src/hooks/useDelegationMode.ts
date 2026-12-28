@@ -42,7 +42,9 @@ const loadWebDefault = () => {
       if (value && MODES.includes(value)) webDefault = value;
     })
     .catch(() => {
-      // Impostazioni non leggibili: si mostra 'auto' e non si manda niente, decide il backend
+      // Impostazioni non leggibili: si mostra 'auto' e non si manda niente, decide il backend. La prossima volta si
+      // riprova (la prima lettura può essere quella di prima del login)
+      loaded = null;
     });
   return loaded;
 };

@@ -1,9 +1,9 @@
-// Client HTTP comune su fetch: base URL, API key, timeout ed errori del backend come ApiError.
+// Client HTTP comune su fetch: base URL, accesso (API key o cookie di sessione), timeout ed errori del backend come ApiError.
+import { API_KEY_STORAGE, getAccess, lock, markUsed, resetAccess, sessionNumber, setLogin } from './access';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE || '/v1';
 
 const REQUEST_TIMEOUT_MS = 120_000;
-const API_KEY_STORAGE = 'main_agent_api_key';
 
 // Chiave iniettata a runtime da /config.json (generato dall'entrypoint Docker)
 let configApiKey = '';
@@ -21,8 +21,15 @@ async function loadApiConfig(): Promise<void> {
   try {
     const res = await fetch('/config.json', { cache: 'no-store', signal: controller.signal });
     if (res.ok) {
+      // `{apiKey}` finché non esiste un utente, poi `{login: true}` (docs/users/U1_CONTRACT.md)
       const cfg = await res.json();
-      if (cfg.apiKey) configApiKey = cfg.apiKey;
+      if (cfg.login === true) {
+        configApiKey = '';
+        setLogin(true);
+      } else if (typeof cfg.apiKey === 'string') {
+        if (cfg.apiKey) configApiKey = cfg.apiKey;
+        setLogin(false);
+      }
     }
   } catch {
     // In dev (Vite) /config.json non esiste; su una rete lenta il tempo scade
@@ -32,11 +39,13 @@ async function loadApiConfig(): Promise<void> {
 }
 
 /**
- * Carica la API key da /config.json (servito da nginx a runtime). Va avviata una volta all'avvio, senza aspettarla prima del
- * primo render: ogni chiamata del client HTTP ne aspetta l'esito (al massimo `CONFIG_TIMEOUT_MS`). In dev senza Docker il
- * file non esiste.
+ * Carica la API key, o la notizia che serve il login, da /config.json (servito da nginx a runtime). Va avviata una volta
+ * all'avvio, senza aspettarla prima del primo render: ogni chiamata del client HTTP ne aspetta l'esito (al massimo
+ * `CONFIG_TIMEOUT_MS`). In dev senza Docker il file non esiste.
  */
 export function initApiConfig(): Promise<void> {
+  resetAccess();
+  configApiKey = '';
   configReady = loadApiConfig();
   return configReady;
 }
@@ -49,8 +58,9 @@ function rereadApiConfig(): Promise<void> {
   return rereading;
 }
 
+/** La chiave da mandare: nessuna quando c'è il login. */
 export function getApiKey(): string {
-  return localStorage.getItem(API_KEY_STORAGE) || configApiKey;
+  return getAccess().login ? '' : localStorage.getItem(API_KEY_STORAGE) || configApiKey;
 }
 
 export function setApiKey(key: string): void {
@@ -59,31 +69,65 @@ export function setApiKey(key: string): void {
 
 type KeyedInit = Omit<RequestInit, 'headers'> & { headers?: Record<string, string> };
 
+/** Il `detail.code` di una risposta di errore, lasciando il corpo a chi chiama. */
+async function responseCode(res: Response): Promise<string | null> {
+  try {
+    const code = (await res.clone().json())?.detail?.code;
+    return typeof code === 'string' ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+// Rispondono anche senza accesso: una loro risposta non dice che l'app sia stata usata
+const OPEN_PATHS = [`${API_BASE}/health`, `${API_BASE}/auth/`];
+
 /**
- * `fetch` verso il backend, con la chiave. Un 401 fa rileggere /config.json e, se la chiave è cambiata, ripete la richiesta
- * una volta (il backend non l'ha eseguita). Un telefono appena risvegliato può metterci più di `CONFIG_TIMEOUT_MS` a
- * ritrovare la rete: senza, la pagina resterebbe senza chiave fino alla ricarica.
+ * `fetch` verso il backend, con la chiave o, col login, col solo cookie. Un 401 fa rileggere /config.json e, se la chiave
+ * è cambiata, ripete la richiesta una volta (il backend non l'ha eseguita). Un telefono appena risvegliato può metterci
+ * più di `CONFIG_TIMEOUT_MS` a ritrovare la rete: senza, la pagina resterebbe senza chiave fino alla ricarica.
+ * `login_required` porta alla pagina di login; `wrong_credentials` (password sbagliata) torna a chi ha chiamato.
  */
 export async function fetchWithKey(url: string, { headers, ...init }: KeyedInit = {}): Promise<Response> {
   await configReady;
-  const send = (key: string) => fetch(url, { ...init, headers: key ? { ...headers, 'X-API-Key': key } : { ...headers } });
+  const send = (key: string) =>
+    fetch(url, { ...init, credentials: 'same-origin', headers: key ? { ...headers, 'X-API-Key': key } : { ...headers } });
+  const done = (res: Response) => {
+    if (res.ok && !OPEN_PATHS.some((path) => url.startsWith(path))) markUsed();
+    return res;
+  };
+  const session = sessionNumber();
   const key = getApiKey();
-  const res = await send(key);
-  if (res.status !== 401) return res;
-  if (getApiKey() === key) await rereadApiConfig();
-  return getApiKey() === key ? res : send(getApiKey());
+  let res = await send(key);
+  if (res.status !== 401) return done(res);
+  let code = await responseCode(res);
+  // La password sbagliata non è una sessione finita: niente da rileggere, e ripetere conterebbe un altro tentativo
+  if (code === 'wrong_credentials') return res;
+  if (code === 'login_required') setLogin(true);
+  else if (getApiKey() === key) await rereadApiConfig();
+  // La chiave è cambiata (ruotata, o tolta dal login), o nel frattempo è arrivato un cookie nuovo
+  if (getApiKey() !== key || sessionNumber() !== session) {
+    res = await send(getApiKey());
+    if (res.status !== 401) return done(res);
+    code = await responseCode(res);
+  }
+  if (code === 'login_required') lock();
+  return res;
 }
 
 /** Errore del backend: `message` è già il dettaglio leggibile (FastAPI `detail`, compresi i 422 di Pydantic). */
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
+  /** I secondi di `Retry-After`, quando il backend li dà (429). */
+  readonly retryAfter: number | null;
 
-  constructor(status: number, detail: unknown, message: string) {
+  constructor(status: number, detail: unknown, message: string, retryAfter: number | null = null) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.detail = detail;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -134,7 +178,8 @@ export async function errorFromResponse(res: Response): Promise<ApiError> {
     message = 'Richiesta troppo grande per il server (HTTP 413). Riduci la risoluzione delle immagini o invia meno file.';
   }
   if (!message && text && text.length < 300 && !text.trimStart().startsWith('<')) message = text;
-  return new ApiError(res.status, detail, message || `HTTP ${res.status}`);
+  const wait = Number(res.headers.get('Retry-After'));
+  return new ApiError(res.status, detail, message || `HTTP ${res.status}`, wait > 0 ? Math.ceil(wait) : null);
 }
 
 export type QueryParams = Record<string, string | number | boolean | null | undefined>;
@@ -168,10 +213,14 @@ export async function postStream(path: string, body: unknown, signal: AbortSigna
   return res;
 }
 
-/** Un WebSocket del backend, con la chiave da mettere nel primo messaggio: il browser non può mandarla in un'intestazione. */
+/**
+ * Un WebSocket del backend, con la chiave (vuota col login) da mettere nel primo messaggio: il browser non può mandarla in
+ * un'intestazione.
+ */
 export async function openSocket(path: string): Promise<{ socket: WebSocket; apiKey: string }> {
   await configReady;
-  if (!getApiKey()) await rereadApiConfig();
+  // Col login la chiave è vuota: al posto suo vale il cookie, che il browser manda da solo
+  if (!getApiKey() && !getAccess().login) await rereadApiConfig();
   const url = new URL(apiUrl(path), window.location.href);
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   return { socket: new WebSocket(url), apiKey: getApiKey() };

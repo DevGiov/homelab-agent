@@ -24,6 +24,18 @@ describe('useDelegationMode', () => {
     expect(getSection).toHaveBeenCalledWith('tasks');
   });
 
+  it('una lettura fallita (quella di prima del login) si riprova al prossimo montaggio', async () => {
+    getSection.mockRejectedValueOnce(new Error('401'));
+    getSection.mockResolvedValue(settingsWith('never'));
+    const first = renderHook(() => useDelegationMode());
+    await waitFor(() => expect(getSection).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    first.unmount();
+
+    const { result } = renderHook(() => useDelegationMode());
+    await waitFor(() => expect(result.current[0]).toBe('never'));
+  });
+
   it('una scelta diversa dal predefinito si manda, si salva e arriva a tutti i componenti', async () => {
     const bar = renderHook(() => useDelegationMode());
     const other = renderHook(() => useDelegationMode());
