@@ -20,7 +20,7 @@ interface PendingApprovalProps {
   onDecide: (action: ApprovalAction) => void;
 }
 
-const button = 'inline-flex min-h-10 sm:min-h-8 items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold transition cursor-pointer';
+const button = 'inline-flex min-h-10 sm:min-h-8 items-center justify-center gap-1 rounded-lg px-2.5 sm:px-3 text-xs font-semibold transition cursor-pointer';
 const quiet = `${button} border border-border text-fg-muted hover:text-fg hover:border-accent/40`;
 const option = 'flex w-full min-h-10 sm:min-h-8 flex-col items-start justify-center rounded-lg border border-border bg-panel px-3 py-1 text-left text-xs font-semibold text-fg hover:border-accent transition cursor-pointer';
 
@@ -97,11 +97,11 @@ export const PendingApproval: React.FC<PendingApprovalProps> = ({ request, secon
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => onDecide('approve')} className={`${button} min-w-16 ${STATUS_BUTTON.success}`}>
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+        <button type="button" onClick={() => onDecide('approve')} className={`${button} min-w-12 sm:min-w-16 ${STATUS_BUTTON.success}`}>
           Sì
         </button>
-        <button type="button" onClick={() => onDecide('deny')} className={`${button} min-w-16 border border-rose-500/50 text-rose-300 hover:bg-rose-500/10`}>
+        <button type="button" onClick={() => onDecide('deny')} className={`${button} min-w-12 sm:min-w-16 border border-rose-500/50 text-rose-300 hover:bg-rose-500/10`}>
           No
         </button>
         {hasMore && (
