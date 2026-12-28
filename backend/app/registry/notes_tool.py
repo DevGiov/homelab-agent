@@ -6,6 +6,7 @@ di dati nati altrove, e a un provider che non può riceverli dice solo quanti so
 """
 from typing import Any, Dict, List
 
+from app.core.local_time import local_date
 from app.devices import origin
 from app.memory import chat_modes
 from app.notes import service, store
@@ -76,7 +77,7 @@ class NotesRegistry(BaseToolRegistry):
             if destination is not None and not flows.can_flow(service.tag(note), destination).allowed:
                 withheld += 1
                 continue
-            item = {"id": note["id"], "text": note["text"], "date": note["created_at"][:10], "sensitivity": note["label"]}
+            item = {"id": note["id"], "text": note["text"], "date": local_date(note["created_at"]), "sensitivity": note["label"]}
             if note["untrusted"]:
                 item["untrusted"] = True
             notes.append(item)

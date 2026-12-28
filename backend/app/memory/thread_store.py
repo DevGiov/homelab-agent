@@ -710,6 +710,22 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     return history
 
 
+def last_user_message_id(thread_id: str, content: Optional[str] = None) -> Optional[str]:
+    """L'id dell'ultimo messaggio dell'utente nella conversazione; con `content`, l'ultimo con quel testo."""
+    if not thread_id:
+        return None
+    sql, params = "SELECT message_id FROM thread_messages WHERE thread_id = ? AND sender = 'user'", [thread_id]
+    if content is not None:
+        sql += " AND content = ?"
+        params.append(content)
+    conn = _get_conn()
+    try:
+        row = conn.execute(f"{sql} ORDER BY rowid DESC LIMIT 1", params).fetchone()
+    finally:
+        conn.close()
+    return row[0] if row else None
+
+
 def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
     """I tool chiamati nelle ultime `messages` risposte dell'assistente del thread (dalla traccia di esecuzione), dal più
     vecchio, senza doppioni. Il turno successivo li tiene tra i tool inviati al modello (W14)."""

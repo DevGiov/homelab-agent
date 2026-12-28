@@ -31,9 +31,12 @@ RICH_ANSWER_RULE = (
 TIME_FORMAT = "%A %d %B %Y, %H:%M"
 
 
-def current_time() -> str:
-    """Data e ora del turno, al minuto: calcolata una volta e ripetuta identica in tutte le chiamate del turno."""
-    return datetime.now().strftime(TIME_FORMAT)
+def current_time(now: Optional[datetime] = None) -> str:
+    """Data e ora del turno, al minuto, con lo scarto da UTC come le ore dei risultati dei tool (app.core.local_time):
+    calcolata una volta e ripetuta identica in tutte le chiamate del turno."""
+    now = (now or datetime.now()).astimezone()
+    offset = now.strftime("%z")
+    return f"{now.strftime(TIME_FORMAT)} (UTC{offset[:3]}:{offset[3:]})"
 
 
 def _turn_context(now: str, memory_context: Optional[str]) -> str:

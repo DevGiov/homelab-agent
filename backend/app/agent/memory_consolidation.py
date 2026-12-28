@@ -40,6 +40,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.agent import llm_calls
 from app.agent.background_gate import run_when_idle
 from app.agent.fact_extraction import ENTITY_GUIDE, ExtractedEntity, entity_refs
+from app.core.local_time import local_date
 from app.llm import roles
 from app.llm.providers import LLMUnavailableError, get_provider, resolve_model, use_provider
 from app.memory import chat_modes, facts, forget, thread_store, vector_store
@@ -189,13 +190,13 @@ def _numbered(messages: List[Dict[str, Any]]) -> str:
     for i, m in enumerate(messages, start=1):
         limit = MAX_USER_CHARS if m["role"] == "user" else MAX_ASSISTANT_CHARS
         text = m["content"] if len(m["content"]) <= limit else m["content"][:limit] + "…"
-        lines.append(f"[{i}] {str(m.get('created_at') or '')[:10]} {'User' if m['role'] == 'user' else 'Assistant'}: {text}")
+        lines.append(f"[{i}] {local_date(m.get('created_at'))} {'User' if m['role'] == 'user' else 'Assistant'}: {text}")
     return "\n".join(lines)
 
 
 def propose_operations(messages: List[Dict[str, Any]], related: List[Dict[str, Any]], model: Optional[str] = None) -> Optional[List[FactOperation]]:
     """Come i messaggi cambiano la memoria rispetto ai fatti `related`; None se il modello non dà una risposta valida."""
-    existing = "\n".join(f"#{f['id']} [{(f['created_at'] or '')[:10]}] {f['content']}" for f in related) or "(none)"
+    existing = "\n".join(f"#{f['id']} [{local_date(f['created_at'])}] {f['content']}" for f in related) or "(none)"
     prompt = f"""Conversation messages (numbered, with date):
 {_numbered(messages)}
 
@@ -574,7 +575,7 @@ def deduplicate(model: Optional[str] = None) -> int:
 
     superseded = 0
     for group in groups[:DEDUP_GROUPS_PER_RUN]:
-        listing = "\n".join(f"#{i} [{(f['created_at'] or '')[:10]}] {f['content']}" for i, f in group.items() if f)
+        listing = "\n".join(f"#{i} [{local_date(f['created_at'])}] {f['content']}" for i, f in group.items() if f)
         result = llm_calls.call_llm_structured(
             f"""These long-term memory facts are similar:
 {listing}

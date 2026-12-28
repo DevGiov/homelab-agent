@@ -535,7 +535,7 @@ def run_multistep(case: Dict[str, Any], model: str) -> Outcome:
     with simulated_tools(case):
         loop = AgentLoop(text, case.get("mode", "act"), None, fns["call_llm_fn"], fns["call_llm_structured_fn"],
                          None, None, None, "normal", fns["interleaved"], call_llm_native_fn=fns["call_llm_native_fn"], tag=EVAL_TAG)
-        loop.now = datetime.strptime(case.get("now", CASE_NOW), "%Y-%m-%d %H:%M").strftime(prompts.TIME_FORMAT)
+        loop.now = prompts.current_time(datetime.strptime(case.get("now", CASE_NOW), "%Y-%m-%d %H:%M"))
         result = loop.run()
     outcome = grade_multistep(case, result.get("execution_trace", []), result.get("final_response", ""),
                               [t["name"] for t in loop.available_tools])
