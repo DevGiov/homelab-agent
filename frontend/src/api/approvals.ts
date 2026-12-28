@@ -16,6 +16,8 @@ export interface ApprovalItem {
   risk_reason?: string;
   auto_review?: AutoReview | null;
   security_mode?: SecurityMode;
+  /** La richiesta in parole semplici. */
+  question?: string;
 }
 
 export interface PermissionItem {

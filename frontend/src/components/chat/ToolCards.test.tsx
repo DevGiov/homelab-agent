@@ -216,7 +216,7 @@ describe('nel messaggio', () => {
   });
   const renderMessage = (msg: FormattedMessage, isLoading = false) =>
     render(
-      <ChatMessage message={msg} threadId="t1" isLast={isLoading} isLoading={isLoading} isPaused={false} actions={{ onExecutePlan: () => {}, onOpenImage: () => {} }}
+      <ChatMessage message={msg} isLast={isLoading} isLoading={isLoading} isPaused={false} actions={{ onExecutePlan: () => {}, onOpenImage: () => {} }}
         models={{ defaultModel: null } as never} editDefaults={{ mode: 'auto', model: null }} />,
     );
 

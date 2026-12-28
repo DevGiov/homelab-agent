@@ -2,6 +2,7 @@
 // approvazione, il risultato) si mostrano insieme. È solo la vista: nessun messaggio si toglie dalla cronologia.
 import type { FormattedMessage } from '../api/chat';
 import { isActiveTask, type TaskApproval, type TaskSummary } from '../api/tasks';
+import { approvalDecision, approvalRequest } from './approvalCard';
 
 /** Un elemento della conversazione: un messaggio com'è, o il blocco di un task. */
 export type ChatItem =
@@ -26,25 +27,22 @@ export interface TaskBlockData {
 /** L'id del task a cui appartiene un messaggio dell'assistente (la scheda lo ha in `task`, gli altri in `task_id`). */
 const taskIdOf = (m: FormattedMessage): string | null => (m.sender === 'assistant' ? m.task?.task_id ?? m.task_id ?? null : null);
 
-/** Il messaggio porta la richiesta di approvazione di un tool: nei suoi campi, in un passo della traccia o nel registro del task. */
+/** Il messaggio porta la richiesta di approvazione di un tool, o il registro del task dice che la portava. */
 function isApproval(m: FormattedMessage, summary: TaskSummary | undefined): boolean {
-  return (
-    Boolean(m.approval_required) ||
-    Boolean(m.execution_trace?.some((t) => t.approval_required)) ||
-    Boolean(summary?.approvals?.some((a) => a.message_id === m.id))
-  );
+  return approvalRequest(m) !== null || Boolean(summary?.approvals?.some((a) => a.message_id === m.id));
 }
 
-/** L'esito registrato dal task per questo messaggio di approvazione; `null` se il task non lo sa (o aspetta ancora). */
-export function approvalOutcome(m: FormattedMessage, summary: TaskSummary | null): TaskApproval['decision'] {
-  const requestIds = new Set([m.request_id, ...(m.execution_trace ?? []).map((t) => t.request_id)].filter(Boolean));
-  const entry = summary?.approvals?.find((a) => a.message_id === m.id || requestIds.has(a.request_id));
-  return entry?.decision ?? null;
+/** L'esito registrato dal task per questo messaggio, o quello che il server scrive accanto alla richiesta; `null` se aspetta. */
+export function approvalOutcome(m: FormattedMessage, summary: TaskSummary | null): TaskApproval['decision'] | 'gone' {
+  const requestId = approvalRequest(m)?.requestId;
+  const entry = summary?.approvals?.find((a) => a.message_id === m.id || a.request_id === requestId);
+  const status = m.approval_state?.status;
+  return entry?.decision ?? (status && status !== 'pending' ? status : null);
 }
 
-/** La richiesta aspetta ancora l'utente: nessuna decisione né dal task né da questa pagina, e il task non è finito. */
+/** La richiesta aspetta ancora l'utente: nessuna decisione né dal task, né dal server, né da questa pagina, e il task non è finito. */
 export function isPendingApproval(m: FormattedMessage, block: Pick<TaskBlockData, 'summary' | 'result'>): boolean {
-  if (m.approval_resolved || approvalOutcome(m, block.summary)) return false;
+  if (approvalDecision(m) || approvalOutcome(m, block.summary)) return false;
   if (block.summary) return isActiveTask(block.summary.status);
   return block.result === null;
 }
@@ -125,10 +123,12 @@ export const OUTCOME_LABELS: Record<string, string> = {
   denied: 'rifiutata',
   expired: 'scaduta',
   canceled: 'annullata con il task',
+  gone: 'chiusa',
 };
 
-/** Che cosa chiedeva l'approvazione: l'anteprima del comando, o il tool. */
-export function approvalWhat(m: FormattedMessage): string {
-  const step = m.execution_trace?.find((t) => t.approval_required);
-  return m.command_preview || step?.command_preview || step?.tool_name || m.tool_used || 'un tool';
+/** Che cosa chiedeva l'approvazione: la domanda, o l'anteprima del comando, o il tool. */
+export function approvalWhat(m: FormattedMessage): { text: string; question: boolean } {
+  const request = approvalRequest(m);
+  if (request?.question) return { text: request.question.replace(/\s*\?$/, ''), question: true };
+  return { text: request?.commandPreview || (request && request.toolName !== 'tool' ? request.toolName : 'un tool'), question: false };
 }

@@ -124,17 +124,22 @@ describe('scheda di uscita dei dati', () => {
         riskReason="Dati private (memoria:fatto) verso search:web"
       />
     );
-    expect(screen.getByText('Uscita di dati: serve la tua conferma')).toBeTruthy();
+    expect(screen.getByText('Invio questi dati verso la ricerca web (motori pubblici)?')).toBeTruthy();
     expect(screen.getByText('la ricerca web (motori pubblici)')).toBeTruthy();
     expect(screen.getByText('Testo che uscirebbe:')).toBeTruthy();
+    expect(screen.getByText('Ricerca: nome della persona')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Altro' }));
+    expect(screen.getByRole('button', { name: 'Sì, per questa chat' })).toBeTruthy();
     expect(screen.queryByText(/Sì, sempre/)).toBeNull();
-    expect(screen.getByText('Sì, in questa chat')).toBeTruthy();
+    expect(screen.queryByText(/Prefisso/)).toBeNull();
   });
 
-  it('per un comando resta la scheda del guardrail', () => {
+  it('per un comando si vede il comando, e "sempre" dice per che cosa vale', () => {
     render(<InlineApprovalCard requestId="apr_2" toolName="exec_lxc_command" commandPreview="rm -rf /tmp/x" commandPrefix="rm" />);
-    expect(screen.getByText('Autorizzazione Tool Richiesta (Guardrail)')).toBeTruthy();
-    expect(screen.getByText(/Sì, sempre/)).toBeTruthy();
+    expect(screen.getByText('Comando shell proposto:')).toBeTruthy();
+    expect(screen.getByText('$ rm -rf /tmp/x')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Altro' }));
+    expect(screen.getByRole('button', { name: /Sì, sempre/ }).textContent).toContain('vale per «rm»');
   });
 });
 
