@@ -168,6 +168,8 @@ def _check_password(name: str, password: str, *, browser: str = "", session: str
 
 @router.post("/login", dependencies=[Depends(_refuse_foreign)])
 def login(body: Login, request: Request, response: Response) -> Dict[str, Any]:
+    if store.empty():
+        raise _error(409, "no_user", "Non c'è nessun utente. Creane uno da dentro il contenitore: python -m app.users create <nome>")
     user = _check_password(clean_text(body.name), body.password, browser=request.cookies.get(auth.KNOWN_COOKIE, ""))
     _log("login", name=user.name)
     return _enter(request, response, user)

@@ -207,6 +207,7 @@ def test_login_required_holds_without_users(monkeypatch):
     assert client.get("/v1/auth/open").status_code == 401
     assert client.get("/v1/threads").status_code == 401
     assert client.post("/v1/auth/setup", json={"name": "Eva", "password": PASSWORD}).status_code == 401
+    assert login(client).json()["detail"]["code"] == "no_user"  # la pagina dice come crearne uno
 
 
 @pytest.mark.parametrize("how", ["session", "key"])

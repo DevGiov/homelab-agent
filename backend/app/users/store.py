@@ -95,10 +95,12 @@ def _user(row: Optional[sqlite3.Row]) -> Optional[User]:
 def active() -> bool:
     """Si entra solo con un accesso: esiste almeno un utente, o lo vuole `LOGIN_REQUIRED` (che sta fuori dai dati, e quindi
     vale anche se `users.db` si perde o torna da una copia di prima)."""
-    if settings.login_required:
-        return True
+    return settings.login_required or not empty()
+
+
+def empty() -> bool:
     with closing(_connect()) as conn:
-        return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
+        return conn.execute("SELECT 1 FROM users LIMIT 1").fetchone() is None
 
 
 def by_name(name: str) -> Optional[User]:
