@@ -15,7 +15,7 @@ from app.automations.db import definitions as definitions_db
 from app.automations.db import runs as runs_db
 from app.automations.models import AutomationDefinition, RunStatus
 from app.automations.runner import AutomationRunner
-from app.connectors import guard, registry, service, store, table
+from app.connectors import guard, home_assistant, registry, service, store, table
 from app.connectors.home_assistant import HomeAssistantConnector
 from app.connectors.table import Change
 from app.memory import chat_modes
@@ -876,3 +876,17 @@ def test_a_turn_waits_for_the_yes_and_reports_the_state(home):
     done = AgentLoop.restore(state, answer, select).resume(result["request_id"], True)
     assert done["final_response"] == "Il varco è aperto." and len(home.commands) == 1
     assert '"state": "open"' in prompts[-1]
+
+
+@pytest.mark.parametrize("found, said", [
+    (OSError("Name or service not known"), "non trova il nome"), (["127.0.0.1", "::1"], "porta al server stesso"),
+    (["192.0.2.7"], "non risponde")])
+def test_a_wrong_name_is_told_apart_from_a_house_that_is_off(monkeypatch, found, said):
+    """Il DNS del server non è quello del browser: «può essere spento» mandava a cercare il guasto nel posto sbagliato."""
+    def resolve(host, port):
+        if isinstance(found, OSError):
+            raise found
+        return [(None, None, None, "", (address, 0)) for address in found]
+    monkeypatch.setattr(home_assistant.socket, "getaddrinfo", resolve)
+    message = home_assistant._why_unreachable("http://casa.example:8123")
+    assert said in message and "casa.example" not in message

@@ -8,6 +8,7 @@ Le tabelle dicono, per tipo dichiarato dal servizio (il dominio dell'entità e l
 livello si propone e quali azioni ha. Un tipo che non c'è si propone «Protetto» e non ha azioni. Nessun nome viene letto
 per capire che cos'è una cosa.
 """
+import ipaddress
 import json
 import math
 import re
@@ -16,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from websockets.exceptions import WebSocketException
@@ -142,6 +143,19 @@ def _hvac_modes(attrs: Mapping[str, Any]) -> Optional[ChoiceValue]:
 
 def _is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _why_unreachable(base: str) -> str:
+    """Una connessione rifiutata non dice se è spento Home Assistant o sbagliato il nome: il server può usare un DNS diverso
+    da quello del browser con cui l'indirizzo è stato provato. L'indirizzo non si ripete: il messaggio lo legge il modello."""
+    host = urlsplit(base).hostname or ""
+    try:
+        found = {ipaddress.ip_address(info[4][0].split("%")[0]) for info in socket.getaddrinfo(host, None)}
+    except (OSError, UnicodeError, ValueError):
+        return "Il server non trova il nome di Home Assistant scritto nelle integrazioni: scrivi il suo indirizzo IP."
+    if host != "localhost" and not host.startswith(("127.", "[", ":")) and all(a.is_loopback for a in found):
+        return "Per il server il nome di Home Assistant scritto nelle integrazioni porta al server stesso: scrivi il suo indirizzo IP."
+    return UNREACHABLE
 
 
 def _number(state: Any) -> Optional[float]:
@@ -386,7 +400,7 @@ class HomeAssistantConnector:
                 response = client.request(method, f"{base}{path}", json=json, params=params,
                                           headers={"Authorization": f"Bearer {token}"})
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.InvalidURL, httpx.UnsupportedProtocol) as e:
-            raise ConnectorError(UNREACHABLE) from e
+            raise ConnectorError(_why_unreachable(base)) from e
         except httpx.HTTPError as e:
             if method == "POST":
                 raise OutcomeUnknown("Il comando è partito, ma Home Assistant non ha confermato in tempo.") from e
