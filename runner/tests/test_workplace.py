@@ -147,6 +147,7 @@ def test_the_folder_of_the_project_is_shown_and_no_other(app, projects_repo) -> 
         job = wait_status(client, submit(client, "EDIT:a=1", cli="coder", test_command=command, project="uno"), "completed")
     look = seen(job)
     assert look["project"] == ["scheda.md"] and look["home"] is False and str(projects_repo.path) not in look["env"]["PATH"]
+    assert look["env"]["PROJECT_DIR"] == str(projects_repo.path / "uno")
 
 
 # ── what is left in the worktree ──────────────────────────────────────────────

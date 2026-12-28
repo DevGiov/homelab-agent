@@ -25,7 +25,7 @@ Fuori dall'ambito: ciò che il job vede può uscire verso i registri dei pacchet
 - **Namespace:** tutti (`--unshare-all`), `--die-with-parent`. L'ambiente è vuoto già prima di `bwrap`, che dentro l'area resta visibile come processo 1.
 - **Tetti:** il processo scende in un gruppo figlio dello scope prima di aprire l'area. Se il tetto di memoria non è attivo davvero, il comando non parte.
 - **Filtro** (`seccomp.py`): niente user namespace, mount, portachiavi, `bpf`, `io_uring` e simili.
-- **Sola lettura:** `/usr`, le voci di `/etc` che servono (certificati, `ld.so.cache`, `alternatives`, fuso orario), `paths` della CLI, il wrapper, la cartella `<projects_repo>/<slug>` se il job ha un progetto, `objects` e `refs` del repository.
+- **Sola lettura:** `/usr`, le voci di `/etc` che servono (certificati, `ld.so.cache`, `alternatives`, fuso orario), `paths` della CLI, il wrapper, la cartella `<projects_repo>/<slug>` se il job ha un progetto (il suo percorso è in `PROJECT_DIR`, e `opencode-run` lo dice al modello), `objects` e `refs` del repository.
 - **Scrittura:** la worktree; `/home/agent`, che vive quanto il job; `/home/agent/.cache`, che resta per repository (oltre 2 GB si butta; un job `offline` non la usa).
 - **`.git` della worktree** è montato sopra se stesso in sola lettura: non si può sostituire. Prima di ogni comando il runner controlla che sia quello che ha creato.
 - **Ambiente:** `PATH`, `HOME`, `LANG`, `TERM`, `GIT_OPTIONAL_LOCKS=0`, `CI=1`, le variabili del proxy se non è `offline`, l'indirizzo e il nome del modello.

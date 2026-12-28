@@ -72,11 +72,20 @@ def test_the_configuration_has_one_model_and_no_way_out(run, area: sandbox.Area)
     assert config["enabled_providers"] == ["local"] and provider["options"]["baseURL"] == "http://127.0.0.1:8080/v1"
     assert provider["models"]["coder"]["limit"] == {"context": 131072, "output": 32000}
     denied = {key for key, value in config["permission"].items() if value == "deny"}
-    assert denied >= {"webfetch", "websearch", "external_directory", "question"} and config["mcp"] == {}
+    assert denied >= {"webfetch", "websearch", "question"} and config["mcp"] == {}
+    assert config["permission"]["external_directory"] == {"*": "deny"} and "progetto" not in seen["rules"]
     assert config["share"] == "disabled" and config["autoupdate"] is False and "--auto" not in seen["argv"]
     assert seen["cwd"] == str(area.worktree)
     # What makes it skip the installation of its library for plugins (Npm.install of 1.18.21)
     assert "@opencode-ai/plugin" in seen["lock"]["packages"][""]["dependencies"] and seen["modules"]
+
+
+@real
+def test_the_folder_of_the_project_is_open_and_named(run, area: sandbox.Area) -> None:  # noqa: F811
+    area.env["PROJECT_DIR"] = "/w/schede/demo"
+    _, seen = run("x")
+    assert list(seen["config"]["permission"]["external_directory"].items()) == [("*", "deny"), ("/w/schede/demo/*", "allow")]
+    assert "`/w/schede/demo`, in sola lettura" in seen["rules"]
 
 
 @real

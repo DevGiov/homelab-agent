@@ -36,12 +36,15 @@ class Workplace:
         offline = bool(job["offline"])
         model = config.model if self.spec.local else None
         read_only = [self.spec.wrapper] if self.spec.sandbox else []
-        if job["project"] and config.projects_repo:
-            read_only.append(config.projects_repo / job["project"])
+        project = config.projects_repo / job["project"] if job["project"] and config.projects_repo else None
+        if project:
+            read_only.append(project)
         # A private job must leave nothing behind that a later one, with a network, could read
         cache = None if offline else config.data_dir / CACHES / hashlib.sha256(job["repo"].encode()).hexdigest()[:16]
         env = {"MODEL_URL": sandbox.MODEL_URL, "MODEL_NAME": model.name, "MODEL_CONTEXT": str(model.context),
                "MODEL_MAX_OUTPUT": str(model.max_output)} if model else {}
+        if project:  # the brief says where it is in the workspace, and a job works in a copy of its repository somewhere else
+            env["PROJECT_DIR"] = str(project)
         self.area = sandbox.Area(config.sandbox, self.folder / "job", worktree, git_file, cache=cache,
                                  programs=(*self.spec.paths, *config.sandbox.paths), read_only=tuple(read_only), env=env)
         # A home and a PATH the job has never touched, and no way out
