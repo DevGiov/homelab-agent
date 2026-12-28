@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { openCallSocket, type CallEvent, type CallRequest } from '../api/voice';
-import { CallSpeaker, openMicrophone, type Microphone } from '../utils/callAudio';
+import { openMicrophone, type CallSpeaker, type Microphone } from '../utils/callAudio';
+import { useCallAudio } from './useCallAudio';
 import { canRecord, micError } from './useDictation';
 
 /** `connecting` lo decide il browser; gli altri li dice il server (backend: app/channels/call.py). */
@@ -40,18 +41,20 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
   const running = useRef<Running | null>(null);
   const callbacks = useRef({ onTurn, onError });
   callbacks.current = { onTurn, onError };
+  const { audio, open: openAudio, attach, inputLost, close: closeAudio } = useCallAudio();
 
   const hangUp = useCallback(() => {
     const run = running.current;
     running.current = null;
     setCall(null);
     if (!run) return;
+    closeAudio();
     run.microphone?.stop();
     run.speaker.close();
     run.wakeLock?.release().catch(() => {});
     if (run.socket?.readyState === WebSocket.OPEN) run.socket.send(JSON.stringify({ type: 'end' }));
     run.socket?.close();
-  }, []);
+  }, [closeAudio]);
 
   const start = useCallback(
     async (request: CallRequest) => {
@@ -60,7 +63,9 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
         callbacks.current.onError('Il browser dà il microfono solo a una pagina HTTPS: apri l\'app da un indirizzo https.');
         return;
       }
-      const run: Running = { socket: null, microphone: null, speaker: new CallSpeaker(), threadId: request.threadId, wakeLock: null, muted: false };
+      // Prima di ogni attesa: la voce parte dal tocco
+      const { speaker, input } = openAudio();
+      const run: Running = { socket: null, microphone: null, speaker, threadId: request.threadId, wakeLock: null, muted: false };
       running.current = run;
       const active = () => running.current === run;
       const change = (next: Partial<ActiveCall>) => active() && setCall((c) => c && { ...c, ...next });
@@ -73,9 +78,18 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
 
       let microphone: Microphone;
       try {
-        microphone = await openMicrophone((pcm) => {
-          if (run.socket?.readyState === WebSocket.OPEN) run.socket.send(pcm);
-        }, () => fail('Il microfono si è scollegato: la chiamata è finita.'));
+        microphone = await openMicrophone(
+          (pcm) => {
+            if (run.socket?.readyState === WebSocket.OPEN) run.socket.send(pcm);
+          },
+          (recovered) => {
+            if (!recovered) return fail('Il microfono si è scollegato: la chiamata è finita.');
+            if (!active()) return;
+            inputLost();
+            callbacks.current.onError('Il microfono si è scollegato: ora uso quello predefinito.');
+          },
+          input,
+        );
       } catch (err) {
         fail(micError(err));
         return;
@@ -83,6 +97,7 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
       if (!active()) return microphone.stop();
       run.microphone = microphone;
       microphone.setMuted(run.muted); // può averlo spento mentre si apriva
+      attach(microphone);
       // Su un telefono lo schermo che si spegne chiude il microfono. Il browser lascia il blocco quando si passa a un'altra app
       const stayAwake = () => {
         if (!active()) return document.removeEventListener('visibilitychange', stayAwake);
@@ -135,7 +150,7 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
       };
       socket.onclose = () => fail('La chiamata è caduta: controlla la rete e riprova.');
     },
-    [hangUp],
+    [hangUp, openAudio, attach, inputLost],
   );
 
   const toggleMute = useCallback(() => {
@@ -156,5 +171,5 @@ export function useCall({ onTurn, onError }: CallCallbacks) {
 
   useEffect(() => hangUp, [hangUp]);
 
-  return { call, start, hangUp, toggleMute, leaveThread };
+  return { call: call && { ...call, audio }, start, hangUp, toggleMute, leaveThread };
 }

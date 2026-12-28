@@ -8,8 +8,11 @@ vi.mock('../tasks/TasksButton', () => ({ TasksButton: () => null }));
 vi.mock('../projects/ProjectThreadLabel', () => ({ ProjectThreadLabel: () => null }));
 
 const { speaker, microphone, openMicrophone } = vi.hoisted(() => ({
-  speaker: { play: vi.fn(), hold: vi.fn(), resume: vi.fn(), clear: vi.fn(), close: vi.fn() },
-  microphone: { setMuted: vi.fn(), stop: vi.fn() },
+  speaker: {
+    play: vi.fn(), hold: vi.fn(), resume: vi.fn(), clear: vi.fn(), close: vi.fn(),
+    prepareElement: vi.fn(), useElement: vi.fn(), useDirect: vi.fn(), setOutput: vi.fn(), path: 'direct', sampleRate: 48000,
+  },
+  microphone: { setMuted: vi.fn(), stop: vi.fn(), setInput: vi.fn(), deviceId: '', sampleRate: 48000 },
   openMicrophone: vi.fn(),
 }));
 vi.mock('../../utils/callAudio', () => ({ CallSpeaker: vi.fn(function () { return speaker; }), openMicrophone }));
@@ -70,7 +73,7 @@ describe('Chat: la chiamata', () => {
     (FakeSocket as { last?: FakeSocket }).last = undefined;
     vi.stubGlobal('WebSocket', FakeSocket);
     vi.stubGlobal('MediaRecorder', class {});
-    vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { mediaDevices: { getUserMedia: vi.fn() } }));
+    vi.stubGlobal('navigator', { userAgent: 'jsdom', mediaDevices: { getUserMedia: vi.fn() } });
   });
   afterEach(cleanup);
 
