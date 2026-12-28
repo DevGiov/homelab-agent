@@ -306,6 +306,15 @@ function MainLayout() {
               initialArtifactId={route.view === 'automations' ? route.artifactId ?? null : null}
               onClearInitialArtifact={() => navigate(viewRoute('automations'), { replace: true })}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
+              onOpenConversation={(threadId) => {
+                // Quella già aperta non si ricarica da sola tornandoci
+                if (threadId === currentThreadId) void loadThreadHistory(threadId);
+                void openListedThread(threadId);
+              }}
+              onApprovalResolved={(requestId, action, res) => {
+                // Solo la conversazione aperta va fatta riprendere qui: le altre si rileggono quando si aprono
+                if (res.thread_id === currentThreadId) void handleApprovalResolved(requestId, action, res);
+              }}
             />
           </LazyBoundary>
         ) : currentView === 'proposals' ? (
