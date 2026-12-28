@@ -17,7 +17,9 @@ from pathlib import Path
 prompt = sys.stdin.read()
 config = json.loads((Path.home() / ".config/opencode/opencode.json").read_text())
 rules = (Path.home() / ".config/opencode/AGENTS.md").read_text()
-Path("seen.json").write_text(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "config": config, "rules": rules, "cwd": os.getcwd()}))
+Path("seen.json").write_text(json.dumps({"argv": sys.argv[1:], "prompt": prompt, "config": config, "rules": rules, "cwd": os.getcwd(),
+    "lock": json.loads((Path.home() / ".config/opencode/package-lock.json").read_text()),
+    "modules": (Path.home() / ".config/opencode/node_modules").is_dir()}))
 def say(kind, message="m1", **part):
     print(json.dumps({"type": kind, "sessionID": "ses_1", "part": {"messageID": message, **part}}), flush=True)
 if "DORMI" in prompt: time.sleep(30)
@@ -73,6 +75,8 @@ def test_the_configuration_has_one_model_and_no_way_out(run, area: sandbox.Area)
     assert denied >= {"webfetch", "websearch", "external_directory", "question"} and config["mcp"] == {}
     assert config["share"] == "disabled" and config["autoupdate"] is False and "--auto" not in seen["argv"]
     assert seen["cwd"] == str(area.worktree)
+    # What makes it skip the installation of its library for plugins (Npm.install of 1.18.21)
+    assert "@opencode-ai/plugin" in seen["lock"]["packages"][""]["dependencies"] and seen["modules"]
 
 
 @real

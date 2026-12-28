@@ -95,5 +95,6 @@ Un revisore indipendente ha provato a uscire dalla prima versione. Ogni voce è 
 | I tetti si toglievano dall'interno, con due namespace annidati | Tetti un livello sopra, filtro sulle chiamate |
 | Un file speciale o uno enorme bloccava il runner; cartelle molto profonde ne impedivano il riavvio | `collect.py` con un tempo massimo; rimozione senza ricorsione |
 | Richieste grandi, connessioni ferme, righe lunghissime, testo non valido fermavano l'API o rendevano illeggibile un job | Limiti su corpo, connessioni e righe; testo ripulito prima del database |
+| Dal vivo, 28/12/2026: all'avvio OpenCode installava da npm una libreria per i plugin (166 secondi di CPU piena sul server) e teneva aperte tutte le 16 connessioni ai registri: `uv` e `pip` erano rifiutati | Il wrapper la dà per presente; quando i posti finiscono si chiude la connessione ferma da più tempo |
 
 Resta aperto: la cache di un repository passa da un job al successivo dello stesso repository.

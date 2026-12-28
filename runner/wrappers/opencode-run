@@ -32,6 +32,9 @@ LINE = 300
 # Its engine sizes the memory it uses on that of the machine, not of the area: while it waits for an answer it would grow
 # until the cap ends it
 ENGINE_MEMORY = 1 << 30
+# OpenCode installs this library beside its configuration, for plugins written in TypeScript: minutes of a full core on a
+# small machine, and nobody here writes plugins. It does not when the lock file says that it is there
+PLUGIN = "@opencode-ai/plugin"
 
 
 def seconds(spec):
@@ -117,6 +120,8 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "opencode.json").write_text(json.dumps(configuration()), encoding="utf-8")
     (folder / "AGENTS.md").write_text(RULES, encoding="utf-8")
+    (folder / "node_modules").mkdir(exist_ok=True)
+    (folder / "package-lock.json").write_text(json.dumps({"packages": {"": {"dependencies": {PLUGIN: "*"}}}}), encoding="utf-8")
     prompt = sys.stdin.read()
     sessions = Sessions(args.resume or args.session_id)
     before = sessions.read()

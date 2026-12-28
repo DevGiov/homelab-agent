@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import socket
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -29,6 +30,8 @@ HEAD_TIMEOUT = 30.0
 BODY_TIMEOUT = 60.0
 CONNECTIONS = 16  # at once, on each socket: more would take the file descriptors of the runner
 CONNECT_TIMEOUT = 15.0
+# A program keeps its connections to a registry open for later. When the places are over, those silent for so long give theirs
+TUNNEL_IDLE = 2.0
 # The first answer waits for the model to load; between two pieces of an answer the model may think for a while
 MODEL_TIMEOUT = httpx.Timeout(900.0, connect=10.0)
 TLS_CAP = 16 * 1024 + 5
@@ -169,9 +172,10 @@ def is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
-async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+async def _pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, beat: Callable[[], None]) -> None:
     with contextlib.suppress(OSError):
         while data := await reader.read(65536):
+            beat()
             writer.write(data)
             await writer.drain()
         if writer.can_write_eof():
@@ -190,6 +194,8 @@ class Gateway:
         self.one_at_a_time = asyncio.Semaphore(1)  # the model has few places: a job takes one, the rest is for the user
         self.servers: list[asyncio.Server] = []
         self.connections: set[asyncio.Task] = set()
+        self.tunnels: dict[asyncio.Task, float] = {}  # to a registry -> when it last carried something
+        self.told_full = False
         self.http: httpx.AsyncClient | None = None
 
     async def open(self) -> None:
@@ -213,7 +219,10 @@ class Gateway:
 
         async def connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             nonlocal places
-            if places >= CONNECTIONS:
+            if places >= CONNECTIONS and not (name == PACKAGES_SOCKET and self._drop_idle()):
+                if not self.told_full:
+                    self.told_full = True
+                    self.tell("[area protetta] troppe connessioni insieme: qualcuna è stata chiusa")
                 writer.close()
                 return
             task = asyncio.current_task()
@@ -279,6 +288,15 @@ class Gateway:
 
     # ── the packages ──────────────────────────────────────────────────────────
 
+    def _drop_idle(self) -> bool:
+        """Close the tunnel that has been silent the longest, if one has been for `TUNNEL_IDLE`: is there a place now?"""
+        task = min(self.tunnels, key=self.tunnels.__getitem__, default=None)
+        if task is None or time.monotonic() - self.tunnels[task] < TUNNEL_IDLE:
+            return False
+        del self.tunnels[task]
+        task.cancel()
+        return True
+
     async def _packages(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         method, target, _ = await _head(reader)
         host, _, port = target.rpartition(":")
@@ -305,6 +323,17 @@ class Gateway:
                 return
             far_writer.write(hello)
             await far_writer.drain()
-            await asyncio.gather(_pump(reader, far_writer), _pump(far_reader, writer))
+            task = asyncio.current_task()
+            assert task
+
+            def beat() -> None:
+                if task in self.tunnels:  # not one that is being closed
+                    self.tunnels[task] = time.monotonic()
+
+            self.tunnels[task] = time.monotonic()
+            try:
+                await asyncio.gather(_pump(reader, far_writer, beat), _pump(far_reader, writer, beat))
+            finally:
+                self.tunnels.pop(task, None)
         finally:
             far_writer.close()

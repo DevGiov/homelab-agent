@@ -483,6 +483,54 @@ def test_another_name_inside_the_connection_sends_nothing(tmp_path: Path, far: d
     assert far["received"] == b"" and "altro nome" in told[0]
 
 
+def test_a_silent_connection_to_a_registry_gives_its_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """What OpenCode did on the server: its connections, open and silent, had all the places, and pip had none."""
+    monkeypatch.setattr(gateway, "TUNNEL_IDLE", 0.3)
+    original = asyncio.open_connection
+    ends = []
+
+    async def connect(address, port):
+        ours, theirs = __import__("socket").socketpair()
+        ends.append(await original(sock=theirs))
+        return await original(sock=ours)
+
+    async def resolve(self, host, port, **_):
+        return [(2, 1, 6, "", ("151.101.0.223", port))]
+
+    monkeypatch.setattr(asyncio.base_events.BaseEventLoop, "getaddrinfo", resolve)
+    monkeypatch.setattr(gateway.asyncio, "open_connection", lambda *a, **k: connect(*a))
+
+    async def tunnel():
+        reader, writer = await asyncio.open_unix_connection(str(tmp_path / "packages.sock"))
+        try:
+            writer.write(b"CONNECT pypi.org:443 HTTP/1.1\r\n\r\n" + client_hello("pypi.org"))
+            head = await asyncio.wait_for(reader.read(100), 5)
+        except ConnectionError:  # closed before our request was read
+            head = b""
+        return reader, writer, head.startswith(b"HTTP/1.1 200")
+
+    async def check(_: FakeModel) -> None:
+        held = [await tunnel() for _ in range(gateway.CONNECTIONS)]
+        assert all(ok for *_, ok in held)
+        assert not (await tunnel())[2]  # none has been silent for long enough: nothing in use is cut
+        await asyncio.sleep(0.4)
+        held[0][1].write(b"ancora")
+        await asyncio.sleep(0.1)
+        more = [await tunnel() for _ in range(3)]
+        assert all(ok for *_, ok in more)
+        await asyncio.sleep(0.1)
+        closed = [reader.at_eof() for reader, *_ in held]
+        assert closed == [False] + [True] * 3 + [False] * (gateway.CONNECTIONS - 4)  # the oldest silent ones, and only them
+        await ends[0][0].read(65536)
+        ends[0][1].write(b"viva")
+        assert await asyncio.wait_for(held[0][0].read(4), 2) == b"viva"
+        for _, writer, _ in held + more:
+            writer.close()
+
+    told = with_gateway(tmp_path, check, ("pypi.org",))
+    assert len(told) == 1 and "troppe connessioni" in told[0]
+
+
 @real
 def test_the_ways_out_from_inside_the_area(area: sandbox.Area) -> None:
     script = ("import json, urllib.request as u\n"
