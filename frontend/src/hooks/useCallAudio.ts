@@ -9,12 +9,12 @@ const STORAGE_KEY = 'call_audio';
 interface Choice {
   input: string;
   output: string;
-  /** Su iPhone: passare dall'elemento `<audio>` anche se non elenca uscite. */
-  speakerTest: boolean;
+  /** Su iPhone: passare dall'elemento `<audio>`, o no. `null` = da solo, quando il browser elenca delle uscite. */
+  speakerTest: boolean | null;
 }
 
 function readChoice(): Choice {
-  const none = { input: '', output: '', speakerTest: false };
+  const none = { input: '', output: '', speakerTest: null };
   try {
     return { ...none, ...JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}') };
   } catch {
@@ -155,9 +155,9 @@ export function useCallAudio() {
     setView({ ...EMPTY, route, devices: devices.current });
     const known = route.method === 'element' ? devices.current.outputs : [];
     if (route.platform === 'ios') {
-      if (saved.speakerTest || known.length > 0) speaker.useElement();
+      if (saved.speakerTest ?? known.length > 0) speaker.useElement();
       else speaker.prepareElement(); // non si sa ancora se serve: intanto parte dal tocco
-      if (known.some((d) => d.id === saved.output) && navigator.userActivation?.isActive !== false) pick(current, saved.output, false);
+      if (saved.speakerTest !== false && known.some((d) => d.id === saved.output) && navigator.userActivation?.isActive !== false) pick(current, saved.output, false);
     } else if (route.method === 'element') speaker.useElement();
     change({ path: speaker.path, outputRate: speaker.sampleRate });
     return { speaker, input: saved.input };
@@ -175,7 +175,7 @@ export function useCallAudio() {
         const { platform, method } = current.route;
         const saved = readChoice();
         if (platform === 'ios') {
-          if (saved.speakerTest || (method === 'element' && found.outputs.length > 0)) current.speaker.useElement();
+          if (saved.speakerTest ?? (method === 'element' && found.outputs.length > 0)) current.speaker.useElement();
           else current.speaker.useDirect();
           change({ path: current.speaker.path });
         } else if (method !== 'none' && !current.output && found.outputs.some((d) => d.id === saved.output)) {
@@ -239,7 +239,6 @@ export function useCallAudio() {
 
   const audio = useMemo<CallAudio>(() => {
     const { route, devices: found, input, output, path, outputRate, microphoneRate, lastError } = view;
-    const offerTest = route.platform === 'ios' && (path === 'direct' || readChoice().speakerTest);
     return {
       inputs: found.inputs,
       outputs: route.method === 'none' ? [] : found.outputs,
@@ -249,7 +248,8 @@ export function useCallAudio() {
         route.platform === 'android'
           ? 'Su Android la scelta del microfono cambia anche l\'uscita.'
           : 'Per cambiare uscita usa il Centro di Controllo, oppure collega cuffie o una cassa.',
-      speakerTest: offerTest ? path === 'element' : null,
+      // Sempre, su iPhone: se il percorso scelto da solo va male, si deve poter tornare all'altro
+      speakerTest: route.platform === 'ios' ? path === 'element' : null,
       error: view.error,
       diagnostics: () => diagnosticText({ ...route, path, devices: found, input, output, outputRate, microphoneRate, lastError }),
       selectInput,

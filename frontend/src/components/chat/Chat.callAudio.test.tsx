@@ -287,7 +287,7 @@ describe('Chat: l\'audio di una chiamata', () => {
     await waitFor(() => expect(speaker.useElement).toHaveBeenCalled());
     expect(speaker.setOutput).not.toHaveBeenCalled();
     panel();
-    expect(test()).toBeNull();
+    expect(test()!.checked).toBe(true); // scelto da solo, ma si può lasciare
     expect(radio('Uscita', 'Predefinito').checked).toBe(true);
 
     hangUp();
@@ -296,6 +296,16 @@ describe('Chat: l\'audio di una chiamata', () => {
     await call();
     expect(speaker.setOutput).toHaveBeenCalledWith('s1');
     expect(order(speaker.setOutput)).toBeLessThan(order(openMicrophone));
+
+    panel();
+    fireEvent.click(test()!);
+    expect(speaker.path).toBe('direct');
+    hangUp();
+    vi.clearAllMocks();
+    await call();
+    await waitFor(() => expect(speaker.useDirect).toHaveBeenCalled());
+    expect(speaker.useElement).not.toHaveBeenCalled(); // chi l'ha lasciato non ci torna da solo
+    expect(speaker.setOutput).not.toHaveBeenCalled();
   });
 
   it('su iPhone un\'uscita che sparisce torna al percorso diretto, senza setSinkId fuori da un tocco', async () => {

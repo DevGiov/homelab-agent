@@ -288,7 +288,7 @@ Le righe sulle piattaforme vengono da documentazione letta il 28/12/2026, non da
 | Firefox sul computer (116+) | elenco | elenco, con `setSinkId` dell'elemento | elemento |
 | Safari sul computer | elenco | non offerta | diretto |
 | Chrome su Android | elenco («Speakerphone», cuffie, Bluetooth): sposta anche l'uscita | non c'è | diretto |
-| iPhone e iPad, iOS 26 | elenco | elenco dopo il permesso del microfono | elemento se le uscite sono elencate |
+| iPhone e iPad, iOS 26 | elenco | elenco dopo il permesso del microfono | elemento se le uscite sono elencate; togliendo «Prova l'altoparlante» si torna al diretto, e si ricorda |
 | iPhone e iPad, iOS 18.4-18.x | elenco | di solito non elencata | diretto; «Prova l'altoparlante» passa all'elemento |
 | iPhone e iPad prima di iOS 18.4 | elenco | non c'è | diretto; «Prova l'altoparlante» passa all'elemento |
 
