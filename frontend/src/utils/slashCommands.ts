@@ -29,16 +29,6 @@ export interface SlashCommand {
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
-    name: 'new',
-    help: 'apre una nuova conversazione (quella di prima resta nell\'elenco)',
-    run: (ctx) => ctx.newChat(),
-  },
-  {
-    name: 'clear',
-    help: 'come /new: comincia da capo, senza cancellare niente',
-    run: (ctx) => ctx.newChat(),
-  },
-  {
     name: 'compact',
     help: 'riassume ora i messaggi vecchi della conversazione, come "Compatta ora"',
     run: (ctx) => ctx.compact(),
@@ -49,6 +39,16 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     help: "salva il testo tra gli appunti, senza mandarlo all'assistente",
     keepsText: true,
     run: (ctx, text) => ctx.note(text),
+  },
+  {
+    name: 'new',
+    help: 'apre una nuova conversazione (quella di prima resta nell\'elenco)',
+    run: (ctx) => ctx.newChat(),
+  },
+  {
+    name: 'clear',
+    help: 'come /new: comincia da capo, senza cancellare niente',
+    run: (ctx) => ctx.newChat(),
   },
   {
     name: 'help',
