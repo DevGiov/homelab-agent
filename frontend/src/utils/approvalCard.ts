@@ -186,7 +186,7 @@ export function decisionText(request: ApprovalRequestInfo, action: ApprovalActio
   if (action === 'approve_thread') {
     if (isThing) return 'Confermata: in questa chat non te lo chiedo più per la stessa azione.';
     if (flow) {
-      return `Invio a ${describeDestination(flow.destination)} autorizzato per questa conversazione, per dati fino a questo livello (non dopo aver letto contenuto non attendibile).`;
+      return `Invio verso ${describeDestination(flow.destination)} autorizzato per questa conversazione, per dati fino a questo livello (non dopo aver letto contenuto non attendibile).`;
     }
     const exit = combined ? ", con l'uscita di dati (non dopo aver letto contenuto non attendibile)" : '';
     return `Tool autorizzato per l'intera conversazione corrente${prefix ? ` (prefisso: "${prefix}")` : ''}${exit}.`;
