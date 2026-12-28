@@ -1,6 +1,7 @@
 """Trigger esterni via webhook: il token nel path è la credenziale, senza API key."""
 import json
 import logging
+import secrets
 from typing import Any, Dict
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -11,6 +12,7 @@ from app.automations.models import (
 )
 from app.automations.routes.common import get_runner
 from app.core.config import settings
+from app.users import store as users_store
 
 logger = logging.getLogger("automations.routes")
 
@@ -38,10 +40,11 @@ async def handle_automation_webhook(
     for trg in d.get("triggers", []):
         if isinstance(trg, dict) and trg.get("type") == "webhook" and trg.get("webhook_token"):
             valid_tokens.add(trg["webhook_token"])
-    if settings.api_secret_key:
+    # Con un accesso la chiave dell'installazione non apre più niente
+    if settings.api_secret_key.strip() and not users_store.active():
         valid_tokens.add(settings.api_secret_key.strip())
 
-    if token not in valid_tokens:
+    if not any([secrets.compare_digest(token.encode(), str(valid).encode()) for valid in valid_tokens]):
         raise HTTPException(status_code=401, detail="Token webhook non valido o non autorizzato.")
 
     payload_data: Dict[str, Any] = {}

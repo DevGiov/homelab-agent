@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # --- Sicurezza (Fase 0) ---
     api_secret_key: str = Field(default="", alias="API_SECRET_KEY")
     allow_insecure: bool = Field(default=False, alias="ALLOW_INSECURE")
+    # Dopo aver creato il primo utente: la chiave dell'installazione non apre più niente, nemmeno se `users.db` si perde
+    login_required: bool = Field(default=False, alias="LOGIN_REQUIRED")
     cors_origins: str = Field(
         default="http://localhost:5173,http://localhost:4173",
         alias="CORS_ORIGINS",
@@ -210,6 +212,11 @@ class Settings(BaseSettings):
     def checkpoint_db_path(self) -> str:
         """Checkpoint LangGraph, thread, audit, permessi e memoria vettoriale."""
         return str(Path(self.data_dir) / "checkpoints.db")
+
+    @property
+    def users_db_path(self) -> str:
+        """Utenti, sessioni e chiavi con nome (app.users.store)."""
+        return str(Path(self.data_dir) / "users.db")
 
     @property
     def tasks_db_path(self) -> str:

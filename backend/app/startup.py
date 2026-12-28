@@ -48,6 +48,7 @@ from app.registry.manager import get_registry_manager
 from app.security import audit_log, flows, network, permissions
 from app.tasks import manager as task_manager
 from app.tasks import store as task_store
+from app.users import store as users_store
 
 logger = logging.getLogger("startup")
 
@@ -86,6 +87,7 @@ def init_storage() -> None:
     for directory in (settings.data_dir, settings.artifacts_dir, settings.uploads_dir,
                       settings.knowledge_base_dir, Path(settings.checkpoint_db_path).parent):
         Path(directory).mkdir(parents=True, exist_ok=True)
+    users_store.init_db()
     # checkpoints.db: checkpoint LangGraph, thread, audit, permessi e memoria vettoriale
     get_checkpointer().setup()
     thread_store.init_db()

@@ -1,6 +1,7 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bot, Boxes, Brain, Cpu, Ear, House, ListChecks, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
+import { AudioLines, Bot, Boxes, Brain, Cpu, Ear, House, ListChecks, Lock, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
+import { AccessTab } from './access/AccessTab';
 import { AgentTab } from './agent/AgentTab';
 import { AppearanceTab } from './AppearanceTab';
 import { AssistantTab } from './assistant/AssistantTab';
@@ -21,7 +22,7 @@ import { notifyModelCatalogChanged } from '../../hooks/useModelCatalog';
 import { navigate } from '../../hooks/useRoute';
 import { viewRoute } from '../../utils/route';
 
-type SettingsTab = 'assistant' | 'general' | 'providers' | 'appearance' | 'security' | 'mcp' | 'channels' | 'home' | 'devices' | 'perception' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
+type SettingsTab = 'assistant' | 'general' | 'providers' | 'appearance' | 'security' | 'access' | 'mcp' | 'channels' | 'home' | 'devices' | 'perception' | 'tasks' | 'memory' | 'search' | 'agent' | 'voice';
 
 /** Modale delle impostazioni; ogni scheda carica i propri dati quando viene aperta. */
 export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: SettingsTab }> = ({ onClose: onCloseModal, initialTab = 'general' }) => {
@@ -47,6 +48,7 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
     { id: 'providers', label: 'Provider', icon: Boxes, iconColor: 'text-emerald-400' },
     { id: 'appearance', label: 'Aspetto', icon: Palette },
     { id: 'security', label: 'Sicurezza', icon: Shield, iconColor: 'text-amber-400' },
+    { id: 'access', label: 'Accesso', icon: Lock, iconColor: 'text-emerald-400' },
     { id: 'mcp', label: 'Server MCP', icon: Server, iconColor: 'text-sky-400' },
     { id: 'channels', label: 'Canali', icon: Send, iconColor: 'text-indigo-400' },
     { id: 'home', label: 'Casa e servizi', icon: House, iconColor: 'text-amber-400' },
@@ -126,6 +128,7 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
           {activeTab === 'providers' && <ProvidersTab />}
           {activeTab === 'appearance' && <AppearanceTab />}
           {activeTab === 'security' && <SecurityTab />}
+          {activeTab === 'access' && <AccessTab />}
           {activeTab === 'mcp' && <McpTab />}
           {activeTab === 'channels' && <ChannelsTab />}
           {activeTab === 'home' && (

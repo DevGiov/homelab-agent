@@ -315,7 +315,8 @@ Modulo `app/observability/`, database `data/metrics.db`, vista **Metriche** nel 
 
 ## Sicurezza
 
-- `API_SECRET_KEY`: se impostata, tutti gli endpoint (tranne health) richiedono header `X-API-Key`. Se manca, il backend **non parte** a meno di `ALLOW_INSECURE=1`.
+- `API_SECRET_KEY`: apre l'API (header `X-API-Key`, tutti gli endpoint tranne health) **solo finché non esiste un utente**; dopo si entra con il login o con una chiave con nome, e resta solo la chiave di cifratura delle credenziali salvate, quindi va conservata. Se manca, il backend **non parte** a meno di `ALLOW_INSECURE=1`.
+- `LOGIN_REQUIRED=1`: la chiave dell'installazione non apre mai niente, nemmeno se `users.db` va perso; l'utente si crea dal contenitore con `python -m app.users create <nome>`. `python -m app.users reset <nome>` rimette la password, chiude tutte le sessioni e cancella le chiavi con nome.
 - Guardrail: tool rischiosi (delete/rollback/exec_*) richiedono approvazione utente; comandi shell pericolosi sono sempre bloccati.
 - CORS ristretto a `CORS_ORIGINS`; rate limiting su endpoint chat (`RATE_LIMIT`, default 30/min).
 

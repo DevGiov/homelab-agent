@@ -1,16 +1,21 @@
-"""Dipendenze condivise dai router: autenticazione via API key e rate limiting."""
-import secrets
-from typing import Optional
+"""Dipendenze condivise dai router: chi chiama (app.users.auth) e rate limiting."""
+import asyncio
+import time
+from typing import Awaitable, Callable, Optional
 
-from fastapi import HTTPException, Security
+from fastapi import Depends, HTTPException, Request, Security
 from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from slowapi import Limiter
 from slowapi.util import get_remote_address
+from starlette.requests import HTTPConnection
 
 from app.core.config import settings
 from app.devices import auth
 from app.devices.registry import Device
 from app.memory import incognito_store
+from app.users import auth as user_auth
+from app.users import store as users_store
+from app.users.auth import Caller
 
 api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
 bearer = HTTPBearer(auto_error=False)
@@ -18,12 +23,6 @@ limiter = Limiter(key_func=get_remote_address)
 
 # Limite per le route che eseguono l'agente (l'endpoint deve ricevere `request: Request`)
 rate_limited = limiter.limit(settings.rate_limit)
-
-
-def valid_api_key(key: Optional[str]) -> bool:
-    expected_key = settings.api_secret_key.strip()
-    # compare_digest: il tempo di confronto non rivela quanti caratteri della chiave sono corretti
-    return not expected_key or bool(key and secrets.compare_digest(key.encode(), expected_key.encode()))
 
 
 def calling_device(credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer)) -> Device:
@@ -35,10 +34,44 @@ def calling_device(credentials: Optional[HTTPAuthorizationCredentials] = Securit
     return device
 
 
-def verify_api_key(x_api_key: Optional[str] = Security(api_key_header)):
-    if not valid_api_key(x_api_key):
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
-    return x_api_key
+def current_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header)) -> Caller:
+    """Chi chiama: una sessione, una chiave con nome o, finché non esiste un utente, la chiave dell'installazione."""
+    try:
+        conn.state.caller = user_auth.identify(conn, x_api_key)
+        return conn.state.caller
+    except user_auth.Refused as e:
+        raise HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message}) from None
+
+
+def verify_api_key(caller: Caller = Depends(current_caller)) -> Caller:
+    """La dipendenza dei router: senza un accesso valido non si passa."""
+    return caller
+
+
+REVOKED_EVERY_S = 5.0
+
+
+def stops_listening(request: Request) -> Callable[[], Awaitable[bool]]:
+    """Per uno stream: il client se n'è andato, o la sua sessione (o chiave) è stata chiusa mentre ascoltava."""
+    caller: Optional[Caller] = getattr(request.state, "caller", None)
+    checked = time.monotonic()
+
+    async def stops() -> bool:
+        nonlocal checked
+        if await request.is_disconnected():
+            return True
+        if caller is None or time.monotonic() - checked < REVOKED_EVERY_S:
+            return False
+        checked = time.monotonic()
+        return await asyncio.to_thread(caller.revoked) is not None
+
+    return stops
+
+
+def login_if_any(conn: HTTPConnection) -> None:
+    """Per ciò che il browser apre senza intestazioni (un `EventSource`, un'immagine): aperto finché non esiste un utente, poi vuole il cookie."""
+    if users_store.active():
+        current_caller(conn, None)
 
 
 def refuse_incognito(thread_id: Optional[str]) -> None:

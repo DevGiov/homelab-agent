@@ -168,7 +168,7 @@ def phone(monkeypatch):
     monkeypatch.setattr(turn_taking, "VoiceDetector", lambda: by_volume)
     monkeypatch.setattr(agent_runner, "submit_turn", fake.submit)
     monkeypatch.setattr(agent_runner, "stop_turn", fake.stop)
-    monkeypatch.setattr(voice_routes, "_refusal", lambda start: None)
+    monkeypatch.setattr(voice_routes, "unable", lambda *a: None)
     monkeypatch.setattr(call.mode_router, "get_dynamic_capabilities_summary", lambda: "")
     monkeypatch.setattr(call, "WAITING", ())
     monkeypatch.setattr(call, "NEWS_INTERVAL", 0.05)

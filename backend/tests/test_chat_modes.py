@@ -1256,7 +1256,6 @@ def test_a_call_does_not_start_on_an_incognito_chat():
     incognito_store.add(tid, "user", "x", tag={"label": "public"})
     with patch.object(voice_routes.voice, "can_listen", return_value=True), \
             patch.object(voice_routes.voice, "can_speak", return_value=True), \
-            patch.object(voice_routes, "valid_api_key", return_value=True), \
             patch.object(voice_routes, "require_provider"):
-        assert "incognito" in voice_routes._refusal(voice_routes.CallStart(type="start", thread_id=tid))
-        assert voice_routes._refusal(voice_routes.CallStart(type="start", thread_id=_conversation("y"))) is None
+        assert "incognito" in voice_routes.unable(tid)
+        assert voice_routes.unable(_conversation("y")) is None

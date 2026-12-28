@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
-from app.api.deps import verify_api_key
+from app.api.deps import login_if_any, verify_api_key
 from app.api.schemas import (
     ImageUploadResponse,
 )
@@ -51,7 +51,7 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
         height=h,
     )
 
-@router.get("/v1/uploads/{filename}")
+@router.get("/v1/uploads/{filename}", dependencies=[Depends(login_if_any)])
 async def get_uploaded_file(filename: str):
     """Restituisce un file immagine caricato con intestazioni di sicurezza."""
     safe_filename = Path(filename).name

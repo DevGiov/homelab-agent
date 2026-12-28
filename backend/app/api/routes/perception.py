@@ -8,8 +8,9 @@ from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Security
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.requests import HTTPConnection
 
-from app.api.deps import api_key_header, bearer, calling_device, valid_api_key, verify_api_key
+from app.api.deps import api_key_header, bearer, calling_device, current_caller, verify_api_key
 from app.core.runtime_settings import SettingsError
 from app.devices.registry import Device
 from app.perception import config, limits, mail, pipeline, proposals, sources
@@ -19,14 +20,13 @@ router = APIRouter(tags=["perception"], dependencies=[Depends(verify_api_key)])
 observations_router = APIRouter(tags=["perception"])
 
 
-def observation_sender(x_api_key: Optional[str] = Security(api_key_header),
+def observation_sender(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header),
                        credentials: Optional[HTTPAuthorizationCredentials] = Security(bearer)) -> Optional[Device]:
     """Chi manda osservazioni: un dispositivo con la sua chiave (`Authorization: Bearer`), o None con la chiave dell'API.
     Una chiave di dispositivo sbagliata è un errore anche se l'altra andrebbe bene."""
     if credentials:
         return calling_device(credentials)
-    if not valid_api_key(x_api_key):
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
+    current_caller(conn, x_api_key)
     return None
 
 

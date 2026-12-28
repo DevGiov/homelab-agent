@@ -96,6 +96,14 @@ Sostituito il vecchio sistema di rollback hardcoded con un motore generale e tra
 
 ---
 
+## 🔐 Accesso
+
+Finché non esiste un utente, l'app si apre senza login con la chiave dell'installazione (`API_SECRET_KEY`). Il primo utente si crea da **Impostazioni → Accesso**: da quel momento ogni dispositivo entra con nome e password, gli script usano una **chiave con nome** (header `X-API-Key`, creata e revocata nella stessa scheda, mostrata una volta sola) e la chiave dell'installazione non apre più niente. In http la password viaggia non cifrata sulla rete locale: conviene l'indirizzo https.
+
+Una password dimenticata si rimette dal contenitore del backend con `python -m app.users reset <nome>`, che chiude anche tutte le sessioni e cancella le chiavi con nome. Con `LOGIN_REQUIRED=1` in `backend/.env` la chiave dell'installazione non apre mai niente, nemmeno se `users.db` va perso: l'utente si crea dal contenitore con `python -m app.users create <nome>`. Dettagli in [docs/users](docs/users/USERS_DESIGN.md).
+
+---
+
 ## 🌐 Deploy, Stato Dev & Ciclo di Validazione E2E
 
 ### Stato Operativo & Filosofia di Sviluppo

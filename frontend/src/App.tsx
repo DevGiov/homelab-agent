@@ -12,6 +12,8 @@ import { usePendingProposals } from './hooks/usePendingProposals';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { AssistantNameContext, useAssistantName, useLoadAssistantName } from './hooks/useAssistantName';
 import { useModalFocus } from './hooks/useModalFocus';
+import { useAccess } from './hooks/useAccess';
+import { AuthGate } from './components/auth/AuthGate';
 import { ThemeProvider } from './theme/ThemeContext';
 import { AmbientBackground } from './components/AmbientBackground';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -157,6 +159,19 @@ function MainLayout() {
   useEffect(() => {
     document.title = documentTitle(route.view === 'chat' ? { view: 'chat', threadId: currentThreadId } : route, threadTitle, appName);
   }, [route, currentThreadId, threadTitle, appName]);
+
+  // Rientrati dopo una sessione finita: si rilegge ciò che il rifiuto ha lasciato vuoto. La cronologia solo se non ce n'è:
+  // rileggerla toglierebbe un messaggio scritto e non arrivato
+  const { restored } = useAccess();
+  const seenRestored = useRef(restored);
+  useEffect(() => {
+    if (seenRestored.current === restored) return;
+    seenRestored.current = restored;
+    setThreadError(null);
+    setChatError(null);
+    void loadThreads();
+    if (currentThreadId && currentMessages.length === 0) void loadThreadHistory(currentThreadId);
+  }, [restored, currentThreadId, currentMessages.length, loadThreads, loadThreadHistory, setThreadError, setChatError]);
 
   // Mobile Drawers Navigation state
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
@@ -410,7 +425,9 @@ export function App() {
   return (
     <ErrorBoundary title="Errore nell'applicazione">
       <ThemeProvider>
-        <NamedLayout />
+        <AuthGate>
+          <NamedLayout />
+        </AuthGate>
       </ThemeProvider>
     </ErrorBoundary>
   );

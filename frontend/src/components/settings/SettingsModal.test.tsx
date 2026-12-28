@@ -6,6 +6,7 @@ vi.mock('./GeneralTab', () => ({ GeneralTab: () => <div>contenuto generale</div>
 vi.mock('./providers/ProvidersTab', () => ({ ProvidersTab: () => <div>contenuto provider</div> }));
 vi.mock('./AppearanceTab', () => ({ AppearanceTab: () => <div>contenuto aspetto</div> }));
 vi.mock('./SecurityTab', () => ({ SecurityTab: () => <div>contenuto sicurezza</div> }));
+vi.mock('./access/AccessTab', () => ({ AccessTab: () => <div>contenuto accesso</div> }));
 vi.mock('./mcp/McpTab', () => ({ McpTab: () => <div>contenuto mcp</div> }));
 vi.mock('./channels/ChannelsTab', () => ({ ChannelsTab: () => <div>contenuto canali</div> }));
 vi.mock('./home/HomeTab', () => ({ HomeTab: () => <div>contenuto casa</div> }));
@@ -22,7 +23,7 @@ vi.mock('./assistant/AssistantTab', () => ({ AssistantTab: () => <div>contenuto 
 
 afterEach(cleanup);
 
-const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Server MCP', 'Canali', 'Casa e servizi', 'Dispositivi', 'Ascolto e sensori', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
+const NAMES = ['Assistente', 'Generale', 'Provider', 'Aspetto', 'Sicurezza', 'Accesso', 'Server MCP', 'Canali', 'Casa e servizi', 'Dispositivi', 'Ascolto e sensori', 'Task', 'Memoria', 'Ricerca web', 'Agente', 'Voce e modelli'];
 
 describe('schede delle impostazioni', () => {
   it('sono una tablist con nome; la scheda attiva è selezionata e collegata al pannello', () => {
@@ -48,6 +49,12 @@ describe('schede delle impostazioni', () => {
     expect(screen.getByRole('tabpanel').getAttribute('aria-labelledby')).toBe(screen.getByRole('tab', { name: 'Sicurezza' }).id);
     expect(screen.getByText('contenuto sicurezza')).toBeTruthy();
     expect(screen.queryByText('contenuto generale')).toBeNull();
+  });
+
+  it('la scheda Accesso mostra il suo contenuto', () => {
+    render(<SettingsModal onClose={() => {}} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Accesso' }));
+    expect(screen.getByText('contenuto accesso')).toBeTruthy();
   });
 
   it('la scheda Canali mostra il suo contenuto', () => {
