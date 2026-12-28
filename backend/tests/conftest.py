@@ -97,6 +97,8 @@ def _init_storage():
     """Schemi dei DB di test creati come all'avvio del servizio (i TestClient non eseguono il lifespan)."""
     from app import startup
     startup.init_storage()
+    # Gli utenti restano nel database di prima anche per i test che cambiano `data_dir`: ogni richiesta alle API li legge
+    Settings.users_db_path = settings.users_db_path
 
 
 @pytest.fixture(autouse=True)

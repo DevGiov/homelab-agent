@@ -9,6 +9,7 @@ from app import startup
 from app.api.deps import limiter
 from app.api.routes import (
     approvals,
+    auth,
     brief,
     chat,
     connectors,
@@ -61,10 +62,35 @@ api.add_middleware(
     allow_headers=["*"],
 )
 
+
+class SafeAnswers:
+    """Il browser manda il cookie anche a chi apre l'indirizzo di un file: aperto così, un file non è mai una pagina di
+    questa installazione (niente script, origine isolata) e il suo tipo non si indovina."""
+
+    HEADERS = ((b"x-content-type-options", b"nosniff"), (b"content-security-policy", b"sandbox; default-src 'none'"))
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope["path"].startswith("/v1/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def with_headers(message):
+            if message["type"] == "http.response.start":
+                present = {name.lower() for name, _ in message.get("headers", ())}
+                message = {**message, "headers": [*message.get("headers", ()), *(h for h in self.HEADERS if h[0] not in present)]}
+            await send(message)
+
+        await self.app(scope, receive, with_headers)
+
+
+api.add_middleware(SafeAnswers)
 api.state.limiter = limiter
 api.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-for module in (system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, projects, approvals, security, memory, mcp, connectors, metrics, thread_context, brief, media, voice, devices, perception, notes):
+for module in (auth, system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, projects, approvals, security, memory, mcp, connectors, metrics, thread_context, brief, media, voice, devices, perception, notes):
     api.include_router(module.router)
 api.include_router(voice.call_router)
 api.include_router(devices.device_router)

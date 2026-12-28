@@ -1,0 +1,208 @@
+"""Accesso: creazione del primo utente, login, sessioni e chiavi con nome (docs/users/USERS_DESIGN.md, 3)."""
+from typing import Annotated, Any, Dict, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from app.api.deps import current_caller, verify_api_key
+from app.devices.registry import clean_text
+from app.security import audit_log
+from app.users import auth, passwords, store, throttle
+from app.users.auth import Caller
+
+
+class _Discreet(APIRoute):
+    """Un errore di validazione non ripete ciò che è stato scritto: potrebbe essere una password."""
+
+    def get_route_handler(self):
+        handle = super().get_route_handler()
+
+        async def discreet(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as e:
+                raise RequestValidationError([{k: v for k, v in error.items() if k != "input"} for error in e.errors()]) from None
+
+        return discreet
+
+
+router = APIRouter(prefix="/v1/auth", tags=["auth"], route_class=_Discreet)
+
+WRONG = "Nome o password sbagliati."
+
+
+def _error(status: int, code: str, message: str, headers: Optional[Dict[str, str]] = None) -> HTTPException:
+    return HTTPException(status_code=status, detail={"code": code, "message": message}, headers=headers)
+
+
+def _not_blank(value: str) -> str:
+    cleaned = clean_text(value)
+    if not cleaned:
+        raise ValueError("serve un nome")
+    return cleaned
+
+
+Name = Annotated[str, Field(max_length=60), AfterValidator(_not_blank)]
+NewPassword = Annotated[str, Field(min_length=passwords.MIN_CHARS, max_length=passwords.MAX_CHARS, repr=False)]
+AnyPassword = Annotated[str, Field(max_length=passwords.MAX_CHARS, repr=False)]
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Setup(_Body):
+    name: Name
+    password: NewPassword
+
+
+class Login(_Body):
+    name: Annotated[str, Field(max_length=60)]
+    password: AnyPassword
+
+
+class PasswordChange(_Body):
+    current: AnyPassword
+    new: NewPassword
+
+
+class KeyRequest(_Body):
+    name: Name
+
+
+def signed_in(caller: Caller = Depends(current_caller)) -> Caller:
+    """Chi chiama ha un utente: prima che ne esista uno queste pagine non hanno niente da mostrare."""
+    if caller.user is None:
+        raise _error(409, "no_login", "Non c'è ancora un accesso: crealo dalle impostazioni.")
+    return caller
+
+
+def in_browser(caller: Caller = Depends(signed_in)) -> Caller:
+    """Password, sessioni e chiavi le cambia solo chi è entrato con la password: una chiave rubata a uno script non può
+    crearne altre né chiudere fuori il proprietario."""
+    if caller.session_id is None:
+        raise _error(403, "browser_only", "Si fa solo dalla pagina web, dopo il login.")
+    return caller
+
+
+def _https(request: Request) -> bool:
+    return request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip() == "https"
+
+
+def _enter(request: Request, response: Response, user: store.User) -> Dict[str, Any]:
+    client = clean_text(request.headers.get("user-agent", ""))[:200]
+    response.set_cookie(auth.COOKIE, store.open_session(user.id, client), max_age=int(store.SESSION_MAX.total_seconds()),
+                        httponly=True, samesite="strict", secure=_https(request), path="/v1")
+    return {"user": {"id": user.id, "name": user.name}}
+
+
+def _leave(response: Response) -> None:
+    response.delete_cookie(auth.COOKIE, path="/v1", httponly=True, samesite="strict")
+
+
+def _log(event: str, **details: Any) -> None:
+    audit_log.log_tool_call(event, details, registry="auth")
+
+
+@router.get("/open", status_code=204)
+def still_open() -> None:
+    """204 finché non esiste un utente, poi 401: il proxy del frontend decide così se servire `/config.json`."""
+    if store.active():
+        raise _error(401, "login_required", auth.MISSING)
+
+
+@router.get("/me", dependencies=[Depends(verify_api_key)])
+def me(caller: Caller = Depends(current_caller)) -> Dict[str, Any]:
+    user = caller.user
+    return {"login": user is not None, "session_id": caller.session_id,
+            "user": {"id": user.id, "name": user.name} if user else None}
+
+
+def _refuse_foreign(request: Request) -> None:
+    # Il cookie `Strict` non basta: qui si entra, e un altro sito potrebbe far entrare con un account suo
+    if not auth.own_page(request):
+        raise _error(403, "foreign_origin", auth.FOREIGN)
+
+
+@router.post("/setup", status_code=201, dependencies=[Depends(verify_api_key), Depends(_refuse_foreign)])
+def setup(body: Setup, request: Request, response: Response) -> Dict[str, Any]:
+    """Il primo utente, che è l'amministratore. Da qui in poi si entra solo con un accesso."""
+    try:
+        user = store.create_first(body.name, body.password)
+    except store.Exists:
+        raise _error(409, "exists", "Un accesso c'è già: entra con quello.") from None
+    _log("login_setup", name=user.name)
+    return _enter(request, response, user)
+
+
+def _check_password(name: str, password: str) -> store.User:
+    """L'utente, o 401 senza dire se è il nome o la password. Oltre i tentativi liberi: 429."""
+    if wait := throttle.attempt(name):
+        raise _error(429, "wait", f"Troppi tentativi: riprova tra {wait} secondi.", {"Retry-After": str(wait)})
+    user = store.by_name(name)
+    if not passwords.matches(password, user.password_hash if user else passwords.nobody()) or user is None:
+        _log("login_failed", known=user is not None)
+        raise _error(401, "wrong_credentials", WRONG)
+    throttle.succeeded(name)
+    return user
+
+
+@router.post("/login", dependencies=[Depends(_refuse_foreign)])
+def login(body: Login, request: Request, response: Response) -> Dict[str, Any]:
+    user = _check_password(clean_text(body.name), body.password)
+    _log("login", name=user.name)
+    return _enter(request, response, user)
+
+
+@router.post("/logout", status_code=204)
+def logout(response: Response, caller: Caller = Depends(in_browser)) -> None:
+    store.close_session(caller.user.id, caller.session_id)
+    _leave(response)
+
+
+@router.post("/password", status_code=204)
+def change_password(body: PasswordChange, caller: Caller = Depends(in_browser)) -> None:
+    _check_password(caller.user.name, body.current)
+    store.set_password(caller.user.id, body.new, keep_session=caller.session_id)
+    _log("password_change", name=caller.user.name)
+
+
+@router.get("/sessions")
+def sessions(caller: Caller = Depends(in_browser)) -> Dict[str, Any]:
+    return {"sessions": [{**s, "current": s["id"] == caller.session_id} for s in store.list_sessions(caller.user.id)]}
+
+
+@router.delete("/sessions", status_code=204)
+def close_others(caller: Caller = Depends(in_browser)) -> None:
+    """Tutte tranne questa."""
+    store.close_other_sessions(caller.user.id, caller.session_id)
+
+
+@router.delete("/sessions/{session_id}", status_code=204)
+def close_session(session_id: str, caller: Caller = Depends(in_browser)) -> None:
+    if not store.close_session(caller.user.id, session_id):
+        raise _error(404, "not_found", "Sessione già chiusa.")
+
+
+@router.get("/keys")
+def keys(caller: Caller = Depends(in_browser)) -> Dict[str, Any]:
+    return {"keys": store.list_keys(caller.user.id)}
+
+
+@router.post("/keys", status_code=201)
+def create_key(body: KeyRequest, caller: Caller = Depends(in_browser)) -> Dict[str, Any]:
+    try:
+        key, value = store.create_key(caller.user.id, body.name)
+    except store.Exists:
+        raise _error(409, "exists", "C'è già una chiave con questo nome.") from None
+    _log("access_key_create", name=body.name)
+    return {"key": key, "value": value}
+
+
+@router.delete("/keys/{key_id}", status_code=204)
+def delete_key(key_id: str, caller: Caller = Depends(in_browser)) -> None:
+    if not store.delete_key(caller.user.id, key_id):
+        raise _error(404, "not_found", "Chiave già revocata.")
+    _log("access_key_delete", id=key_id)

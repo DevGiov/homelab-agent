@@ -6,8 +6,8 @@ L'audio va solo al provider locale e non si salva, con un'eccezione scelta dall'
 parte appena è pronto, e chiudere la connessione ferma la sintesi."""
 import asyncio
 import itertools
+from functools import partial
 from typing import Callable, Literal, Optional, Tuple, Type, Union
-from urllib.parse import urlsplit
 
 from fastapi import (
     APIRouter,
@@ -24,13 +24,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from app.api.agent_runner import turn_selection
-from app.api.deps import valid_api_key, verify_api_key
+from app.api.deps import verify_api_key
 from app.channels import call_audio, hearing, voice
 from app.channels.call import WEB, Call, CallOptions, CallProfile, serve
-from app.core.config import settings
 from app.llm.providers import ProviderUnavailableError, require_provider
 from app.memory import incognito_store
 from app.security.flows import FlowDenied, Label, tag_of
+from app.users import auth as user_auth
 
 # La chiamata ha un router suo: un WebSocket del browser non può mandare intestazioni, e la chiave sta nel primo messaggio
 call_router = APIRouter(tags=["voice"])
@@ -133,13 +133,6 @@ class CallStart(BaseModel):
     reasoning_effort: Optional[str] = None
 
 
-def _own_page(ws: WebSocket) -> bool:
-    """Il CORS non vale per i WebSocket: senza questo controllo una pagina qualunque aperta nel browser potrebbe chiamare, se
-    l'installazione non ha una chiave. Un client che non è un browser non manda `Origin`."""
-    origin = ws.headers.get("origin")
-    return not origin or origin in settings.cors_origins or urlsplit(origin).hostname == urlsplit(f"//{ws.headers.get('host', '')}").hostname
-
-
 def unable(thread_id: Optional[str], provider: Optional[str] = None, model: Optional[str] = None) -> Optional[str]:
     """Perché adesso non si può parlare in questa conversazione, o None."""
     if not voice.can_listen() or not voice.can_speak():
@@ -151,12 +144,6 @@ def unable(thread_id: Optional[str], provider: Optional[str] = None, model: Opti
     except ProviderUnavailableError as e:
         return str(e)
     return None
-
-
-def _refusal(start: CallStart) -> Optional[str]:
-    if not valid_api_key(start.api_key):
-        return "Chiave API mancante o non valida."
-    return unable(start.thread_id, start.provider, start.model)
 
 
 # Il motivo del rifiuto, oppure ingresso, opzioni e profilo della chiamata
@@ -183,14 +170,21 @@ async def take_call(ws: WebSocket, schema: Type[BaseModel], prepare: Callable[[B
         pass  # chi chiamava ha già chiuso
 
 
-def _prepare(start: CallStart) -> Prepared:
-    return _refusal(start) or (WEB, CallOptions(**start.model_dump(exclude={"type", "api_key"})), CallProfile())
+def _prepare(ws: WebSocket, start: CallStart) -> Prepared:
+    try:
+        caller = user_auth.identify(ws, start.api_key)
+    except user_auth.Refused as e:
+        return "Chiave API mancante o non valida." if e.code == "unauthorized" else e.message
+    # Una sessione chiusa, o il primo accesso creato mentre si parla, finiscono la chiamata
+    return unable(start.thread_id, start.provider, start.model) or (
+        WEB, CallOptions(**start.model_dump(exclude={"type", "api_key"})), CallProfile(revoked=caller.revoked))
 
 
 @call_router.websocket("/v1/voice/call")
 async def voice_call(ws: WebSocket):
     """La chiamata della Web UI: una alla volta, oltre a quelle dei dispositivi."""
-    if not _own_page(ws):
+    # Il CORS non vale per i WebSocket: senza questo controllo una pagina qualunque aperta nel browser potrebbe chiamare
+    if not user_auth.own_page(ws):
         await ws.close(1008)
         return
-    await take_call(ws, CallStart, _prepare)
+    await take_call(ws, CallStart, partial(_prepare, ws))

@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from app.api.deps import verify_api_key
+from app.api.deps import login_if_any, verify_api_key
 from app.api.schemas import (
     LoadModelRequest,
     ModelDetail,
@@ -32,7 +32,7 @@ from app.llm.providers import (
 )
 
 router = APIRouter(tags=["providers"])
-# Ogni route dell'utente; non `/v1/models/events`, che un EventSource del browser apre senza header (come prima)
+# Ogni route dell'utente; `/v1/models/events` la apre un EventSource del browser, che manda il cookie ma non le intestazioni
 AUTH = [Depends(verify_api_key)]
 
 
@@ -235,7 +235,7 @@ def get_models_catalog():
     return catalog
 
 
-@router.get("/v1/models/events")
+@router.get("/v1/models/events", dependencies=[Depends(login_if_any)])
 async def models_events_endpoint(provider: str = "llamacpp"):
     """Cambi di stato dei modelli in tempo reale, ricavati dagli eventi di llama-swap (/api/events)."""
     import httpx

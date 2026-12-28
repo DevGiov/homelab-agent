@@ -212,6 +212,11 @@ class Settings(BaseSettings):
         return str(Path(self.data_dir) / "checkpoints.db")
 
     @property
+    def users_db_path(self) -> str:
+        """Utenti, sessioni e chiavi con nome (app.users.store)."""
+        return str(Path(self.data_dir) / "users.db")
+
+    @property
     def tasks_db_path(self) -> str:
         """Task in background e i loro eventi (app.tasks.store)."""
         return str(Path(self.data_dir) / "tasks.db")
