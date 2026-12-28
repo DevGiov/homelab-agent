@@ -31,6 +31,8 @@ export interface TaskSummary {
   repo?: string | null;
   /** Il ramo da cui è partito un lavoro esterno, se non quello dichiarato. */
   base_ref?: string | null;
+  /** Il modello chiesto per un lavoro esterno; vuoto se lo sceglie il runner. */
+  model?: string | null;
   /** Il ramo si pubblica da solo alla fine. */
   publish?: boolean;
   external?: ExternalResult | null;
@@ -56,6 +58,8 @@ export interface ExternalResult {
   commit: string | null;
   tests: { command: string[]; exit_code: number | null; timed_out: boolean } | null;
   seconds: number | null;
+  /** Il modello usato, per una CLI con il modello in casa. */
+  model?: string | null;
   branch_deleted: boolean | null;
   /** Il ramo è stato pubblicato sul remoto (T5b): indirizzo senza credenziali, link al confronto (GitHub) e quando. */
   published?: PublishedBranch | null;

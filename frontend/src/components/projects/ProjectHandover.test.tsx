@@ -8,7 +8,16 @@ import { jsonResponse, mockBackend, type RecordedRequest } from '../../test/back
 import { ProjectPage } from './ProjectPage';
 
 const cli = (id: string, name: string): ExecutorCliInfo => ({ id, name, enabled: true, available: true, running: 0, today: 0, commands: true, local: false, resume: false });
-const CLIS = [cli('alfa', 'Alfa Code'), cli('beta', 'Beta')];
+const CLIS = [cli('alfa', 'Alfa Code'), cli('beta', 'Beta'), { ...cli('casa', 'In casa'), local: true }];
+const MODELS = {
+  models: [
+    { name: 'big-32b', context: 131072, loaded: true, configured: false },
+    { name: 'base-70b', context: 65536, loaded: false, configured: true },
+  ],
+  default: 'big-32b',
+  in_use: 'big-32b',
+  reason: null,
+};
 
 const branch = (name: string, ahead: number, behind: number) => ({ name, sha: 'abc1234', date: '2026-12-20T10:00:00+01:00', subject: `Lavoro su ${name}`, ahead, behind });
 const BRANCHES = { repo: 'progetti/sito', default: 'dev', fetched: true, fetch_error: null, branches: [branch('wip/studio/notifiche', 2, 1), branch('agent/j9', 1, 0)] };
@@ -73,6 +82,7 @@ function setup(opts: Opts = {}) {
     'GET /v1/executors': () => jsonResponse({ ready: opts.ready ?? true, clis: CLIS, limits: {}, runner: { reachable: true, error: null } }),
     'GET /v1/executors/repos': () => jsonResponse({ repos: [{ path: 'progetti/sito', branch: 'dev', kind: 'own' }] }),
     'GET /v1/executors/branches': opts.branches ?? (() => jsonResponse(BRANCHES)),
+    'GET /v1/executors/models': () => jsonResponse(MODELS),
     'GET /v1/settings/executors': () => jsonResponse({ approved_repos: { value: opts.approved ?? [], source: 'default' } }),
   });
   render(<ProjectPage slug="sito" />);
@@ -176,6 +186,20 @@ describe('ProjectPage: continua con un agente', () => {
     expect(continues(requests)[0].body).toEqual({ cli: 'beta', request: 'Continua dai prossimi passi della scheda.', base_ref: 'wip/studio/notifiche' });
     expect(screen.getByText('Lavoro avviato: lo trovi fra i lavori del progetto.')).toBeTruthy();
     await waitFor(() => expect(sent(requests, 'GET', '/v1/projects/sito')).toHaveLength(2));
+  });
+
+  it('con una CLI in casa si sceglie il modello; con un\'altra il campo non c\'è', async () => {
+    const { requests } = setup();
+    await openDialog();
+    await branchesLoaded();
+    expect(dialog().queryByLabelText('Modello')).toBeNull();
+    fireEvent.change(dialog().getByLabelText('Agente'), { target: { value: 'casa' } });
+    await dialog().findByRole('option', { name: 'base-70b · 64K' });
+    fireEvent.change(dialog().getByLabelText('Modello'), { target: { value: 'base-70b' } });
+    expect(dialog().getByText('Caricarlo scarica quello in uso: circa un minuto.')).toBeTruthy();
+    fireEvent.click(startButton());
+    await waitFor(() => expect(continues(requests)).toHaveLength(1));
+    expect(continues(requests)[0].body).toMatchObject({ cli: 'casa', model: 'base-70b' });
   });
 
   it('un ramo della scheda che il remoto non ha più lascia il posto a quello del progetto', async () => {

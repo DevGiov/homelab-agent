@@ -2,9 +2,54 @@ import React, { useId } from 'react';
 import { Loader2 } from 'lucide-react';
 import type { ExecutorCliInfo } from '../../api/executors';
 import type { BranchesState } from '../../hooks/useBranches';
+import type { ModelsState } from '../../hooks/useModels';
 import { inputClass, labelClass } from '../settings/providers/providerStyles';
 
 // I campi comuni ai due modi di avviare un lavoro: il modulo "Nuovo lavoro esterno" e "Continua con un agente".
+
+const contextLabel = (tokens: number) => `${Math.round(tokens / 1024)}K`;
+
+/** Il modello di una CLI con il modello in casa. La scelta vuota lascia decidere al runner, all'avvio del lavoro. */
+export const ModelField: React.FC<{ models: ModelsState; value: string; onChange: (model: string) => void; disabled: boolean; error: string | null }> = ({
+  models,
+  value,
+  onChange,
+  disabled,
+  error,
+}) => {
+  const id = useId();
+  const list = models.data?.models ?? [];
+  const preset = models.data?.default ?? null;
+  const presetLoaded = list.some((m) => m.name === preset && m.loaded);
+  const chosen = value || preset;
+  const inUse = models.data?.in_use ?? null;
+  const unloads = !!inUse && !!chosen && chosen !== inUse && !list.some((m) => m.name === chosen && m.loaded);
+  return (
+    <div className="stack-y-1 min-w-0">
+      <label htmlFor={id} className={labelClass}>
+        Modello
+      </label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value)} disabled={disabled} className={`${inputClass} font-mono cursor-pointer`}>
+        <option value="" className="bg-panel text-fg">
+          {preset ? `${presetLoaded ? 'Quello caricato adesso' : 'Quello predefinito'} (${preset})` : 'Lo sceglie il runner'}
+        </option>
+        {list.map((m) => (
+          <option key={m.name} value={m.name} className="bg-panel text-fg">
+            {m.name} · {contextLabel(m.context)}
+          </option>
+        ))}
+      </select>
+      {models.loading && (
+        <p role="status" className="flex items-center gap-1.5 text-xs text-fg-muted">
+          <Loader2 size={12} className="animate-spin" aria-hidden="true" /> Carico i modelli...
+        </p>
+      )}
+      {models.data?.reason && <p className="text-xs text-amber-300 [overflow-wrap:anywhere]">Elenco dei modelli non disponibile. {models.data.reason}</p>}
+      {unloads && <p className="text-xs text-amber-300">Caricarlo scarica quello in uso: circa un minuto.</p>}
+      <FieldError>{error}</FieldError>
+    </div>
+  );
+};
 
 export const FieldError: React.FC<{ id?: string; children: React.ReactNode }> = ({ id, children }) =>
   children ? (
