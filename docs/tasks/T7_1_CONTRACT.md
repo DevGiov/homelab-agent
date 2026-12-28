@@ -48,8 +48,11 @@ Dove il codice guarda `cli == "claude"` guarda ora `output` e `resume` della CLI
 | :--- | :--- |
 | `project` | Lo slug di un progetto, o assente. 422 `project_not_found` se la cartella non c'è. Serve all'area protetta, che ne mostra la cartella in sola lettura |
 | `offline` | sì/no, `false`. Nell'area protetta, niente rete tranne il modello. Per una CLI senza `sandbox`: 422 `offline_unsupported` |
+| `model` | Il modello, o assente. Solo per una CLI `local` (422 `model_unsupported`); 422 `unknown_model` o `model_not_usable`, 503 `models_unavailable` ([T7_4](T7_4_CONTRACT.md#41-quale-modello-28122026)) |
 
-Tutti e due compaiono nel riepilogo del job.
+Tutti e tre compaiono nel riepilogo del job; `model` è quello usato, scelto dal runner all'avvio se il job non lo chiede.
+
+`GET /models`: `{"models": [{"name", "context", "loaded", "configured"}], "default", "in_use"}`, i modelli che un job di una CLI `local` può chiedere, i caricati per primi.
 
 ### 2.3 I rami di un repository
 
@@ -85,8 +88,12 @@ Tutti e due compaiono nel riepilogo del job.
 | :--- | :--- |
 | `base_ref` | Il ramo da cui partire, o assente. 422 `bad_base_ref` dal runner |
 | `publish` | sì/no: l'autorizzazione dell'utente a pubblicare il ramo alla fine |
+| `model` | Il modello di una CLI `local`, o assente: lo sceglie il runner ([T7_4](T7_4_CONTRACT.md#41-quale-modello-28122026)) |
 
-- `tasks` ha due colonne nuove: `base_ref`, `publish`.
+- `tasks` ha le colonne nuove `base_ref`, `publish`, `model` (quello chiesto).
+- `model` per una CLI non `local`: 422 `model_unsupported`; un nome oltre 200 caratteri o con caratteri di controllo: 422 `bad_model`. Che il modello ci sia lo dice il runner: un nome che non ha fa fallire il task con il suo motivo. Il tool `start_external_task` non lo sceglie.
+- Il modello usato è in `external.model` del `TaskSummary`, nel messaggio finale («con il modello `…`») e nella riga di storia della scheda.
+- `GET /v1/executors/models`: l'elenco del runner più `reason`. Non è mai un errore: con il runner spento o senza server dei modelli l'elenco è vuoto e `reason` dice perché.
 - Di `base_ref` qui si controlla solo la forma. Un ramo che non esiste fa fallire il task con il motivo del runner.
 - **Pubblicazione alla fine.** Il lavoratore pubblica il ramo da solo se c'è un commit, l'etichetta del task non supera `internal`, e una di queste è vera: `publish`, oppure il repository è fra gli approvati. Usa la stessa strada di `POST /v1/tasks/{id}/publish`. Se fallisce il task resta `completed` e il messaggio lo dice.
 - **Mai da solo se il ramo cambia i file della CI** (`.github/` e simili): il sito li eseguirebbe con i segreti del repository. Il messaggio lo dice, e lo pubblica l'utente.
@@ -146,7 +153,7 @@ Le scritture usano l'`etag`: con un conflitto si rilegge e si riprova, fino a 3 
 ### 3.5 I progetti
 
 - `GET /v1/projects/{slug}` ha in più `card`: `null`, oppure `{"holder", "since", "branch", "repo", "updated", "updated_by", "text"}`.
-- `POST /v1/projects/{slug}/continue` con `{"cli", "request"?, "base_ref"?, "publish"?, "allow_exit"?, "allow_double"?}`: un lavoro esterno sul `code_repo` del progetto, nella conversazione del progetto. Senza `request`: «Continua dai prossimi passi della scheda.» Senza `base_ref`: il ramo della scheda se il runner lo trova, altrimenti il ramo collegato. 201 con il `TaskSummary`; 409 `no_code_repo`; gli altri errori come 3.3.
+- `POST /v1/projects/{slug}/continue` con `{"cli", "request"?, "base_ref"?, "publish"?, "allow_exit"?, "allow_double"?, "model"?}`: un lavoro esterno sul `code_repo` del progetto, nella conversazione del progetto. Senza `request`: «Continua dai prossimi passi della scheda.» Senza `base_ref`: il ramo della scheda se il runner lo trova, altrimenti il ramo collegato. 201 con il `TaskSummary`; 409 `no_code_repo`; gli altri errori come 3.3.
 - `DELETE /v1/projects/{slug}`: 409 `items_running` con lavori o task attivi. Elimina la cartella dal runner, poi il progetto, il piano e gli eventi. I task e la conversazione restano, senza progetto. Se il runner non risponde non si elimina niente (502).
 
 ### 3.6 Telegram
@@ -159,6 +166,7 @@ Le scritture usano l'`etag`: con un conflitto si rilegge e si riprova, fino a 3 
 ## 4. La Web UI
 
 - **Impostazioni › Task.** Un interruttore per ogni CLI del runner, con il nome, «esegue comandi» e «modello locale». Sotto, «Repository approvati»: l'elenco dei repository del runner con una casella, e una frase che dice cosa comporta.
+- **Modello.** In «Nuovo lavoro esterno» e in «Continua con un agente», solo per una CLI `local`: «Quello caricato adesso (nome)», o «Quello predefinito (nome)» se non è caricato, poi l'elenco con il contesto («128K»). Se il modello scelto non è quello in uso: «Caricarlo scarica quello in uso: circa un minuto.»
 - **Nuovo lavoro esterno.** Le CLI dall'elenco. In più «Parti da» (il ramo dichiarato, o uno dei rami di 3.3) e la casella «Pubblica il ramo alla fine», che per un repository approvato è una frase: «Si pubblica da solo: il repository è fra quelli approvati».
 - **Pagina del progetto.**
   - In alto, chi ha il lavoro e il ramo, e il pulsante **«Continua con un agente»**: apre una finestra già compilata (ultima CLI usata, richiesta, ramo), e un secondo tocco avvia.
