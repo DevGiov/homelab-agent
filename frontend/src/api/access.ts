@@ -85,10 +85,12 @@ export function lock(): void {
 /** Il backend ha appena dato un cookie: login, primo utente creato, password cambiata. `role`: di chi è, se è cambiato. */
 export function enter(role: Role | null = state.role): void {
   session += 1;
+  // Entra un altro, o non si sa ancora chi: ciò che era aperto non resta sotto
+  if (role === null || role !== state.role) used = false;
   // Insieme al resto: tra una riga e l'altra non deve esserci un'app con il ruolo di prima
   set({ role });
   setLogin(true);
-  set({ locked: false, covering: false, restored: state.covering ? state.restored + 1 : state.restored });
+  set({ locked: false, covering: false, restored: state.covering && used ? state.restored + 1 : state.restored });
 }
 
 /** «Esci», chiesto dall'utente: ciò che l'app mostrava non resta sotto la pagina di login. */

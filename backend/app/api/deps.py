@@ -9,6 +9,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from starlette.requests import HTTPConnection
 
+from app.agent import guest_gate
 from app.core.config import settings
 from app.devices import auth
 from app.devices.registry import Device
@@ -62,8 +63,11 @@ def signed_in(caller: Caller = Depends(any_caller)) -> Caller:
     return caller
 
 
-def verify_api_key(caller: Caller = Depends(current_caller)) -> Caller:
-    """La dipendenza dei router: senza un accesso valido da amministratore non si passa."""
+def verify_api_key(conn: HTTPConnection, caller: Caller = Depends(current_caller)) -> Caller:
+    """La dipendenza dei router: senza un accesso valido da amministratore non si passa. La conversazione di un ospite non
+    esiste nemmeno per lui (USERS_DESIGN, 8)."""
+    if guest_gate.is_guest_thread(conn.path_params.get("thread_id")):
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "Conversazione non trovata."})
     return caller
 
 

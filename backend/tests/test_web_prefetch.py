@@ -85,7 +85,7 @@ class TestSearchSecurity(unittest.TestCase):
 
 class TestSSRFRedirectHardening(unittest.TestCase):
     @patch("app.registry.search_content.is_safe_url")
-    @patch("app.registry.search_content.requests.get")
+    @patch("requests.Session.get")
     def test_redirect_to_private_ip_blocked_before_second_hop(self, mock_get, mock_safe):
         # Initial URL is safe, redirect destination is private (192.168.1.69)
         mock_safe.side_effect = lambda u: "192.168.1" not in u
@@ -102,7 +102,7 @@ class TestSSRFRedirectHardening(unittest.TestCase):
         self.assertEqual(mock_get.call_args[0][0], "https://example.com/redirect")
 
     @patch("app.registry.search_content.is_safe_url")
-    @patch("app.registry.search_content.requests.get")
+    @patch("requests.Session.get")
     def test_safe_relative_redirect_normalized(self, mock_get, mock_safe):
         mock_safe.return_value = True
         res1 = MagicMock()
@@ -123,7 +123,7 @@ class TestSSRFRedirectHardening(unittest.TestCase):
         self.assertEqual(mock_get.call_count, 2)
 
     @patch("app.registry.search_content.is_safe_url")
-    @patch("app.registry.search_content.requests.get")
+    @patch("requests.Session.get")
     def test_redirect_loop_bounded(self, mock_get, mock_safe):
         mock_safe.return_value = True
         res = MagicMock()

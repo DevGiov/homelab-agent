@@ -21,6 +21,7 @@ import time
 from contextlib import contextmanager
 from typing import Callable, Iterator, Optional
 
+from app.agent import guest_gate
 from app.agent.stream_session import current_session_var
 
 # L'id del task che il lavoratore sta eseguendo: le chiamate fatte nel suo contesto sono di classe "task"
@@ -132,12 +133,11 @@ def provider_call(local: bool) -> Iterator[None]:
     """Il passaggio di una chiamata: libero per i provider cloud, con la sua classe per quello locale."""
     if not local:
         yield
-    elif aborted := background_var.get():
+        return
+    if aborted := background_var.get():
         with GATE.background(aborted):
             yield
-    elif task_id_var.get():
-        with GATE.task(_task_stopped):
-            yield
-    else:
-        with GATE.interactive():
-            yield
+        return
+    guest_gate.preempt()  # anche un'automazione o un task: il turno di un ospite lascia il posto
+    with GATE.task(_task_stopped) if task_id_var.get() else GATE.interactive():
+        yield

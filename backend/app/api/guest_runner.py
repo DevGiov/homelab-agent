@@ -34,7 +34,7 @@ _MODE_PREFIX = re.compile(r"^\[Mode:\s*[A-Za-z]+\]\n?")
 
 def conversation_id(session_id: str) -> str:
     """Sempre dalla sessione, mai dalla richiesta: un ospite non può nominarne un'altra."""
-    return f"guest-{session_id}"
+    return f"{guest_gate.THREAD_PREFIX}{session_id}"
 
 
 def _refused(status: int, code: str, message: str) -> HTTPException:

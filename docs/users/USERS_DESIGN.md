@@ -1,6 +1,6 @@
 # Login, utenti e ruoli
 
-Stato: disegno del 28/12/2026. La fase 1 (login) è approvata; le altre aspettano le scelte della sezione 8.
+Stato: fase 1 (login) in uso dal 29/12/2026; fase 2a (ospite) costruita e rivista il 29/12/2026 ([contratto](U3_GUEST_CONTRACT.md)). Le scelte della sezione 8 sono approvate come consigliate. Il proprietario delle conversazioni (`owner_id`) passa alla 2b: un ospite non ne ha nel database.
 
 ## 1. Com'è oggi
 
@@ -144,3 +144,19 @@ Una revisione indipendente non ha trovato un modo di entrare. Ha provato otto di
 | Elenco delle API visibile, app incorniciabile da altri servizi | Spento fuori dallo sviluppo; `frame-ancestors 'self'` |
 
 Resta: `GET /v1/models/events` non si ferma alla chiusura della sessione. Dice solo i nomi dei modelli e il loro stato.
+
+## 11. Revisione della fase 2a (29/12/2026)
+
+Una revisione indipendente non ha trovato un modo per arrivare a una route, a un tool o alla memoria dell'amministratore. Ha provato, eseguendoli, questi difetti. Sono corretti, ognuno con un test che fallisce senza la correzione:
+
+| Difetto | Correzione |
+| :--- | :--- |
+| Una pagina trovata da una ricerca poteva far leggere un servizio di casa: il nome si risolveva una volta per il controllo e un'altra per la connessione, e gli indirizzi di Tailscale contavano come pubblici. **Valeva già prima, per tutti** | Una connessione verso il web risolve il nome una volta e si collega solo a indirizzi di Internet (`search_security.connect_public`), anche a ogni reindirizzamento e in `http_get` |
+| Le chiamate interne di una ricerca (giudice, riparazione) non si fermavano: l'amministratore aspettava fino a 10 s | Si interrompono come la risposta |
+| Le automazioni aspettavano un ospite | Qualunque chiamata al modello di casa che non sia di un ospite lo ferma |
+| Se `/auth/me` non rispondeva subito dopo il login di un ospite, sotto restava visibile l'app dell'amministratore | Si toglie quando entra un altro o non si sa chi |
+| Un ospite entrato da un browser dell'amministratore gli toglieva la protezione dai tentativi sbagliati | Quel cookie non si dà agli ospiti |
+| Il nome di un tool inventato dal modello restava nell'audit, forse con parole dell'ospite | Si scrive un nome fisso |
+| L'amministratore poteva seguire dal vivo il turno di un ospite | 404 |
+
+Restano: i registri del motore di ricerca di casa hanno le ricerche degli ospiti; una chiamata senza streaming già partita finisce sul server del modello; un corpo di richiesta si legge prima del controllo di accesso (limite 64 MB).

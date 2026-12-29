@@ -1,5 +1,6 @@
 """Il ruolo ospite (docs/users/U3_GUEST_CONTRACT.md): un ospite non legge, non trova e non altera niente dell'amministratore."""
 import asyncio
+import contextvars
 import dataclasses
 import json
 import logging
@@ -193,7 +194,7 @@ class Background:
 
 
 def session_of(client):
-    return client.get("/v1/auth/me").json()["session_id"]
+    return store.session_user(client.cookies["agent_session"])[1]  # `me` a un ospite non lo dice
 
 
 def user_row(user_id, **values):
@@ -820,3 +821,92 @@ def test_a_guest_who_fails_does_not_lock_the_admin_out(owner):
         login(browser(), "sbagliata davvero", name="Ospite")
     assert login(browser(), name="Zebedeo").status_code == 200
     assert login(browser(), name="Ospite").status_code == 429
+
+
+# --- Dalla revisione indipendente (USERS_DESIGN, 11) -----------------------------------------------------------------
+
+class Slow:
+    """Uno stream del server del modello che non finisce mai da solo."""
+
+    def __init__(self):
+        self.lines, self.started = 0, threading.Event()
+
+    def iter_lines(self):
+        while self.lines < 500:
+            self.lines += 1
+            self.started.set()
+            time.sleep(0.01)
+            yield 'data: {"choices": [{"delta": {"content": "."}}]}'
+
+
+def _consume(slow, role):
+    """Una chiamata interna del turno (giudice, riparazione): senza la sessione, ma con la funzione che dice se fermarsi."""
+    from app.tasks import gate
+    provider = providers.OpenAICompatProvider.__new__(providers.OpenAICompatProvider)
+    provider.name, provider.llama_cpp = "casa", True
+    halted = threading.Event()
+
+    def work():
+        gate.background_var.set(halted.is_set)
+        if role is not None:
+            roles.role_var.set(role)
+        provider._consume_stream(slow, None, None, time.time())
+
+    thread = threading.Thread(target=contextvars.copy_context().run, args=(work,), daemon=True)
+    thread.start()
+    assert slow.started.wait(5)
+    halted.set()
+    thread.join(10)
+    assert not thread.is_alive()
+    return slow.lines
+
+
+def test_a_stopped_guest_leaves_the_model_even_in_an_internal_call():
+    assert _consume(Slow(), roles.GUEST) < 100
+    assert _consume(Slow(), None) == 500  # il lavoro di fondo dell'amministratore finisce la chiamata che ha iniziato
+
+
+def test_an_automation_goes_before_a_guest(guest, model):
+    from app.tasks import gate
+    turn = Background(guest, model)
+    with gate.provider_call(local=False):
+        assert guest_gate.current().is_active()  # un modello cloud non aspetta l'ospite
+    with gate.provider_call(local=True):
+        pass
+    model.hold.set()
+    assert turn.ended()[-1] == {"type": "error", "error": guest_runner.BUSY_MESSAGE}
+
+
+def test_the_calls_of_a_guest_do_not_stop_its_own_turn(guest, model):
+    assert ask(guest)[-1]["type"] == "final"
+    assert guest_gate.current().halted is None
+
+
+def test_a_guest_does_not_take_the_admins_known_browser(owner):
+    invite(owner)
+    owner.post("/v1/auth/logout")
+    assert login(owner, name="Ospite").status_code == 200
+    owner.post("/v1/auth/logout")
+    stranger = browser()
+    for _ in range(6):
+        login(stranger, "sbagliata davvero", name="Zebedeo")
+    assert login(owner, name="Zebedeo").status_code == 200
+
+
+def test_a_refused_tool_leaves_no_words_in_the_audit(guest, model):
+    model.tool_calls = [(f"cerca_{MARK}", {})]
+    ask(guest)
+    rows = audit_log.get_recent(thread_id=f"guest-{session_of(guest)}")
+    assert rows and MARK not in json.dumps(rows) and rows[0]["tool_name"] == "tool non consentito"
+
+
+def test_the_admin_does_not_open_the_conversation_of_a_guest(owner, guest, model):
+    ask(guest)
+    thread = f"guest-{session_of(guest)}"
+    for path in ("", "/stream", "/modes"):
+        assert owner.get(f"/v1/threads/{thread}{path}").status_code == 404, path
+
+
+def test_a_guest_does_not_learn_its_session(guest, owner):
+    assert guest.get("/v1/auth/me").json()["session_id"] is None
+    assert owner.get("/v1/auth/me").json()["session_id"]

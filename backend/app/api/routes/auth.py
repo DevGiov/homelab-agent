@@ -103,8 +103,10 @@ def _https(request: Request) -> bool:
 
 def _enter(request: Request, response: Response, user: store.User) -> Dict[str, Any]:
     client = clean_text(request.headers.get("user-agent", ""))[:200]
-    for name, value, lasts in ((auth.COOKIE, store.open_session(user.id, client), store.SESSION_MAX),
-                               (auth.KNOWN_COOKIE, store.remember_browser(user.id), store.KNOWN_MAX)):
+    cookies = [(auth.COOKIE, store.open_session(user.id, client), store.SESSION_MAX)]
+    if roles.role_of(user.role) is roles.ADMIN:  # quello di un ospite toglierebbe all'amministratore la sua protezione
+        cookies.append((auth.KNOWN_COOKIE, store.remember_browser(user.id), store.KNOWN_MAX))
+    for name, value, lasts in cookies:
         response.set_cookie(name, value, max_age=int(lasts.total_seconds()), httponly=True, samesite="strict",
                             secure=_https(request), path="/v1")
     return {"user": {"id": user.id, "name": user.name}}
@@ -128,7 +130,8 @@ def still_open() -> None:
 @router.get("/me")
 def me(caller: Caller = Depends(any_caller)) -> Dict[str, Any]:
     user = caller.user
-    return {"login": user is not None, "session_id": caller.session_id,
+    # La conversazione di un ospite nasce dall'id della sua sessione: non serve che lo conosca
+    return {"login": user is not None, "session_id": caller.session_id if caller.role is roles.ADMIN else None,
             "user": {"id": user.id, "name": user.name} if user else None, "role": caller.role.id if user else None}
 
 

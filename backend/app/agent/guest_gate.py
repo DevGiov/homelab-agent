@@ -11,8 +11,15 @@ if TYPE_CHECKING:
 # Il motivo per cui il server ferma il turno di un ospite (`StreamSession.halted`)
 BUSY, TIMEOUT, REVOKED = "busy", "timeout", "revoked"
 
+# L'id della conversazione di un ospite comincia così, e nessun'altra
+THREAD_PREFIX = "guest-"
+
 lock = threading.RLock()
 _current: Optional["StreamSession"] = None
+
+
+def is_guest_thread(thread_id: Optional[str]) -> bool:
+    return bool(thread_id) and thread_id.startswith(THREAD_PREFIX)
 
 
 def current() -> Optional["StreamSession"]:

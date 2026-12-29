@@ -133,6 +133,15 @@ def _status_detail(status: int, body: str) -> str:
     return f"{status}{_error_labels(body)}" if _quiet_call() else f"{status}: {body[:300]}"
 
 
+def _stopped(sess: Any) -> bool:
+    """Il turno è stato fermato. Le chiamate interne di un turno (giudice, riparazione) non hanno la sua sessione: per un
+    ospite, che lascia il posto subito, lo dice la funzione del suo turno."""
+    if sess is not None and sess.is_stopped():
+        return True
+    aborted = gate.background_var.get() if user_roles.current() is not None else None
+    return bool(aborted and aborted())
+
+
 def _exception_text(e: Exception) -> str:
     """Di un'eccezione: il messaggio, o solo il tipo se può ripetere la richiesta o la risposta."""
     return type(e).__name__ if _quiet_call() else str(e)
@@ -391,7 +400,7 @@ class LLMProvider(ABC):
                                        f"{result['error']}; {again if retry else 'nessun altro tentativo'}")
                     if retry:
                         account(result, start)
-                        if sess is not None and sess.is_stopped():
+                        if _stopped(sess):
                             # Fermato tra l'errore e il nuovo tentativo: uno stop non è un errore
                             return {"content": "", "reasoning_content": result["reasoning_content"],
                                     "metrics": result["metrics"]}
@@ -1116,7 +1125,7 @@ class OpenAICompatProvider(LLMProvider):
                                       json_schema=json_schema, tools=tools, tool_choice=tool_choice)
 
         sess = current_session_var.get()
-        if sess and sess.is_stopped():
+        if _stopped(sess):
             return {"content": "", "reasoning_content": "", "metrics": {}}
 
         start_t = time.time()
@@ -1182,10 +1191,10 @@ class OpenAICompatProvider(LLMProvider):
         failure: Optional[Tuple[str, Optional[str]]] = None
         finished = False
         for line in res.iter_lines():
+            if _stopped(sess):
+                logger.info(f"[{self.name}] LLM stream interrotto da session stop")
+                break
             if sess:
-                if sess.is_stopped():
-                    logger.info(f"[{self.name}] LLM stream interrotto da session stop")
-                    break
                 sess.pause_event.wait(timeout=300)
                 if sess.is_stopped():
                     break
@@ -1234,7 +1243,7 @@ class OpenAICompatProvider(LLMProvider):
                     break  # chiusa la connessione, il server smette di generare
                 cut = False
 
-        if sess and sess.is_stopped():
+        if _stopped(sess):
             failure = None  # uno stop chiude lo stream dove vuole: non è un errore
         elif failure is None and not finished and not cut and self.llama_cpp:
             # llama.cpp chiude ogni risposta con `finish_reason` e `[DONE]`: senza nessuno dei due è a metà. Per gli altri

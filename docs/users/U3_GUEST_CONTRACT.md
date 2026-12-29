@@ -58,3 +58,15 @@ Il login di un ospite usa le stesse difese di oggi (`throttle`, tempo costante).
 ## 7. Prove
 
 Ogni riga di questo documento che dice «non può», «solo» o «mai» ha un test che fallisce se si toglie la regola. In più: due ospiti insieme, un ospite che rimanda un `thread_id` nel corpo (422), una sessione di ospite aperta mentre l'utente viene eliminato (lo stream si ferma entro 5 s), `LOGIN_REQUIRED` con `users.db` vuoto.
+
+## 8. Com'è costruito (29/12/2026)
+
+Letture più strette o scelte fatte costruendo:
+
+- **Modello di casa:** un provider non cloud, con un indirizzo interno e che può ricevere dati privati. Ragionamento basso, non spento: su cinque domande con ricerca, spento ne sbagliava due e una volta ha risposto in inglese.
+- **Chi passa davanti:** turni, chiamate, task e automazioni dell'amministratore. Se l'ospite chiude la pagina, il suo turno si ferma.
+- **Pagina ricaricata:** ricomincia da capo, e il server dimentica ciò che c'era.
+- **Ricerca:** senza Brave (a pagamento) e senza la cache comune.
+- Un ospite scaduto che prova a entrare legge «Nome o password sbagliati».
+
+Provato in Chromium con modello e ricerca veri: creazione, login a 390 px, ricerca, domande sul proprietario, route chiuse, precedenza dell'amministratore, ricarica, eliminazione con l'ospite dentro. Non provato: Safari.

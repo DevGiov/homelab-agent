@@ -106,16 +106,17 @@ class ToolRegistryManager:
                       provenance=provenance, compensation=compensation, review=review)
         role = roles.current()
         if role is not None and role.tools is not None and tool_name not in role.tools:
-            return self._refused_to_guest(tool_name, args, thread_id, mode)
+            return self._refused_to_guest(args, thread_id, mode)
         try:
             return self._execute(tool_name, args, allowed_registries, **passed)
         except approvals.NotForGuests:
-            return self._refused_to_guest(tool_name, args, thread_id, mode)
+            return self._refused_to_guest(args, thread_id, mode)
 
     @staticmethod
-    def _refused_to_guest(tool_name: str, args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:
+    def _refused_to_guest(args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:
         refused = {"error": GUEST_REFUSED, "blocked_by_guardrail": True}
-        audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry="guest", result=refused,
+        # Il nome l'ha scritto il modello, forse con parole dell'ospite: nell'audit non resta
+        audit_log.log_tool_call("tool non consentito", args, thread_id=thread_id, mode=mode, registry="guest", result=refused,
                                 is_error=True, duration_ms=0)
         return refused
 
