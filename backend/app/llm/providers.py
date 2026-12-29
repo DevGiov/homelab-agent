@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
@@ -27,9 +27,11 @@ from app.llm.model_availability import availability_fields, unavailable_reason
 from app.llm.reasoning import Reasoning, resolve
 from app.llm.roles import check_role
 from app.observability.turns import record_llm_call
+from app.registry.search_security import internal_host_reason
 from app.security import provider_grant
 from app.security.flows import Destination, FlowDenied, Label, Tag, can_flow, provider_destination
 from app.tasks import gate
+from app.users import roles as user_roles
 
 logger = logging.getLogger("providers")
 
@@ -131,6 +133,15 @@ def _status_detail(status: int, body: str) -> str:
     return f"{status}{_error_labels(body)}" if _quiet_call() else f"{status}: {body[:300]}"
 
 
+def _stopped(sess: Any) -> bool:
+    """Il turno è stato fermato. Le chiamate interne di un turno (giudice, riparazione) non hanno la sua sessione: per un
+    ospite, che lascia il posto subito, lo dice la funzione del suo turno."""
+    if sess is not None and sess.is_stopped():
+        return True
+    aborted = gate.background_var.get() if user_roles.current() is not None else None
+    return bool(aborted and aborted())
+
+
 def _exception_text(e: Exception) -> str:
     """Di un'eccezione: il messaggio, o solo il tipo se può ripetere la richiesta o la risposta."""
     return type(e).__name__ if _quiet_call() else str(e)
@@ -193,6 +204,17 @@ class LLMProvider(ABC):
         if self.clearance is not None:
             return Destination(f"provider:{self.name}", "model", self.clearance)
         return provider_destination(self.name)
+
+    def in_house(self) -> bool:
+        """Il modello gira in casa, senza costi: solo lui serve gli ospiti (app.users.roles). Falso di base, e per un
+        provider cloud."""
+        return False
+
+    def _address_in_house(self, base_url: str) -> bool:
+        """Un indirizzo della rete locale a cui l'amministratore affida dati privati: il livello serve perché un
+        indirizzo locale può essere un proxy verso un servizio cloud."""
+        host = urlparse(base_url).hostname
+        return bool(host) and internal_host_reason(host) is not None and self.destination().clearance >= Label.PRIVATE
 
     def effective_model(self, model: Optional[str] = None) -> str:
         """Il modello di una richiesta: quello chiesto, altrimenti DEFAULT_MODEL, altrimenti uno di quelli che il
@@ -283,6 +305,10 @@ class LLMProvider(ABC):
         aspetta che la conversazione non stia usando il modello; se intanto il task viene fermato non parte ('error').
         """
         check_role(role)
+        guest = user_roles.current()
+        if guest is not None and not self.in_house():
+            # Vale per ogni chiamata del turno, ripieghi e modelli dei ruoli compresi: un ospite non spende
+            raise LLMUnavailableError(f"il provider '{self.name}' non è in casa: un ospite non lo può usare")
         own = self.destination()
         destination = provider_grant.call_destination(self.name, own, tag)
         decision = can_flow(tag, destination)
@@ -298,6 +324,11 @@ class LLMProvider(ABC):
             # Una chiamata diretta al provider è di servizio (il router): il livello configurato per il suo ruolo, se c'è
             from app.agent.turn_reasoning import service_level
             reasoning = resolve(model, service_level(role) if self.reasoning_controls else "off", temperature=temperature)
+        if guest is not None:
+            if (stopped := gate.background_var.get()) and stopped():
+                return _failed("turno dell'ospite fermato")  # nemmeno le chiamate di servizio partono più
+            if guest.max_answer_tokens:
+                max_tokens = min(max_tokens, guest.max_answer_tokens + (reasoning.budget if reasoning.enabled else 0))
         # Il contesto del turno (W23): la forma del prompt e il ruolo della chiamata, per `context_usage` delle metriche
         sess = current_session_var.get()
         if sess is not None:
@@ -369,7 +400,7 @@ class LLMProvider(ABC):
                                        f"{result['error']}; {again if retry else 'nessun altro tentativo'}")
                     if retry:
                         account(result, start)
-                        if sess is not None and sess.is_stopped():
+                        if _stopped(sess):
                             # Fermato tra l'errore e il nuovo tentativo: uno stop non è un errore
                             return {"content": "", "reasoning_content": result["reasoning_content"],
                                     "metrics": result["metrics"]}
@@ -883,6 +914,9 @@ class OpenAICompatProvider(LLMProvider):
     # `GET /models` dichiara per modello se accetta immagini (`capabilities.vision`, `architecture.input_modalities`)
     reads_model_metadata = True
 
+    def in_house(self) -> bool:
+        return self._address_in_house(self.base_url)
+
     def __init__(self, base_url: str, default_model: str, name: str = "openai-compat", timeout: float = 120.0, *,
                  api_key: str = "", llama_cpp: bool = True):
         self.base_url = base_url.rstrip("/")
@@ -1091,7 +1125,7 @@ class OpenAICompatProvider(LLMProvider):
                                       json_schema=json_schema, tools=tools, tool_choice=tool_choice)
 
         sess = current_session_var.get()
-        if sess and sess.is_stopped():
+        if _stopped(sess):
             return {"content": "", "reasoning_content": "", "metrics": {}}
 
         start_t = time.time()
@@ -1157,10 +1191,10 @@ class OpenAICompatProvider(LLMProvider):
         failure: Optional[Tuple[str, Optional[str]]] = None
         finished = False
         for line in res.iter_lines():
+            if _stopped(sess):
+                logger.info(f"[{self.name}] LLM stream interrotto da session stop")
+                break
             if sess:
-                if sess.is_stopped():
-                    logger.info(f"[{self.name}] LLM stream interrotto da session stop")
-                    break
                 sess.pause_event.wait(timeout=300)
                 if sess.is_stopped():
                     break
@@ -1209,7 +1243,7 @@ class OpenAICompatProvider(LLMProvider):
                     break  # chiusa la connessione, il server smette di generare
                 cut = False
 
-        if sess and sess.is_stopped():
+        if _stopped(sess):
             failure = None  # uno stop chiude lo stream dove vuole: non è un errore
         elif failure is None and not finished and not cut and self.llama_cpp:
             # llama.cpp chiude ogni risposta con `finish_reason` e `[DONE]`: senza nessuno dei due è a metà. Per gli altri
@@ -1437,6 +1471,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
         429: "limite di richieste o quota raggiunto",
     }
 
+    def in_house(self) -> bool:
+        return False  # si paga, qualunque sia il suo indirizzo
+
     def __init__(self, base_url: str, models: List[str], name: str, *, api_key: str = "", access_key: str = "",
                  secret_key: str = "", session_token: str = "", region: str = "", service: str = "bedrock",
                  timeout: float = 120.0, clock=None,
@@ -1582,6 +1619,9 @@ class CloudOpenAIProvider(OpenAICompatProvider):
 
 class OllamaProvider(LLMProvider):
     """Adapter per Ollama via API nativa (/api/chat)."""
+
+    def in_house(self) -> bool:
+        return self._address_in_house(self.base_url)
 
     def __init__(self, base_url: str, default_model: str, name: str = "ollama", timeout: float = 120.0):
         self.base_url = base_url.rstrip("/")

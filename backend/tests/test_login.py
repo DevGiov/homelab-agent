@@ -54,7 +54,8 @@ def test_before_the_first_user_nothing_changes():
     assert client.get("/v1/auth/open").status_code == 204
     assert client.get("/v1/threads", headers={"X-API-Key": KEY}).status_code == 200
     assert client.get("/v1/threads").status_code == 401
-    assert client.get("/v1/auth/me", headers={"X-API-Key": KEY}).json() == {"login": False, "session_id": None, "user": None}
+    assert client.get("/v1/auth/me", headers={"X-API-Key": KEY}).json() == {"login": False, "session_id": None, "user": None,
+                                                                              "role": None}
     assert client.get("/v1/auth/keys", headers={"X-API-Key": KEY}).json()["detail"]["code"] == "no_login"
 
 

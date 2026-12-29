@@ -11,6 +11,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 from app.memory import thread_store
 from app.registry.base import current_thread_var
 from app.ui import surfaces
+from app.users import roles
 
 # Vero nei thread di un turno in incognito. Un contextvar suo: le verifiche interne tolgono la sessione dal loro thread,
 # ma restano parte del turno
@@ -124,5 +125,7 @@ def refusal(tool_name: str, thread_id: Optional[str] = None) -> Optional[str]:
 
 
 def offered_tools(tools: List[Dict[str, Any]], thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """I tool da mandare al modello: senza quelli che l'esecuzione rifiuterebbe."""
-    return [t for t in tools if refusal(t["name"], thread_id) is None]
+    """I tool da mandare al modello: senza quelli che l'esecuzione rifiuterebbe, e per un ospite solo quelli del suo ruolo."""
+    role = roles.current()
+    return [t for t in tools if refusal(t["name"], thread_id) is None
+            and (role is None or role.tools is None or t["name"] in role.tools)]

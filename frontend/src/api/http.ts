@@ -1,5 +1,5 @@
 // Client HTTP comune su fetch: base URL, accesso (API key o cookie di sessione), timeout ed errori del backend come ApiError.
-import { API_KEY_STORAGE, getAccess, lock, markUsed, resetAccess, sessionNumber, setLogin } from './access';
+import { API_KEY_STORAGE, getAccess, lock, markUsed, resetAccess, sessionNumber, recheckRole, setConfigured, setLogin } from './access';
 
 export const API_BASE: string = import.meta.env.VITE_API_BASE || '/v1';
 
@@ -46,7 +46,8 @@ async function loadApiConfig(): Promise<void> {
 export function initApiConfig(): Promise<void> {
   resetAccess();
   configApiKey = '';
-  configReady = loadApiConfig();
+  setConfigured(false);
+  configReady = loadApiConfig().finally(() => setConfigured(true));
   return configReady;
 }
 
@@ -92,7 +93,9 @@ export async function fetchWithKey(url: string, { headers, ...init }: KeyedInit 
   await configReady;
   const send = (key: string) =>
     fetch(url, { ...init, credentials: 'same-origin', headers: key ? { ...headers, 'X-API-Key': key } : { ...headers } });
-  const done = (res: Response) => {
+  const done = async (res: Response) => {
+    // Il cookie ora è di un ospite (entrato da un'altra scheda): si richiede chi è
+    if (res.status === 403 && (await responseCode(res)) === 'not_allowed') recheckRole();
     if (res.ok && !OPEN_PATHS.some((path) => url.startsWith(path))) markUsed();
     return res;
   };

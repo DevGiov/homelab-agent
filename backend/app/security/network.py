@@ -21,6 +21,7 @@ il dominio e tutti i suoi sottodomini) o un indirizzo IP. Niente porte né perco
 from __future__ import annotations
 
 import contextvars
+import http.client
 import ipaddress
 import logging
 import re
@@ -35,7 +36,8 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, Optional, Seque
 from urllib.parse import urljoin, urlparse
 
 from app.core.config import settings
-from app.registry.search_security import internal_host_reason
+from app.registry.search_security import connect_public, internal_host_reason
+from app.users import roles
 
 logger = logging.getLogger("network")
 
@@ -241,6 +243,9 @@ def _host_of(url: str) -> Tuple[str, str]:
 
 
 def is_listed(host: str) -> bool:
+    """Ammesso senza chiedere. Per un ospite nessun host lo è: la lista dell'amministratore apre anche la rete locale."""
+    if roles.current() is not None:
+        return False
     return _matches_any(host, _scope_hosts.get()) or _matches_any(host, allowed_patterns())
 
 
@@ -315,9 +320,29 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _public(connection_class: type) -> Any:
+    def connect(*args: Any, **kwargs: Any) -> http.client.HTTPConnection:
+        connection = connection_class(*args, **kwargs)
+        connection._create_connection = connect_public
+        return connection
+    return connect
+
+
+class _PublicHTTP(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_public(http.client.HTTPConnection), req)
+
+
+class _PublicHTTPS(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_public(http.client.HTTPSConnection), req, context=self._context)
+
+
 def _open(request: urllib.request.Request, timeout: float):
-    """Unico punto che apre una connessione (sostituito nei test)."""
-    return urllib.request.build_opener(_NoRedirect).open(request, timeout=timeout)
+    """Unico punto che apre una connessione (sostituito nei test). Solo un host ammesso può stare nella rete di casa: per gli
+    altri l'indirizzo si controlla di nuovo mentre ci si collega."""
+    handlers = [] if is_listed(_host_of(request.full_url)[1]) else [_PublicHTTP, _PublicHTTPS, urllib.request.ProxyHandler({})]
+    return urllib.request.build_opener(_NoRedirect, *handlers).open(request, timeout=timeout)
 
 
 def _redirect_hop_allowed(url: str) -> None:

@@ -9,6 +9,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from starlette.requests import HTTPConnection
 
+from app.agent import guest_gate
 from app.core.config import settings
 from app.devices import auth
 from app.devices.registry import Device
@@ -34,17 +35,39 @@ def calling_device(credentials: Optional[HTTPAuthorizationCredentials] = Securit
     return device
 
 
-def current_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header)) -> Caller:
-    """Chi chiama: una sessione, una chiave con nome o, finché non esiste un utente, la chiave dell'installazione."""
+def _identified(conn: HTTPConnection, x_api_key: Optional[str], *, guests: bool) -> Caller:
     try:
-        conn.state.caller = user_auth.identify(conn, x_api_key)
+        conn.state.caller = user_auth.identify(conn, x_api_key, guests=guests)
         return conn.state.caller
     except user_auth.Refused as e:
         raise HTTPException(status_code=e.status, detail={"code": e.code, "message": e.message}) from None
 
 
-def verify_api_key(caller: Caller = Depends(current_caller)) -> Caller:
-    """La dipendenza dei router: senza un accesso valido non si passa."""
+def current_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header)) -> Caller:
+    """Chi chiama: una sessione, una chiave con nome o, finché non esiste un utente, la chiave dell'installazione. Un
+    ospite riceve 403: le route che lo accettano usano `any_caller` o `signed_in`."""
+    return _identified(conn, x_api_key, guests=False)
+
+
+def any_caller(conn: HTTPConnection, x_api_key: Optional[str] = Security(api_key_header)) -> Caller:
+    """Come `current_caller`, ma passa anche un ospite."""
+    return _identified(conn, x_api_key, guests=True)
+
+
+def signed_in(caller: Caller = Depends(any_caller)) -> Caller:
+    """La dipendenza delle route aperte a un ospite: chi chiama ha un utente. Prima che ne esista uno queste pagine non
+    hanno niente da mostrare."""
+    if caller.user is None:
+        raise HTTPException(status_code=409, detail={"code": "no_login",
+                                                     "message": "Non c'è ancora un accesso: crealo dalle impostazioni."})
+    return caller
+
+
+def verify_api_key(conn: HTTPConnection, caller: Caller = Depends(current_caller)) -> Caller:
+    """La dipendenza dei router: senza un accesso valido da amministratore non si passa. La conversazione di un ospite non
+    esiste nemmeno per lui (USERS_DESIGN, 8)."""
+    if guest_gate.is_guest_thread(conn.path_params.get("thread_id")):
+        raise HTTPException(status_code=404, detail={"code": "not_found", "message": "Conversazione non trovata."})
     return caller
 
 

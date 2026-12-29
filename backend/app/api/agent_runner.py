@@ -46,6 +46,7 @@ from app.projects import execution as project_execution
 from app.security import detectors, flows, provider_grant
 from app.security.flows import Tag
 from app.ui import blocks, choices, surfaces
+from app.users import roles as user_roles
 
 logger = logging.getLogger("api")
 
@@ -135,6 +136,12 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
 
     Un segreto che l'utente scrive lui stesso resta `private` (lo vede il modello locale, non esce): `secret` è per i
     segreti che il codice tiene fuori da ogni prompt."""
+    if user_roles.current() is not None:
+        # Ciò che scrive un ospite è contenuto di altri; niente si legge dalla memoria o dal database
+        found = detectors.tag_for(task or "", "messaggio", [])
+        if found.label == flows.Label.SECRET:
+            found = flows.Tag(flows.Label.PRIVATE, found.untrusted, found.reasons)
+        return flows.join(flows.tag_of(flows.Label.PUBLIC, "ospite", untrusted=True), found)
     if sensitivity and not incognito:
         previous = thread_store.get_thread_sensitivity(thread_id)
         if previous != sensitivity:

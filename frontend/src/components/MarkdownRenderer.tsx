@@ -48,6 +48,8 @@ const HEADING_STYLES: Record<number, string> = {
 
 /** Il testo intero della risposta, per sapere se il recinto di un blocco è chiuso. */
 const ContentContext = createContext('');
+/** Vero per la pagina di un ospite: niente che chiami il backend o carichi da un altro host. */
+const SandboxContext = createContext(false);
 /** Di quanto scendono i titoli della risposta (vedi `heading`). */
 const HeadingShiftContext = createContext(0);
 
@@ -99,7 +101,9 @@ const COMPONENTS: Components = {
   ),
 
   // Styled Hyperlinks & Event Anchors
-  a: ({ href, children }) => {
+  a: function MarkdownLink({ href, children }) {
+    const sandboxed = useContext(SandboxContext);
+    if (sandboxed && href?.startsWith('#')) return <span>{children}</span>;
     // #event-<uid> scritto dall'agente: un link alla URL del calendario con l'evento, apribile anche in un'altra scheda
     if (href?.startsWith('#event-')) {
       const route = { view: 'calendar', eventUid: href.slice('#event-'.length) } as const;
@@ -136,8 +140,9 @@ const COMPONENTS: Components = {
   // Immagini: quelle dell'app si caricano; quelle di un altro host le scarica il backend, solo da un host ammesso
   // (W25), perché un'immagine caricata dal browser porterebbe al suo host l'indirizzo dell'utente e quello che c'è
   // nell'URL, anche dati privati scritti dal modello su istruzione di una pagina letta (ISS-74)
-  img: ({ src, alt }) => {
-    const source = typeof src === 'string' ? src : undefined;
+  img: function MarkdownImage({ src, alt }) {
+    const sandboxed = useContext(SandboxContext);
+    const source = sandboxed || typeof src !== 'string' ? undefined : src;
     if (isLocalImageSource(source)) {
       return <img src={source} alt={alt ?? ''} loading="lazy" className="max-w-full h-auto rounded-lg my-2" />;
     }
@@ -205,15 +210,18 @@ const COMPONENTS: Components = {
 interface MarkdownRendererProps {
   content: string;
   className?: string;
+  /** Nessuna immagine, scheda o diagramma: ciò che il testo chiede resta testo o codice. */
+  sandboxed?: boolean;
 }
 
 /** `memo`: durante lo streaming si ridisegna solo il testo che cambia, non i messaggi già scritti. */
-export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className = '' }: MarkdownRendererProps) {
+export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className = '', sandboxed = false }: MarkdownRendererProps) {
   const rehypePlugins = useHighlightPlugins(content);
   return (
     // overflow-wrap:anywhere: URL e parole senza spazi vanno a capo dentro il fumetto; i blocchi di codice no (white-space: pre),
     // scorrono nel loro riquadro. Le tabelle no: le loro celle tengono una larghezza minima e la tabella scorre di lato
     <div className={`markdown-body stack-y-2 text-fg [overflow-wrap:anywhere] ${className}`}>
+      <SandboxContext.Provider value={sandboxed}>
       <ContentContext.Provider value={content}>
       <HeadingShiftContext.Provider value={3 - shallowestHeading(content)}>
       <ReactMarkdown
@@ -225,6 +233,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
       </ReactMarkdown>
       </HeadingShiftContext.Provider>
       </ContentContext.Provider>
+      </SandboxContext.Provider>
     </div>
   );
 });
@@ -241,6 +250,7 @@ function MarkdownPre({ node: _node, children, ...props }: React.ComponentProps<'
 
 function MarkdownCode({ node, className, children, ...props }: React.ComponentProps<'code'> & { node?: { position?: { start: { offset?: number }; end: { offset?: number } } } }) {
   const content = useContext(ContentContext);
+  const sandboxed = useContext(SandboxContext);
   const match = /language-(\w+)/.exec(className || '');
   const rawText = extractText(children).replace(/\n$/, '');
 
@@ -262,7 +272,7 @@ function MarkdownCode({ node, className, children, ...props }: React.ComponentPr
     lang === 'automation' ||
     Boolean(className?.includes('automation_proposal') || className?.includes('automation-proposal'));
 
-  if (isAutomationProposal) {
+  if (isAutomationProposal && !sandboxed) {
     const rawBlock = (
       <CodeBlock language="json" rawCode={rawText}>
         {children}
@@ -284,7 +294,8 @@ function MarkdownCode({ node, className, children, ...props }: React.ComponentPr
   );
 
   // Grafici e diagrammi solo a recinto chiuso: durante lo streaming resta il codice
-  if ((lang === 'chart' || lang === 'mermaid') && fenceIsClosed(content, node?.position?.start.offset, node?.position?.end.offset)) {
+  // Un diagramma Mermaid può chiedere immagini da fuori: per un ospite resta codice
+  if (!sandboxed && (lang === 'chart' || lang === 'mermaid') && fenceIsClosed(content, node?.position?.start.offset, node?.position?.end.offset)) {
     const Block = lang === 'chart' ? ChartBlock : MermaidDiagram;
     return (
       <ErrorBoundary title="Errore nel disegno" fallback={rawBlock}>

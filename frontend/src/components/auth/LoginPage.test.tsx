@@ -127,7 +127,7 @@ function Draft() {
 
 describe('sessione finita con l\'app aperta', () => {
   it('copre l\'app senza smontarla, la rende inerte e al rientro ridà la bozza e il focus', async () => {
-    fakeInstallation({ 'GET /v1/threads': () => jsonResponse([]) });
+    const { state } = fakeInstallation({ 'GET /v1/threads': () => jsonResponse([]) }, { signedIn: true });
     await initApiConfig();
     const { container } = render(
       <AuthGate>
@@ -135,10 +135,12 @@ describe('sessione finita con l\'app aperta', () => {
       </AuthGate>,
     );
     const other = document.body.appendChild(document.createElement('div'));
-    const draft = screen.getByLabelText('Messaggio') as HTMLTextAreaElement;
+    // Con un utente l'app si monta quando si sa chi è entrato
+    const draft = (await screen.findByLabelText('Messaggio')) as HTMLTextAreaElement;
     fireEvent.change(draft, { target: { value: 'una bozza a metà' } });
     draft.focus();
     markUsed();
+    state.signedIn = false;
 
     await act(async () => void (await http.get('/threads').catch(() => {})));
 

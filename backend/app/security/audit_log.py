@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
 from app.memory import chat_modes
+from app.users import roles
 
 logger = logging.getLogger("audit_log")
 
@@ -74,6 +75,9 @@ def log_tool_call(
     if chat_modes.incognito_turn():
         # Resta che un tool è stato chiamato, non con cosa né con che risultato
         arguments, result = {"incognito": True}, None
+    if roles.current() is not None:
+        # Il turno di un ospite: resta anche chi era, mai il testo
+        arguments, result = {"incognito": True, "guest": roles.actor_var.get()}, None
     try:
         if isinstance(result, (dict, list)):
             result_str = json.dumps(result, ensure_ascii=False, default=str)[:2000]

@@ -16,11 +16,12 @@ import threading
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, List, Optional, Tuple
 
-from app.agent import background_gate
+from app.agent import background_gate, guest_gate
 from app.agent.context_usage import ContextUsage
 from app.agent.reasoning_record import ReasoningRecord
 from app.security import flows
 from app.security.provider_grant import ProviderGrant
+from app.users import roles
 
 logger = logging.getLogger(__name__)
 
@@ -82,6 +83,7 @@ class StreamSession:
         # L'utente ha chiesto questa risposta al provider scelto, oltre il suo livello o il tetto (app.security.provider_grant)
         self.provider_grant: Optional[ProviderGrant] = None
         self.deleted = False  # la conversazione è stata eliminata mentre il turno lavorava
+        self.halted: Optional[str] = None  # perché il server ha fermato il turno di un ospite (app.agent.guest_gate)
         self.final_response: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
@@ -440,16 +442,23 @@ def create_session(thread_id: str, task: str = "", mode: Optional[str] = None) -
     """Registra lo stream di un turno e lo segna attivo per il lavoro in background.
 
     Non lo lega al contesto di chi chiama (un thread che vive oltre il turno, come quello di un canale): una sessione
-    fermata resterebbe lì e fermerebbe il lavoro successivo. `current_session_var` la imposta chi esegue il turno."""
+    fermata resterebbe lì e fermerebbe il lavoro successivo. `current_session_var` la imposta chi esegue il turno.
+
+    Il turno di un ospite non conta per il lavoro in background, così «c'è un turno in corso» vuol dire un turno
+    dell'amministratore; uno dell'amministratore ferma quello di un ospite."""
     with _sessions_lock:
         _forget_finished()
         previous = _active_sessions.get(thread_id)
         sess = StreamSession(thread_id, task=task, mode=mode)
         _active_sessions[thread_id] = sess
     # Prima il nuovo, poi la chiusura del vecchio: il contatore non passa da zero mentre si sostituisce la sessione
-    sess._account_turn()
+    admin = roles.current() is None
+    if admin:
+        sess._account_turn()
     if previous is not None:
         previous._close_turn()
+    if admin:
+        guest_gate.preempt()  # dopo il conto: chi controlla «è libero?» sotto il lock lo vede o viene fermato
     return sess
 
 

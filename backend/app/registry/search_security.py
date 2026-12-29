@@ -10,8 +10,11 @@ from __future__ import annotations
 import ipaddress
 import logging
 import socket
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
+
+import requests
+import urllib3
 
 logger = logging.getLogger("search_security")
 
@@ -61,12 +64,24 @@ UNTRUSTED_CONTEXT_HEADER = (
 )
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _embedded_ipv4(addr: ipaddress.IPv6Address) -> Optional[ipaddress.IPv4Address]:
+    """L'indirizzo IPv4 a cui porta un IPv6 che lo contiene (mappato, 6to4, Teredo, NAT64)."""
+    if addr in _NAT64:
+        return ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+    return addr.ipv4_mapped or addr.sixtofour or (addr.teredo[1] if addr.teredo else None)
+
+
 def is_private_address(addr: ipaddress._BaseAddress) -> bool:
     """Verifica se l'indirizzo IP appartiene a reti private, loopback, link-local o riservate."""
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
+    if isinstance(addr, ipaddress.IPv6Address):
+        addr = _embedded_ipv4(addr) or addr
     return (
         addr.is_private
+        # Anche ciò che non è privato ma nemmeno di Internet, come 100.64.0.0/10 (le reti Tailscale)
+        or not addr.is_global
         or addr.is_loopback
         or addr.is_link_local
         or addr.is_reserved
@@ -89,6 +104,75 @@ def resolve_hostname_ips(hostname: str) -> List[ipaddress._BaseAddress]:
         except Exception:
             continue
     return out
+
+
+class InternalAddress(OSError):
+    """Il nome porta a un indirizzo che non è di Internet: la connessione non parte."""
+
+
+def connect_public(address: Tuple[str, int], timeout: Any = None, source_address: Any = None,
+                   socket_options: Any = None) -> socket.socket:
+    """Una connessione solo verso Internet. Risolve il nome una volta, controlla e si collega a quegli stessi indirizzi: un
+    nome che al controllo (`is_safe_url`) era pubblico e un istante dopo porta in casa non passa."""
+    from urllib3.util.connection import create_connection
+
+    host, port = address
+    infos = socket.getaddrinfo(host.strip("[]"), port, type=socket.SOCK_STREAM)
+    ips = list(dict.fromkeys(info[4][0] for info in infos))
+    if not ips or any(is_private_address(ipaddress.ip_address(ip.partition("%")[0])) for ip in ips):
+        raise InternalAddress(f"'{host}' porta a un indirizzo che non è di Internet")
+    failure: Optional[OSError] = None
+    for ip in ips:
+        try:
+            return create_connection((ip, port), *(() if timeout is None else (timeout,)), source_address=source_address,
+                                     socket_options=socket_options)
+        except OSError as e:
+            failure = e
+    raise failure or OSError(f"'{host}' non raggiungibile")
+
+
+def public_session() -> requests.Session:
+    """Una sessione HTTP che si collega solo a Internet, con `connect_public`. Senza i proxy dell'ambiente, che si
+    collegherebbero al posto suo."""
+    session = requests.Session()
+    session.trust_env = False
+    for scheme in ("http://", "https://"):
+        session.mount(scheme, _PublicAdapter())
+    return session
+
+
+def _public_socket(connection: Any) -> socket.socket:
+    try:
+        timeout = connection.timeout if isinstance(connection.timeout, (int, float)) else None
+        return connect_public((connection.host, connection.port), timeout, connection.source_address, connection.socket_options)
+    except socket.timeout as e:
+        raise urllib3.exceptions.ConnectTimeoutError(connection, str(e)) from e
+    except OSError as e:
+        raise urllib3.exceptions.NewConnectionError(connection, str(e)) from e
+
+
+class _PublicHTTP(urllib3.connection.HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        return _public_socket(self)
+
+
+class _PublicHTTPS(urllib3.connection.HTTPSConnection):
+    def _new_conn(self) -> socket.socket:
+        return _public_socket(self)
+
+
+class _HTTPPool(urllib3.HTTPConnectionPool):
+    ConnectionCls = _PublicHTTP
+
+
+class _HTTPSPool(urllib3.HTTPSConnectionPool):
+    ConnectionCls = _PublicHTTPS
+
+
+class _PublicAdapter(requests.adapters.HTTPAdapter):
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _HTTPPool, "https": _HTTPSPool}
 
 
 def internal_host_reason(host: str) -> Optional[str]:

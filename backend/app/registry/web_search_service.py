@@ -48,6 +48,7 @@ from app.registry.search_ranking import (
 )
 from app.registry.search_relevance import RelevanceJudge
 from app.registry.search_security import is_safe_url, sanitize_source_url
+from app.users import roles
 
 logger = logging.getLogger("web_search_service")
 
@@ -167,7 +168,10 @@ def no_relevant_notice(query: str, discarded: int, modes: set, engines) -> str:
 
 
 def _cached(provider: str, query: str, language: Optional[str], time_filter: Optional[str], count: int, call):
-    """Una chiamata a un provider, dalla cache se identica a una recente (stessa query, lingua, filtro, conteggio)."""
+    """Una chiamata a un provider, dalla cache se identica a una recente (stessa query, lingua, filtro, conteggio). La
+    ricerca di un ospite non legge né scrive la cache: porterebbe le ricerche dell'amministratore."""
+    if roles.current() is not None:
+        return call()
     return search_cache.cached_call(provider, query, language, time_filter, count, call)
 
 
@@ -225,7 +229,7 @@ def search_with_fallback(
 
     # 0. Brave, se attivo, con la chiave e dentro il budget: una chiamata per query. Solo se non ha dato nulla di
     # pertinente e senza errori, una seconda con la query senza virgolette o nella lingua di ripiego
-    if search_config.is_ready():
+    if search_config.is_ready() and roles.current() is None:  # Brave si paga: gli ospiti non spendono
         brave_queries = [(query, primary_lang)]
         unquoted = " ".join(query.replace('"', ' ').replace("'", ' ').split())
         if unquoted != query:

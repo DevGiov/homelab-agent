@@ -73,6 +73,7 @@ from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import AUTOMATION_INPUT_ORIGIN, PREFETCH_ORIGIN, Provenance, guarded_spans
 from app.ui import blocks, choices, surfaces
+from app.users import roles as user_roles
 
 logger = logging.getLogger("agent_loop")
 
@@ -511,6 +512,9 @@ class AgentLoop:
 
     def _persons(self) -> List[str]:
         if self._person_names is None:
+            if user_roles.current() is not None:
+                # I nomi vengono dalla memoria dell'amministratore: per un ospite la maschera di un nome li rivelerebbe
+                return []
             try:
                 from app.memory import facts
                 self._person_names = [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]

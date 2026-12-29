@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
 
-from app.registry.search_security import is_safe_url
+from app.registry.search_security import is_safe_url, public_session
 
 logger = logging.getLogger(__name__)
 
@@ -152,7 +152,7 @@ def fetch_webpage_content(url: str, timeout: int = 8, max_bytes: int = _MAX_PAGE
             return _empty_result(current_url, "Blocked by SSRF policy")
 
         try:
-            res = requests.get(current_url, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+            res = public_session().get(current_url, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
             if res.status_code in (301, 302, 303, 307, 308):
                 location = res.headers.get("Location")
                 res.close()

@@ -38,12 +38,14 @@ from app.security.auto_mode_config import config as auto_mode_config
 from app.tasks import gate
 from app.tasks import store as task_store
 from app.ui import surfaces
+from app.users import roles
 
 logger = logging.getLogger("registry_manager")
 
 PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}, the placeholder of a secret removed from what you "
                        "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
                        "it, or tell the user what they have to set by hand.")
+GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
 
 class ToolRegistryManager:
     def __init__(self):
@@ -96,6 +98,35 @@ class ToolRegistryManager:
                      step_run_id: Optional[str] = None, approved_request: Optional[approvals.ApprovalRequest] = None,
                      tag: Optional[Any] = None, clean: bool = False, provenance: Optional[Any] = None,
                      compensation: bool = False, review: Optional[auto_review.ReviewContext] = None) -> Any:
+        """Esegue un tool (`_execute`). Nel turno di un ospite (app.users.roles) parte solo un tool del suo ruolo, col
+        nome esatto (`altro__web_search` non è `web_search`), e il controllo viene prima di tutto il resto; ciò che
+        chiederebbe una conferma è rifiutato, senza crearla."""
+        passed = dict(thread_id=thread_id, mode=mode, security_mode=security_mode, task=task, automation_id=automation_id,
+                      run_id=run_id, step_run_id=step_run_id, approved_request=approved_request, tag=tag, clean=clean,
+                      provenance=provenance, compensation=compensation, review=review)
+        role = roles.current()
+        if role is not None and role.tools is not None and tool_name not in role.tools:
+            return self._refused_to_guest(args, thread_id, mode)
+        try:
+            return self._execute(tool_name, args, allowed_registries, **passed)
+        except approvals.NotForGuests:
+            return self._refused_to_guest(args, thread_id, mode)
+
+    @staticmethod
+    def _refused_to_guest(args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:
+        refused = {"error": GUEST_REFUSED, "blocked_by_guardrail": True}
+        # Il nome l'ha scritto il modello, forse con parole dell'ospite: nell'audit non resta
+        audit_log.log_tool_call("tool non consentito", args, thread_id=thread_id, mode=mode, registry="guest", result=refused,
+                                is_error=True, duration_ms=0)
+        return refused
+
+    def _execute(self, tool_name: str, args: Dict[str, Any], allowed_registries: List[str],
+                 thread_id: Optional[str] = None, mode: Optional[str] = None,
+                 security_mode: str = "normal", task: Optional[str] = None,
+                 automation_id: Optional[str] = None, run_id: Optional[str] = None,
+                 step_run_id: Optional[str] = None, approved_request: Optional[approvals.ApprovalRequest] = None,
+                 tag: Optional[Any] = None, clean: bool = False, provenance: Optional[Any] = None,
+                 compensation: bool = False, review: Optional[auto_review.ReviewContext] = None) -> Any:
         """Individua il registry che possiede il tool, applica i guardrail/approval, esegue e registra l'audit.
 
         `approved_request`: richiesta già approvata dall'utente. Salta la conferma preventiva (resta il

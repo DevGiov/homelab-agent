@@ -10,6 +10,7 @@ from app.agent.turn_reasoning import service_level, valid_difficulty
 from app.llm import roles
 from app.llm.providers import get_provider
 from app.security.flows import Tag
+from app.users import roles as user_roles
 
 logger = logging.getLogger("router")
 
@@ -135,7 +136,9 @@ def route_turn(
     # concettuali li decide il modello (sotto, il ripiego a parole serve solo se la sua chiamata fallisce)
 
     # 1. Classificazione via LLM con le capabilities dinamiche
-    capabilities_str = get_dynamic_capabilities_summary()
+    guest = user_roles.current() is not None
+    # Il riassunto elenca i server collegati e ciò che l'assistente fa per l'amministratore: un ospite sa solo la ricerca
+    capabilities_str = "- Web search" if guest else get_dynamic_capabilities_summary()
 
     extra_instructions = []
     if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"]:
@@ -153,7 +156,7 @@ def route_turn(
             "recognition: when the user says you misunderstood, the name in the earlier messages was probably misheard, so leave it out "
             "of the query and describe what they mean.")
 
-    groups = tool_groups.router_groups()
+    groups = [] if guest else tool_groups.router_groups()
     group_names = [g.name for g in groups]
     groups_section = ""
     groups_schema = ""
