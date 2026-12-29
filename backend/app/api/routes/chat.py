@@ -35,9 +35,13 @@ def _selection(req: ChatRequest) -> Tuple[str, Optional[str]]:
         raise HTTPException(status_code=409, detail={"code": "provider_disabled", "message": str(e)}) from e
 
 
+def _choice(req: ChatRequest) -> Optional[Tuple[str, str]]:
+    return (req.ui_choice.block_id, req.ui_choice.option_id) if req.ui_choice else None
+
+
 def _run(req: ChatRequest, force_mode: Optional[str]) -> ChatResponse:
     provider, model = _selection(req)
-    return run_agent_flow(req.input, req.thread_id, force_mode=force_mode, execute=req.execute,
+    return run_agent_flow(req.input or "", req.thread_id, choice=_choice(req), force_mode=force_mode, execute=req.execute,
                           reasoning_effort=req.reasoning_effort, model=model, incognito=req.incognito,
                           web_search=req.web_search, images=req.images, security_mode=req.security_mode or "auto",
                           sensitivity=req.sensitivity, provider=provider, isolated=req.isolated, clean=req.clean,
@@ -74,7 +78,7 @@ def invoke_endpoint(req: ChatRequest, request: Request = None):
 async def invoke_stream_endpoint(req: ChatRequest, request: Request = None):
     provider, model = _selection(req)
     return run_agent_flow_stream(
-        req.input,
+        req.input or "",
         req.thread_id,
         force_mode=req.force_mode,
         execute=req.execute,
@@ -92,6 +96,7 @@ async def invoke_stream_endpoint(req: ChatRequest, request: Request = None):
         isolated=req.isolated,
         clean=req.clean,
         incognito_keep=req.incognito_keep,
+        choice=_choice(req),
     )
 
 @router.get("/v1/threads/{thread_id}/stream", dependencies=[Depends(verify_api_key)])

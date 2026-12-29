@@ -72,6 +72,7 @@ from app.security import approvals, auto_review, detectors, flows, policy
 from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import AUTOMATION_INPUT_ORIGIN, Provenance, guarded_spans
+from app.ui import blocks, choices, surfaces
 
 logger = logging.getLogger("agent_loop")
 
@@ -305,6 +306,7 @@ class AgentLoop:
         self._persons_unknown = False  # persone della memoria non lette: nessun risultato diventa verificabile
         self._user_texts: Optional[List[str]] = None
         self._forwarded_texts: List[str] = []
+        self._chosen_texts: List[str] = []
         # Ciò che il turno ha letto da contenuto scritto da altri, come coppie [origine, testo]: serve a riconoscere
         # un comando già autorizzato che porta testo venuto da lì (app.security.provenance). I fatti ricordati da
         # contenuto esterno arrivano già tra i delimitatori dentro la memoria richiamata
@@ -354,17 +356,22 @@ class AgentLoop:
         letti dagli step, e nessuna conversazione da cui leggere messaggi. Il budget della run è il task o la run."""
         automation = bool(self.audit.get("automation_id"))
         request = self.meta.get("review_request") or ("" if automation else self.task)
+        choice = self.meta.get("request_choice")
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.audit.get("run_id") or self.meta.get("task_id"), request=request,
             conversation_id=None if automation else (self.meta.get("context_thread_id") or self.thread_id),
             provider=self.meta.get("provider"), model=self.meta.get("model"), request_tag=self.request_tag,
             request_kind="automation" if automation else "user",
             # Una definizione conta come dell'utente solo se lo dice chi ha avviato lo step (`review_source`); un
-            # messaggio inoltrato da un canale l'ha scritto qualcun altro
+            # messaggio inoltrato da un canale l'ha scritto qualcun altro, e così il testo di un pulsante nato da contenuto
+            # non attendibile
             request_trusted=(self.meta.get("review_source") == "user" if automation
-                             else not flows.is_forwarded(self.request_tag)))
+                             else not flows.is_forwarded(self.request_tag) and not (choice or {}).get("untrusted")),
+            request_chosen=bool(choice) and not automation)
 
     def _tool_allowed(self, tool_name: str) -> bool:
+        if tool_name == surfaces.SHOW_UI and self.audit.get("automation_id"):
+            return False  # uno step di automazione non ha uno schermo
         return self.allowed_tools is None or tool_name in self.allowed_tools
 
     # --- sospensione e ripresa ------------------------------------------------
@@ -520,13 +527,14 @@ class AgentLoop:
 
         Non sono dell'utente (revisione di W15, S1 e S2): i messaggi inoltrati da un canale (della conversazione o la
         richiesta stessa) e, in uno step di automazione, il prompt dello step, che porta i dati degli step precedenti e
-        del trigger; lì conta come scritta dall'utente solo la definizione (`meta["review_request"]`)."""
+        del trigger; lì conta come scritta dall'utente solo la definizione (`meta["review_request"]`). Non lo è nemmeno il
+        testo di un pulsante scelto (app.ui.choices): se è nato da contenuto non attendibile, resta da fuori."""
         untrusted = [(origin, text) for origin, text in self.untrusted_texts]
         if self.audit.get("automation_id"):
             untrusted.append((AUTOMATION_INPUT_ORIGIN, self.task))
             return Provenance(tuple(untrusted), (self.meta.get("review_request") or "",))
         if self._user_texts is None:
-            self._user_texts, self._forwarded_texts = [], []
+            self._user_texts, self._forwarded_texts, self._chosen_texts = [], [], []
             # La conversazione dell'utente: quella di partenza per un task, che gira con una chiave sua
             conversation = self.meta.get("context_thread_id") or self.thread_id
             if conversation:
@@ -535,11 +543,18 @@ class AgentLoop:
                     read = incognito_store.history if chat_modes.incognito_turn() else thread_store.get_history
                     users = [m for m in read(conversation)
                              if m.get("role") == "user"][-USER_MESSAGES_TRUSTED:]
-                    self._user_texts = [m["content"] for m in users if not m.get("untrusted")]
-                    self._forwarded_texts = [m["content"] for m in users if m.get("untrusted")]
+                    self._user_texts = [m["content"] for m in users if not m.get("untrusted") and not m.get("chosen")]
+                    self._forwarded_texts = [m["content"] for m in users if m.get("untrusted") and not m.get("chosen")]
+                    self._chosen_texts = [m["content"] for m in users if m.get("untrusted") and m.get("chosen")]
                 except Exception as e:
                     logger.warning(f"Messaggi dell'utente non letti per la provenienza degli argomenti: {e}")
         untrusted += [(FORWARDED_ORIGIN, text) for text in self._forwarded_texts]
+        untrusted += [(choices.ORIGIN, text) for text in self._chosen_texts]
+        choice = self.meta.get("request_choice")
+        if choice:
+            if choice.get("untrusted"):
+                untrusted.append((choices.ORIGIN, self.task))
+            return Provenance(tuple(untrusted), tuple(self._user_texts))
         if flows.is_forwarded(self.request_tag):
             untrusted.append((FORWARDED_ORIGIN, self.task))
             return Provenance(tuple(untrusted), tuple(self._user_texts))
@@ -550,7 +565,9 @@ class AgentLoop:
         pulita con l'unione dei due: quello di una chiamata scritta da dati privati resta fuori anche se è pubblico,
         perché può ripetere la query."""
         # Prima di entrare nel contesto: via i segreti; poi l'etichetta del turno sale con quella del risultato
-        full, _ = detectors.redact_secrets(_serialize(res))
+        if self.untrusted_texts or self.tag.untrusted or flows.is_forwarded(self.request_tag):
+            blocks.mark_untrusted(res)  # un blocco di `show_ui` scritto dopo aver letto contenuto da fuori
+        full, _ = detectors.redact_secrets(_serialize(blocks.for_model(res)))
         if not _pending_or_blocked(res):
             intrinsic = flows.result_tag(tool_name, arguments, res, self._mcp_flows)
             found = detectors.tag_for(full, f"risultato:{tool_name}", self._persons(), detectors.RESULT_KINDS)
@@ -819,6 +836,8 @@ class AgentLoop:
 
     def _guides(self, names: Optional[Collection[str]]) -> str:
         """Le istruzioni dei gruppi di tool inviati (None = tutti). Senza, il modello ha comunque le loro descrizioni."""
+        if names is None:  # non la guida di un tool che il turno non ha (`show_ui` senza schermo)
+            names = [t["name"] for t in self.available_tools]
         try:
             return tool_guides.for_tools(self.manager, self.allowed_registries, names)
         except Exception as e:
@@ -1168,9 +1187,10 @@ class AgentLoop:
         summaries = [step_summary(c["tool_name"], c.get("arguments") or {}, tag=self.tag) for c in calls]
         for call, summary in zip(calls, summaries, strict=True):
             emit_step("start", step_id, call["tool_name"], summary, arguments=call.get("arguments"), tag=self.tag)
+        # Il contesto del revisore: senza, la richiesta varrebbe scritta dall'utente anche se è la scelta di un pulsante
         results = self.manager.execute_tools_parallel(
             calls, self.allowed_registries, thread_id=self.thread_id, mode=self.mode, security_mode=self.security_mode,
-            task=self.task, tag=self.tag, **self.audit,
+            task=self.task, tag=self.tag, review=self._review_context(), **self.audit,
         )
         for i, (call, res) in enumerate(zip(calls, results, strict=True)):
             tool_name, arguments = call["tool_name"], call.get("arguments", {})

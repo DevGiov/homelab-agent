@@ -62,6 +62,7 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, systems): list them, read their state and its history (consumption, temperatures over past days), act on them",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
+    "ui": "draw on the user's screen data to look at (consumption, weather, state), a short comparison or options to tap",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)

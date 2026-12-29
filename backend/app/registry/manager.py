@@ -20,6 +20,7 @@ from app.registry.notes_tool import NotesRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
 from app.registry.things import ThingsReadRegistry, ThingsRegistry
+from app.registry.ui_tool import UiRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import (
@@ -36,6 +37,7 @@ from app.security import (
 from app.security.auto_mode_config import config as auto_mode_config
 from app.tasks import gate
 from app.tasks import store as task_store
+from app.ui import surfaces
 
 logger = logging.getLogger("registry_manager")
 
@@ -63,6 +65,7 @@ class ToolRegistryManager:
         self.register_registry(ThingsRegistry())
         self.register_registry(ThingsReadRegistry())
         self.register_registry(NotesRegistry())
+        self.register_registry(UiRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
         self._registries[registry.name] = registry
@@ -145,6 +148,9 @@ class ToolRegistryManager:
                     return {"error": PLACEHOLDER_REFUSED, "blocked_by_guardrail": True}
                 # Tool che questa conversazione non ha (chat pulita, isolata, incognito): prima di chiedere una conferma
                 refused = chat_modes.refusal(tool_name, thread_id)
+                # Uno step di automazione non ha uno schermo, anche se l'ha avviato un turno della Web UI
+                if automation_id and tool_name == surfaces.SHOW_UI:
+                    refused = surfaces.NO_SCREEN
                 if refused:
                     audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name,
                                             result={"blocked": refused}, is_error=True, duration_ms=0,
@@ -572,7 +578,8 @@ class ToolRegistryManager:
     def execute_tools_parallel(self, calls: List[Dict[str, Any]], allowed_registries: List[str],
                                thread_id: Optional[str] = None, mode: Optional[str] = None,
                                security_mode: str = "normal", max_workers: int = 4, task: Optional[str] = None,
-                               tag: Optional[Any] = None, **audit: Optional[str]) -> List[Any]:
+                               tag: Optional[Any] = None, review: Optional[auto_review.ReviewContext] = None,
+                               **audit: Optional[str]) -> List[Any]:
         """Esegue in parallelo più tool read-only (Fase 3.3). Ordine dei risultati = ordine delle chiamate.
 
         `audit`: automation_id, run_id, step_run_id, come per execute_tool. Ogni tool gira in una copia del contesto
@@ -581,7 +588,7 @@ class ToolRegistryManager:
             futures = [
                 pool.submit(contextvars.copy_context().run, self.execute_tool, c["tool_name"], c.get("arguments", {}),
                             allowed_registries, thread_id=thread_id, mode=mode, security_mode=security_mode,
-                            task=task, tag=tag, **audit)
+                            task=task, tag=tag, review=review, **audit)
                 for c in calls
             ]
             return [f.result() for f in futures]

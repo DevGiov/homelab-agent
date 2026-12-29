@@ -6,6 +6,7 @@ from app.agent.stream_session import current_session_var
 from app.agent.turn_reasoning import TurnReasoning
 from app.devices import origin
 from app.security import flows, provider_grant
+from app.ui import surfaces
 
 
 def clean_sources(state: AgentState) -> Dict[str, Any]:
@@ -46,6 +47,7 @@ def turn_meta(state: AgentState) -> Dict[str, Any]:
         "security_mode": state.get("security_mode") or "auto",
         # La richiesta è un messaggio inoltrato da un canale: testo di terzi, anche per un piano che riparte
         "request_forwarded": flows.is_forwarded(state.get("request_tag")),
+        "request_choice": state.get("request_choice"),  # la richiesta è il testo di un pulsante: anche dopo una ripresa
         "device": state.get("device"),  # chiesta a un dispositivo: vale anche dopo una ripresa
         "channel": state.get("channel"),
     }
@@ -65,6 +67,7 @@ def resume_checkpoint(checkpoint: Dict[str, Any], request_id: str, approved: boo
     state = checkpoint["state"]
     origin.device_var.set(meta_of(checkpoint).get("device"))
     origin.channel_var.set(meta_of(checkpoint).get("channel"))
+    surfaces.surface_var.set(surfaces.surface_of(meta_of(checkpoint).get("channel"), meta_of(checkpoint).get("device")))
     sess = current_session_var.get()
     if sess is not None:
         sess.reasoning_used.restore(meta_of(checkpoint).get("reasoning"), state.get("reasoning_used"))

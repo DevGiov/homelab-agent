@@ -46,6 +46,7 @@ from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
 from app.security import detectors, flows, provider_grant
 from app.security.flows import Tag
+from app.ui import blocks, choices, surfaces
 
 logger = logging.getLogger("api")
 
@@ -96,6 +97,8 @@ def _chat_response(final_state: dict, thread_id: str, force_mode: Optional[str],
         plan_steps=plan_dict.get("plan_steps"),
         plan_structure=final_state.get("plan_structure") or plan_dict.get("plan_structure"),
         execution_trace=final_state.get("execution_trace") or plan_dict.get("execution_log"),
+        ui_blocks=blocks.public(blocks.stored_blocks(final_state.get("execution_trace") or plan_dict.get("execution_log")))
+        or None,
         rollback_trace=final_state.get("rollback_trace"),
         reasoning_content=final_state.get("reasoning_content"),
         web_prefetch=final_state.get("web_prefetch_metadata") or final_state.get("web_prefetch_data"),
@@ -152,11 +155,12 @@ def _input_tag(thread_id: str, task: str, images: Optional[List[str]], sensitivi
     return flows.join(floor, found, image_tag)
 
 
-def _incognito_message(thread_id: str, task: str, tag: Tag, sensitivity: Optional[str], keep: Optional[int]) -> bool:
+def _incognito_message(thread_id: str, task: str, tag: Tag, sensitivity: Optional[str], keep: Optional[int],
+                       chosen: bool = False) -> bool:
     """Il messaggio dell'utente di un turno in incognito, in memoria, dopo i `keep` che restano (`incognito_keep`). True se
     il server ne ha meno di `keep` (`incognito_lost` della risposta)."""
     lost = incognito_store.truncate(thread_id, keep)
-    incognito_store.add(thread_id, "user", task, tag=tag.to_dict())
+    incognito_store.add(thread_id, "user", task, tag=tag.to_dict(), chosen=chosen)
     if sensitivity:
         incognito_store.set_level(thread_id, sensitivity)
     return lost
@@ -174,7 +178,20 @@ def _incognito_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -
     elif resp.isError:
         return
     incognito_store.add(thread_id, "assistant", text, tag=flows.join(resp.sensitivity).to_dict(), mode=resp.mode,
-                        tool_used=resp.tool_used)
+                        tool_used=resp.tool_used, ui_blocks=blocks.stored_blocks(resp.execution_trace),
+                        awaiting=bool(resp.approval_required))
+
+
+def _resolve_choice(thread_id: str, choice: Optional[Tuple[str, str]], incognito: bool) -> Optional[choices.Choice]:
+    """Il pulsante scelto, dal blocco salvato in questa conversazione (`(block_id, option_id)`): 404 se non c'è, 409 se la
+    conversazione è andata avanti. Si chiama con il lock del thread, dopo aver visto che non ci sono turni in corso."""
+    if choice is None:
+        return None
+    rows = (incognito_store if incognito else thread_store).choice_rows(thread_id)
+    try:
+        return choices.resolve(rows, *choice)
+    except choices.ChoiceError as e:
+        raise HTTPException(status_code=e.status, detail=choices.detail(e.code)) from e
 
 
 # --- Coda dei messaggi per thread (T0, ISS-41) -----------------------------------------------------------------
@@ -383,6 +400,9 @@ def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submiss
             refuse_incognito(effective_thread_id)  # prima di accodare
         pending = _queues.get(effective_thread_id)
         if pending or _turn_in_progress(effective_thread_id):
+            # Una scelta non si accoda: quando partirebbe, la conversazione sarebbe già andata avanti
+            if options.get("choice"):
+                raise HTTPException(status_code=409, detail=choices.detail("thread_busy"))
             pending = _queues.setdefault(effective_thread_id, [])
             if len(pending) >= MAX_QUEUED_PER_THREAD:
                 raise HTTPException(status_code=429, detail={"code": "queue_full"})
@@ -443,7 +463,7 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
     return thread_id
 
 
-def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, *, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None) -> ChatResponse:
+def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, *, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None, choice: Optional[Tuple[str, str]] = None) -> ChatResponse:
     """Turno sincrono. `provider`: quello della richiesta (turn_selection); vale per tutte le chiamate del turno.
 
     Su un thread occupato (un turno in corso o messaggi in coda) risponde 409 `thread_busy`: una richiesta sincrona non si accoda."""
@@ -454,13 +474,17 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
             raise HTTPException(status_code=409, detail={"code": "thread_busy"})
         if not incognito:
             refuse_incognito(effective_thread_id)
+        chosen = _resolve_choice(effective_thread_id, choice, incognito)
+        if chosen:
+            task, incognito_keep = chosen.label, None
+        if not incognito:
             chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
         sess = create_session(effective_thread_id, task=task, mode=force_mode)
         _begin_turn(effective_thread_id, sess, incognito)
     token = chat_modes.incognito_var.set(incognito)
     try:
         return _run_sync_turn(sess, task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
-                              web_search, images, security_mode, sensitivity, provider, incognito_keep)
+                              web_search, images, security_mode, sensitivity, provider, incognito_keep, chosen)
     finally:
         chat_modes.incognito_var.reset(token)
         # Un turno sincrono non ha un `final` da consegnare: chiude la sessione come il lavoratore dello streaming
@@ -472,7 +496,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
 def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, force_mode: Optional[str], execute: bool,
                    reasoning_effort: Optional[str], model: Optional[str], incognito: bool, web_search: Union[str, bool],
                    images: Optional[List[str]], security_mode: str, sensitivity: Optional[str], provider: str,
-                   incognito_keep: Optional[int] = None) -> ChatResponse:
+                   incognito_keep: Optional[int] = None, chosen: Optional[choices.Choice] = None) -> ChatResponse:
     graph_task = task.strip() if task else ""
     if not graph_task and images:
         graph_task = "Analizza e descrivi l'immagine allegata."
@@ -497,8 +521,10 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
         "incognito": incognito,
         "security_mode": security_mode,
         "device": None,  # lo stato resta salvato: una conversazione di un dispositivo continuata da qui non lo è più
+        "request_choice": {"untrusted": chosen.untrusted} if chosen else None,
     }
-    input_tag = _input_tag(effective_thread_id, graph_task, images, sensitivity, incognito)
+    input_tag = flows.join(_input_tag(effective_thread_id, graph_task, images, sensitivity, incognito),
+                           chosen.tag() if chosen else None)
     initial_state["tag"] = input_tag.to_dict()
 
     # Salva immediatamente il messaggio dell'utente nello store SQLite
@@ -506,9 +532,11 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
     title_prompt = (task or "").strip()
     needs_title_generation = False
     if incognito:
-        sess.incognito_lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
+        sess.incognito_lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep,
+                                                 chosen=chosen is not None)
     else:
-        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
+        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag,
+                                       choice=chosen.saved() if chosen else None)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
@@ -555,7 +583,7 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
 
 
 
-def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None, device: Optional[Dict[str, str]] = None) -> StreamSession:
+def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, *, channel: Optional[str] = None, channel_chat: Optional[str] = None, extra_tag: Optional[Tag] = None, style_hint: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None, device: Optional[Dict[str, str]] = None, choice: Optional[Tuple[str, str]] = None) -> StreamSession:
     """Avvia un turno senza il trasporto HTTP: salva il messaggio dell'utente, crea la `StreamSession` del thread e
     fa partire il grafo in un thread di lavoro. Restituisce la sessione (il thread è `sess.thread_id`): la Web UI vi si
     iscrive con SSE (`run_agent_flow_stream`), un canale con `sess.subscribe()`.
@@ -580,7 +608,8 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     chiesto (assente per la Web UI): la conferma che il turno o il suo task chiedono va al telefono (app.devices.phone).
     `isolated`, `clean`: le modalità della conversazione (app.memory.chat_modes), salvate prima del turno; None le lascia.
     `incognito_keep`: solo in incognito, quanti messaggi vengono prima di questo (rigenerazione, modifica).
-    `device`: nome e stanza del dispositivo, che il modello riceve come dati."""
+    `device`: nome e stanza del dispositivo, che il modello riceve come dati.
+    `choice`: (block_id, option_id) di un pulsante di `show_ui`, al posto di `task` (`_resolve_choice`)."""
     effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
@@ -592,10 +621,16 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
         try:
             if not incognito:
                 refuse_incognito(effective_thread_id)
+            chosen = _resolve_choice(effective_thread_id, choice, incognito)
+            if chosen:
+                # Un turno nato da un pulsante resta nella conversazione: un task lo rifarebbe senza sapere che lo è
+                task, incognito_keep, delegation = chosen.label, None, "never"
+            if not incognito:
                 chat_modes.set_modes(effective_thread_id, isolated=isolated, clean=clean)
             return _start_turn_locked(task, effective_thread_id, force_mode, execute, reasoning_effort, model, incognito,
                                       web_search, images, security_mode, sensitivity, channel, channel_chat, extra_tag,
-                                      style_hint, provider, "never" if grant else delegation, grant, incognito_keep, device)
+                                      style_hint, provider, "never" if grant else delegation, grant, incognito_keep, device,
+                                      chosen)
         finally:
             chat_modes.incognito_var.reset(token)
 
@@ -636,7 +671,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
                        security_mode: str, sensitivity: Optional[str], channel: Optional[str],
                        channel_chat: Optional[str], extra_tag: Optional[Tag], style_hint: Optional[str],
                        provider: Optional[str], delegation: Optional[str] = None, grant: Optional[List[str]] = None,
-                       incognito_keep: Optional[int] = None, device: Optional[Dict[str, str]] = None) -> StreamSession:
+                       incognito_keep: Optional[int] = None, device: Optional[Dict[str, str]] = None,
+                       chosen: Optional[choices.Choice] = None) -> StreamSession:
     provider, model = turn_selection(effective_thread_id, provider, model)
     if channel:
         # Un canale non sceglie la modalità: vale quella predefinita, `auto` (W15, 12.7)
@@ -668,7 +704,9 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     # Sempre presente: lo stato del grafo resta salvato, e dopo una chiamata si continua a scrivere nella stessa conversazione
     initial_state["channel"] = channel
     initial_state["device"] = device
-    input_tag = flows.join(_input_tag(effective_thread_id, graph_task, images, sensitivity, incognito), extra_tag)
+    initial_state["request_choice"] = {"untrusted": chosen.untrusted} if chosen else None
+    input_tag = flows.join(_input_tag(effective_thread_id, graph_task, images, sensitivity, incognito), extra_tag,
+                           chosen.tag() if chosen else None)
     initial_state["tag"] = input_tag.to_dict()
 
     # Salva immediatamente il messaggio dell'utente nello store SQLite
@@ -677,9 +715,11 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
     needs_title_generation = False
     lost = False
     if incognito:
-        lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep)
+        lost = _incognito_message(effective_thread_id, graph_task, input_tag, sensitivity, incognito_keep,
+                                  chosen=chosen is not None)
     else:
-        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag)
+        thread_store.save_user_message(effective_thread_id, task, images=images, sensitivity=input_tag.label.key, tag=input_tag,
+                                       choice=chosen.saved() if chosen else None)
         thread_store.set_thread_model(effective_thread_id, provider, model)
         if not thread_store.get_thread_title(effective_thread_id):
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
@@ -710,6 +750,7 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         channel_style_var.set(style_hint or None)
         origin.device_var.set(device)
         origin.channel_var.set(channel)
+        surfaces.surface_var.set(surfaces.surface_of(channel, device))
         rich_answer_var.set(channel is None)  # i blocchi `chart` e `mermaid` si disegnano solo nella Web UI
         turn_instruction_var.set(project_execution.thread_instruction(effective_thread_id))
         providers.turn_provider_var.set(provider)
@@ -799,13 +840,13 @@ def _save_note(thread_id: str, sess: StreamSession, data: Dict[str, Any], replac
             thread_store.save_assistant_message(thread_id, data, ast_msg_id=replaces)
 
 
-def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None):
+def run_agent_flow_stream(task: str, thread_id: Optional[str], force_mode: Optional[str] = None, execute: bool = False, reasoning_effort: Optional[str] = None, model: Optional[str] = None, incognito: bool = False, web_search: Union[str, bool] = "auto", request: Optional[Request] = None, images: Optional[List[str]] = None, security_mode: str = "auto", sensitivity: Optional[str] = None, provider: Optional[str] = None, delegation: Optional[str] = None, grant: Optional[List[str]] = None, isolated: Optional[bool] = None, clean: Optional[bool] = None, incognito_keep: Optional[int] = None, choice: Optional[Tuple[str, str]] = None):
     """Turno web: `submit_turn` più la parte SSE, che si iscrive alla sessione e inoltra gli eventi. Su un thread
     occupato il messaggio va in coda e lo stream ha un solo evento `queued`."""
     submission = submit_turn(task, thread_id, force_mode=force_mode, execute=execute, reasoning_effort=reasoning_effort, model=model,
                              incognito=incognito, web_search=web_search, images=images, security_mode=security_mode,
                              sensitivity=sensitivity, provider=provider, delegation=delegation, grant=grant,
-                             isolated=isolated, clean=clean, incognito_keep=incognito_keep)
+                             isolated=isolated, clean=clean, incognito_keep=incognito_keep, choice=choice)
     if submission.queued is not None:
         queued = submission.queued
         event = {"type": "queued", "thread_id": queued.thread_id, "queue_id": queued.queue_id, "position": queued.position}
