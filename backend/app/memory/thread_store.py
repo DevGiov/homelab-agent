@@ -9,8 +9,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
 from app.llm import roles
+from app.ui import blocks
 
 logger = logging.getLogger("thread_store")
+
+def new_thread_id() -> str:
+    """L'id di una conversazione nuova. Il solo millisecondo non basta: due aperte nello stesso istante, da due schede o da
+    due utenti, sarebbero la stessa conversazione."""
+    return f"thread_{int(time.time() * 1000)}_{uuid.uuid4().hex[:12]}"
+
 
 def _new_message_id(prefix: str, now_time: float) -> str:
     # Il solo millisecondo non basta: `INSERT OR REPLACE` sostituirebbe un messaggio salvato nello stesso istante
@@ -102,6 +109,8 @@ def init_db():
         ensure_columns(conn, "thread_messages", {"provider": "TEXT"})
         # Chiamate del turno andate al modello locale (label o tetto di spesa): JSON, NULL se nessuna
         ensure_columns(conn, "thread_messages", {"fallbacks_json": "TEXT"})
+        # La scelta di un pulsante di `show_ui` (app.ui.choices): il messaggio non è parola dell'utente
+        ensure_columns(conn, "thread_messages", {"choice_json": "TEXT"})
         # Task in background (app.tasks): il task da cui nasce una risposta, e quello creato dal turno che delega
         # ({"task_id", "status", "request"} al momento della creazione: lo stato vero si legge dal task)
         ensure_columns(conn, "thread_messages", {"task_id": "TEXT", "task_json": "TEXT"})
@@ -352,6 +361,7 @@ def save_user_message(
     sensitivity: Optional[str] = None,
     task_id: Optional[str] = None,
     tag: Optional[Any] = None,
+    choice: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Salva o aggiorna il messaggio dell'utente in SQLite con supporto a versioni multiple e immagini.
 
@@ -359,7 +369,8 @@ def save_user_message(
     messaggio è rivolto (una nota, T2_CONTRACT punto 1). `tag`: l'etichetta con i suoi motivi (`flows.Tag`), da cui si sa
     perché il messaggio è riservato (un'immagine mandata da un canale, un IBAN, il livello della conversazione). Resta
     segnato non attendibile solo un messaggio inoltrato, scritto da altri (`get_history` -> `untrusted`): il revisore
-    della modalità auto non lo tratta come un messaggio dell'utente."""
+    della modalità auto non lo tratta come un messaggio dell'utente. `choice` (`Choice.saved`): il testo è quello di un
+    pulsante scelto (`get_history` -> `chosen`, e `untrusted` se il blocco lo era)."""
     if not thread_id:
         return ""
     if not user_input and not images:
@@ -380,10 +391,10 @@ def save_user_message(
         cursor.execute("""
             INSERT OR REPLACE INTO thread_messages
             (thread_id, message_id, sender, content, timestamp, versions_json, version_index, images_json, sensitivity,
-             task_id, sensitivity_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             task_id, sensitivity_json, choice_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (thread_id, msg_id, "user", user_input or "", time_str, versions_json, version_index, images_json, sensitivity,
-              task_id, detail_json))
+              task_id, detail_json, json.dumps(choice) if choice else None))
         conn.commit()
         return msg_id
     except Exception as e:
@@ -573,7 +584,8 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
             SELECT message_id, sender, content, timestamp, mode, tool_used, reasoning,
                    plan_steps_json, plan_structure_json, execution_trace_json, rollback_trace_json,
                    is_error, reasoning_content, versions_json, version_index, images_json, metrics_json,
-                   web_prefetch_json, model, sensitivity, sensitivity_json, provider, fallbacks_json, task_id, task_json
+                   web_prefetch_json, model, sensitivity, sensitivity_json, provider, fallbacks_json, task_id, task_json,
+                   choice_json
             FROM thread_messages
             WHERE thread_id = ?
             ORDER BY rowid ASC
@@ -588,7 +600,7 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
             (m_id, sender, content, ts, mode, tool_used, reasoning,
              ps_json, pst_json, et_json, rt_json, is_err, reasoning_content,
              vers_json, v_idx, img_json, met_json, wp_json, model_val, sens_label, sens_json, provider_val, fb_json,
-             task_id_val, task_json_val) = row
+             task_id_val, task_json_val, choice_json) = row
 
             versions_parsed = None
             if vers_json:
@@ -652,6 +664,13 @@ def get_thread_messages(thread_id: str) -> List[Dict[str, Any]]:
                 "task_id": task_id_val,
                 "task": json.loads(task_json_val) if task_json_val else None,
             }
+            shown = blocks.public(blocks.stored_blocks(msg_obj["execution_trace"]))
+            if shown:
+                msg_obj["ui_blocks"] = shown
+            choice = _choice_of(choice_json)
+            if choice:
+                msg_obj["chosen"] = True
+                msg_obj["ui_choice"] = {"block_id": choice.get("block_id"), "option_id": choice.get("option_id")}
             messages.append(msg_obj)
 
         return messages
@@ -727,7 +746,7 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     try:
         rows = conn.execute("""
             SELECT sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json,
-                   execution_trace_json
+                   execution_trace_json, choice_json
             FROM thread_messages
             WHERE thread_id = ? AND COALESCE(is_error, 0) = 0
             ORDER BY rowid ASC
@@ -735,14 +754,62 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     finally:
         conn.close()
     history = []
-    for sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json, trace_json in rows:
-        text = _request_note(trace_json) or _active_content(content, versions_json, version_index).strip()
+    for (sender, content, versions_json, version_index, mode, tool_used, created_at, sensitivity, sensitivity_json,
+         trace_json, choice_json) in rows:
+        text = _request_note(trace_json)
+        if text is None:
+            text = _active_content(content, versions_json, version_index).strip()
+            shown = blocks.stored_blocks(_trace_of(trace_json))
+            if shown:
+                text = blocks.with_screen_note(text, shown)
         if text:
             # `untrusted`: la risposta è stata scritta dopo aver letto contenuto non attendibile (pagine web, email)
+            choice = _choice_of(choice_json)
+            untrusted = bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted") or (choice or {}).get("untrusted"))
             history.append({"role": sender, "content": text, "mode": mode, "tool_used": tool_used, "created_at": created_at,
-                            "sensitivity": sensitivity, "untrusted": bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted")),
-                            "tag": _saved_tag(sensitivity, sensitivity_json, versions_json)})
+                            "sensitivity": sensitivity, "untrusted": untrusted,
+                            "tag": _saved_tag(sensitivity, sensitivity_json, versions_json),
+                            **({"chosen": True} if choice else {})})
     return history
+
+
+def _trace_of(trace_json: Optional[str]) -> Any:
+    """La traccia salvata, letta solo se può avere un blocco di `show_ui`."""
+    if not trace_json or blocks.BLOCK_KEY not in trace_json:
+        return None
+    try:
+        return json.loads(trace_json)
+    except ValueError:
+        return None
+
+
+def _choice_of(choice_json: Optional[str]) -> Optional[Dict[str, Any]]:
+    """La scelta salvata con un messaggio; se non si legge il messaggio resta una scelta, non attendibile."""
+    if not choice_json:
+        return None
+    try:
+        choice = json.loads(choice_json)
+    except ValueError:
+        choice = None
+    return choice if isinstance(choice, dict) else {"untrusted": True}
+
+
+def choice_rows(thread_id: str) -> List[Dict[str, Any]]:
+    """Tutti i messaggi della conversazione, errori compresi, con ciò che serve a `app.ui.choices.resolve`. I blocchi vengono
+    dalla traccia scritta dal server, non dalle versioni che manda il client."""
+    if not thread_id:
+        return []
+    conn = _get_conn()
+    try:
+        rows = conn.execute("SELECT sender, execution_trace_json, sensitivity, sensitivity_json, choice_json FROM thread_messages"
+                            " WHERE thread_id = ? ORDER BY rowid ASC", (thread_id,)).fetchall()
+    finally:
+        conn.close()
+    return [{"role": sender, "ui_blocks": blocks.stored_blocks(_trace_of(trace_json)), "sensitivity": sensitivity,
+             "untrusted": bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted")
+                               or (_choice_of(choice_json) or {}).get("untrusted")),
+             "awaiting": request_step(trace_json) is not None}
+            for sender, trace_json, sensitivity, sensitivity_json, choice_json in rows]
 
 
 def last_user_message_id(thread_id: str, content: Optional[str] = None) -> Optional[str]:

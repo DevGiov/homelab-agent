@@ -5,6 +5,7 @@ import type { FormattedMessage } from '../../api/chat';
 import { approvalDecision, type ApprovalRequestInfo } from '../../utils/approvalCard';
 import { hasText, waitLabel } from '../../utils/chatMessages';
 import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
+import { MessageUiBlocks } from '../ui-blocks/MessageUiBlocks';
 import { InlineApprovalCard } from '../InlineApprovalCard';
 import ReasoningBlock from '../ReasoningBlock';
 import { AssistantDetails } from './AssistantDetails';
@@ -67,6 +68,8 @@ export const ApprovalMessage: React.FC<ApprovalMessageProps> = ({ message: msg, 
             {activity}
           </p>
         )}
+        {/* Ferma su una conferma la conversazione aspetta quella: un pulsante non conferma niente */}
+        <MessageUiBlocks blocks={msg.ui_blocks ?? undefined} chosen={actions.chosenOptions} />
         <MessageToolCards trace={beside.execution_trace} />
         <MessageArtifacts trace={beside.execution_trace} />
         <AssistantDetails message={beside} isLoading={isLoading} onExecutePlan={actions.onExecutePlan} />

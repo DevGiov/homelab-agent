@@ -37,8 +37,13 @@ name only if the user asks for one.
 `max_tool_calls` (25), `max_retries_per_step` (2).
 """
 
+UI_GUIDE = """SCREEN (`show_ui`): use it for data the user will look at (consumption, weather, state), a short comparison, or a \
+choice among a few options. Not for discursive answers, code or decoration. For a chart the user asks for, write a ```chart block \
+instead. Call it once, after you have the data; then do not repeat in text what the screen shows.
+"""
+
 # Gruppo (app.agent.tool_groups) -> istruzioni
-GUIDES: Dict[str, str] = {"automations": AUTOMATIONS_GUIDE}
+GUIDES: Dict[str, str] = {"automations": AUTOMATIONS_GUIDE, "ui": UI_GUIDE}
 
 
 def for_tools(manager: Any, allowed_registries: Iterable[str], names: Optional[Collection[str]] = None) -> str:

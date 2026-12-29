@@ -52,3 +52,17 @@ La guida del tool: per un dato da guardare (consumi, meteo, stato), un confronto
 ## 6. Prove
 
 Ogni regola che dice «mai», «solo» o «non» ha un test che fallisce senza la regola. In particolare: parole di una pagina in un pulsante, scelto dall'utente, e poi un'azione con quelle parole → `untrusted_args`.
+
+## 7. Com'è costruito (29/12/2026)
+
+Codice: `backend/app/ui/` (schema, schermi, scelte), `backend/app/registry/ui_tool.py`, `frontend/src/components/ui-blocks/`. Letture più strette scelte dove il contratto era aperto:
+
+- Il tool c'è solo nei turni della Web UI in streaming e nei task nati da lì. Non nell'API sincrona, nelle automazioni, su Telegram, in chiamata e sui dispositivi.
+- Un blocco conta come nato da contenuto non attendibile anche se lo è un messaggio precedente della conversazione.
+- Una scelta non si accoda, non vale mentre c'è una conferma aperta e non fa partire un task in background.
+- La risposta a un pulsante non si rigenera e il messaggio del pulsante non si modifica: rimandarne il testo lo renderebbe parola dell'utente. Lo impedisce solo il client: il server non distingue un testo ricopiato da uno scritto.
+- Il tool è nel gruppo `ui`, scelto dal router: circa 330 token quando serve, 27 altrimenti.
+
+**Provato col modello predefinito:** `tools` 35/35 (tre casi in cui serve e tre in cui no), `routing` 17/17; in Chromium a 390 e 1280 px una richiesta, il blocco, la scelta, la ricarica e le anteprime. Non provato: Safari su iPhone.
+
+**Trovato durante la prova:** due conversazioni aperte nello stesso millisecondo avevano lo stesso id, quindi diventavano una sola. Ora l'id ha una parte casuale (`thread_store.new_thread_id`, `utils/ids.ts`).

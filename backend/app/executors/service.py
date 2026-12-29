@@ -179,7 +179,7 @@ def create_from_ui(thread_id: Optional[str], cli: str, repo: str, request: str, 
     if incognito_store.has(thread_id):
         raise ExecutorError(409, "incognito", "Una conversazione in incognito non salva lavori né risposte.")
     new_thread = not thread_id
-    thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    thread_id = thread_id or thread_store.new_thread_id()
     chat_modes.set_modes(thread_id, isolated=isolated, clean=clean)
     tag = agent_runner._input_tag(thread_id, request, None, None, False)
     # La richiesta che l'utente scrive passa per un messaggio come gli altri (un segreto resta `private`), ma uscire

@@ -260,3 +260,9 @@ def test_the_rich_blocks_rule_is_short_and_has_the_exact_format():
     spec = json.loads(example)
     assert spec["type"] in ("line", "bar", "area", "pie", "scatter") and len(spec["labels"]) == len(spec["series"][0]["values"])
     assert "```mermaid" in RICH_ANSWER_RULE
+
+
+def test_two_conversations_born_in_the_same_instant_stay_two(monkeypatch):
+    from app.memory import thread_store
+    monkeypatch.setattr(thread_store.time, "time", lambda: 1000.0)
+    assert len({thread_store.new_thread_id() for _ in range(50)}) == 50

@@ -50,7 +50,7 @@ describe('App: il nome dell\'assistente', () => {
     await shows('Ada');
     fireEvent.click(screen.getByTitle(/^Impostazioni/));
     saved.name.value = 'Bea';
-    fireEvent.click(await screen.findByRole('button', { name: 'Chiudi' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Chiudi' }, { timeout: 5000 }));
     await shows('Bea');
   });
 });

@@ -32,6 +32,7 @@ export function adaptChatResponseToMessage(
     plan_steps: response.plan_steps?.map((s) => s.replace(/^\d+[.)]\s*/, '').trim()),
     plan_structure: response.plan_structure,
     execution_trace: response.execution_trace,
+    ui_blocks: response.ui_blocks ?? undefined,
     rollback_trace: response.rollback_trace,
     reasoning_content: response.reasoning_content,
     web_prefetch: response.web_prefetch,

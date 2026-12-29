@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { newThreadId } from '../utils/ids';
 import {
   sendStreamMessage,
   attachToThreadStream,
@@ -47,9 +48,11 @@ import {
   webPrefetchFromEvent,
   withApproval,
   withFallback,
+  withUiBlock,
   type ChatDiagnostics,
 } from '../utils/chatMessages';
 import type { ModelRef } from '../api/providers';
+import type { UiChoiceRef } from '../api/ui';
 import { isLevel, type SensitivityLevel } from '../utils/sensitivity';
 import type { ConversationChoices } from './useConversationChoices';
 import { toChatRequest, useTurnQueue } from './useTurnQueue';
@@ -175,6 +178,8 @@ export interface SendOptions {
   delegation?: DelegationMode;
   /** Livello minimo della conversazione (app/security/flows.py). */
   sensitivity?: SensitivityLevel;
+  /** Il messaggio è un pulsante di un blocco di `show_ui`; il testo è l'etichetta, da mostrare. */
+  uiChoice?: UiChoiceRef;
 }
 
 export interface PromptEdit {
@@ -301,6 +306,7 @@ export function useChat(
         setDiagnostics((d) => ({ ...d, activePlan: plan.plan_steps, activePlanStructure: plan.plan_structure }));
       },
       onApproval: (approval) => update((m) => withApproval(m, approval)),
+      onUiBlock: (block) => update((m) => withUiBlock(m, block)),
       // Pausa e ripresa decise da un altro dispositivo
       onStatus: (status) => {
         if (status === 'paused') setIsPaused(true);
@@ -686,7 +692,7 @@ export function useChat(
       setChatError(null);
       setIsPaused(false);
 
-      const threadId = currentThreadId || `thread_${Date.now()}`;
+      const threadId = currentThreadId || newThreadId();
       // Ciò che la pagina mostra parte con il messaggio, anche da chi non lo dice (piano, modifica di un invio fallito)
       const { sensitivity, ...modes } = choices?.protectionOf(currentThreadId) ?? {};
       const asked: SendOptions = sensitivity && !chosen.sensitivity ? { ...chosen, sensitivity } : chosen;
@@ -705,8 +711,9 @@ export function useChat(
 
       // Turno in corso: il messaggio va in coda e compare a parte; parte quando finisce il turno attuale
       if (streamsRef.current.size > 0) {
-        // Un altro thread sta lavorando: qui non si parte (la UI blocca il campo, `isBusyElsewhere`)
-        if (!streamsRef.current.has(threadId)) return;
+        // Un altro thread sta lavorando: qui non si parte (la UI blocca il campo, `isBusyElsewhere`). Una scelta non si
+        // accoda: quando partirebbe, la conversazione sarebbe già andata avanti
+        if (!streamsRef.current.has(threadId) || options.uiChoice) return;
         if (!(await submitQueued(threadId, input, options))) {
           // Il turno è partito subito: lo si segue appena finisce quello in corso (se è già finito, subito)
           // In incognito non c'è uno storico da cui rileggere la domanda: la si tiene da parte per l'aggancio
@@ -725,7 +732,10 @@ export function useChat(
       const assistantMsgId = `ast_${Date.now()}`;
       updateThread(threadId, (msgs) => [
         ...msgs,
-        { id: userMsgId, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode, incognito: options.incognito, webSearch: options.webSearch },
+        {
+          id: userMsgId, sender: 'user', content: input, images, timestamp, security_mode: options.securityMode, incognito: options.incognito, webSearch: options.webSearch,
+          ...(options.uiChoice ? { chosen: true, ui_choice: options.uiChoice } : {}),
+        },
         { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp },
       ]);
 
@@ -764,6 +774,12 @@ export function useChat(
         markUnsent();
         const errMsg = sendErrorMessage(err, "Invio del messaggio all'agente non riuscito");
         setChatError(`Errore dell'API: ${errMsg}`);
+        // Una scelta rifiutata non è successa: via il messaggio, e il pulsante resta com'era
+        if (options.uiChoice && !sentBy?.reached) {
+          updateThread(threadId, (msgs) => msgs.filter((m) => m.id !== userMsgId && m.id !== assistantMsgId));
+          await followQueue();
+          return;
+        }
         updateThread(threadId, (msgs) => [
           ...msgs.filter((m) => m.id !== assistantMsgId),
           { id: `err_${Date.now()}`, sender: 'assistant', content: `Errore: ${errMsg}`, timestamp: nowTime(), isError: true },
@@ -844,7 +860,8 @@ export function useChat(
       if (astIndex === -1) return;
       const astMsg = msgs[astIndex];
       const userMsg = editedPrompt ?? msgs.slice(0, astIndex).reverse().find((m) => m.sender === 'user');
-      if (!userMsg) return;
+      // Il testo di un pulsante non si rimanda come messaggio scritto
+      if (!userMsg || userMsg.chosen) return;
 
       // La rigenerazione diventa una nuova versione nel carosello del messaggio
       const versions: MessageVersion[] = [
@@ -871,6 +888,7 @@ export function useChat(
         content: '',
         reasoning_content: '',
         execution_trace: undefined,
+        ui_blocks: undefined,
         plan_steps: undefined,
         plan_structure: undefined,
         metrics: undefined,
@@ -962,6 +980,7 @@ export function useChat(
       const userIndex = msgs.findIndex((m) => m.id === userMsgId);
       if (userIndex === -1) return;
       const userMsg = msgs[userIndex];
+      if (userMsg.chosen) return;
 
       // Il prompt modificato diventa una nuova versione del messaggio utente
       const timestamp = nowTime();

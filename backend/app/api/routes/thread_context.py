@@ -5,7 +5,6 @@ Una conversazione in incognito non salva né messaggi né riassunto: le azioni r
 dice con `incognito: true`) o, se il thread non ha nulla di salvato, 409 `no_conversation`.
 """
 import logging
-import time
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException
@@ -162,7 +161,7 @@ def new_from_summary(thread_id: str, req: ContextAction = Body(default_factory=C
     summary, _ = _current_summary(thread_id, history)
     if not summary:
         raise _error(409, "no_summary", "La conversazione non ha ancora un riassunto: compattala prima.")
-    new_id = f"thread_{int(time.time() * 1000)}"
+    new_id = thread_store.new_thread_id()
     thread_store.save_summary(new_id, summary, 0, thread_store.get_summary_sensitivity(thread_id))
     title = f"{thread_store.get_thread_title(thread_id) or 'Conversazione'} (dal riepilogo)"
     thread_store.set_thread_title(new_id, title[:60])

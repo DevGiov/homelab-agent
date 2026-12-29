@@ -296,6 +296,8 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "update_automation": ToolFlow(Label.INTERNAL),
     "trigger_automation_run": ToolFlow(Label.INTERNAL),
     "save_artifact": ToolFlow(Label.PUBLIC),
+    # Il blocco resta nella risposta, con l'etichetta del turno
+    "show_ui": ToolFlow(Label.PUBLIC),
     # Codice: gira nella sandbox; il risultato dipende solo dal codice, che ha già l'etichetta della chiamata
     "python_interpreter": ToolFlow(Label.PUBLIC, exit="sandbox"),
     # Esecutori esterni: il brief esce verso la CLI scelta; il ritorno indietro (elimina il ramo) resta in casa

@@ -62,6 +62,8 @@ SUSPICIOUS_HIGH_RISK_PATTERNS = [
 
 # Tool considerati read-only / VIEW (nessuna conferma richiesta in modalità Normal)
 VIEW_TOOLS = {
+    # Disegna nella conversazione ciò che il modello ha già scritto (app.ui)
+    "show_ui",
     # Proxmox / Container inspection
     "list_containers", "get_container_status", "get_storage_status",
     "list_templates", "list_lxc_snapshots", "get_lxc_service_logs",
@@ -111,7 +113,7 @@ TOOL_CATEGORIES = {
     "create_npm_proxy_host": "proxy.write", "delete_npm_proxy_host": "proxy.destructive",
     "exec_lxc_command": "host.exec", "exec_host_command": "host.exec.dangerous",
     "run_agy_bootstrap": "provisioning", "create_service": "provisioning",
-    "python_interpreter": "code.sandboxed", "web_search": "web.read",
+    "python_interpreter": "code.sandboxed", "web_search": "web.read", "show_ui": "ui.read",
     "recall_memory": "memory.read", "search_conversations": "memory.read", "propose_procedure": "memory.propose", "knowledge_search": "kb.read", "inspect_image": "vision.read",
     "note_add": "notes.write", "note_list": "notes.read",
     "list_automation_templates": "automations.read", "list_automations": "automations.read",
@@ -512,9 +514,10 @@ def enforce_guardrails(
         logger.info(f"Guardrail [DANGEROUS]: tool '{tool_name}' eseguito in modalità autonoma")
         return None
 
-    # 3. MODALITÀ SAFEST: Ogni tool esterno richiede conferma (eccetto web_search e memoria)
+    # 3. MODALITÀ SAFEST: Ogni tool esterno richiede conferma (eccetto web_search, memoria e `show_ui`, che disegna solo
+    # nella conversazione). Il nome intero: un tool di un server MCP con lo stesso nome chiede conferma
     if sec_mode in SAFEST_MODES:
-        if clean_name in ("web_search", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image",
+        if tool_name == "show_ui" or clean_name in ("web_search", "recall_memory", "search_conversations", "propose_procedure", "knowledge_search", "inspect_image",
                           "note_add", "note_list"):
             return None
 

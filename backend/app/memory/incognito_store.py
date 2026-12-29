@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from app.security import approvals, permissions
+from app.ui import blocks
 
 MAX_CONVERSATIONS = 20
 MAX_MESSAGES = 200
@@ -69,7 +70,8 @@ def _chat(thread_id: str) -> Optional[_Chat]:
 
 
 def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: Optional[str] = None,
-        tool_used: Optional[str] = None) -> None:
+        tool_used: Optional[str] = None, chosen: bool = False, ui_blocks: Optional[List[Dict[str, Any]]] = None,
+        awaiting: bool = False) -> None:
     """Un messaggio in fondo alla conversazione (che nasce con il primo). `tag`: l'etichetta decisa dal server.
     Si tiene anche se vuoto, perché il client conta i messaggi (`truncate`); la cronologia lo salta."""
     with _lock:
@@ -84,6 +86,9 @@ def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: O
             "role": role, "content": (content or "").strip(), "mode": mode, "tool_used": tool_used,
             "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), "sensitivity": tag.get("label"),
             "untrusted": bool(tag.get("untrusted")), "tag": dict(tag),
+            # Come in `thread_store`: la scelta di un pulsante, i blocchi mostrati, una conferma in attesa
+            **({"chosen": True} if chosen else {}), **({"ui_blocks": ui_blocks} if ui_blocks else {}),
+            **({"awaiting": True} if awaiting else {}),
         })
         overflow = len(chat.messages) - MAX_MESSAGES
         if overflow > 0:
@@ -95,7 +100,17 @@ def history(thread_id: Optional[str]) -> List[Dict[str, Any]]:
     """La conversazione nella forma di `thread_store.get_history`."""
     with _lock:
         chat = _chat(thread_id)
-        return [dict(m) for m in chat.messages if m["content"]] if chat else []
+        if not chat:
+            return []
+        messages = [{**m, "content": blocks.with_screen_note(m["content"], m.get("ui_blocks") or [])} for m in chat.messages]
+        return [m for m in messages if m["content"]]
+
+
+def choice_rows(thread_id: str) -> List[Dict[str, Any]]:
+    """Tutti i messaggi, anche vuoti, per `app.ui.choices.resolve`."""
+    with _lock:
+        chat = _chat(thread_id)
+        return [dict(m) for m in chat.messages] if chat else []
 
 
 def truncate(thread_id: str, keep: Optional[int]) -> bool:

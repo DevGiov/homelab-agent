@@ -1,10 +1,20 @@
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+class UiChoiceRequest(BaseModel):
+    """Il pulsante scelto in un blocco di `show_ui`: solo gli id, il testo lo prende il server."""
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    option_id: str
 
 
 class ChatRequest(BaseModel):
-    input: str
+    # Il testo scritto dall'utente, oppure `ui_choice`: mai tutti e due
+    input: Optional[str] = None
+    ui_choice: Optional[UiChoiceRequest] = None
     images: Optional[List[str]] = None
     thread_id: Optional[str] = None
     force_mode: Optional[Literal["chat", "ask", "act", "plan"]] = None
@@ -37,6 +47,14 @@ class ChatRequest(BaseModel):
     provider_grant: Optional[List[Literal["label", "budget"]]] = None
 
     @model_validator(mode="after")
+    def _text_or_choice(self) -> "ChatRequest":
+        if self.ui_choice is None and self.input is None:
+            raise ValueError("Serve 'input' oppure 'ui_choice'")
+        if self.ui_choice is not None and (self.input or self.images):
+            raise ValueError("'ui_choice' prende il posto del testo: senza 'input' e senza immagini")
+        return self
+
+    @model_validator(mode="after")
     def _grant_names_its_provider(self) -> "ChatRequest":
         if self.provider_grant and not self.provider:
             raise ValueError("'provider_grant' vale per un provider preciso: indica 'provider'")
@@ -65,6 +83,8 @@ class ChatResponse(BaseModel):
     plan_steps: Optional[List[str]] = None
     plan_structure: Optional[Dict[str, Any]] = None
     execution_trace: Optional[List[Dict[str, Any]]] = None
+    # I blocchi che `show_ui` ha disegnato nel turno (app.ui.blocks), presi dalla traccia
+    ui_blocks: Optional[List[Dict[str, Any]]] = None
     rollback_trace: Optional[List[Dict[str, Any]]] = None
     reasoning_content: Optional[str] = None
     web_prefetch: Optional[Dict[str, Any]] = None

@@ -12,6 +12,7 @@ import type {
   StreamSnapshot,
   WebPrefetchData,
 } from '../api/chat';
+import type { UiBlock } from '../api/ui';
 import { approvalRequest } from './approvalCard';
 import { adaptChatResponseToMessage } from './messageAdapter';
 
@@ -110,11 +111,36 @@ export function applySnapshot(msg: FormattedMessage, snapshot: StreamSnapshot): 
     plan_steps: snapshot.plan_steps || msg.plan_steps,
     plan_structure: snapshot.plan_structure || msg.plan_structure,
     execution_trace: snapshot.execution_trace || msg.execution_trace,
+    ui_blocks: snapshot.ui_blocks?.length ? snapshot.ui_blocks : msg.ui_blocks,
     liveNote: snapshot.progress_note || msg.liveNote,
     metrics: snapshot.metrics || msg.metrics,
     fallbacks: snapshot.fallbacks?.length ? snapshot.fallbacks : msg.fallbacks,
   };
   return snapshot.approval ? withApproval(next, snapshot.approval) : next;
+}
+
+/** Aggiunge un blocco di `show_ui` al messaggio, una sola volta. */
+export function withUiBlock(msg: FormattedMessage, block: UiBlock): FormattedMessage {
+  return { ...msg, ui_blocks: [...(msg.ui_blocks ?? []).filter((b) => b.id !== block.id), block] };
+}
+
+/** L'opzione scelta di ogni blocco, dai messaggi nati da un pulsante. */
+export function chosenOptions(messages: FormattedMessage[]): Map<string, string> {
+  return new Map(messages.flatMap((m) => (m.ui_choice ? [[m.ui_choice.block_id, m.ui_choice.option_id] as const] : [])));
+}
+
+/**
+ * Le risposte a un pulsante. Non si rigenerano: rimandare il testo del pulsante come messaggio scritto lo farebbe passare
+ * per parola dell'utente.
+ */
+export function chosenAnswers(messages: FormattedMessage[]): Set<string> {
+  const ids = new Set<string>();
+  let chosen = false;
+  for (const m of messages) {
+    if (m.sender === 'user') chosen = Boolean(m.chosen);
+    else if (chosen) ids.add(m.id);
+  }
+  return ids;
 }
 
 /** Aggiunge un ripiego al modello locale al messaggio, una sola volta per (da, a, motivo). */
