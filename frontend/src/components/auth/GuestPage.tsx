@@ -70,7 +70,7 @@ export const GuestPage: React.FC = () => {
     setDraft('');
     setMessages((all) => [...all, question, answer]);
     try {
-      await sendGuestMessage(text, onEvent, controller.signal);
+      await sendGuestMessage(text, messages.length === 0, onEvent, controller.signal);
     } catch (err) {
       if (controller.signal.aborted) return;
       // Il turno non è partito (occupato, quota finita): il testo torna nel campo
@@ -109,8 +109,8 @@ export const GuestPage: React.FC = () => {
         <div className="mx-auto w-full max-w-3xl flex flex-wrap items-center gap-2">
           <h1 className="min-w-0 flex-1 text-base font-semibold [overflow-wrap:anywhere]">{name}</h1>
           <ThemeQuickSelector />
-          <button type="button" onClick={restart} className={buttonClass}>
-            <MessageSquarePlus size={14} aria-hidden="true" /> Nuova conversazione
+          <button type="button" onClick={restart} aria-label="Nuova conversazione" title="Nuova conversazione" className={buttonClass}>
+            <MessageSquarePlus size={14} aria-hidden="true" /> <span className="hidden sm:inline">Nuova conversazione</span>
           </button>
           <button type="button" onClick={() => run(logout)} className={buttonClass}>
             <LogOut size={14} aria-hidden="true" /> Esci

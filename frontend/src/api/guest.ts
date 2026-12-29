@@ -26,8 +26,9 @@ export const stopGuest = () => http.post('/guest/stop');
 export const forgetGuestChat = () => http.delete('/guest/chat');
 
 /** Un turno. Un rifiuto prima di partire (occupato, quota) è un `ApiError`. */
-export async function sendGuestMessage(text: string, onEvent: (event: GuestEvent) => void, signal: AbortSignal): Promise<void> {
-  const res = await postStream('/guest/message', { text }, signal);
+/** `first`: la pagina non mostra niente prima di questo messaggio (è stata ricaricata), quindi il server dimentica il resto. */
+export async function sendGuestMessage(text: string, first: boolean, onEvent: (event: GuestEvent) => void, signal: AbortSignal): Promise<void> {
+  const res = await postStream('/guest/message', first ? { text, keep: 0 } : { text }, signal);
   if (!res.body) return;
   for await (const event of readSseEvents(res.body)) onEvent(event as GuestEvent);
 }

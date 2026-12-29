@@ -73,7 +73,7 @@ describe('la pagina di un ospite', () => {
     expect(sent('POST', '/v1/guest/message')).toEqual([]);
     press();
     await screen.findByText('Sereno.');
-    expect(sent('POST', '/v1/guest/message')[0].body).toEqual({ text: 'Che tempo farà?' });
+    expect(sent('POST', '/v1/guest/message')[0].body).toEqual({ text: 'Che tempo farà?', keep: 0 });
     expect(within(screen.getByRole('log')).getByText('Che tempo farà?')).toBeTruthy();
     expect(field().value).toBe('');
   });

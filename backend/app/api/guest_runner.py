@@ -74,8 +74,9 @@ def start(caller: Caller, text: str, keep: Optional[int]) -> StreamSession:
             # Priorità più bassa sul modello di casa: un turno dell'amministratore non si mette in coda dietro
             background = gate.background_var.set(lambda: bool(started) and started[0].is_stopped())
             try:
+                # Ragionamento basso, non spento: senza, sulle ricerche sbaglia di più e a volte risponde in inglese
                 sess = agent_runner.start_turn(
-                    text, thread_id, "ask", False, "off", None, True, "auto", None, "safest", None,
+                    text, thread_id, "ask", False, "low", None, True, "auto", None, "safest", None,
                     provider=provider, delegation="never", incognito_keep=keep)
             except agent_runner.ThreadBusyError:
                 raise _refused(409, "busy", BUSY_MESSAGE) from None
