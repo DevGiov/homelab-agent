@@ -16,6 +16,7 @@ from app.api.routes import (
     connectors,
     devices,
     executors,
+    guest,
     kb,
     mcp,
     media,
@@ -123,7 +124,7 @@ api.add_middleware(BodyLimit)
 api.state.limiter = limiter
 api.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
-for module in (auth, system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, projects, approvals, security, memory, mcp, connectors, metrics, thread_context, brief, media, voice, devices, perception, notes):
+for module in (auth, guest, system, providers, settings_routes, chat, uploads, kb, threads, tasks, executors, projects, approvals, security, memory, mcp, connectors, metrics, thread_context, brief, media, voice, devices, perception, notes):
     api.include_router(module.router)
 api.include_router(voice.call_router)
 api.include_router(devices.device_router)
