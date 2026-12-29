@@ -8,13 +8,14 @@ from urllib.parse import urlsplit
 from starlette.requests import HTTPConnection
 
 from app.core.config import settings
-from app.users import store
+from app.users import roles, store
 from app.users.store import User
 
 COOKIE = "agent_session"
 KNOWN_COOKIE = "agent_browser"  # non fa entrare: vedi store.remember_browser
 MISSING = "Serve un accesso: entra dalla pagina di login."
 FOREIGN = "Richiesta da un'altra pagina rifiutata."
+NOT_ALLOWED = "Questa parte è riservata all'amministratore."
 _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 
 
@@ -25,6 +26,11 @@ class Caller:
     user: Optional[User] = None
     session_id: Optional[str] = None
     key_id: Optional[str] = None
+
+    @property
+    def role(self) -> roles.Role:
+        """Senza utente chiama chi ha la chiave dell'installazione: l'amministratore."""
+        return roles.ADMIN if self.user is None else roles.role_of(self.user.role)
 
     def revoked(self) -> Optional[str]:
         """Perché chi è entrato così non può più continuare, o None. Per ciò che dura, come una chiamata."""
@@ -58,8 +64,8 @@ def valid_installation_key(key: Optional[str]) -> bool:
     return not expected or bool(key and secrets.compare_digest(key.encode(), expected.encode()))
 
 
-def identify(conn: HTTPConnection, key: Optional[str]) -> Caller:
-    """Chi chiama, o `Refused`."""
+def identify(conn: HTTPConnection, key: Optional[str], *, guests: bool = False) -> Caller:
+    """Chi chiama, o `Refused`. Senza `guests` passa solo l'amministratore: chi accetta un ospite lo dice."""
     if not store.active():
         if valid_installation_key(key):
             return Caller()
@@ -73,4 +79,7 @@ def identify(conn: HTTPConnection, key: Optional[str]) -> Caller:
     # Il cookie lo manda il browser da solo, anche per la pagina di un altro servizio sullo stesso dominio
     if conn.scope.get("method", "") not in _SAFE_METHODS and not own_page(conn, required=True):
         raise Refused(403, "foreign_origin", FOREIGN)
-    return Caller(*found)
+    caller = Caller(*found)
+    if not guests and caller.role is not roles.ADMIN:
+        raise Refused(403, "not_allowed", NOT_ALLOWED)
+    return caller

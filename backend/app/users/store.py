@@ -7,10 +7,11 @@ import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.core.config import settings
-from app.users import passwords
+from app.core.sqlite_utils import ensure_columns
+from app.users import passwords, roles
 
 SESSION_IDLE = timedelta(days=30)
 SESSION_MAX = timedelta(days=90)
@@ -25,10 +26,41 @@ class User:
     created_at: str
     password_changed_at: str
     password_hash: str = field(repr=False)
+    role: str = roles.ADMIN.id
+    expires_at: Optional[str] = None  # solo per un ospite; None = mai
+    last_access_at: Optional[str] = None
+
+    def expired(self) -> bool:
+        if roles.role_of(self.role) is roles.ADMIN or self.expires_at is None:
+            return False
+        return self.expires_at <= _iso(_now())
 
 
 class Exists(Exception):
-    """C'è già un utente (alla creazione del primo), o una chiave con quel nome."""
+    """C'è già un utente (alla creazione del primo, o con quel nome), o una chiave con quel nome."""
+
+
+class NotAllowed(Exception):
+    """Il ruolo dell'utente non lo consente."""
+
+
+# Chi tiene qualcosa per sessione (la conversazione di un ospite) viene avvisato quando una sessione si cancella
+_listeners: List[Callable[[List[str]], None]] = []
+
+
+def on_sessions_closed(listener: Callable[[List[str]], None]) -> None:
+    _listeners.append(listener)
+
+
+def _closed(session_ids: List[str]) -> None:
+    if session_ids:
+        for listener in _listeners:
+            listener(session_ids)
+
+
+def _delete_sessions(conn: sqlite3.Connection, where: str, params: Tuple[Any, ...]) -> List[str]:
+    """Gli id cancellati: chi chiama li passa a `_closed` dopo il commit."""
+    return [row["id"] for row in conn.execute(f"DELETE FROM sessions WHERE {where} RETURNING id", params).fetchall()]
 
 
 def _connect() -> sqlite3.Connection:
@@ -46,7 +78,10 @@ def init_db() -> None:
                 name TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                password_changed_at TEXT NOT NULL
+                password_changed_at TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'admin',
+                expires_at TEXT,
+                last_access_at TEXT
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
@@ -70,7 +105,15 @@ def init_db() -> None:
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS guest_turns (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                day TEXT NOT NULL,
+                used INTEGER NOT NULL,
+                PRIMARY KEY (user_id, day)
+            );
         """)
+        # Gli utenti creati prima dei ruoli sono l'amministratore
+        ensure_columns(conn, "users", {"role": "TEXT NOT NULL DEFAULT 'admin'", "expires_at": "TEXT", "last_access_at": "TEXT"})
 
 
 def _now() -> datetime:
@@ -121,14 +164,75 @@ def create_first(name: str, password: str) -> User:
     return user
 
 
+def by_id(user_id: str) -> Optional[User]:
+    with closing(_connect()) as conn:
+        return _user(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
+
+
+def create_guest(name: str, password: str, expires_in_days: Optional[int]) -> User:
+    """Un ospite: il solo utente che si crea oltre al primo. `Exists` se il nome c'è già."""
+    now = _now()
+    user = User(uuid.uuid4().hex, name, _iso(now), _iso(now), passwords.hash_password(password), role=roles.GUEST.id,
+                expires_at=_iso(now + timedelta(days=expires_in_days)) if expires_in_days else None)
+    try:
+        with closing(_connect()) as conn, conn:
+            conn.execute("INSERT INTO users (id, name, password_hash, created_at, password_changed_at, role, expires_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                         (user.id, name, user.password_hash, user.created_at, user.password_changed_at, user.role,
+                          user.expires_at))
+    except sqlite3.IntegrityError:
+        raise Exists from None
+    return user
+
+
+def list_users() -> List[User]:
+    with closing(_connect()) as conn:
+        return [_user(row) for row in conn.execute("SELECT * FROM users ORDER BY created_at, rowid")]
+
+
+def delete_guest(user_id: str) -> bool:
+    """Toglie un ospite con le sue sessioni. Un amministratore non si toglie da qui."""
+    with closing(_connect()) as conn, conn:
+        if conn.execute("SELECT 1 FROM users WHERE id = ? AND role IS NOT ?", (user_id, roles.ADMIN.id)).fetchone() is None:
+            return False
+        closed = _delete_sessions(conn, "user_id = ?", (user_id,))
+        conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
+    _closed(closed)
+    return True
+
+
+# --- Turni degli ospiti ---
+
+def _today() -> str:
+    return datetime.now().date().isoformat()  # il giorno di dove gira il server, come le ore che si leggono
+
+
+def take_turn(user_id: str, limit: int) -> bool:
+    """Conta un turno di oggi, se ce n'è ancora. Controllo e scrittura sono la stessa istruzione."""
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM guest_turns WHERE day < ?", (_today(),))
+        return limit > 0 and conn.execute(
+            "INSERT INTO guest_turns (user_id, day, used) VALUES (?, ?, 1) "
+            "ON CONFLICT (user_id, day) DO UPDATE SET used = used + 1 WHERE used < ?",
+            (user_id, _today(), limit)).rowcount > 0
+
+
+def turns_used(user_id: str) -> int:
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT used FROM guest_turns WHERE user_id = ? AND day = ?", (user_id, _today())).fetchone()
+        return row["used"] if row else 0
+
+
 def set_password(user_id: str, password: str, *, revoke_keys: bool = False) -> None:
     """La password nuova chiude tutte le sessioni e fa dimenticare i browser conosciuti; con `revoke_keys` toglie anche le
     chiavi con nome."""
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?",
                      (passwords.hash_password(password), _now().isoformat(), user_id))
-        for table in ("sessions", "known_browsers", *(["access_keys"] if revoke_keys else [])):
+        closed = _delete_sessions(conn, "user_id = ?", (user_id,))
+        for table in ("known_browsers", *(["access_keys"] if revoke_keys else [])):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+    _closed(closed)
 
 
 # --- Browser da cui si è già entrati ---
@@ -154,32 +258,50 @@ def open_session(user_id: str, client: str) -> str:
     """Il valore del cookie. Le sessioni scadute, di chiunque, si cancellano qui."""
     token, now = secrets.token_urlsafe(32), _now()
     with closing(_connect()) as conn, conn:
-        conn.execute("DELETE FROM sessions WHERE last_used_at <= ? OR created_at <= ?",
-                     (_iso(now - SESSION_IDLE), _iso(now - SESSION_MAX)))
+        closed = _delete_sessions(conn, "last_used_at <= ? OR created_at <= ?",
+                                  (_iso(now - SESSION_IDLE), _iso(now - SESSION_MAX)))
         conn.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?)",
                      (uuid.uuid4().hex, user_id, _digest(token), client, _iso(now), _iso(now)))
+        conn.execute("UPDATE users SET last_access_at = ? WHERE id = ?", (_iso(now), user_id))
+    _closed(closed)
     return token
+
+
+def _expired_away(conn: sqlite3.Connection, user: User) -> List[str]:
+    """Un utente scaduto perde tutte le sessioni, anche quelle aperte."""
+    return _delete_sessions(conn, "user_id = ?", (user.id,))
 
 
 def session_user(token: str) -> Optional[Tuple[User, str]]:
     """L'utente e l'id della sessione aperta con questo cookie, o None."""
     now = _now()
+    closed: List[str] = []
     with closing(_connect()) as conn, conn:
         row = conn.execute("SELECT id, user_id, last_used_at FROM sessions WHERE token_hash = ? AND last_used_at > ? "
                            "AND created_at > ?", (_digest(token), _iso(now - SESSION_IDLE), _iso(now - SESSION_MAX))).fetchone()
         if row is None:
             return None
-        if row["last_used_at"] <= _iso(now - _TOUCH_EVERY):
-            conn.execute("UPDATE sessions SET last_used_at = ? WHERE id = ?", (_iso(now), row["id"]))
         user = _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone())
-        return (user, row["id"]) if user else None
+        if user and user.expired():
+            closed, user = _expired_away(conn, user), None
+        elif row["last_used_at"] <= _iso(now - _TOUCH_EVERY):
+            conn.execute("UPDATE sessions SET last_used_at = ? WHERE id = ?", (_iso(now), row["id"]))
+            conn.execute("UPDATE users SET last_access_at = ? WHERE id = ?", (_iso(now), row["user_id"]))
+    _closed(closed)
+    return (user, row["id"]) if user else None
 
 
 def session_open(session_id: str) -> bool:
     now = _now()
-    with closing(_connect()) as conn:
-        return conn.execute("SELECT 1 FROM sessions WHERE id = ? AND last_used_at > ? AND created_at > ?",
-                            (session_id, _iso(now - SESSION_IDLE), _iso(now - SESSION_MAX))).fetchone() is not None
+    closed: List[str] = []
+    with closing(_connect()) as conn, conn:
+        row = conn.execute("SELECT user_id FROM sessions WHERE id = ? AND last_used_at > ? AND created_at > ?",
+                           (session_id, _iso(now - SESSION_IDLE), _iso(now - SESSION_MAX))).fetchone()
+        user = _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone()) if row else None
+        if user and user.expired():
+            closed, user = _expired_away(conn, user), None
+    _closed(closed)
+    return user is not None
 
 
 def list_sessions(user_id: str) -> List[Dict[str, Any]]:
@@ -193,18 +315,26 @@ def list_sessions(user_id: str) -> List[Dict[str, Any]]:
 
 def close_session(user_id: str, session_id: str) -> bool:
     with closing(_connect()) as conn, conn:
-        return conn.execute("DELETE FROM sessions WHERE user_id = ? AND id = ?", (user_id, session_id)).rowcount > 0
+        closed = _delete_sessions(conn, "user_id = ? AND id = ?", (user_id, session_id))
+    _closed(closed)
+    return bool(closed)
 
 
 def close_other_sessions(user_id: str, keep: Optional[str]) -> int:
     with closing(_connect()) as conn, conn:
-        return conn.execute("DELETE FROM sessions WHERE user_id = ? AND id IS NOT ?", (user_id, keep)).rowcount
+        closed = _delete_sessions(conn, "user_id = ? AND id IS NOT ?", (user_id, keep))
+    _closed(closed)
+    return len(closed)
 
 
 # --- Chiavi con nome ---
 
 def create_key(user_id: str, name: str) -> Tuple[Dict[str, Any], str]:
-    """La chiave nuova e il suo valore, che da qui in poi non si può più leggere."""
+    """La chiave nuova e il suo valore, che da qui in poi non si può più leggere. `NotAllowed` per un ospite: una chiave
+    vale come l'accesso di uno script, che un ospite non ha."""
+    user = by_id(user_id)
+    if user is None or roles.role_of(user.role) is not roles.ADMIN:
+        raise NotAllowed
     value, row = f"hla_{secrets.token_urlsafe(32)}", {"id": uuid.uuid4().hex, "name": name, "created_at": _iso(_now()),
                                                       "last_used_at": None}
     try:
@@ -226,7 +356,8 @@ def key_user(value: str) -> Optional[Tuple[User, str]]:
         if not row["last_used_at"] or row["last_used_at"] <= _iso(now - _TOUCH_EVERY):
             conn.execute("UPDATE access_keys SET last_used_at = ? WHERE id = ?", (_iso(now), row["id"]))
         user = _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone())
-        return (user, row["id"]) if user else None
+        # Anche se una riga ci fosse (un ruolo cambiato a mano), la chiave di un ospite non vale
+        return (user, row["id"]) if user and roles.role_of(user.role) is roles.ADMIN else None
 
 
 def key_exists(key_id: str) -> bool:

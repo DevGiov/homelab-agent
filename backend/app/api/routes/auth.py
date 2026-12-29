@@ -1,4 +1,5 @@
-"""Accesso: creazione del primo utente, login, sessioni e chiavi con nome (docs/users/USERS_DESIGN.md, 3)."""
+"""Accesso: creazione del primo utente, login, sessioni e chiavi con nome (docs/users/USERS_DESIGN.md, 3), e gli ospiti
+gestiti dall'amministratore (U3_GUEST_CONTRACT, 5)."""
 from typing import Annotated, Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -6,14 +7,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from app.api.deps import current_caller, verify_api_key
+from app.api.deps import any_caller, signed_in, verify_api_key
 from app.devices.registry import clean_text
 from app.security import audit_log
-from app.users import auth, passwords, store, throttle
+from app.users import auth, passwords, roles, store, throttle
 from app.users.auth import Caller
 
 
-class _Discreet(APIRoute):
+class Discreet(APIRoute):
     """Un errore di validazione non ripete ciò che è stato scritto: potrebbe essere una password."""
 
     def get_route_handler(self):
@@ -28,7 +29,7 @@ class _Discreet(APIRoute):
         return discreet
 
 
-router = APIRouter(prefix="/v1/auth", tags=["auth"], route_class=_Discreet)
+router = APIRouter(prefix="/v1/auth", tags=["auth"], route_class=Discreet)
 
 WRONG = "Nome o password sbagliati."
 
@@ -73,19 +74,27 @@ class KeyRequest(_Body):
     name: Name
 
 
-def signed_in(caller: Caller = Depends(current_caller)) -> Caller:
-    """Chi chiama ha un utente: prima che ne esista uno queste pagine non hanno niente da mostrare."""
-    if caller.user is None:
-        raise _error(409, "no_login", "Non c'è ancora un accesso: crealo dalle impostazioni.")
-    return caller
+class GuestRequest(_Body):
+    name: Name
+    password: NewPassword
+    # Da dire sempre: un accesso senza scadenza non deve nascere per dimenticanza
+    expires_in_days: Optional[Annotated[int, Field(ge=1, le=90)]]
 
 
-def in_browser(caller: Caller = Depends(signed_in)) -> Caller:
-    """Password, sessioni e chiavi le cambia solo chi è entrato con la password: una chiave rubata a uno script non può
-    crearne altre né chiudere fuori il proprietario."""
+class GuestPassword(_Body):
+    password: NewPassword
+
+
+def own_session(caller: Caller) -> Caller:
     if caller.session_id is None:
         raise _error(403, "browser_only", "Si fa solo dalla pagina web, dopo il login.")
     return caller
+
+
+def in_browser(caller: Caller = Depends(verify_api_key)) -> Caller:
+    """Password, sessioni e chiavi (e gli ospiti) li cambia solo l'amministratore entrato con la password: una chiave
+    rubata a uno script non può crearne altre né chiudere fuori il proprietario."""
+    return own_session(signed_in(caller))
 
 
 def _https(request: Request) -> bool:
@@ -116,11 +125,11 @@ def still_open() -> None:
         raise _error(401, "login_required", auth.MISSING)
 
 
-@router.get("/me", dependencies=[Depends(verify_api_key)])
-def me(caller: Caller = Depends(current_caller)) -> Dict[str, Any]:
+@router.get("/me")
+def me(caller: Caller = Depends(any_caller)) -> Dict[str, Any]:
     user = caller.user
     return {"login": user is not None, "session_id": caller.session_id,
-            "user": {"id": user.id, "name": user.name} if user else None}
+            "user": {"id": user.id, "name": user.name} if user else None, "role": caller.role.id if user else None}
 
 
 def _refuse_foreign(request: Request) -> None:
@@ -171,13 +180,16 @@ def login(body: Login, request: Request, response: Response) -> Dict[str, Any]:
     if store.empty():
         raise _error(409, "no_user", "Non c'è nessun utente. Creane uno da dentro il contenitore: python -m app.users create <nome>")
     user = _check_password(clean_text(body.name), body.password, browser=request.cookies.get(auth.KNOWN_COOKIE, ""))
+    if user.expired():
+        _log("login_failed", known=True)
+        raise _error(401, "wrong_credentials", WRONG)
     _log("login", name=user.name)
     return _enter(request, response, user)
 
 
 @router.post("/logout", status_code=204)
-def logout(response: Response, caller: Caller = Depends(in_browser)) -> None:
-    store.close_session(caller.user.id, caller.session_id)
+def logout(response: Response, caller: Caller = Depends(signed_in)) -> None:
+    store.close_session(caller.user.id, own_session(caller).session_id)
     _leave(response)
 
 
@@ -227,3 +239,51 @@ def delete_key(key_id: str, caller: Caller = Depends(in_browser)) -> None:
     if not store.delete_key(caller.user.id, key_id):
         raise _error(404, "not_found", "Chiave già revocata.")
     _log("access_key_delete", id=key_id)
+
+
+# --- Ospiti (solo l'amministratore, dal browser) ---
+
+def _guest(user_id: str) -> store.User:
+    """L'ospite con questo id. Un amministratore non si cambia e non si elimina da qui."""
+    user = store.by_id(user_id)
+    if user is None:
+        raise _error(404, "not_found", "Questo utente non c'è più.")
+    if roles.role_of(user.role) is roles.ADMIN:
+        raise _error(403, "not_a_guest", "Da qui si cambiano solo gli ospiti.")
+    return user
+
+
+def _listed(user: store.User) -> Dict[str, Any]:
+    return {"id": user.id, "name": user.name, "role": roles.role_of(user.role).id, "expires_at": user.expires_at,
+            "expired": user.expired(), "last_access_at": user.last_access_at, "turns_today": store.turns_used(user.id)}
+
+
+@router.get("/users", dependencies=[Depends(in_browser)])
+def users() -> Dict[str, Any]:
+    return {"users": [_listed(user) for user in store.list_users()]}
+
+
+@router.post("/users", status_code=201, dependencies=[Depends(in_browser)])
+def create_guest(body: GuestRequest) -> Dict[str, Any]:
+    """Un ospite: un secondo amministratore non si crea da qui."""
+    try:
+        user = store.create_guest(body.name, body.password, body.expires_in_days)
+    except store.Exists:
+        raise _error(409, "exists", "C'è già un utente con questo nome.") from None
+    _log("guest_create", name=user.name, expires_in_days=body.expires_in_days)
+    return {"user": _listed(user)}
+
+
+@router.post("/users/{user_id}/password", status_code=204, dependencies=[Depends(in_browser)])
+def guest_password(user_id: str, body: GuestPassword) -> None:
+    """Chiude le sessioni dell'ospite, e con loro la sua conversazione."""
+    user = _guest(user_id)
+    store.set_password(user.id, body.password, revoke_keys=True)
+    _log("guest_password", name=user.name)
+
+
+@router.delete("/users/{user_id}", status_code=204, dependencies=[Depends(in_browser)])
+def delete_guest(user_id: str) -> None:
+    user = _guest(user_id)
+    store.delete_guest(user.id)
+    _log("guest_delete", name=user.name)

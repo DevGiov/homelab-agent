@@ -29,6 +29,9 @@ def main() -> int:
         except store.Exists:
             print(f"C'è già una chiave «{args.label}».", file=sys.stderr)
             return 1
+        except store.NotAllowed:
+            print("Un ospite non ha chiavi con nome.", file=sys.stderr)
+            return 1
         return 0
     password = getpass.getpass("Password nuova: ")
     if not passwords.MIN_CHARS <= len(password) <= passwords.MAX_CHARS or password != getpass.getpass("Ripeti: "):
