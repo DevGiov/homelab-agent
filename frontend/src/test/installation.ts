@@ -19,7 +19,9 @@ export function fakeInstallation(routes: Record<string, Handler> = {}, { user = 
   const protectedRoute: Handler = (req) => {
     if (!allowed(req)) return state.user ? loginRequired() : jsonResponse({ detail: { code: 'unauthorized', message: 'no' } }, 401);
     const handler = routes[`${req.method} ${req.path}`];
-    return handler ? handler(req) : jsonResponse({ detail: 'Not Found' }, 404);
+    if (handler) return handler(req);
+    if (req.path === '/v1/auth/me') return jsonResponse({ login: state.user, session_id: 's1', user: null, role: 'admin' });
+    return jsonResponse({ detail: 'Not Found' }, 404);
   };
   const backend = mockBackend(
     {

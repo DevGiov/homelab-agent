@@ -6,12 +6,13 @@ import { useFeedback } from '../../../hooks/useFeedback';
 import { formatApiError } from '../../../utils/error';
 import { FeedbackLine } from '../FeedbackLine';
 import { touchButtonClass } from '../touchStyles';
+import { GuestList } from './GuestList';
 import { KeyList } from './KeyList';
 import { PasswordForm } from './PasswordForm';
 import { SessionList } from './SessionList';
 import { SetupForm } from './SetupForm';
 
-/** «Accesso»: il primo utente, oppure la sua password, le sessioni aperte e le chiavi per gli script. */
+/** «Accesso»: il primo utente, oppure la sua password, le sessioni aperte, le chiavi per gli script e gli ospiti. */
 export const AccessTab: React.FC = () => {
   const [me, setMe] = useState<Me | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -86,6 +87,7 @@ export const AccessTab: React.FC = () => {
       />
       <SessionList revision={revision} notify={notify} />
       <KeyList revision={revision} notify={notify} onCount={setKeyCount} />
+      <GuestList notify={notify} />
     </div>
   );
 };
