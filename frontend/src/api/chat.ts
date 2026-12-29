@@ -5,6 +5,7 @@ import { readSseEvents } from './sse';
 import type { SensitivityLevel, SensitivityTag } from '../utils/sensitivity';
 import type { TaskRef } from './tasks';
 import type { ReasoningUsed } from '../utils/reasoning';
+import type { UiBlock, UiChoiceRef } from './ui';
 
 export type AgentMode = 'chat' | 'ask' | 'act' | 'plan';
 
@@ -39,7 +40,10 @@ export interface WebPrefetchData {
 export type ReasoningEffort = 'auto' | 'off' | 'low' | 'high' | 'max';
 
 export interface ChatRequest {
-  input: string;
+  /** Il messaggio scritto; manca con `ui_choice`. */
+  input?: string;
+  /** Il pulsante di un blocco di `show_ui`: il testo lo prende il server. */
+  ui_choice?: UiChoiceRef;
   thread_id?: string;
   force_mode?: AgentMode;
   /** Assente = "auto": decidono la difficoltà del turno e la modalità. */
@@ -186,6 +190,8 @@ export interface ChatResponse {
   plan_steps?: string[];
   plan_structure?: PlanStructure;
   execution_trace?: ExecutionTraceItem[];
+  /** Le interfacce che la risposta ha mostrato (`show_ui`). */
+  ui_blocks?: UiBlock[] | null;
   rollback_trace?: RollbackAction[];
   reasoning_content?: string;
   web_prefetch?: WebPrefetchData;
@@ -231,6 +237,10 @@ export interface MessageVersion {
   plan_steps?: string[];
   plan_structure?: PlanStructure;
   execution_trace?: ExecutionTraceItem[];
+  ui_blocks?: UiBlock[] | null;
+  /** Solo sui messaggi dell'utente nati da un pulsante. */
+  chosen?: boolean;
+  ui_choice?: UiChoiceRef;
   rollback_trace?: RollbackAction[];
   reasoning_content?: string;
   web_prefetch?: WebPrefetchData;
@@ -292,6 +302,7 @@ export interface StreamSnapshot {
   reasoning_content?: string;
   content?: string;
   execution_trace?: ExecutionTraceItem[];
+  ui_blocks?: UiBlock[];
   plan_steps?: string[];
   plan_structure?: PlanStructure;
   is_paused?: boolean;
@@ -366,6 +377,8 @@ export interface StreamHandlers {
   onStep?: (step: StepEvent) => void;
   onProgress?: (progress: ProgressEvent) => void;
   onPlan?: (plan: PlanEvent) => void;
+  /** Un'interfaccia mostrata dal turno (evento `ui_block`). */
+  onUiBlock?: (block: UiBlock) => void;
   onApproval?: (approval: ApprovalRequest) => void;
   /** Pausa o ripresa decise altrove (`paused`, `running`, `stopped`). */
   onStatus?: (status: string) => void;
@@ -409,6 +422,9 @@ async function consumeStream(response: Response, handlers: StreamHandlers): Prom
         break;
       case 'plan':
         handlers.onPlan?.({ plan_steps: event.plan_steps, plan_structure: event.plan_structure });
+        break;
+      case 'ui_block':
+        handlers.onUiBlock?.(event.block);
         break;
       case 'approval_required':
         handlers.onApproval?.(event);

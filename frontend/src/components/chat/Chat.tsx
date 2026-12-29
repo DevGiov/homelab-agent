@@ -36,7 +36,7 @@ import { ConfirmDialog } from '../ConfirmDialog';
 import { SensitivityBar, SensitivityHeaderChip } from '../sensitivity/SensitivityBar';
 import { useSensitivityBarVisibility } from '../sensitivity/useSensitivityBarVisibility';
 import { useConversationLevel } from '../sensitivity/useConversationLevel';
-import { lastAssistant, redoWarning, type ProviderRedo } from '../../utils/chatMessages';
+import { chosenAnswers, chosenOptions, lastAssistant, redoWarning, type ProviderRedo } from '../../utils/chatMessages';
 import { swapFor, swapRequest } from '../../utils/modelSwap';
 import { usageBeforeCompaction, usageOf } from '../../utils/contextUsage';
 import { runSlashCommand } from '../../utils/slashCommands';
@@ -262,6 +262,22 @@ export const Chat: React.FC<ChatProps> = ({
     return confirm(swapRequest(swap)).then((ok) => (ok ? go() : false));
   };
 
+  /** Un pulsante di un blocco: parte come un messaggio, con le scelte della chat; il testo lo prende il server. */
+  const choose = (blockId: string, option: { id: string; label: string }) => {
+    const go = () => {
+      store.markSent();
+      void onSendMessage(option.label, {
+        ...options.toSendOptions(undefined),
+        ...memory.sendModes(),
+        sensitivity: conversation.level,
+        uiChoice: { block_id: blockId, option_id: option.id },
+      });
+    };
+    const swap = swapFor(models.providers, options.selection);
+    if (!swap) go();
+    else void confirm(swapRequest(swap)).then((ok) => ok && go());
+  };
+
   const beginCall = async () => {
     const swap = swapFor(models.providers, options.selection);
     if (swap && !(await confirm(swapRequest(swap)))) return;
@@ -311,6 +327,9 @@ export const Chat: React.FC<ChatProps> = ({
       ? (msg) => (speaking?.id === msg.id ? stopSpeaking() : void speak(msg.id, msg.content, msg.sensitivity?.label))
       : undefined,
     speaking,
+    onChoose: call || queuedMessages.length > 0 || isBusyElsewhere || unverified ? undefined : choose,
+    chosenOptions: chosenOptions(messages),
+    chosenAnswers: chosenAnswers(messages),
   };
 
   return (

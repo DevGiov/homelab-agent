@@ -9,6 +9,7 @@ import type { ModelCatalog } from '../../hooks/useModelCatalog';
 import type { Speaking } from '../../hooks/useSpeech';
 import { MessageArtifacts } from '../automations/artifacts/ArtifactCard';
 import { MarkdownRenderer } from '../MarkdownRenderer';
+import { MessageUiBlocks } from '../ui-blocks/MessageUiBlocks';
 import ReasoningBlock from '../ReasoningBlock';
 import { STATUS_FILL } from '../../theme/statusFill';
 import { approvalRequest } from '../../utils/approvalCard';
@@ -38,6 +39,11 @@ export interface MessageActions {
   /** Legge un messaggio ad alta voce, o smette se è quello in lettura. Assente = il server non ha una voce. */
   onSpeak?: (message: FormattedMessage) => void;
   speaking?: Speaking | null;
+  /** Un pulsante di un blocco di `show_ui`. Assente = ora non si sceglie (coda, chiamata, conversazione non verificata). */
+  onChoose?: (blockId: string, option: { id: string; label: string }) => void;
+  chosenOptions?: ReadonlyMap<string, string>;
+  /** Le risposte a un pulsante, che non si rigenerano. */
+  chosenAnswers?: ReadonlySet<string>;
 }
 
 interface ChatMessageProps {
@@ -81,10 +87,14 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
   const isGenerating = isLoading && isLast;
   // Un ragionamento o un testo di soli spazi non riempie la bolla (ReasoningBlock non li mostra): si aspetta ancora
   const hasReasoning = hasText(msg.reasoning_content);
-  const isWaiting = isGenerating && !hasText(msg.content) && !hasReasoning;
+  const hasBlocks = Boolean(msg.ui_blocks?.length);
+  const isWaiting = isGenerating && !hasText(msg.content) && !hasReasoning && !hasBlocks;
   // La riconnessione o il tool in corso, nell'indicatore di attesa; col testo già arrivato, in una riga sotto
   const activity = isGenerating ? waitLabel(msg) : null;
   const request = isUser ? null : approvalRequest(msg);
+  // I pulsanti valgono solo sull'ultima risposta, a turno finito: dopo, la conversazione è andata avanti
+  const choose = isLast && !isLoading ? actions.onChoose : undefined;
+  const fromChoice = actions.chosenAnswers?.has(msg.id) ?? false;
 
   if (request) {
     return <ApprovalMessage message={msg} request={request} isLoading={isLoading} isGenerating={isGenerating} actions={actions} />;
@@ -124,6 +134,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         </div>
       )}
       {msg.task_id && <p className="text-[10px] uppercase tracking-wide opacity-80 mb-0.5 pr-12">nota per il task</p>}
+      {msg.chosen && <p className="text-[10px] uppercase tracking-wide opacity-80 mb-0.5 pr-12">pulsante scelto</p>}
       <div className="whitespace-pre-wrap font-sans pr-12">{msg.content}</div>
       <div className="absolute top-0 right-0 flex items-center gap-0.5 can-hover:opacity-0 group-hover/userbubble:opacity-100 focus-within:opacity-100 transition-opacity">
         <button
@@ -134,7 +145,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
         >
           {copied ? <Check size={12} /> : <Copy size={12} />}
         </button>
-        {!isLoading && actions.onEditPrompt && (
+        {!isLoading && !msg.chosen && actions.onEditPrompt && (
           <button
             type="button"
             onClick={() => setIsEditing(true)}
@@ -155,6 +166,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
       {hasReasoning && (
         <ReasoningBlock content={msg.reasoning_content!} isStreaming={isGenerating && !msg.content} />
       )}
+      {/* Le interfacce di `show_ui` stanno sopra il testo (M1_SHOW_UI_CONTRACT.md, 4) */}
+      <MessageUiBlocks blocks={msg.ui_blocks ?? undefined} chosen={actions.chosenOptions} onChoose={choose} />
       {msg.task ? (
         <TaskCard taskRef={msg.task} text={msg.content} onFinished={actions.onTaskFinished} onNeedsInput={actions.onTaskFinished} />
       ) : (
@@ -194,11 +207,11 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
                 isLoading={isLoading}
                 onExecutePlan={actions.onExecutePlan}
                 onAnswerLocally={
-                  actions.onAnswerLocally && msg.memory_withheld?.local_provider
+                  !fromChoice && actions.onAnswerLocally && msg.memory_withheld?.local_provider
                     ? () => actions.onAnswerLocally?.(msg.id, msg.memory_withheld!.local_provider!)
                     : undefined
                 }
-                onRedo={redo && isLast && actions.onRedoWithProvider ? () => actions.onRedoWithProvider?.(msg.id, redo) : undefined}
+                onRedo={!fromChoice && redo && isLast && actions.onRedoWithProvider ? () => actions.onRedoWithProvider?.(msg.id, redo) : undefined}
               />
             </>
           )}
@@ -212,7 +225,7 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
             copied={copied}
             onCopy={() => copy(msg.content)}
             onSwitchVersion={actions.onSwitchVersion}
-            onRegenerate={actions.onRegenerate}
+            onRegenerate={fromChoice ? undefined : actions.onRegenerate}
             onInspect={actions.onInspect}
             onSpeak={actions.onSpeak && !isGenerating ? () => actions.onSpeak?.(msg) : undefined}
             speaking={actions.speaking?.id === msg.id ? actions.speaking.state : null}
