@@ -50,14 +50,6 @@ describe('ChatComposer durante un turno', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Invia' }));
     expect(onSend).toHaveBeenLastCalledWith('secondo');
   });
-
-  it("con un'altra conversazione al lavoro la casella e l'allegato sono chiusi", () => {
-    render(
-      <ChatComposer attachments={attachments} isLoading isBusyElsewhere isPaused={false} textOnlyModel={null} onSend={vi.fn()} onOpenImage={vi.fn()} />,
-    );
-    expect((screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByTitle(/Allega immagine/) as HTMLButtonElement).disabled).toBe(true);
-  });
 });
 
 describe('ChatComposer: invio rifiutato e accessibilità', () => {
@@ -239,5 +231,56 @@ describe('ChatComposer: «Migliora la richiesta»', () => {
     await act(async () => fireEvent.keyDown(box, { key: 'Enter' }));
     expect(onSend).toHaveBeenCalledWith('Riscritta');
     expect(screen.queryByRole('status')).toBeNull();
+  });
+});
+
+describe('ChatComposer: Invio', () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const setup = (touch: boolean) => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: touch && query.includes('coarse'), addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const onSend = vi.fn();
+    render(<ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={onSend} onOpenImage={vi.fn()} />);
+    const box = screen.getByRole('textbox', { name: 'Messaggio' }) as HTMLTextAreaElement;
+    const type = (value: string) => {
+      fireEvent.change(box, { target: { value } });
+      box.setSelectionRange(value.length, value.length);
+    };
+    return { box, onSend, type };
+  };
+
+  it('sul telefono va a capo e manda solo il pulsante', () => {
+    const { box, onSend, type } = setup(true);
+    type('prima riga');
+    // `true`: il campo fa da sé, cioè va a capo
+    expect(fireEvent.keyDown(box, { key: 'Enter' })).toBe(true);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box.getAttribute('enterkeyhint')).toBe('enter');
+    type('prima riga\nseconda');
+    fireEvent.click(screen.getByRole('button', { name: 'Invia' }));
+    expect(onSend).toHaveBeenCalledWith('prima riga\nseconda');
+  });
+
+  it('con la tastiera manda; un elenco continua, e una voce vuota lo chiude', () => {
+    const { box, onSend, type } = setup(false);
+    type('Da fare\n- latte');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('Da fare\n- latte\n- ');
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(box.value).toBe('Da fare\n- latte\n');
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(box, { key: 'Enter' });
+    expect(onSend).toHaveBeenCalledWith('Da fare\n- latte');
+  });
+
+  it('confermare una parola composta non manda', () => {
+    const { box, onSend, type } = setup(false);
+    type('perché');
+    fireEvent.keyDown(box, { key: 'Enter', isComposing: true });
+    fireEvent.keyDown(box, { key: 'Enter', keyCode: 229 });
+    expect(onSend).not.toHaveBeenCalled();
   });
 });

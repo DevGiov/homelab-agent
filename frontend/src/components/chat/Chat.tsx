@@ -65,8 +65,6 @@ interface ChatProps {
   /** Messaggi mandati durante un turno e in attesa di partire. */
   queuedMessages?: QueuedMessage[];
   onRemoveQueued?: (queueId: string) => void;
-  /** Un'altra conversazione sta lavorando: il campo di questa resta chiuso. */
-  isBusyElsewhere?: boolean;
   onSendMessage: (input: string, options: SendOptions) => Promise<void>;
   onRegenerate?: (assistantMsgId: string) => Promise<void> | void;
   onAnswerLocally?: (assistantMsgId: string, provider: string) => Promise<void> | void;
@@ -108,7 +106,6 @@ export const Chat: React.FC<ChatProps> = ({
   taskSummaries,
   queuedMessages = [],
   onRemoveQueued,
-  isBusyElsewhere = false,
   onSendMessage,
   onRegenerate,
   onAnswerLocally,
@@ -327,7 +324,7 @@ export const Chat: React.FC<ChatProps> = ({
       ? (msg) => (speaking?.id === msg.id ? stopSpeaking() : void speak(msg.id, msg.content, msg.sensitivity?.label))
       : undefined,
     speaking,
-    onChoose: call || queuedMessages.length > 0 || isBusyElsewhere || unverified ? undefined : choose,
+    onChoose: call || queuedMessages.length > 0 || unverified ? undefined : choose,
     chosenOptions: chosenOptions(messages),
     chosenAnswers: chosenAnswers(messages),
   };
@@ -424,7 +421,6 @@ export const Chat: React.FC<ChatProps> = ({
         <ChatComposer
           attachments={attachments}
           isLoading={isLoading}
-          isBusyElsewhere={isBusyElsewhere}
           isPaused={isPaused}
           textOnlyModel={textOnlyModel}
           blocked={checking}

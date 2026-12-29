@@ -37,7 +37,7 @@ export function toChatRequest(threadId: string, input: string, options: SendOpti
  * Coda dei messaggi mandati mentre un turno lavora (T0). Il backend li tiene in memoria e li salva nella conversazione
  * solo quando il loro turno parte: fino ad allora la UI li mostra a parte, dopo i messaggi.
  */
-export function useTurnQueue(currentThreadId: string | null, onError: (message: string) => void) {
+export function useTurnQueue(currentThreadId: string | null, onError: (threadId: string, message: string) => void) {
   const [queueMap, setQueueMap] = useState<Record<string, QueuedMessage[]>>({});
 
   const setQueue = useCallback((threadId: string, items: QueuedItem[] | undefined) => {
@@ -74,7 +74,7 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
         },
       }, controller.signal);
     } catch (err) {
-      onError(`Errore dell'API: ${sendErrorMessage(err, 'Messaggio non messo in coda')}`);
+      onError(threadId, `Errore dell'API: ${sendErrorMessage(err, 'Messaggio non messo in coda')}`);
       return true;
     }
     return queued;
@@ -86,7 +86,7 @@ export function useTurnQueue(currentThreadId: string | null, onError: (message: 
       try {
         await removeQueuedMessage(currentThreadId, queueId);
       } catch (err) {
-        onError(formatApiError(err, 'Messaggio non tolto dalla coda'));
+        onError(currentThreadId, formatApiError(err, 'Messaggio non tolto dalla coda'));
         return;
       }
       setQueueMap((prev) => ({ ...prev, [currentThreadId]: (prev[currentThreadId] ?? []).filter((q) => q.queue_id !== queueId) }));

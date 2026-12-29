@@ -1,6 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ArrowRight, Pencil, Trash2, Archive, ArchiveRestore } from 'lucide-react';
 import { NOTE_MAX, type Note } from '../../api/notes';
+import { useEnterKey } from '../../hooks/useEnterKey';
 import { navigate } from '../../hooks/useRoute';
 import { formatRoute, isPlainClick, type Route } from '../../utils/route';
 import { whenText } from '../proposals/proposalText';
@@ -89,6 +90,8 @@ export const NoteCard: React.FC<NoteCardProps> = ({ note, selected = false, onSe
     if (!(await onEdit(note, text))) setDraft(text);
   };
 
+  const enter = useEnterKey(() => void save());
+
   return (
     <li
       ref={ref}
@@ -131,11 +134,9 @@ export const NoteCard: React.FC<NoteCardProps> = ({ note, selected = false, onSe
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') setDraft(null);
-                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    void save();
-                  }
+                  enter.field.onKeyDown(e);
                 }}
+                enterKeyHint={enter.field.enterKeyHint}
                 className={`${touchFieldClass} py-2 resize-y`}
               />
               <div className="flex flex-wrap gap-2">

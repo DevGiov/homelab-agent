@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, LogOut, MessageSquarePlus, Send, Square } from 'lucide-react';
 import { logout } from '../../api/auth';
 import { forgetGuestChat, getGuest, GUEST_MAX_CHARS, sendGuestMessage, stopGuest, type GuestEvent, type GuestStatus } from '../../api/guest';
+import { useEnterKey } from '../../hooks/useEnterKey';
 import { formatApiError } from '../../utils/error';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { ThemeQuickSelector } from '../ThemeQuickSelector';
@@ -103,6 +104,8 @@ export const GuestPage: React.FC = () => {
 
   const name = status?.assistant_name || 'Assistente';
 
+  const enter = useEnterKey(() => void send());
+
   return (
     <main className="flex flex-col h-dvh bg-bg text-fg font-sans">
       <header className="shrink-0 border-b border-border px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2">
@@ -170,11 +173,7 @@ export const GuestPage: React.FC = () => {
               maxLength={GUEST_MAX_CHARS}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
-                e.preventDefault();
-                send();
-              }}
+              {...enter.field}
               className="min-w-0 flex-1 resize-none bg-input-bg border border-input-border rounded-xl px-3 py-2 text-base sm:text-sm text-fg focus:border-accent"
             />
             {busy ? (

@@ -1,6 +1,6 @@
 import { act, renderHook, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { jsonResponse, mockBackend, sseResponse } from '../test/backend';
+import { jsonResponse, mockBackend, openSseResponse, sseResponse } from '../test/backend';
 import { useChat } from './useChat';
 
 const THREAD = 't1';
@@ -192,26 +192,92 @@ describe('useChat — coda dei messaggi', () => {
     });
   });
 
-  it("scrivendo in un altro thread mentre uno streama non parte nulla e il campo risulta occupato altrove", async () => {
+  it('due conversazioni lavorano insieme, ognuna con la sua risposta, il suo stato e il suo stop', async () => {
+    const streams: Record<string, ReturnType<typeof openSseResponse>> = {};
     const { requests } = mockBackend({
       'GET /v1/threads/tA': () => jsonResponse({ thread_id: 'tA', messages: [] }),
       'GET /v1/threads/tB': () => jsonResponse({ thread_id: 'tB', messages: [] }),
-      'POST /v1/invoke_stream': () => new Promise<Response>(() => {}),
+      'POST /v1/invoke_stream': (req, init) => {
+        const id = req.body.thread_id;
+        return (streams[id] = openSseResponse([{ type: 'content', delta: `parte ${id}` }], init?.signal));
+      },
+      'POST /v1/chat/stop': () => jsonResponse({ stopped: true }),
     });
     const { result, rerender } = renderHook(({ id }) => useChat(id), { initialProps: { id: 'tA' } });
     await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
-    act(() => {
-      void result.current.handleSendMessage('uno', { execute: true });
-    });
-    await waitFor(() => expect(result.current.isLoadingChat).toBe(true));
-    expect(result.current.isBusyElsewhere).toBe(false);
+    act(() => void result.current.handleSendMessage('uno', { execute: true }));
+    await waitFor(() => expect(result.current.currentMessages.at(-1)?.content).toBe('parte tA'));
+    act(() => streams.tA.push([{ type: 'status', status: 'paused' }]));
+    await waitFor(() => expect(result.current.isPaused).toBe(true));
 
+    // Nell'altra non c'è traccia del turno in corso, e si può scrivere
     rerender({ id: 'tB' });
-    await waitFor(() => expect(result.current.isBusyElsewhere).toBe(true));
-    await act(() => result.current.handleSendMessage('due', { execute: true }));
-
-    expect(requests.filter((r) => r.path === '/v1/invoke_stream')).toHaveLength(1);
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    expect(result.current.isPaused).toBe(false);
+    act(() => void result.current.handleSendMessage('due', { execute: true }));
+    await waitFor(() => expect(result.current.currentMessages.map((m) => m.content)).toEqual(['due', 'parte tB']));
+    expect(requests.filter((r) => r.path === '/v1/invoke_stream').map((r) => [r.body.thread_id, r.body.input])).toEqual([['tA', 'uno'], ['tB', 'due']]);
     expect(result.current.queuedMessages).toEqual([]);
-    expect(result.current.currentMessages).toEqual([]);
+
+    // Finisce quella che non si vede: questa continua, e «Interrompi» ferma solo questa
+    await act(async () => streams.tA.push([{ type: 'final', response: { thread_id: 'tA', mode: 'act', response: 'fine A', tool_used: 'x' } }, '[DONE]']));
+    expect(result.current.isLoadingChat).toBe(true);
+    expect(result.current.diagnostics.activeTool).toBeUndefined();
+    await act(() => result.current.handleStop());
+    expect(requests.filter((r) => r.path === '/v1/chat/stop').map((r) => r.body.thread_id)).toEqual(['tB']);
+    expect(result.current.isLoadingChat).toBe(false);
+
+    rerender({ id: 'tA' });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    expect(result.current.isPaused).toBe(false);
+  });
+
+  it('«Interrompi» ferma la conversazione aperta e lascia lavorare quella partita prima', async () => {
+    const { requests } = mockBackend({
+      'GET /v1/threads/tA': () => jsonResponse({ thread_id: 'tA', messages: [] }),
+      'GET /v1/threads/tB': () => jsonResponse({ thread_id: 'tB', messages: [] }),
+      'POST /v1/invoke_stream': (_req, init) => openSseResponse([{ type: 'content', delta: 'x' }], init?.signal),
+      'POST /v1/chat/stop': () => jsonResponse({ stopped: true }),
+    });
+    const { result, rerender } = renderHook(({ id }) => useChat(id), { initialProps: { id: 'tA' } });
+    for (const id of ['tA', 'tB']) {
+      rerender({ id });
+      await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+      act(() => void result.current.handleSendMessage(id, { execute: true }));
+      await waitFor(() => expect(result.current.currentMessages.at(-1)?.content).toBe('x'));
+    }
+
+    await act(() => result.current.handleStop());
+
+    expect(requests.filter((r) => r.path === '/v1/chat/stop').map((r) => r.body.thread_id)).toEqual(['tB']);
+    expect(result.current.isLoadingChat).toBe(false);
+    rerender({ id: 'tA' });
+    expect(result.current.isLoadingChat).toBe(true);
+  });
+
+  it("l'errore di una conversazione si vede lì e non in un'altra", async () => {
+    let fail: (r: Response) => void = () => {};
+    const { requests } = mockBackend({
+      'GET /v1/threads/tA': () => jsonResponse({ thread_id: 'tA', messages: [] }),
+      'GET /v1/threads/tB': () => jsonResponse({ thread_id: 'tB', messages: [] }),
+      'POST /v1/invoke_stream': () => new Promise<Response>((resolve) => (fail = resolve)),
+    });
+    const { result, rerender } = renderHook(({ id }) => useChat(id), { initialProps: { id: 'tA' } });
+    await waitFor(() => expect(result.current.isLoadingChat).toBe(false));
+    let sending: Promise<void> = Promise.resolve();
+    act(() => {
+      sending = result.current.handleSendMessage('uno', { execute: true });
+    });
+    await waitFor(() => expect(requests.some((r) => r.path === '/v1/invoke_stream')).toBe(true));
+    rerender({ id: 'tB' });
+    await act(async () => {
+      fail(jsonResponse({ detail: 'guasto' }, 500));
+      await sending;
+    });
+    expect(result.current.chatError).toBeNull();
+    rerender({ id: 'tA' });
+    expect(result.current.chatError).toContain('guasto');
+    act(() => result.current.clearChatError());
+    expect(result.current.chatError).toBeNull();
   });
 });

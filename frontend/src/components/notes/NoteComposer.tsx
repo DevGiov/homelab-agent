@@ -1,12 +1,13 @@
 import React, { useId, useRef, useState } from 'react';
 import { Loader2, Plus } from 'lucide-react';
 import { createNote, NOTE_MAX, noteErrorMessage, type Note } from '../../api/notes';
+import { useEnterKey } from '../../hooks/useEnterKey';
 import { touchFieldClass, touchPrimaryClass } from '../settings/touchStyles';
 
 /** Il contatore compare solo vicino al limite. */
 export const COUNTER_FROM = NOTE_MAX - 200;
 
-/** Il campo per scrivere un appunto: Invio manda, Maiusc+Invio va a capo. */
+/** Il campo per scrivere un appunto: Invio come in chat (`useEnterKey`). */
 export const NoteComposer: React.FC<{ onSaved: (note: Note, created: boolean) => void }> = ({ onSaved }) => {
   const id = useId();
   const [text, setText] = useState('');
@@ -33,6 +34,8 @@ export const NoteComposer: React.FC<{ onSaved: (note: Note, created: boolean) =>
     }
   };
 
+  const enter = useEnterKey(() => void send());
+
   return (
     <form
       onSubmit={(e) => {
@@ -51,12 +54,7 @@ export const NoteComposer: React.FC<{ onSaved: (note: Note, created: boolean) =>
         maxLength={NOTE_MAX}
         placeholder="Un'idea, un proposito, qualcosa da non perdere"
         onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-            e.preventDefault();
-            void send();
-          }
-        }}
+        {...enter.field}
         className={`${touchFieldClass} py-2 resize-y`}
       />
       <div className="flex items-center justify-end gap-3">

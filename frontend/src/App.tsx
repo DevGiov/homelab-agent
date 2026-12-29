@@ -98,7 +98,6 @@ function MainLayout() {
     isIncognitoThread,
     queuedMessages,
     handleRemoveQueued,
-    isBusyElsewhere,
     currentThreadTitle,
     threadLevel,
     threadModel,
@@ -106,7 +105,7 @@ function MainLayout() {
     isLoadingChat,
     isPaused,
     chatError,
-    setChatError,
+    clearChatError,
     handleSendMessage,
     handleRegenerateMessage,
     handleEditPrompt,
@@ -168,10 +167,10 @@ function MainLayout() {
     if (seenRestored.current === restored) return;
     seenRestored.current = restored;
     setThreadError(null);
-    setChatError(null);
+    clearChatError();
     void loadThreads();
     if (currentThreadId && currentMessages.length === 0) void loadThreadHistory(currentThreadId);
-  }, [restored, currentThreadId, currentMessages.length, loadThreads, loadThreadHistory, setThreadError, setChatError]);
+  }, [restored, currentThreadId, currentMessages.length, loadThreads, loadThreadHistory, setThreadError, clearChatError]);
 
   // Mobile Drawers Navigation state
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState<boolean>(false);
@@ -209,7 +208,7 @@ function MainLayout() {
   const activeError = threadError || chatError;
   const clearErrors = () => {
     setThreadError(null);
-    setChatError(null);
+    clearChatError();
   };
 
   return (
@@ -282,7 +281,6 @@ function MainLayout() {
             messages={currentMessages}
             taskSummaries={currentTasks}
             queuedMessages={queuedMessages}
-            isBusyElsewhere={isBusyElsewhere}
             onRemoveQueued={handleRemoveQueued}
             onSendMessage={handleSendMessage}
             onRegenerate={handleRegenerateMessage}

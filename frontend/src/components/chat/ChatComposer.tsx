@@ -4,6 +4,7 @@ import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
 import type { DictationTarget } from '../../api/voice';
 import { canRecord, useDictation } from '../../hooks/useDictation';
+import { useEnterKey } from '../../hooks/useEnterKey';
 import { isAudioFile } from '../../utils/audio';
 import { STATUS_BUTTON } from '../../theme/statusFill';
 import { clock } from '../../utils/clock';
@@ -11,8 +12,6 @@ import { clock } from '../../utils/clock';
 interface ChatComposerProps {
   attachments: ImageAttachments;
   isLoading: boolean;
-  /** Un turno di un'altra conversazione è in corso: scrivere qui è bloccato finché non finisce. */
-  isBusyElsewhere?: boolean;
   /** Perché ora non si invia (il testo resta nel campo). */
   blocked?: string;
   isPaused: boolean;
@@ -46,7 +45,6 @@ const MAX_INPUT_HEIGHT = 220;
 export const ChatComposer: React.FC<ChatComposerProps> = ({
   attachments,
   isLoading,
-  isBusyElsewhere = false,
   blocked,
   isPaused,
   textOnlyModel,
@@ -128,7 +126,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const submit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!canSend || isBusyElsewhere || blocked) return;
+    if (!canSend || blocked) return;
     // Il campo si svuota alla partenza dell'invio, non prima: se chi manda dice di no, chi scrive non perde il testo.
     // Un secondo invio mentre il primo aspetta una conferma non parte.
     if (pendingRef.current) return;
@@ -162,13 +160,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   };
 
+  const enter = useEnterKey(() => void submit());
+
   const openFilePicker = () => fileInputRef.current?.click();
 
   // Brevi: a 16 px (schermi piccoli) un testo più lungo va a capo e la casella di una riga lo taglia
   const placeholder = blocked
     ? blocked
-    : isBusyElsewhere
-    ? "Un'altra conversazione sta lavorando..."
     : isLoading
     ? isPaused
       ? 'In pausa: scrivi per mettere in coda...'
@@ -177,7 +175,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     ? "Istruzioni per l'immagine (facoltative)..."
     : 'Scrivi un messaggio...';
 
-  const micButton = dictation && !isBusyElsewhere && (
+  const micButton = dictation && (
     <button
       type="button"
       onClick={toggleMic}
@@ -336,8 +334,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         <button
           type="button"
           onClick={openFilePicker}
-          disabled={isBusyElsewhere}
-          className="absolute left-2 sm:left-2.5 p-1.5 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer z-10 disabled:opacity-40"
+          className="absolute left-2 sm:left-2.5 p-1.5 text-fg-muted hover:text-accent-text hover:bg-panel rounded-lg transition cursor-pointer z-10"
           title="Allega immagine (o trascina/incolla con Ctrl+V)"
           aria-label="Allega immagine"
         >
@@ -348,21 +345,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           rows={1}
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
+          {...enter.field}
           placeholder={placeholder}
           aria-label="Messaggio"
-          disabled={isBusyElsewhere}
           className={`w-full bg-input-bg border border-input-border rounded-xl pl-9 sm:pl-10 ${(isLoading && canSend) || dictation ? 'pr-28' : 'pr-20'} py-2.5 sm:py-3 text-xs sm:text-sm text-fg focus:border-accent resize-none transition`}
         />
         {isLoading ? (
           <div className="absolute right-1.5 sm:right-2 flex items-center gap-1">
             {!canSend && micButton}
-            {canSend && !isBusyElsewhere && (
+            {canSend && (
               <button
                 type="submit"
                 className="p-1.5 sm:p-2 bg-accent hover:bg-accent-hover text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
@@ -398,7 +389,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           </div>
         ) : (
           <div className="absolute right-1.5 sm:right-2 flex items-center gap-1">
-          {onImprove && input.trim() !== '' && !isBusyElsewhere && (
+          {onImprove && input.trim() !== '' && (
             <button
               type="button"
               onClick={improve}
@@ -412,7 +403,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             </button>
           )}
           {/* Con del testo nel campo il posto è di «Migliora» */}
-          {onCall && !canSend && !isBusyElsewhere && voice.state === 'idle' && (
+          {onCall && !canSend && voice.state === 'idle' && (
             <button
               type="button"
               onClick={onCall}
@@ -428,7 +419,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             type="submit"
             disabled={!canSend || Boolean(blocked)}
             className="p-1.5 sm:p-2 bg-accent hover:bg-accent-hover disabled:opacity-40 disabled:hover:bg-accent text-accent-contrast rounded-lg transition active:scale-95 shadow-md shadow-accent/25 cursor-pointer"
-            title={images.length > 0 && !input.trim() ? "Invia immagine per l'analisi automatica" : 'Invia messaggio'}
+            title={images.length > 0 && !input.trim() ? "Invia immagine per l'analisi automatica" : enter.touch ? 'Invia messaggio' : 'Invia messaggio (Invio). A capo: Maiusc+Invio'}
             aria-label="Invia"
           >
             <Send size={15} />
