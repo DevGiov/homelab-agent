@@ -297,7 +297,7 @@ export const AutoModeSection: React.FC = () => {
                 Due casi in cui la conferma si può evitare. <strong>In prova</strong>: non cambia niente, si conta soltanto cosa avrebbero fatto; il conto è sotto, in «Decisioni del revisore».
               </p>
               <ul aria-label="Regole in prova" className="stack-y-1">
-                {settings.status.trials.map((t) => (
+                {(settings.status?.trials ?? []).map((t) => (
                   <li key={t.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-bg/40 px-2.5 py-1.5">
                     <div className="min-w-0 basis-60 grow">
                       <label htmlFor={`${id}-trial-${t.id}`} className="block text-xs font-medium text-fg">
@@ -395,7 +395,7 @@ export const AutoModeSection: React.FC = () => {
         )}
       </section>
 
-      <AutoDecisionsSection classes={catalogue} trials={settings?.status.trials} />
+      <AutoDecisionsSection classes={catalogue} trials={settings?.status?.trials} />
     </div>
   );
 };
