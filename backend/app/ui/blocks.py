@@ -13,7 +13,7 @@ VERSION = 1
 BLOCK_KEY = "ui_block"
 # Il segno del server su un blocco scritto in un turno con contenuto non attendibile: non arriva al client
 UNTRUSTED_KEY = "untrusted"
-SHOWN = "Mostrato. Non ripetere nel testo ciò che si vede."
+SHOWN = "Mostrato. Ora una o due frasi, senza titoli né elenchi: solo ciò che lo schermo non dice già."
 MAX_ERRORS = 5
 
 
