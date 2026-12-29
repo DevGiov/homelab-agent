@@ -13,6 +13,8 @@ Deciso dal maintainer il 24/12/2026. Stato: H0 e H1 costruite, interfaccia compr
 
 Il server MCP di Home Assistant non distingue la luce dal cancello: `HassTurnOn` vale per entrambi. Il confine della prima strada è quindi la lista delle entità esposte, e quella è una lista sola per tutti i client. Le altre tre passano da qui. Anche la tabella della sezione 2 ammette «Libero»: serve ai servizi che non hanno un server MCP loro.
 
+Il server MCP mostra solo una parte della casa: se il router sceglie quello, i tool di questa pagina vanno con lui (`tool_groups._shows_part_of_the_things`), o di un sensore che c'è il modello direbbe che non esiste.
+
 **«Libero» per un tool MCP** (H0) è un valore dell'impostazione per tool, accanto a `auto`, `view`, `confirm` e `blocked`: `free`.
 
 - Parte senza conferma in `auto`, `normal` e `dangerous`; in `safest` e da una chat isolata chiede.

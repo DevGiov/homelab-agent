@@ -296,6 +296,11 @@ class HomeAssistantConnector:
     def configured(self) -> bool:
         return self._credentials() is not None
 
+    def owns_mcp_tool(self, tool_name: str) -> bool:
+        # I nomi che dà l'integrazione «Model Context Protocol Server», anche con davanti quelli dei server che la inoltrano
+        name = tool_name.rsplit("__", 1)[-1]
+        return name == "GetLiveContext" or name.startswith("Hass")
+
     def resources(self) -> List[Resource]:
         states = self._get("/api/states")
         areas, devices, entities = self._registries()

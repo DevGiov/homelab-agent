@@ -122,6 +122,22 @@ def test_a_note_can_be_written_whatever_the_router_chose(manager):
     assert "note_add" in names and "note_list" not in names
 
 
+def test_the_mcp_server_of_the_house_never_comes_without_the_whole_list(manager):
+    """Il router sceglieva solo quel server, che mostra luci e TV: «il citofono non esiste», mentre era tra le cose."""
+    house = {**BY_REGISTRY, "mcp": [*BY_REGISTRY["mcp"], _tool("casa__homeassistant__GetLiveContext", "casa"),
+                                    _tool("casa__intent__HassTurnOn", "casa")],
+             "things": [_tool("things_list"), _tool("things_act")]}
+    manager.get_tools_by_registry.side_effect = lambda registries: {r: house[r] for r in registries if r in house}
+    tools = [t for group in house.values() for t in group]
+
+    def chosen(*groups):
+        return narrowed_names(tools, list(groups), manager=manager, allowed_registries=list(house))
+
+    assert {"casa__intent__HassTurnOn", "things_list", "things_act"} <= set(chosen("mcp:casa"))
+    assert "things_list" not in chosen("mcp:scout") and "things_list" not in chosen("web")
+    assert "casa__intent__HassTurnOn" not in chosen("things")  # l'elenco completo basta da solo
+
+
 def test_an_empty_choice_keeps_only_the_core(manager):
     assert _narrow([], manager) == ["recall_memory", "search_conversations", "knowledge_search"]
 

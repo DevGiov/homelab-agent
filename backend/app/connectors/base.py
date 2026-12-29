@@ -132,6 +132,9 @@ class Connector(Protocol):
 
     def configured(self) -> bool: ...
 
+    def owns_mcp_tool(self, tool_name: str) -> bool:
+        """Se quel tool è del server MCP di questo stesso servizio (dal nome: un identificatore, non un significato)."""
+
     def resources(self) -> List[Resource]:
         """Tutte le risorse del servizio, lette adesso."""
 

@@ -8,7 +8,7 @@ descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal ca
 **Chi sceglie.** Il router, nella chiamata che fa già a ogni turno, restituisce i nomi dei gruppi utili alla richiesta
 (`RouteDecision.tool_groups`); nessuna lista di parole chiave. `narrowed_names` ne fa l'elenco dei tool da inviare:
 
-- i tool dei gruppi scelti;
+- i tool dei gruppi scelti (con il server MCP di Home Assistant anche `things`: quel server mostra solo una parte della casa);
 - il nucleo (`CORE_TOOLS`): la lettura della memoria e la scrittura di un appunto, sempre disponibili (senza `note_add` una
   richiesta di annotare diventa una ricerca in memoria, e l'appunto va perso);
 - i tool usati nei passi recenti del thread (`recent_tools`) e quelli nominati nella richiesta (confronto esatto di
@@ -60,13 +60,14 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "calendar": "calendar events, calendars and reminders at a day or time: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
-    "things": "real-world things the user connected (house, devices, systems): list them, read their state and its history (consumption, temperatures over past days), act on them",
+    "things": "real-world things the user connected (house, devices, sensors, doorbell, phone, systems): the complete list, their state and its history (consumption, room temperatures over past days), actions on them. Not the weather or forecasts: those are on the web",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
     "ui": "draw on the user's screen data to look at (consumption, weather, state), a short comparison or options to tap",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)
-REGISTRY_GROUP = {"projects_read": "projects", "tasks_read": TASKS_GROUP, "things_read": "things"}
+THINGS_GROUP = "things"
+REGISTRY_GROUP = {"projects_read": "projects", "tasks_read": TASKS_GROUP, "things_read": THINGS_GROUP}
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,14 @@ def _named_in(task: str, names: Iterable[str]) -> Set[str]:
     return found
 
 
+def _shows_part_of_the_things(mapping: Dict[str, str], wanted: Collection[str]) -> bool:
+    """Tra i gruppi scelti c'è il server MCP di un servizio che è anche un connettore (Home Assistant): espone solo ciò che si
+    può fare senza conferma, e da solo fa rispondere «non esiste» di ciò che sta nella tabella dell'utente."""
+    from app.connectors import registry
+
+    return any(group.startswith(MCP_PREFIX) and group in wanted and registry.same_service(name) for name, group in mapping.items())
+
+
 def narrowed_names(available: Sequence[Dict[str, Any]], groups: Optional[Sequence[str]], *, manager: Any,
                    allowed_registries: Iterable[str], recent_tools: Collection[str] = (), task: str = "") -> Optional[List[str]]:
     """I nomi dei tool da inviare al primo passo (nell'ordine del catalogo), o None per inviarli tutti.
@@ -185,6 +194,8 @@ def narrowed_names(available: Sequence[Dict[str, Any]], groups: Optional[Sequenc
         logger.warning(f"Gruppi dei tool non letti ({type(e).__name__}: {e}): tutti i tool")
         return None
     wanted = set(groups)
+    if _shows_part_of_the_things(mapping, wanted):
+        wanted.add(THINGS_GROUP)
     keep = {n for n in names if mapping.get(n) is None or mapping[n] in wanted}
     keep |= {n for n in CORE_TOOLS if n in names}
     keep |= {n for n in recent_tools if n in names}
