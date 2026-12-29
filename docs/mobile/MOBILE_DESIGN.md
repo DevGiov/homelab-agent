@@ -1,6 +1,6 @@
 # Telefono e orologio
 
-Stato: disegno del 28/12/2026, niente è costruito. Fonti, livelli di certezza e ciò che non si è potuto verificare: [MOBILE_RESEARCH.md](MOBILE_RESEARCH.md). Prima piattaforma: Android, con un telefono economico (4 GB, Android 13) e un Galaxy Watch 7. Poi iOS, installato fuori dall'App Store.
+Stato: disegno del 28/12/2026, approvato il 29. Costruita la fase M1 ([show_ui](M1_SHOW_UI_CONTRACT.md)); il resto no. Fonti, livelli di certezza e ciò che non si è potuto verificare: [MOBILE_RESEARCH.md](MOBILE_RESEARCH.md). Prima piattaforma: Android, con un telefono economico (4 GB, Android 13) e un Galaxy Watch 7. Poi iOS, installato fuori dall'App Store.
 
 ## 1. Cosa c'è già
 

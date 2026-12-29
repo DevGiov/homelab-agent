@@ -11,6 +11,9 @@
 This repository describes the software, not the place where it runs. Keep it that way:
 
 - **No addresses, host names or container ids of a real installation** in code, configuration, scripts, CI or instructions. Service addresses are settings: they are read from `backend/.env`, documented in `backend/.env.example` with placeholder values, and their defaults in `backend/app/core/config.py` are neutral (`localhost`, or empty meaning "feature off"). `backend/tests/test_config_defaults.py` fails if a default points at a private network.
+- **Routes refuse guests by default.** A route open to a guest uses `any_caller` or `signed_in` and is added to the list in `backend/tests/test_guest.py`. Anything a guest's turn can do is decided on the server (`docs/users/U3_GUEST_CONTRACT.md`).
+- **The text of a button is never the user's words** (`app/ui/choices.py`): no path sends it back as `input`.
+- **Addresses found on the web are opened only with `search_security.public_session` or `network.fetch`**, which refuse the local network at connection time. Never `requests.get` on them.
 - **Tests, eval cases, prompts and UI examples use invented values.** They must pass on a machine that has never seen the maintainer's network. Files that hold such examples are listed in `.env-specific-allow`.
 - **Instructions that are true for one installation only** (where the live instance runs, its URL, how to reach its shell) live in `AGENTS.local.md` in the repo root. That file is gitignored and optional. Read it if it exists. If it does not, do the local steps of the workflow below and skip the ones marked *live instance*.
 
