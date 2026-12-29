@@ -274,3 +274,5 @@ Both code rules start in shadow for a few days: they record what they would have
 - A request that the user did not write (forwarded, heard by a device, an automation written by the model) still cannot get a write approved.
 
 In `shadow` the decision is the one of today. For `same_server` the reviewer is asked as if the rule were on, and its answer is recorded in `auto_review.trial` (`{rule, state, would}`); the request still goes to the user. `GET /v1/security/auto-decisions` adds `trials`: per rule `seen`, `would_approve`, `user_denied`. Tests: `backend/tests/test_auto_trials.py`.
+
+**Real model (default local model, 2026-12-29).** The first wording let the reviewer approve a download for «cerca se c'è …» once in two tries. The prompt now names the two checks (right item, and an action that was asked for, not a search): nine requests, five times each, 45 of 45 as expected.
