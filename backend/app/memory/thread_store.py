@@ -13,6 +13,12 @@ from app.ui import blocks
 
 logger = logging.getLogger("thread_store")
 
+def new_thread_id() -> str:
+    """L'id di una conversazione nuova. Il solo millisecondo non basta: due aperte nello stesso istante, da due schede o da
+    due utenti, sarebbero la stessa conversazione."""
+    return f"thread_{int(time.time() * 1000)}_{uuid.uuid4().hex[:12]}"
+
+
 def _new_message_id(prefix: str, now_time: float) -> str:
     # Il solo millisecondo non basta: `INSERT OR REPLACE` sostituirebbe un messaggio salvato nello stesso istante
     return f"{prefix}_{int(now_time * 1000)}_{uuid.uuid4().hex[:6]}"

@@ -334,7 +334,7 @@ describe('App: una URL per ogni conversazione', () => {
     fireEvent.change(input, { target: { value: 'Prenota un volo di prova' } });
     fireEvent.keyDown(input, { key: 'Enter' });
 
-    await waitFor(() => expect(here()).toMatch(/^\/c\/thread_\d+$/));
+    await waitFor(() => expect(here()).toMatch(/^\/c\/thread_\d+_[0-9a-f]+$/));
     expect(history.push).not.toHaveBeenCalled();
     expect(history.replace).toHaveBeenCalledTimes(1);
     const threadId = decodeURIComponent(here().slice(3));

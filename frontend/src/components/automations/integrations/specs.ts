@@ -1,4 +1,5 @@
 import { Mail, Server, Zap, type LucideIcon } from 'lucide-react';
+import { randomHex } from '../../../utils/ids';
 
 export interface FieldSpec {
   key: string;
@@ -36,11 +37,8 @@ export interface IntegrationSpec {
 /** La prima casella ha questo id; le altre uno casuale con lo stesso prefisso. */
 export const FIRST_MAILBOX_ID = 'email_primary';
 
-/** Id di una casella nuova. Non `randomUUID`, che le pagine servite in http non hanno. */
-export function newMailboxId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(4));
-  return `email_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
-}
+/** Id di una casella nuova. */
+export const newMailboxId = (): string => `email_${randomHex(4)}`;
 
 /** La card di una casella di posta: ogni casella è un'integrazione `email` a sé. */
 export function mailboxSpec(id: string, address?: string): IntegrationSpec {

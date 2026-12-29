@@ -81,6 +81,9 @@ describe('MessageUiBlocks', () => {
     const { requests } = backend();
     render(<MessageUiBlocks blocks={[BLOCK]} onChoose={vi.fn()} />);
     expect(requests).toHaveLength(0);
+    const open = screen.getByRole('button', { name: 'Mostra come su un altro schermo' });
+    expect(screen.queryByRole('combobox')).toBeNull();
+    fireEvent.click(open);
     const view = screen.getByLabelText('Mostra come');
 
     fireEvent.change(view, { target: { value: 'watch' } });
@@ -89,7 +92,7 @@ describe('MessageUiBlocks', () => {
     expect(screen.getByRole('button', { name: 'Spegni' })).toHaveProperty('disabled', true);
 
     fireEvent.change(view, { target: { value: 'panel' } });
-    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Ci sta.'));
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe('Rispetta i limiti di un pannello.'));
     expect(document.querySelector('[data-view="panel"]')!.className).toContain('aspect-video');
     expect(requests.filter((r) => r.path === '/v1/ui/surfaces')).toHaveLength(1);
   });

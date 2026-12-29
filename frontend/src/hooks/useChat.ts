@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { newThreadId } from '../utils/ids';
 import {
   sendStreamMessage,
   attachToThreadStream,
@@ -691,7 +692,7 @@ export function useChat(
       setChatError(null);
       setIsPaused(false);
 
-      const threadId = currentThreadId || `thread_${Date.now()}`;
+      const threadId = currentThreadId || newThreadId();
       // Ciò che la pagina mostra parte con il messaggio, anche da chi non lo dice (piano, modifica di un invio fallito)
       const { sensitivity, ...modes } = choices?.protectionOf(currentThreadId) ?? {};
       const asked: SendOptions = sensitivity && !chosen.sensitivity ? { ...chosen, sensitivity } : chosen;

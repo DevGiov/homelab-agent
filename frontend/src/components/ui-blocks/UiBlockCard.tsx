@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { MonitorSmartphone } from 'lucide-react';
 import { getUiSurfaces, type UiBlock, type UiComponent, type UiSurface, type UiSurfaces } from '../../api/ui';
 import { isKnownBlock, supports, surfaceProblems, TYPE_NAMES } from '../../utils/uiBlocks';
 import { ChoiceBlock } from './ChoiceBlock';
@@ -47,6 +48,7 @@ function useSurfaces(wanted: boolean): { surfaces: UiSurfaces | null; failed: bo
 /** Un blocco di `show_ui`: in chat, o nell'anteprima di un altro schermo («Mostra come»). */
 export const UiBlockCard: React.FC<UiBlockCardProps> = ({ block, chosen, onChoose }) => {
   const [view, setView] = useState<View>('chat');
+  const [picking, setPicking] = useState(false);
   const { surfaces, failed } = useSurfaces(view !== 'chat');
 
   if (!isKnownBlock(block)) {
@@ -87,15 +89,26 @@ export const UiBlockCard: React.FC<UiBlockCardProps> = ({ block, chosen, onChoos
 
   return (
     <section aria-label={block.spoken} className="my-2 min-w-0" data-ui-block={block.id}>
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="flex items-start justify-between gap-2 mb-1.5">
         <span className="text-sm font-semibold text-fg min-w-0">{view === 'chat' ? block.title : null}</span>
-        <label className="flex items-center gap-1 text-[11px] text-fg-muted shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setPicking(!picking);
+            if (picking) setView('chat');
+          }}
+          aria-expanded={picking}
+          aria-label="Mostra come su un altro schermo"
+          title="Mostra come su un altro schermo"
+          className="shrink-0 p-1 rounded-sm text-fg-muted hover:text-fg transition cursor-pointer"
+        >
+          <MonitorSmartphone size={14} aria-hidden="true" />
+        </button>
+      </div>
+      {picking && (
+        <label className="flex items-center gap-1.5 mb-1.5 text-xs text-fg-muted">
           Mostra come
-          <select
-            value={view}
-            onChange={(e) => setView(e.target.value as View)}
-            className="rounded-sm border border-border bg-panel text-fg text-[11px] py-0.5"
-          >
+          <select value={view} onChange={(e) => setView(e.target.value as View)} className="rounded-sm border border-border bg-panel text-fg text-xs py-0.5">
             {(Object.keys(VIEW_NAMES) as View[]).map((v) => (
               <option key={v} value={v}>
                 {VIEW_NAMES[v]}
@@ -103,13 +116,15 @@ export const UiBlockCard: React.FC<UiBlockCardProps> = ({ block, chosen, onChoos
             ))}
           </select>
         </label>
-      </div>
+      )}
 
       <div className={FRAMES[view]} data-view={view}>
-        <div className="flex flex-col gap-2">
-          {view !== 'chat' && block.title && <div className="font-semibold">{block.title}</div>}
+        <div className={view === 'panel' ? 'grid grid-cols-2 items-start gap-2' : 'flex flex-col gap-2'}>
+          {view !== 'chat' && block.title && <div className={view === 'panel' ? 'col-span-2 font-semibold' : 'font-semibold'}>{block.title}</div>}
           {block.components.map((part, i) => (
-            <React.Fragment key={i}>{render(part)}</React.Fragment>
+            <div key={i} className={view === 'panel' && part.type === 'grid' ? 'col-span-2 min-w-0' : 'min-w-0'}>
+              {render(part)}
+            </div>
           ))}
         </div>
       </div>
@@ -127,7 +142,7 @@ export const UiBlockCard: React.FC<UiBlockCardProps> = ({ block, chosen, onChoos
               Su {A_SCREEN[view]} non c'è: {problems.missing.join(', ')}.
             </p>
           )}
-          {problems.over.length === 0 && problems.missing.length === 0 && <p className="text-fg-muted">Ci sta.</p>}
+          {problems.over.length === 0 && problems.missing.length === 0 && <p className="text-fg-muted">Rispetta i limiti di {A_SCREEN[view]}.</p>}
         </div>
       )}
     </section>

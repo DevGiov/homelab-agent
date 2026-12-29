@@ -7,6 +7,7 @@ import threading
 import time
 
 from app.core.config import settings
+from app.memory import thread_store
 
 _lock = threading.Lock()
 
@@ -32,14 +33,6 @@ def init_db() -> None:
         conn.close()
 
 
-def _unused_thread_id(conn: sqlite3.Connection) -> str:
-    """`thread_<ms>` come quelli della Web UI; se due chat ne creano uno nello stesso millisecondo, il secondo scala."""
-    ms = int(time.time() * 1000)
-    while conn.execute("SELECT 1 FROM channel_threads WHERE thread_id = ?", (f"thread_{ms}",)).fetchone():
-        ms += 1
-    return f"thread_{ms}"
-
-
 def _now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
 
@@ -53,7 +46,7 @@ def current_thread(channel: str, chat_id: str) -> str:
                                (channel, str(chat_id))).fetchone()
             if row:
                 return row[0]
-            thread_id = _unused_thread_id(conn)
+            thread_id = thread_store.new_thread_id()
             conn.execute("INSERT INTO channel_threads (channel, chat_id, thread_id, updated_at) VALUES (?, ?, ?, ?)",
                          (channel, str(chat_id), thread_id, _now()))
             conn.commit()
@@ -67,7 +60,7 @@ def new_thread(channel: str, chat_id: str) -> str:
     with _lock:
         conn = _get_conn()
         try:
-            thread_id = _unused_thread_id(conn)
+            thread_id = thread_store.new_thread_id()
             conn.execute(
                 "INSERT INTO channel_threads (channel, chat_id, thread_id, updated_at) VALUES (?, ?, ?, ?) "
                 "ON CONFLICT(channel, chat_id) DO UPDATE SET thread_id = excluded.thread_id, updated_at = excluded.updated_at",

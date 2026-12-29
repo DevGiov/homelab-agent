@@ -4,7 +4,6 @@ import inspect
 import json
 import logging
 import threading
-import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -392,7 +391,7 @@ def submit_turn(task: str, thread_id: Optional[str], *args, **kwargs) -> Submiss
     """Il punto d'ingresso dei messaggi (stessi argomenti di `start_turn`). Se il thread è libero il turno parte subito;
     se ha un turno in corso, o messaggi che aspettano, il messaggio va in coda (al massimo `MAX_QUEUED_PER_THREAD`: oltre,
     429 `queue_full`). Controllo e creazione della sessione avvengono sotto il lock del thread."""
-    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    effective_thread_id = thread_id or thread_store.new_thread_id()
     options = dict(_START_TURN_SIGNATURE.bind(task, effective_thread_id, *args, **kwargs).arguments)
     options.pop("task"), options.pop("thread_id")
     with _thread_lock(effective_thread_id):
@@ -468,7 +467,7 @@ def run_agent_flow(task: str, thread_id: Optional[str], force_mode: Optional[str
 
     Su un thread occupato (un turno in corso o messaggi in coda) risponde 409 `thread_busy`: una richiesta sincrona non si accoda."""
     provider, model = turn_selection(thread_id, provider, model)
-    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    effective_thread_id = thread_id or thread_store.new_thread_id()
     with _thread_lock(effective_thread_id):
         if _turn_in_progress(effective_thread_id) or _queues.get(effective_thread_id):
             raise HTTPException(status_code=409, detail={"code": "thread_busy"})
@@ -610,7 +609,7 @@ def start_turn(task: str, thread_id: Optional[str], force_mode: Optional[str] = 
     `incognito_keep`: solo in incognito, quanti messaggi vengono prima di questo (rigenerazione, modifica).
     `device`: nome e stanza del dispositivo, che il modello riceve come dati.
     `choice`: (block_id, option_id) di un pulsante di `show_ui`, al posto di `task` (`_resolve_choice`)."""
-    effective_thread_id = thread_id or f"thread_{int(time.time() * 1000)}"
+    effective_thread_id = thread_id or thread_store.new_thread_id()
     # Controllo e creazione della sessione sono atomici: sotto il lock del thread (che è rientrante: `submit_turn` e la
     # chiusura di un turno lo tengono già)
     with _thread_lock(effective_thread_id):
