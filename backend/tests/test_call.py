@@ -159,6 +159,9 @@ class World:
 
 @pytest.fixture
 def phone(monkeypatch):
+    # I task lasciati da altri test ripartirebbero all'avvio dell'app, e la chiamata ne direbbe l'esito
+    for left in store.list_tasks("active"):
+        store.set_status(left["task_id"], store.CANCELED)
     fake = World()
     monkeypatch.setattr(settings, "voice_model", "modello-voce")
     monkeypatch.setattr(voice, "transcribe_samples", fake.transcribe)
