@@ -274,6 +274,7 @@ describe('Ogni invio porta le modalità che la pagina mostra', () => {
     await renderApp();
     openThread(/^Prima salvata/);
     await waitFor(() => expect(banner()).toContain('Isolata e pulita'));
+    await screen.findAllByRole('button', { name: /^Rigenera/ });
     regenerate();
     await waitFor(() => expect(sent(requests)).toHaveLength(1));
     expect(sent(requests)[0]).toMatchObject({ input: 'domanda salvata', isolated: true, clean: true });
