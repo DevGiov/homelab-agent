@@ -543,7 +543,7 @@ def test_the_auto_decisions_api_compares_shadow_with_the_user(cfg, reviewer, reg
     ours = [r for r in body["recent"] if r["thread_id"] == "t-api"]
     assert len(ours) == 7
     assert set(ours[0]) == {"request_id", "created_at", "tool_name", "thread_id", "preview", "status", "class", "phase",
-                            "decision", "reason", "rule", "model", "model_decision", "user_decision"}
+                            "decision", "reason", "rule", "model", "model_decision", "user_decision", "trial"}
     by_id = {r["request_id"]: r for r in ours}
     assert by_id[disagree["request_id"]]["user_decision"] == "denied"
     assert set(body["summary"]) == {"reviewed", "approved", "denied", "asked", "by_class"}

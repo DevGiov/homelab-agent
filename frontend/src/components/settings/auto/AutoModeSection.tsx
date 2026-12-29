@@ -10,6 +10,7 @@ import {
   type AutoModeSettingsPatch,
   type AutoNumberKey,
   type AutoPhase,
+  type AutoTrialState,
 } from '../../../api/security';
 import { useConfirm } from '../../../hooks/useConfirm';
 import { useFeedback } from '../../../hooks/useFeedback';
@@ -36,6 +37,12 @@ const PHASES: Array<{ value: AutoPhase; label: string; description: string }> = 
   },
 ];
 
+const TRIAL_STATES: Array<{ value: AutoTrialState; label: string }> = [
+  { value: 'off', label: 'Spenta' },
+  { value: AUTO_PHASE_SHADOW, label: 'In prova' },
+  { value: 'on', label: 'Attiva' },
+];
+
 /** Nome, intervallo e spiegazione dei quattro numeri (il backend ha l'ultima parola e risponde con l'errore). */
 const NUMBERS: Record<AutoNumberKey, { label: string; min: number; max: number; hint: string }> = {
   max_auto_per_turn: { label: 'Approvazioni automatiche per turno', min: 0, max: 100, hint: 'Oltre questo numero, in un turno la richiesta passa a te.' },
@@ -55,6 +62,7 @@ interface Draft {
   phase?: AutoPhase;
   classes?: Record<string, AutoClassMode>;
   rules?: string;
+  trials?: Record<string, AutoTrialState>;
   numbers: Partial<Record<AutoNumberKey, string>>;
 }
 
@@ -98,7 +106,9 @@ export const AutoModeSection: React.FC = () => {
   const changedClasses = catalogue.filter((c) => !c.locked && draft.classes?.[c.id] !== undefined && draft.classes[c.id] !== effectiveClassMode(c, savedClasses));
   const phaseChanged = draft.phase !== undefined && draft.phase !== settings?.phase?.value;
   const rulesChanged = draft.rules !== undefined && draft.rules !== (settings?.rules?.value ?? '');
-  const dirty = phaseChanged || rulesChanged || changedClasses.length > 0 || changedNumbers.length > 0;
+  const trialOf = (trialId: string): AutoTrialState => draft.trials?.[trialId] ?? settings?.trials.value[trialId] ?? AUTO_PHASE_SHADOW;
+  const trialsChanged = Object.entries(draft.trials ?? {}).some(([k, v]) => v !== settings?.trials.value[k]);
+  const dirty = trialsChanged || phaseChanged || rulesChanged || changedClasses.length > 0 || changedNumbers.length > 0;
 
   /** Salva una modifica; `false` se la chiamata è fallita (l'errore è già mostrato). */
   const apply = async (patch: AutoModeSettingsPatch, success?: string): Promise<boolean> => {
@@ -120,6 +130,7 @@ export const AutoModeSection: React.FC = () => {
     const fields: NonNullable<AutoModeSettingsPatch['fields']> = {};
     if (phaseChanged) fields.phase = draft.phase;
     if (rulesChanged) fields.rules = draft.rules;
+    if (trialsChanged) fields.trials = { ...settings.trials.value, ...draft.trials };
     if (changedClasses.length > 0) {
       // Tutte le classi modificabili: il backend può sostituire la mappa invece di unirla
       fields.classes = Object.fromEntries(catalogue.filter((c) => !c.locked).map((c) => [c.id, modeOf(c.id)]));
@@ -130,7 +141,7 @@ export const AutoModeSection: React.FC = () => {
 
   const resetField = async (field: keyof NonNullable<AutoModeSettingsPatch['fields']>) => {
     if (await apply({ fields: { [field]: null } }, 'Il campo è tornato al valore predefinito.')) {
-      setDraft((d) => (field === 'phase' || field === 'classes' || field === 'rules' ? { ...d, [field]: undefined } : { ...d, numbers: { ...d.numbers, [field]: undefined } }));
+      setDraft((d) => (field === 'phase' || field === 'classes' || field === 'rules' || field === 'trials' ? { ...d, [field]: undefined } : { ...d, numbers: { ...d.numbers, [field]: undefined } }));
     }
   };
 
@@ -280,6 +291,38 @@ export const AutoModeSection: React.FC = () => {
               )}
             </div>
 
+            <div className="stack-y-1.5">
+              <FieldHead label="Regole in prova" testKey="trials" source={settings.trials.source} onReset={() => resetField('trials')} disabled={busy} />
+              <p className="text-xs text-fg-muted">
+                Due casi in cui la conferma si può evitare. <strong>In prova</strong>: non cambia niente, si conta soltanto cosa avrebbero fatto; il conto è sotto, in «Decisioni del revisore».
+              </p>
+              <ul aria-label="Regole in prova" className="stack-y-1">
+                {settings.status.trials.map((t) => (
+                  <li key={t.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 rounded-lg border border-border/60 bg-bg/40 px-2.5 py-1.5">
+                    <div className="min-w-0 basis-60 grow">
+                      <label htmlFor={`${id}-trial-${t.id}`} className="block text-xs font-medium text-fg">
+                        {t.label}
+                      </label>
+                      <div className="text-xs text-fg-muted leading-snug">{t.description}</div>
+                    </div>
+                    <select
+                      id={`${id}-trial-${t.id}`}
+                      value={trialOf(t.id)}
+                      onChange={(e) => setDraft((d) => ({ ...d, trials: { ...d.trials, [t.id]: e.target.value as AutoTrialState } }))}
+                      disabled={busy}
+                      className="shrink-0 bg-bg/60 border border-border rounded-md px-1.5 py-0.5 text-xs text-fg cursor-pointer"
+                    >
+                      {TRIAL_STATES.map((s) => (
+                        <option key={s.value} value={s.value} className="bg-panel text-fg">
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
             <div className="stack-y-1">
               <FieldHead htmlFor={`${id}-rules`} label="Le tue regole" testKey="rules" source={settings.rules?.source ?? 'default'} onReset={() => resetField('rules')} disabled={busy} />
               <textarea
@@ -352,7 +395,7 @@ export const AutoModeSection: React.FC = () => {
         )}
       </section>
 
-      <AutoDecisionsSection classes={catalogue} />
+      <AutoDecisionsSection classes={catalogue} trials={settings?.status.trials} />
     </div>
   );
 };

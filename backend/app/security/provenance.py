@@ -31,6 +31,8 @@ pull push exec build clone commit delete create list show config service compose
 """.split())
 
 
+# Origine della ricerca web fatta prima del turno
+PREFETCH_ORIGIN = "ricerca web iniziale"
 # Origini dei dati di un'automazione: gli step precedenti e il trigger
 AUTOMATION_INPUT_ORIGIN = "dati degli step dell'automazione"
 RUN_DATA_ORIGIN = "dati della run"

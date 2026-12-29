@@ -71,7 +71,7 @@ from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_d
 from app.security import approvals, auto_review, detectors, flows, policy
 from app.security.approval_question import question
 from app.security.flows import Tag
-from app.security.provenance import AUTOMATION_INPUT_ORIGIN, Provenance, guarded_spans
+from app.security.provenance import AUTOMATION_INPUT_ORIGIN, PREFETCH_ORIGIN, Provenance, guarded_spans
 
 logger = logging.getLogger("agent_loop")
 
@@ -213,7 +213,6 @@ CLEAN_MAX_TOKENS = 1024
 MEMORY_ORIGIN = "fatto ricordato da contenuto esterno"
 # Una nota dell'utente per il task che il loop sta eseguendo (T2_CONTRACT, punto 1): entra prima del passo successivo
 NOTE_FOR_LOOP = "Nota dell'utente arrivata durante il lavoro: {text}"
-PREFETCH_ORIGIN = "ricerca web iniziale"
 FORWARDED_ORIGIN = "messaggio inoltrato"
 USER_MESSAGES_TRUSTED = 50
 

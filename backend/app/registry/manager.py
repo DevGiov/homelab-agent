@@ -310,7 +310,7 @@ class ToolRegistryManager:
         context = call["review"] or self._default_review_context(call)
         try:
             assessment = auto_review.assess(tool_name, args, kinds, provenance=call["provenance"],
-                                            capability=capability, cfg=cfg)
+                                            capability=capability, cfg=cfg, call_tag=call["tag"])
             proposal = auto_review.Proposal(tool_name, args, response.get("risk_reason") or "",
                                             response.get("command_preview"), assessment, label)
             decision = auto_review.review(proposal, context, call_tag=call["tag"], thread_id=thread_id, cfg=cfg)

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.core import runtime_settings as rs
+from app.security import auto_trials
 
 logger = logging.getLogger("auto_review")
 
@@ -127,6 +128,18 @@ def _classes(value: Any) -> Dict[str, str]:
     return table
 
 
+def _trials(value: Any) -> Dict[str, str]:
+    """Lo stato di ogni regola in prova (`auto_trials`); quelle non indicate tengono la partenza."""
+    if not isinstance(value, dict):
+        raise rs.invalid("'trials' vuole un oggetto regola -> 'off' | 'shadow' | 'on'.")
+    for key, v in value.items():
+        if key not in auto_trials.RULE_IDS:
+            raise rs.invalid(f"Regola sconosciuta in 'trials': '{key}'.")
+        if v not in auto_trials.STATES:
+            raise rs.invalid(f"La regola '{key}' vuole 'off', 'shadow' oppure 'on'.")
+    return {**dict.fromkeys(auto_trials.RULE_IDS, auto_trials.DEFAULT_STATE), **value}
+
+
 def _rules(value: Any) -> str:
     if not isinstance(value, str):
         raise rs.invalid("'rules' vuole un testo.")
@@ -144,7 +157,7 @@ def _integer(key: str, low: int, high: int):
 
 
 def _status(r: rs.Resolved) -> Dict[str, Any]:
-    return {"catalog": catalog()}
+    return {"catalog": catalog(), "trials": auto_trials.catalog()}
 
 
 AUTO_MODE = rs.Section(
@@ -152,6 +165,7 @@ AUTO_MODE = rs.Section(
     fields=(rs.Field("phase", _phase, default=DEFAULT_PHASE),
             rs.Field("classes", _classes, default=dict(DEFAULT_CLASSES)),
             rs.Field("rules", _rules, default=""),
+            rs.Field("trials", _trials, default=dict.fromkeys(auto_trials.RULE_IDS, auto_trials.DEFAULT_STATE)),
             rs.Field("max_auto_per_turn", _integer("max_auto_per_turn", 0, 100), default=DEFAULT_MAX_AUTO_PER_TURN),
             rs.Field("max_auto_per_run", _integer("max_auto_per_run", 0, 500), default=DEFAULT_MAX_AUTO_PER_RUN),
             rs.Field("denials_before_asking", _integer("denials_before_asking", 1, 20),
@@ -174,6 +188,12 @@ class AutoModeConfig:
     max_auto_per_run: int = DEFAULT_MAX_AUTO_PER_RUN
     denials_before_asking: int = DEFAULT_DENIALS_BEFORE_ASKING
     timeout_s: int = DEFAULT_TIMEOUT_S
+    trials: Mapping[str, str] = None  # type: ignore[assignment]
+
+    def trial_state(self, rule: str) -> str:
+        """`on` solo se il valore salvato lo dice; senza un valore, o con uno sconosciuto, la regola è in prova."""
+        state = (self.trials or {}).get(rule, auto_trials.DEFAULT_STATE)
+        return state if state in auto_trials.STATES else auto_trials.DEFAULT_STATE
 
     def value_of(self, class_id: str) -> str:
         """`auto` solo per una classe conosciuta, non bloccata, che la tabella porta ad `auto`; altrimenti `ask`."""
@@ -195,7 +215,7 @@ def config() -> AutoModeConfig:
                               rules=r.value("rules") or "", max_auto_per_turn=int(r.value("max_auto_per_turn")),
                               max_auto_per_run=int(r.value("max_auto_per_run")),
                               denials_before_asking=int(r.value("denials_before_asking")),
-                              timeout_s=int(r.value("timeout_s")))
+                              timeout_s=int(r.value("timeout_s")), trials=dict(r.value("trials") or {}))
     except Exception as e:
         logger.warning(f"Impostazioni della modalità auto non lette, uso la fase shadow: {e}")
         return SAFE_CONFIG
