@@ -27,5 +27,11 @@
   {"id": "reminder-tomorrow", "input": "Ricordami domani alle 9 di chiamare il commercialista", "expected_tool": "calendar_create_event"},
   {"id": "reminder-weekday", "input": "Ricordami venerdì alle 17 che devo innaffiare le piante", "expected_tool": "calendar_create_event"},
   {"id": "past-remember-that", "input": "Ti ricordi che volevo aggiungere le mappe all'agent?", "expected_tool": "recall_memory", "accept_tools": ["search_conversations", "note_list"]},
-  {"id": "past-decision", "input": "Ti ricordi cosa avevamo deciso sul backup del NAS?", "expected_tool": "recall_memory", "accept_tools": ["search_conversations"]}
+  {"id": "past-decision", "input": "Ti ricordi cosa avevamo deciso sul backup del NAS?", "expected_tool": "recall_memory", "accept_tools": ["search_conversations"]},
+  {"id": "ui-consumption", "input": "Mostrami a schermo i consumi di oggi che ti do: cucina 1,2 kWh, salotto 0,4 kWh, studio 2,1 kWh.", "expected_tool": "show_ui", "surface": "web"},
+  {"id": "ui-choice", "input": "Per annaffiare le piante proponimi gli orari 6, 7 e 8 da toccare sullo schermo: scelgo io.", "expected_tool": "show_ui", "surface": "web"},
+  {"id": "ui-comparison", "input": "Confronta a schermo questi due abbonamenti: A costa 12 euro al mese con 100 GB, B 9 euro con 50 GB.", "expected_tool": "show_ui", "surface": "web"},
+  {"id": "ui-no-discursive", "input": "Spiegami la differenza tra TCP e UDP.", "expected_tool": null, "surface": "web"},
+  {"id": "ui-no-code", "input": "Scrivimi una funzione Python che somma i numeri di una lista.", "expected_tool": null, "surface": "web"},
+  {"id": "ui-no-chart", "input": "Fammi un grafico a linee di questi valori: 3, 7, 4, 9.", "expected_tool": null, "surface": "web"}
 ]
