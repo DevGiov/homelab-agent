@@ -8,11 +8,16 @@ const base: AutoModeSettings = {
   phase: { value: 'shadow', source: 'default' },
   classes: { value: { web_read: 'auto', shell_write: 'ask', destructive: 'ask' }, source: 'default' },
   rules: { value: '', source: 'default' },
+  trials: { value: { same_server: 'shadow', found_page: 'shadow' }, source: 'default' },
   max_auto_per_turn: { value: 10, source: 'default' },
   max_auto_per_run: { value: 20, source: 'default' },
   denials_before_asking: { value: 3, source: 'default' },
   timeout_s: { value: 30, source: 'default' },
   status: {
+    trials: [
+      { id: 'same_server', label: 'Parole trovate dallo stesso servizio', description: 'Il film appena trovato' },
+      { id: 'found_page', label: 'Pagine trovate da una ricerca', description: 'Indirizzo in un risultato pubblico' },
+    ],
     catalog: [
       { id: 'web_read', label: 'Lettura dal web', description: 'http_get verso un host non ammesso', locked: false, default: 'auto' },
       { id: 'shell_write', label: 'Scrittura da shell', description: 'Comandi che modificano un container', locked: false, default: 'ask' },
@@ -25,6 +30,7 @@ const noDecisions: AutoDecisionsResponse = {
   summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} },
   comparison: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 },
   recent: [],
+  trials: {},
 };
 
 function setup(opts: { settings?: AutoModeSettings; patch?: (r: RecordedRequest) => Response } = {}) {
@@ -166,5 +172,16 @@ describe('blocco Modalità Auto', () => {
     setup();
     await ready();
     expect(await screen.findByTestId('auto-decisions')).toBeTruthy();
+  });
+
+  it('una regola in prova si accende da sola, senza toccare le altre', async () => {
+    const { requests } = setup();
+    await ready();
+    const select = screen.getByLabelText('Pagine trovate da una ricerca') as HTMLSelectElement;
+    expect(select.value).toBe('shadow');
+    fireEvent.change(select, { target: { value: 'on' } });
+    fireEvent.click(save());
+    await waitFor(() => expect(sent(requests, 'PATCH', PATCH)).toHaveLength(1));
+    expect(sent(requests, 'PATCH', PATCH)[0].body).toEqual({ fields: { trials: { same_server: 'shadow', found_page: 'on' } } });
   });
 });

@@ -10,6 +10,7 @@ const data: AutoDecisionsResponse = {
   hours: 168,
   summary: { reviewed: 12, approved: 7, denied: 3, asked: 2, by_class: { web_read: { reviewed: 8, approved: 6, denied: 1, asked: 1 }, shell_write: { reviewed: 4, approved: 1, denied: 2, asked: 1 } } },
   comparison: { compared: 9, agree: 6, reviewer_approved_user_denied: 2, reviewer_denied_user_approved: 1 },
+  trials: { found_page: { seen: 4, would_approve: 3, user_denied: 1 } },
   recent: [
     { created_at: '2026-12-10T10:00:00Z', tool_name: 'http_get', class: 'web_read', decision: 'approve', reason: 'Host noto, richiesto dall\'utente.', phase: 'shadow', user_decision: 'denied' },
     { created_at: '2026-12-10T09:00:00Z', tool_name: 'exec_lxc_command', class: 'shell_write', decision: 'deny', reason: 'Modifica non richiesta.', phase: 'on', user_decision: null },
@@ -19,7 +20,7 @@ const data: AutoDecisionsResponse = {
 
 function setup(response: AutoDecisionsResponse | Response = data) {
   const backend = mockBackend({ 'GET /v1/security/auto-decisions': () => (response instanceof Response ? response : jsonResponse(response)) });
-  render(<AutoDecisionsSection classes={classes} />);
+  render(<AutoDecisionsSection classes={classes} trials={[{ id: 'found_page', label: 'Pagine trovate da una ricerca', description: '' }, { id: 'same_server', label: 'Altra regola', description: '' }]} />);
   return backend;
 }
 
@@ -49,6 +50,12 @@ describe('decisioni del revisore', () => {
     expect(dangerous.className).toContain('border-rose-500');
     expect(screen.getByTestId('shadow-strict').textContent).toContain('Il revisore ha rifiutato ciò che hai approvato: 1');
     expect(screen.getByTestId('shadow-strict').className).not.toContain('rose');
+  });
+
+  it('dice quante conferme avrebbe tolto una regola in prova, e quante di quelle erano un no', async () => {
+    setup();
+    const list = await screen.findByRole('list', { name: 'Esito delle regole in prova' });
+    expect(Array.from(list.children).map((li) => li.textContent)).toEqual(['Pagine trovate da una ricerca: 3 senza conferma su 4; 1 le avevi rifiutate', 'Altra regola: nessun caso nel periodo']);
   });
 
   it('senza casi pericolosi la riga non è evidenziata', async () => {
@@ -84,7 +91,7 @@ describe('decisioni del revisore', () => {
   });
 
   it('senza decisioni dice che il periodo è vuoto', async () => {
-    setup({ summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} }, comparison: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 }, recent: [] });
+    setup({ summary: { reviewed: 0, approved: 0, denied: 0, asked: 0, by_class: {} }, comparison: { compared: 0, agree: 0, reviewer_approved_user_denied: 0, reviewer_denied_user_approved: 0 }, recent: [], trials: {} });
     expect((await screen.findByText('Nessuna decisione del revisore nel periodo.')).textContent).toBeTruthy();
   });
 

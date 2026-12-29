@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, Loader2, RefreshCw, ScanEye } from 'lucide-react';
-import { AUTO_PHASE_SHADOW, getAutoDecisions, normalizeAutoDecision, type AutoClassInfo, type AutoDecision, type AutoDecisionEvent, type AutoDecisionsResponse } from '../../../api/security';
+import { AUTO_PHASE_SHADOW, getAutoDecisions, normalizeAutoDecision, type AutoClassInfo, type AutoDecision, type AutoDecisionEvent, type AutoDecisionsResponse, type AutoTrialInfo } from '../../../api/security';
 import { formatDateTime } from '../../../utils/metricsFormat';
 import { DECISION_PARTICIPLE } from '../../security/autoText';
 import { classLabel } from './autoClasses';
@@ -29,10 +29,12 @@ function userDecisionText(value: string | null | undefined): string | null {
 interface Props {
   /** Il catalogo delle classi, per mostrare le etichette al posto degli id. */
   classes?: AutoClassInfo[];
+  /** Le regole in prova, per dire quante volte sarebbero servite. */
+  trials?: AutoTrialInfo[];
 }
 
 /** Decisioni del revisore della modalità Auto nel periodo: conteggi, confronto in fase ombra con le scelte dell'utente, ultime decisioni. */
-export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
+export const AutoDecisionsSection: React.FC<Props> = ({ classes = [], trials = [] }) => {
   const [hours, setHours] = useState(168);
   const [data, setData] = useState<AutoDecisionsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -165,6 +167,31 @@ export const AutoDecisionsSection: React.FC<Props> = ({ classes = [] }) => {
               </ul>
             )}
           </div>
+
+          {trials.length > 0 && (
+            <div className="stack-y-1 pt-1 border-t border-border/60">
+              <div className="text-xs font-semibold text-fg-muted uppercase tracking-wider">Regole in prova</div>
+              <ul aria-label="Esito delle regole in prova" className="stack-y-1 text-xs text-fg">
+                {trials.map((t) => {
+                  const c = data.trials?.[t.id];
+                  const denied = num(c?.user_denied);
+                  return (
+                    <li key={t.id}>
+                      {t.label}:{' '}
+                      {num(c?.seen) === 0 ? (
+                        <span className="text-fg-muted">nessun caso nel periodo</span>
+                      ) : (
+                        <>
+                          <span className="tabular-nums font-semibold">{num(c?.would_approve)}</span> senza conferma su <span className="tabular-nums">{num(c?.seen)}</span>
+                          <span className={denied > 0 ? 'text-rose-200 font-semibold' : 'text-fg-muted'}>{denied > 0 ? `; ${denied} le avevi rifiutate` : '; nessuna che avevi rifiutato'}</span>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
 
           {recent.length > 0 && (
             <div className="stack-y-1 pt-1 border-t border-border/60">

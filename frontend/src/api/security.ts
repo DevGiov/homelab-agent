@@ -146,6 +146,22 @@ export interface AutoClassInfo {
   default: AutoClassMode;
 }
 
+/** Una regola in prova: `off` spenta, `shadow` si registra soltanto cosa avrebbe fatto, `on` vale. */
+export type AutoTrialState = 'off' | 'shadow' | 'on';
+
+export interface AutoTrialInfo {
+  id: string;
+  label: string;
+  description: string;
+}
+
+/** Quante volte la regola valeva, quante avrebbe approvato e quante di queste l'utente aveva rifiutato. */
+export interface AutoTrialCounts {
+  seen: number;
+  would_approve: number;
+  user_denied: number;
+}
+
 export const AUTO_NUMBER_KEYS = ['max_auto_per_turn', 'max_auto_per_run', 'denials_before_asking', 'timeout_s'] as const;
 export type AutoNumberKey = (typeof AUTO_NUMBER_KEYS)[number];
 
@@ -156,11 +172,12 @@ export interface AutoModeSettings {
   classes: SettingField<Record<string, AutoClassMode>>;
   /** Le regole dell'utente, fino a 4.000 caratteri. */
   rules: SettingField<string>;
+  trials: SettingField<Record<string, AutoTrialState>>;
   max_auto_per_turn: SettingField<number>;
   max_auto_per_run: SettingField<number>;
   denials_before_asking: SettingField<number>;
   timeout_s: SettingField<number>;
-  status: { catalog: AutoClassInfo[] };
+  status: { catalog: AutoClassInfo[]; trials: AutoTrialInfo[] };
   can_store_secrets?: boolean;
 }
 
@@ -170,6 +187,7 @@ export interface AutoModeSettingsPatch {
     phase?: AutoPhase | null;
     classes?: Record<string, AutoClassMode> | null;
     rules?: string | null;
+    trials?: Record<string, AutoTrialState> | null;
   } & Partial<Record<AutoNumberKey, number | null>>;
 }
 
@@ -218,6 +236,7 @@ export interface AutoDecisionEvent {
   phase?: AutoPhase;
   /** La decisione dell'utente sulla stessa richiesta (`approved` | `denied`), se l'ha data. */
   user_decision?: string | null;
+  trial?: { rule: string; state: AutoTrialState; would: AutoDecision } | null;
 }
 
 export interface AutoDecisionsResponse {
@@ -225,6 +244,7 @@ export interface AutoDecisionsResponse {
   summary: AutoDecisionsSummary;
   comparison: AutoComparison;
   recent: AutoDecisionEvent[];
+  trials: Record<string, AutoTrialCounts>;
 }
 
 export function getAutoDecisions(hours = 168): Promise<AutoDecisionsResponse> {

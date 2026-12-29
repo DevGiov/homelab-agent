@@ -38,15 +38,16 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Tuple
 
 from pydantic import BaseModel
 
 from app.devices import origin
-from app.security import flows
+from app.security import auto_trials, flows
 from app.security.auto_mode_config import CLASS_BY_ID, AutoModeConfig, config, strictest
+from app.security.auto_trials import Trial
 from app.security.flows import Label, Tag
 from app.security.provenance import Carried, Provenance, carried_text
 
@@ -209,6 +210,7 @@ class Assessment:
     carried: Optional[Carried] = None
     detector_hit: bool = False
     destination: Optional[str] = None
+    trial: Optional[Trial] = None  # la regola in prova che vale per la richiesta (app.security.auto_trials)
 
 
 # --- Classificazione (12.2) ---------------------------------------------------------------------------
@@ -286,7 +288,8 @@ def classify(tool_name: str, args: Mapping[str, Any], kind: str, *, capability: 
 
 
 def assess(tool_name: str, args: Mapping[str, Any], kinds: Sequence[str], *, provenance: Optional[Provenance],
-           capability: Optional[str] = None, cfg: Optional[AutoModeConfig] = None) -> Assessment:
+           capability: Optional[str] = None, cfg: Optional[AutoModeConfig] = None,
+           call_tag: Optional[Any] = None) -> Assessment:
     """La classe di una richiesta (la più stretta dei suoi tipi, per la scheda unica) con ciò che la decide.
 
     Testo non attendibile negli argomenti: per un tool che modifica quello che riconoscono anche i guardrail
@@ -311,8 +314,13 @@ def assess(tool_name: str, args: Mapping[str, Any], kinds: Sequence[str], *, pro
         else:
             carried = kind == DATA_EXIT and read_carried is not None
         ids.append(classify(tool_name, args, kind, capability=capability, carried=carried, detector_hit=detector_hit))
+    trial = None
+    if tuple(kinds) == (TOOL,) and write_carried is not None:
+        trial = auto_trials.same_server(tool_name, tool_class(tool_name), write_carried)
+    elif tuple(kinds) == (CAPABILITY,) and ids == ["web_read"]:
+        trial = auto_trials.found_page(tool_name, args, provenance, call_tag)
     return Assessment(strictest(ids, cfg), tuple(kinds), write_carried or read_carried, detector_hit,
-                      dest.id if dest is not None else None)
+                      dest.id if dest is not None else None, trial)
 
 
 def _detector_hit(args: Mapping[str, Any], dest: Optional[flows.Destination]) -> bool:
@@ -438,6 +446,11 @@ def _block(name: str, nonce: str, body: str) -> str:
     return f"BEGIN {name} {nonce}\n{body.strip() or '(none)'}\nEND {name} {nonce}"
 
 
+def _action_words(tool_name: str) -> str:
+    """Il nome del tool a parole, per dire al revisore che cosa farebbe."""
+    return tool_name.rpartition("__")[2].replace("_", " ")
+
+
 def _request_title(ctx: ReviewContext) -> str:
     if ctx.request_kind == "automation":
         if ctx.request_trusted:
@@ -500,6 +513,9 @@ def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, us
         f"Action class: {a.class_id} ({cls.label if cls else 'sconosciuta'}): "
         f"{'the reviewer may approve, deny or ask' if may_approve else 'the reviewer may NOT approve: answer deny or ask'}.",
         f"Untrusted text in the arguments: {untrusted}.",
+        *(["Those words come only from earlier results of the same server that would run this action. Two checks before "
+           f"approving: the item is the one the user asked for, and the user asked to DO this ({_action_words(proposal.tool_name)}), "
+           "not only to find, search or know about it (then answer ask)."] if a.trial and a.trial.rule == auto_trials.SAME_SERVER else []),
         "Permissions the user already granted: " + ("; ".join(permissions_granted) if permissions_granted else "none") + ".",
     ]
     return "\n\n".join(sections) + "\n\n" + "\n".join(facts) + \
@@ -568,12 +584,47 @@ def ask_result(reason: str, class_id: str = "unknown", cfg: Optional[AutoModeCon
 
 def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], thread_id: Optional[str],
            cfg: Optional[AutoModeConfig] = None) -> Dict[str, Any]:
-    """La decisione del revisore su una richiesta: {decision, reason, rule, phase, model, provider, class,
-    model_decision}. `decision` è già passata dai limiti del codice (classi, budget); `model_decision` è ciò che ha
-    risposto il modello (None se non è stato chiamato). In fase `on` aggiorna i contatori del turno e della run."""
+    """La decisione su una richiesta: {decision, reason, rule, phase, model, provider, class, model_decision}. `decision` è
+    già passata dai limiti del codice (classi, budget); `model_decision` è ciò che ha risposto il modello (None se non è
+    stato chiamato). In fase `on` aggiorna i contatori del turno e della run.
+
+    Se per la richiesta vale una regola in prova (`auto_trials`) c'è anche `trial`: {rule, state, would}, con ciò che la
+    regola avrebbe deciso. In `shadow` la decisione resta quella di oggi."""
     cfg = cfg or config()
-    class_id = proposal.assessment.class_id
+    a = proposal.assessment
+    state = cfg.trial_state(a.trial.rule) if a.trial else "off"
+    if state == "off":
+        return _review(replace(proposal, assessment=replace(a, trial=None)), ctx, call_tag, thread_id, cfg)
+    trial = {"rule": a.trial.rule, "state": state}
+
+    if a.trial.rule == auto_trials.FOUND_PAGE:
+        would = "approve" if cfg.value_of(a.class_id) == "auto" else "ask"
+        if (state, would, cfg.phase) == ("on", "approve", "on") and not _denials_reached(ctx, cfg) and _reserve_approval(ctx, cfg):
+            result = _result("approve", "L'indirizzo è in un risultato pubblico di questo turno.", cfg, a.class_id)
+        else:
+            result = _review(proposal, ctx, call_tag, thread_id, cfg)
+        return {**result, "trial": {**trial, "would": would}}
+
+    # `same_server`: il revisore vede la classe che la richiesta avrebbe con la regola
+    tried = replace(proposal, assessment=replace(a, class_id=a.trial.class_id))
+    result = _review(tried, ctx, call_tag, thread_id, cfg, reserve=state == "on")
+    trial["would"] = result["decision"]
+    if state == "shadow":
+        result["class"] = a.class_id
+        if result["decision"] == "approve":
+            result.update(decision="ask", reason=f"{result['reason']} ({_not_alone(a.class_id)})")
+    return {**result, "trial": trial}
+
+
+def _not_alone(class_id: str) -> str:
     label = CLASS_BY_ID[class_id].label if class_id in CLASS_BY_ID else class_id
+    return f"{label}: il revisore non approva da solo questa classe, decidi tu."
+
+
+def _review(proposal: Proposal, ctx: ReviewContext, call_tag: Optional[Any], thread_id: Optional[str],
+            cfg: AutoModeConfig, *, reserve: bool = True) -> Dict[str, Any]:
+    """`reserve`: un'approvazione conta nel budget (non se è solo ciò che una regola in prova avrebbe fatto)."""
+    class_id = proposal.assessment.class_id
 
     if cfg.phase == "on" and _denials_reached(ctx, cfg):
         return _result("ask", f"Il revisore ha già rifiutato {cfg.denials_before_asking} richieste: da qui decidi tu.",
@@ -618,12 +669,12 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
     rule = (" ".join(answer.rule.split())[:MAX_REASON_CHARS] or None) if answer.rule else None
     if decision == "approve" and cfg.value_of(class_id) != "auto":
         decision = "ask"
-        reason = f"{reason} ({label}: il revisore non approva da solo questa classe, decidi tu.)"
+        reason = f"{reason} ({_not_alone(class_id)})"
     if decision == "approve" and (ctx.from_device or not ctx.request_trusted) and class_id not in UNTRUSTED_REQUEST_CLASSES:
         decision = "ask"
         whose = "viene da un dispositivo" if ctx.from_device else "non l'hai scritta tu"
         reason = f"{reason} (La richiesta {whose}: una modifica la decidi tu.)"
-    if decision == "approve" and cfg.phase == "on" and not _reserve_approval(ctx, cfg):
+    if decision == "approve" and reserve and cfg.phase == "on" and not _reserve_approval(ctx, cfg):
         decision = "ask"
         reason = f"{reason} (Raggiunto il limite di approvazioni automatiche: decidi tu.)"
     if cfg.phase == "on" and decision == "deny":
@@ -686,7 +737,7 @@ def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
     names = {"approve": "approved", "deny": "denied", "ask": "asked"}
     summary: Dict[str, Any] = {"reviewed": 0, "approved": 0, "denied": 0, "asked": 0, "by_class": {}}
     compared = {"compared": 0, "agree": 0, "reviewer_approved_user_denied": 0, "reviewer_denied_user_approved": 0}
-    items = []
+    items, tried = [], []
     for row in rows:
         auto = row.get("auto_review") or {}
         decision = names.get(auto.get("decision"), "asked")
@@ -697,6 +748,9 @@ def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
         per["reviewed"] += 1
         per[decision] += 1
         user = _user_decision(row)
+        trial = auto.get("trial")
+        if trial:
+            tried.append({**trial, "user": user})
         if user is not None and (auto.get("phase") == "shadow" or decision == "denied"):
             compared["compared"] += 1
             if (decision, user) in (("approved", "approved"), ("denied", "denied")):
@@ -715,5 +769,6 @@ def decisions(hours: int, recent: int = 50) -> Dict[str, Any]:
                 "preview": str(preview)[:200], "status": row.get("status"), "class": cls, "phase": auto.get("phase"),
                 "decision": auto.get("decision"), "reason": auto.get("reason"), "rule": auto.get("rule"),
                 "model": auto.get("model"), "model_decision": auto.get("model_decision"), "user_decision": user,
+                "trial": trial,
             })
-    return {"summary": summary, "comparison": compared, "recent": items}
+    return {"summary": summary, "comparison": compared, "recent": items, "trials": auto_trials.summary(tried)}
