@@ -19,8 +19,12 @@ _DEFINITIONS: List[Dict[str, Any]] = [
         "name": guard.LIST,
         "description": "Le cose del mondo reale che l'utente ti lascia usare (casa, impianti, altri servizi), con id, area, "
                        "stato e azioni possibili. Chiamalo prima degli altri: gli id si prendono da qui. Se due cose hanno "
-                       "lo stesso nome le distingue l'area; se non è chiaro quale, chiedi all'utente.",
-        "parameters": {"type": "object", "properties": {}},
+                       "lo stesso nome le distingue l'area; se non è chiaro quale, chiedi all'utente. Ha anche misure che un "
+                       "altro strumento della casa non mostra: cercale qui prima di dire che non ci sono.",
+        "parameters": {"type": "object", "properties": {
+            "search": {"type": "string", "description": "Parole del nome, della stanza o del tipo: dà solo le cose che le hanno "
+                                                        "tutte, con id e stato. Senza, l'elenco generale."},
+        }},
     },
     {
         "name": guard.READ,
@@ -67,7 +71,7 @@ class ThingsReadRegistry(BaseToolRegistry):
         label = Label.INTERNAL
         try:
             if tool_name == guard.LIST:
-                result = service.list_things()
+                result = service.list_things(args.get("search"))
             elif tool_name == guard.READ and any(args.get(k) for k in ("from", "to", "per", "other_ids")):
                 others = args.get("other_ids") or []
                 ids = [args.get("id"), *(others if isinstance(others, list) else [others])]

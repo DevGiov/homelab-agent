@@ -50,6 +50,12 @@ READ_BACK_DELAY = 0.5
 REPEAT_SECONDS = 10.0
 MEMBERS_SHOWN = 5
 MAX_HISTORY_THINGS = 5
+# Oltre questo numero l'elenco intero non entra in un risultato: delle letture dà solo i nomi, e si cercano
+FULL_LIST_MAX = 40
+MAX_FOUND = 30
+SEARCH_READINGS = ("Di `readings` ci sono solo i nomi: per id e stato richiama questo strumento con `search` e le parole del "
+                   "nome come scritte lì.")
+NOT_FOUND = "Nessuna cosa ha tutte le parole cercate: questo è l'elenco generale, cerca con le parole di un nome che c'è."
 
 _RANK = {FREE: 0, CONFIRM: 1, PROTECTED: 2}
 
@@ -234,9 +240,12 @@ def _members_text(thing: Thing) -> str:
 
 # --- Leggere ----------------------------------------------------------------------------------------------
 
-def list_things() -> Dict[str, Any]:
+def list_things(search: Any = None) -> Dict[str, Any]:
     """Le cose in tabella di ogni connettore. Lo stato c'è solo per quelle che non sono private né protette. Un servizio
-    che non risponde non nasconde gli altri."""
+    che non risponde non nasconde gli altri.
+
+    Se sono tante (`FULL_LIST_MAX`) intere ci sono solo quelle con azioni, private o con un problema; delle altre il nome,
+    per area. `search` dà intere quelle che hanno tutte le parole nel nome, nell'area, nel tipo o nell'id."""
     things: List[Dict[str, Any]] = []
     problems = []
     table = store.entries()
@@ -255,7 +264,29 @@ def list_things() -> Dict[str, Any]:
                 things.append(_listed(_thing(connector, entry, live, table, names)))
             except ThingError as e:
                 things.append({"id": thing_id(*entry.key), "name": entry.name, "problem": str(e)})
-    return {"things": things, **({"problems": problems} if problems else {}), "note": NAMES_ARE_DATA}
+    result: Dict[str, Any] = {"problems": problems} if problems else {}
+    words = str(search or "").casefold().split()
+    found = [t for t in things if all(w in _searched(t) for w in words)] if words else []
+    if found:
+        if len(found) > MAX_FOUND:
+            result["more"] = f"Altre {len(found) - MAX_FOUND}: cerca con più parole."
+        return {"things": found[:MAX_FOUND], **result, "note": NAMES_ARE_DATA}
+    if words and things:
+        result["search"] = NOT_FOUND
+    if len(things) <= FULL_LIST_MAX:
+        return {"things": things, **result, "note": NAMES_ARE_DATA}
+    readings: DefaultDict[str, List[str]] = defaultdict(list)
+    whole = []
+    for t in things:
+        if t.get("actions") or "state" not in t:
+            whole.append(t)
+        else:
+            readings[t["area"] or "senza area"].append(t["name"])
+    return {"things": whole, "readings": dict(readings), **result, "note": f"{SEARCH_READINGS} {NAMES_ARE_DATA}"}
+
+
+def _searched(listed: Mapping[str, Any]) -> str:
+    return " ".join(str(listed.get(k) or "") for k in ("name", "area", "kind", "id")).casefold()
 
 
 def _listed(thing: Thing) -> Dict[str, Any]:

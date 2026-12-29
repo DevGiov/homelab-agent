@@ -43,7 +43,9 @@ class Connector(Protocol):
 
 Il connettore **non decide** cosa è permesso. Lo dice una tabella dell'utente: risorsa → livello e azioni ammesse. Una risorsa che non è in tabella non esiste per il modello: né nell'elenco né se la nomina (la risposta è quella di un id inventato, e il servizio non viene interrogato). Lo stesso vale per un'azione non ammessa.
 
-I tool sono tre, uguali per ogni connettore: `things_list` (cosa c'è, con il livello), `things_read(id, from?, to?, per?, other_ids?)`, `things_act(id, action, value?)`. Un id è `<connettore>/<risorsa>`. Con la tabella vuota i tool non ci sono; in modalità `ask` ci sono solo i primi due.
+I tool sono tre, uguali per ogni connettore: `things_list(search?)` (cosa c'è, con il livello), `things_read(id, from?, to?, per?, other_ids?)`, `things_act(id, action, value?)`. Un id è `<connettore>/<risorsa>`. Con la tabella vuota i tool non ci sono; in modalità `ask` ci sono solo i primi due.
+
+**Tante cose.** Oltre 40 in tabella `things_list` dà intere solo quelle con azioni o private; delle altre letture il nome, per area, e `search` ne dà id e stato. Con un centinaio di sensori l'elenco intero superava i 20.000 caratteri, più di quanto un risultato può portare al modello.
 
 **Azioni.** Hanno un effetto che non dipende dallo stato: `toggle` non esiste. Un valore ha estremi o un elenco, dati dal servizio, e si controlla prima di chiedere la conferma. Mai testo libero.
 

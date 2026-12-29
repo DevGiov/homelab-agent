@@ -529,6 +529,38 @@ def test_a_model_that_cannot_receive_private_data_does_not_get_the_state(home, m
     assert "state" not in run("things_list")["things"][0]
 
 
+def test_a_long_list_gives_names_and_a_search_gives_the_rest(home, monkeypatch):
+    monkeypatch.setattr(service, "FULL_LIST_MAX", 3)
+    home.add("sensor.volt", "52.4", "Batteria Tensione", "kit", unit_of_measurement="V")
+    home.add("sensor.amp", "3", "Batteria Corrente", unit_of_measurement="A")
+    choose(PERSON, "private")
+    choose(PLUG, "confirm")
+    choose("sensor.volt", "free")
+    assert "readings" not in run("things_list")  # fino al limite l'elenco è intero
+    choose("sensor.amp", "free")
+    listed = run("things_list")
+    assert {t["id"] for t in listed["things"]} == {tid(PERSON), tid(PLUG)}
+    assert sorted(n for names in listed["readings"].values() for n in names) == ["Batteria Corrente", "Batteria Tensione"]
+    assert "search" in listed["note"] and service.NAMES_ARE_DATA in listed["note"]
+
+    found = run("things_list", search="TENSIONE batteria")
+    assert [(t["id"], t["state"]) for t in found["things"]] == [(tid("sensor.volt"), "52.4")] and "readings" not in found
+    # Un nome che non c'è non diventa «non esiste»: torna l'elenco, e lo dice
+    missed = run("things_list", search="batteria voltage")
+    assert missed["search"] == service.NOT_FOUND and missed["readings"] == listed["readings"]
+    # La ricerca non mostra di più: né lo stato di una cosa privata, né una fuori tabella
+    assert "state" not in run("things_list", search="anna")["things"][0]
+    assert run("things_list", search="varco")["search"] == service.NOT_FOUND
+
+
+def test_a_search_with_many_results_says_how_many_are_left(home, monkeypatch):
+    monkeypatch.setattr(service, "MAX_FOUND", 1)
+    choose(PLUG, "confirm")
+    choose(LIGHT, "free")
+    found = run("things_list", search="home_assistant")
+    assert len(found["things"]) == 1 and "Altre 1" in found["more"]
+
+
 # --- 6. Cosa è successo davvero ---------------------------------------------------------------------------------------
 
 def test_a_command_that_does_nothing_is_reported(home):
