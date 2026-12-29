@@ -68,7 +68,7 @@ def ensure_thread(slug: str) -> str:
     row = service._lookup(slug)
     thread_id = row.get("thread_id")
     if not thread_id:
-        candidate = f"thread_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}"
+        candidate = thread_store.new_thread_id()
         if store.claim_thread(slug, candidate):
             thread_id = candidate
             _seed_thread(thread_id, row)

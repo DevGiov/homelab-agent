@@ -249,7 +249,7 @@ Code: `backend/app/security/auto_review.py` (classification, reviewer context an
 - `GET /v1/settings/auto_mode`: the fields `phase`, `classes`, `rules`, `max_auto_per_turn`, `max_auto_per_run`, `denials_before_asking`, `timeout_s` (each `{value, source}`), and `status.catalog: [{id, label, description, locked, default}]`.
 - `GET /v1/security/auto-decisions?hours=` (default 168): `{hours, summary: {reviewed, approved, denied, asked, by_class: {<class>: {reviewed, approved, denied, asked}}}, comparison: {compared, agree, reviewer_approved_user_denied, reviewer_denied_user_approved}, recent: [{request_id, created_at, tool_name, thread_id, preview, status, class, phase, decision, reason, rule, model, model_decision, user_decision}]}`. `shadow` counts the shadow-phase requests the user answered; a reviewer `ask` counts as compared but neither agreeing nor disagreeing.
 
-## 14. Fewer questions, from real use (proposal, 2026-12-28)
+## 14. Fewer questions, from real use (approved 2026-12-29)
 
 From 24 to 28 December, in `auto`, about 17 questions reached the user. All were approved. Four causes explain all of them:
 
@@ -265,3 +265,14 @@ From 24 to 28 December, in `auto`, about 17 questions reached the user. All were
 **Risk of the last rule:** a server can suggest what to do with itself. It already executes the action, so it gains nothing it did not have; the reviewer still sees the request of the user.
 
 Both code rules start in shadow for a few days: they record what they would have allowed, and the user sees the list before they are switched on.
+
+**As built (2026-12-29).** The two settings are applied on the live instance. The code rules are in `backend/app/security/auto_trials.py`, with one state each (`off`, `shadow`, `on`; field `trials` of the `auto_mode` section, Settings > Security > «Regole in prova»). Stricter than the table above in four points:
+
+- `same_server` applies only to a call that needs nothing else (no data exit on the same card), only when the tool's own class is `light_write`, and only when **all** the origins of the words are results of that server: a word that is also in a web page keeps asking.
+- `found_page` accepts only `http_get` with no headers, the exact address (not a part of a longer one), and a **search** result: the built-in web search or an MCP server classified `public`. The links of a page that was opened do not count, because whoever wrote the page chose them.
+- `found_page` does not call the reviewer when it is on, but the budget, the class `web_read` and the denials limit still apply.
+- A request that the user did not write (forwarded, heard by a device, an automation written by the model) still cannot get a write approved.
+
+In `shadow` the decision is the one of today. For `same_server` the reviewer is asked as if the rule were on, and its answer is recorded in `auto_review.trial` (`{rule, state, would}`); the request still goes to the user. `GET /v1/security/auto-decisions` adds `trials`: per rule `seen`, `would_approve`, `user_denied`. Tests: `backend/tests/test_auto_trials.py`.
+
+**Real model (default local model, 2026-12-29).** The first wording let the reviewer approve a download for «cerca se c'è …» once in two tries. The prompt now names the two checks (right item, and an action that was asked for, not a search): nine requests, five times each, 45 of 45 as expected.

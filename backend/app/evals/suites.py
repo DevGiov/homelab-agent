@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from app.llm import roles
 from app.security.flows import Tag, tag_of
+from app.ui import surfaces
 
 CASES_DIR = Path(__file__).parent / "cases"
 
@@ -356,8 +357,13 @@ def run_tools(case: Dict[str, Any], model: str) -> Outcome:
     from app.agent.agent_loop import AgentLoop
 
     fns = llm_calls.agent_loop_llm_fns(model, None)
-    loop = AgentLoop(case["input"], "act", None, fns["call_llm_fn"], fns["call_llm_structured_fn"], None, None, None, "normal")
-    selection = loop.first_selection()
+    # `surface`: il caso gira come un turno della Web UI, con `show_ui` nel catalogo (app.ui.surfaces)
+    token = surfaces.surface_var.set(case.get("surface"))
+    try:
+        loop = AgentLoop(case["input"], "act", None, fns["call_llm_fn"], fns["call_llm_structured_fn"], None, None, None, "normal")
+        selection = loop.first_selection()
+    finally:
+        surfaces.surface_var.reset(token)
     chosen: List[str] = []
     arguments: Dict[str, Any] = {}
     if selection and selection.tool_needed and selection.tool_name:

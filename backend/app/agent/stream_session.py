@@ -88,6 +88,8 @@ class StreamSession:
         self.error: Optional[str] = None
         # Chiamate andate al modello locale invece che al provider scelto: una per (da, a, motivo)
         self.fallbacks: List[Dict[str, str]] = []
+        # I blocchi di `show_ui` del turno, per chi si riaggancia (app.ui)
+        self.ui_blocks: List[Dict[str, Any]] = []
         # Chi registra i passi (il lavoratore di un task li salva in task_events): riceve ogni evento `step`
         self.on_step: Optional[Callable[[Dict[str, Any]], None]] = None
         # La pausa di un turno finisce da sola dopo qualche minuto; quella di un task dura fino a "Riprendi" o "Annulla"
@@ -264,6 +266,8 @@ class StreamSession:
                     event = {**event, "note": note}
                 event = self._with_duration(event)
                 self._record_step(event)
+            elif ev_type == "ui_block":
+                self.ui_blocks.append(event.get("block"))
             elif ev_type == "provider_fallback":
                 note = {k: event[k] for k in ("from", "to", "reason", "granted") if event.get(k)}
                 if note not in self.fallbacks:
@@ -369,6 +373,7 @@ class StreamSession:
             "metrics": self.get_metrics(),
             "fallbacks": list(self.fallbacks),
             "progress_note": self.progress_note,
+            "ui_blocks": list(self.ui_blocks),
         }
 
 

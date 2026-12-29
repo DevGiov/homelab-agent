@@ -13,7 +13,8 @@ export interface QueuedMessage extends QueuedItem {
 
 export function toChatRequest(threadId: string, input: string, options: SendOptions, images?: string[]): ChatRequest {
   return {
-    input,
+    // Di un pulsante vanno solo gli id: il testo lo prende il server dal blocco salvato
+    ...(options.uiChoice ? { ui_choice: options.uiChoice } : { input }),
     thread_id: threadId,
     force_mode: options.mode,
     execute: options.execute,

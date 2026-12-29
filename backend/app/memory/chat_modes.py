@@ -10,6 +10,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
 
 from app.memory import thread_store
 from app.registry.base import current_thread_var
+from app.ui import surfaces
 from app.users import roles
 
 # Vero nei thread di un turno in incognito. Un contextvar suo: le verifiche interne tolgono la sessione dal loro thread,
@@ -108,6 +109,9 @@ def visible(origin: Optional[str], thread_id: Optional[str] = None) -> bool:
 def refusal(tool_name: str, thread_id: Optional[str] = None) -> Optional[str]:
     """Perché il tool non si esegue in questa conversazione, o None. Vale all'esecuzione, non solo nell'elenco inviato al
     modello."""
+    no_screen = surfaces.refusal(tool_name)  # non dipende dalla conversazione ma dal turno
+    if no_screen:
+        return no_screen
     if tool_name in _NOT_IN_INCOGNITO and incognito_turn():
         return f"Chat in incognito: questo strumento {_NOT_IN_INCOGNITO[tool_name]}, che qui non si salva."
     if tool_name not in _NOT_IN_CLEAN and tool_name not in _NOT_IN_ISOLATED:

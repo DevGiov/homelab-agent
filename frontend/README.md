@@ -94,6 +94,10 @@ Le correzioni automatiche sostituiscono la voce invece di aggiungerne una: un pe
 
 **`mermaid`**: un diagramma Mermaid (flussi, sequenze, tempi, Gantt, torte…). `mermaid` si carica con `import()` solo quando compare un blocco (`src/components/charts/mermaidRender.ts`), quindi non pesa sul bundle principale. Impostazioni di sicurezza (il testo del diagramma non è attendibile): `securityLevel: 'strict'`, `startOnLoad: false`, `htmlLabels: false`, e le direttive `%%{init}%%` non possono cambiare `securityLevel`, `htmlLabels`, `dompurifyConfig` né `themeCSS` (elenco `secure`). Nella pagina entra solo l'SVG restituito da Mermaid, ripulito di nuovo da `sanitizeSvg` (niente script, attributi `on*`, URL `javascript:`). Il tema è quello dell'app (scuro o chiaro); ogni testo si disegna una volta e il risultato resta in una cache. Un errore di sintassi mostra il codice con una nota; il tasto **Codice** mostra il sorgente.
 
+### Interfacce di `show_ui`
+
+I blocchi che il modello descrive con `show_ui` (contratto: `docs/mobile/M1_SHOW_UI_CONTRACT.md`) arrivano in `ui_blocks` (evento `ui_block` dello stream, risposta salvata) e si disegnano in `src/components/ui-blocks/`, sopra il testo. I pulsanti di una `choice` mandano `ui_choice` (solo gli id) e valgono solo sull'ultima risposta. «Mostra come» (orologio, pannello) usa i limiti di `GET /v1/ui/surfaces`.
+
 ### Colori e temi
 
 - Stile con **Tailwind CSS 4**, collegato a Vite dal plugin `@tailwindcss/vite` (nessun PostCSS, nessun `tailwind.config.js`): tutta la configurazione sta in [src/index.css](src/index.css) e [src/palette.css](src/palette.css). `@source` dice dove cercare le classi (`index.html` e i sorgenti JS/TS, test compresi).

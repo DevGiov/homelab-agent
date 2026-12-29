@@ -21,6 +21,7 @@ from app.security import approvals, auto_review, flows
 from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import Provenance
+from app.ui import blocks, choices
 
 logger = logging.getLogger("graph")
 
@@ -317,19 +318,26 @@ class _PlanRun:
         """Per il revisore della modalità auto: la richiesta, la conversazione e il piano che l'utente ha approvato.
         L'etichetta della richiesta e del piano è quella del turno (il piano l'ha scritto il modello con quel contesto).
         Una richiesta inoltrata da un canale non è dell'utente (`request_trusted`)."""
+        choice = self.meta.get("request_choice")
         return auto_review.ReviewContext(
             turn_id=self.review_turn, run_id=self.meta.get("task_id"), request=self.task,
             conversation_id=self.meta.get("context_thread_id") or self.thread_id, plan=self._plan_text(),
             provider=self.meta.get("provider"), model=self.model, request_tag=self.tag,
-            request_trusted=not self.meta.get("request_forwarded"))
+            request_trusted=not self.meta.get("request_forwarded") and not (choice or {}).get("untrusted"),
+            request_chosen=bool(choice))
 
     def _provenance(self) -> Provenance:
         """La provenienza degli argomenti di un passo (revisione di W15, S1): i segnaposto si riempiono con i risultati
         dei passi già eseguiti, che non sono dell'utente; sono dell'utente la richiesta e il piano che ha approvato.
         Una richiesta inoltrata da un canale l'ha scritta qualcun altro: è non attendibile, e con lei il piano che esegue
         (l'ha fatto partire quel messaggio, non l'utente)."""
-        results = tuple((e.tool_name, json.dumps(e.result, ensure_ascii=False, default=str))
+        results = tuple((e.tool_name, json.dumps(blocks.for_model(e.result), ensure_ascii=False, default=str))
                         for e in self.execution_log if e.result is not None)
+        choice = self.meta.get("request_choice")
+        if choice:
+            # Un pulsante non è una richiesta scritta dall'utente, e il piano che fa partire non l'ha approvato lui
+            picked = ((choices.ORIGIN, self.task),) if choice.get("untrusted") else ()
+            return Provenance(untrusted=(*results, *picked), trusted=())
         if self.meta.get("request_forwarded"):
             return Provenance(untrusted=(*results, (flows.FORWARDED_REASON, self.task)), trusted=())
         return Provenance(untrusted=results, trusted=(self.task, self._plan_text()))
@@ -382,7 +390,7 @@ class _PlanRun:
         step_id, desc, tool_name = step.get("id", 1), step.get("description", ""), log_entry.tool_name
         log_entry.result = result
         log_entry.timestamp_end = datetime.now(UTC)
-        logger.info(f"Step {step_id} completato: {result}")
+        logger.info(f"Step {step_id} completato: {blocks.for_model(result)}")
 
         if isinstance(result, dict) and "error" in result:
             self.has_error = True
@@ -390,6 +398,8 @@ class _PlanRun:
             self.exec_lines.append(f"{step_id}. ❌ `{desc}` — Tool `{tool_name}` fallito: `{result['error']}`")
             return False
 
+        if self.tag.untrusted or self.meta.get("request_forwarded"):
+            blocks.mark_untrusted(result)
         self.tag = flows.join(self.tag, flows.result_tag(tool_name, log_entry.args, result))
         output_var = step.get("output_var")
         if output_var:

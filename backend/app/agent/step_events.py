@@ -26,6 +26,7 @@ from app.core.text_utils import clean_synthesis_content
 from app.security import detectors, flows
 from app.security.approval_question import question
 from app.security.flows import Destination, Label, Tag
+from app.ui import blocks
 
 SUMMARY_MAX = 160
 # Una nota di avanzamento è una frase o due: oltre questo si accorcia
@@ -102,7 +103,7 @@ def emit_step(phase: str, index: int, tool: str, summary: str, ok: Optional[bool
     if shown:
         event["args_preview"] = shown
     if phase == "end" and result is not None:
-        seen = result_preview(result, flows.join(tag, result_tag))
+        seen = result_preview(blocks.for_model(result), flows.join(tag, result_tag))
         if seen:
             event["result_preview"] = seen
     sess.put(event)

@@ -190,7 +190,10 @@ def _numbered(messages: List[Dict[str, Any]]) -> str:
     for i, m in enumerate(messages, start=1):
         limit = MAX_USER_CHARS if m["role"] == "user" else MAX_ASSISTANT_CHARS
         text = m["content"] if len(m["content"]) <= limit else m["content"][:limit] + "…"
-        lines.append(f"[{i}] {local_date(m.get('created_at'))} {'User' if m['role'] == 'user' else 'Assistant'}: {text}")
+        who = "User" if m["role"] == "user" else "Assistant"
+        if m.get("chosen"):  # l'utente ha premuto un pulsante: la frase non è sua
+            who = "User (pressed a button whose text the assistant wrote)"
+        lines.append(f"[{i}] {local_date(m.get('created_at'))} {who}: {text}")
     return "\n".join(lines)
 
 
