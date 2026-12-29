@@ -72,6 +72,7 @@ from app.security import approvals, auto_review, detectors, flows, policy
 from app.security.approval_question import question
 from app.security.flows import Tag
 from app.security.provenance import AUTOMATION_INPUT_ORIGIN, Provenance, guarded_spans
+from app.users import roles as user_roles
 
 logger = logging.getLogger("agent_loop")
 
@@ -505,6 +506,9 @@ class AgentLoop:
 
     def _persons(self) -> List[str]:
         if self._person_names is None:
+            if user_roles.current() is not None:
+                # I nomi vengono dalla memoria dell'amministratore: per un ospite la maschera di un nome li rivelerebbe
+                return []
             try:
                 from app.memory import facts
                 self._person_names = [e["name"] for e in facts.list_entities(entity_type="person") if e.get("name")]
@@ -819,6 +823,8 @@ class AgentLoop:
 
     def _guides(self, names: Optional[Collection[str]]) -> str:
         """Le istruzioni dei gruppi di tool inviati (None = tutti). Senza, il modello ha comunque le loro descrizioni."""
+        if names is None and user_roles.current() is not None:
+            names = {t["name"] for t in self.available_tools}  # nessuna istruzione dei tool che un ospite non vede
         try:
             return tool_guides.for_tools(self.manager, self.allowed_registries, names)
         except Exception as e:

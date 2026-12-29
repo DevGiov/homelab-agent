@@ -39,6 +39,7 @@ from app.memory.recall_relevance import RecallJudge
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters
 from app.security import detectors, flows
 from app.security.flows import Destination, Tag
+from app.users import roles as user_roles
 
 logger = logging.getLogger("graph")
 
@@ -462,7 +463,8 @@ def retrieve_memory_node(state: AgentState) -> AgentState:
     if not thread_id:
         return {"memory_context": None}
     incognito = bool(state.get("incognito"))
-    clean = chat_modes.of_state(state).clean
+    # Un ospite non ha memoria oltre alla sua conversazione: profilo e ricordi sono dell'amministratore
+    clean = chat_modes.of_state(state).clean or user_roles.current() is not None
 
     started = time.monotonic()
     mode = state.get("mode") or "chat"

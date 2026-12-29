@@ -31,7 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 import numpy as np
 from starlette.websockets import WebSocketDisconnect
 
-from app.agent import mode_router, warmup
+from app.agent import guest_gate, mode_router, warmup
 from app.agent.nodes.delegate import FIXED_REPLY
 from app.agent.stream_session import StreamSession
 from app.api import agent_runner
@@ -689,6 +689,7 @@ async def serve(call: Call, entry: str) -> None:
     if previous is not None:
         previous.hang_up(TAKEN_OVER)
     _live[entry] = call
+    guest_gate.preempt()  # una chiamata passa davanti agli ospiti; dopo `_live`, così chi controlla la vede
     logger.info(f"Chiamata iniziata ({entry})")
     try:
         # L'ingresso può essere stato revocato mentre la chiamata nasceva, quando non c'era ancora niente da chiudere
@@ -704,6 +705,11 @@ async def serve(call: Call, entry: str) -> None:
         logger.info(f"Chiamata finita ({entry})")
     await call.socket.send_json({"type": "ended", "reason": reason})
     await call.socket.close()
+
+
+def active() -> bool:
+    """C'è una chiamata in corso, da qualunque ingresso."""
+    return bool(_live)
 
 
 def revoke(entry: str, reason: str) -> None:

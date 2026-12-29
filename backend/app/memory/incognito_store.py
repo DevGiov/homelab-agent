@@ -14,6 +14,8 @@ from typing import Any, Callable, Dict, List, Optional
 from app.security import approvals, permissions
 
 MAX_CONVERSATIONS = 20
+# Le conversazioni degli ospiti (app.api.guest_runner) hanno un tetto loro: non devono cacciare quelle dell'amministratore
+GUEST_PREFIX = "guest-"
 MAX_MESSAGES = 200
 IDLE_SECONDS = 2 * 60 * 60  # senza messaggi da così tanto, la conversazione si cancella
 
@@ -75,8 +77,9 @@ def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: O
     with _lock:
         chat = _chat(thread_id)
         if chat is None:
-            while len(_chats) >= MAX_CONVERSATIONS:
-                _drop(min(_chats, key=lambda t: _chats[t].used_at))
+            guest = thread_id.startswith(GUEST_PREFIX)
+            while len(same := [t for t in _chats if t.startswith(GUEST_PREFIX) == guest]) >= MAX_CONVERSATIONS:
+                _drop(min(same, key=lambda t: _chats[t].used_at))
             chat = _chats[thread_id] = _Chat()
         chat.used_at = time.monotonic()
         _schedule()

@@ -36,6 +36,7 @@ from urllib.parse import urljoin, urlparse
 
 from app.core.config import settings
 from app.registry.search_security import internal_host_reason
+from app.users import roles
 
 logger = logging.getLogger("network")
 
@@ -241,6 +242,9 @@ def _host_of(url: str) -> Tuple[str, str]:
 
 
 def is_listed(host: str) -> bool:
+    """Ammesso senza chiedere. Per un ospite nessun host lo è: la lista dell'amministratore apre anche la rete locale."""
+    if roles.current() is not None:
+        return False
     return _matches_any(host, _scope_hosts.get()) or _matches_any(host, allowed_patterns())
 
 

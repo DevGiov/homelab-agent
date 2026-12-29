@@ -19,6 +19,7 @@ from app.automations.db import approvals as approvals_db
 from app.devices import origin
 from app.security import permissions
 from app.security.approval_question import question
+from app.users import roles
 
 logger = logging.getLogger("approvals")
 
@@ -82,6 +83,10 @@ _APPROVALS: Dict[str, ApprovalRequest] = {}
 _approval_lock = threading.Lock()
 
 
+class NotForGuests(RuntimeError):
+    """Il turno di un ospite non chiede mai niente all'amministratore: ciò che vorrebbe una conferma è rifiutato."""
+
+
 def create_approval_request(
     tool_name: str,
     arguments: Dict[str, Any],
@@ -99,7 +104,11 @@ def create_approval_request(
 
     `reviewing`: la modalità auto la passa prima al revisore (stato `reviewing`, fuori dall'elenco delle pendenti):
     `conclude_review` la consegna all'utente o la decide. `risk_reason`: per una richiesta fatta a un dispositivo comincia
-    da chi la chiede."""
+    da chi la chiede.
+
+    `NotForGuests` nel turno di un ospite: da qui passa ogni richiesta, di qualunque tool o controllo."""
+    if roles.current() is not None:
+        raise NotForGuests(tool_name)
     risk_reason = " ".join(filter(None, (origin.asked_by(), risk_reason))) or None
     cmd_preview = command_preview or arguments.get("command") or arguments.get("cmd") or None
 
