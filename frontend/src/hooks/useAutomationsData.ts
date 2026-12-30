@@ -14,7 +14,7 @@ import {
 } from '../api/automations';
 import type { Notify } from './useFeedback';
 
-const POLL_INTERVAL_MS = 10_000;
+export const POLL_INTERVAL_MS = 10_000;
 
 /** Automazioni, run, approvazioni, template e job dello scheduler, ricaricati ogni 10 secondi. */
 export function useAutomationsData(notify: Notify) {
