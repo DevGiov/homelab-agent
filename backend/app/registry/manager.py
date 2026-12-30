@@ -50,6 +50,8 @@ PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}
                        "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
                        "it, or tell the user what they have to set by hand.")
 GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
+NOT_OWN = ("Not executed: this tool acts only on the person you are talking to. Call it without naming anyone; if they asked for somebody "
+           "else, tell them it is not possible.")
 USER_REQUEST_SENT = ("Request sent to the administrator; the action has NOT been executed yet. Answer the user now, in their language and in one "
                      "or two sentences: what was asked, that the administrator has to approve it, and that the outcome will appear in "
                      "«Le tue richieste». Do not mention tools or commands, and do not ask for the same thing again in this turn.")
@@ -120,6 +122,15 @@ class ToolRegistryManager:
             access = grants.access(role, tool_name)
             if access is None:
                 return self._refused_to_guest(args, thread_id, mode)
+            if tool_name in role.fixed:
+                tool = next((t for t in self.get_tools_for_mode(["mcp"]) if t["name"] == tool_name), None)
+                try:
+                    args = grants.own_args(role, tool, args)
+                except grants.NotOwn:
+                    result = {"error": NOT_OWN, "blocked_by_guardrail": True}
+                    audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry="guest", result=result,
+                                            is_error=True, duration_ms=0)
+                    return result
             if access == roles.ASK:
                 return self._ask_admin(tool_name, args, thread_id, mode, tag)
             # «Libero» in un ruolo è già il sì dell'amministratore per il tool; un'uscita di dati si giudica lo stesso

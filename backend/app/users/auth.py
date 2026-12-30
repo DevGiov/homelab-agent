@@ -36,7 +36,7 @@ class Caller:
     @property
     def role(self) -> roles.Role:
         """Senza utente chiama chi ha la chiave dell'installazione: l'amministratore."""
-        return roles.ADMIN if self.user is None else roles.role_of(self.user.role)
+        return roles.ADMIN if self.user is None else self.user.own_role()
 
     def revoked(self) -> Optional[str]:
         """Perché chi è entrato così non può più continuare, o None. Per ciò che dura, come una chiamata."""

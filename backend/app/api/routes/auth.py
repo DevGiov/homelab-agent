@@ -74,12 +74,20 @@ class KeyRequest(_Body):
     name: Name
 
 
+GameName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{1,32}$")]
+
+
 class GuestRequest(_Body):
     name: Name
     password: NewPassword
     # Da dire sempre: un accesso senza scadenza non deve nascere per dimenticanza
     expires_in_days: Optional[Annotated[int, Field(ge=1, le=90)]]
     role: Annotated[str, Field(max_length=40)] = roles.GUEST.id
+    game_name: Optional[GameName] = None
+
+
+class GameNameChange(_Body):
+    game_name: Optional[GameName]
 
 
 class RoleChange(_Body):
@@ -251,6 +259,9 @@ def delete_key(key_id: str, caller: Caller = Depends(in_browser)) -> None:
 
 # --- Ospiti (solo l'amministratore, dal browser) ---
 
+NAME_TAKEN = "Questo nome di gioco è già di un altro utente."
+
+
 def _guest(user_id: str) -> store.User:
     """L'ospite con questo id. Un amministratore non si cambia e non si elimina da qui."""
     user = store.by_id(user_id)
@@ -264,7 +275,7 @@ def _guest(user_id: str) -> store.User:
 def _listed(user: store.User, linked: bool = False) -> Dict[str, Any]:
     return {"id": user.id, "name": user.name, "role": roles.role_of(user.role).id, "role_label": roles.role_of(user.role).label, "expires_at": user.expires_at,
             "expired": user.expired(), "last_access_at": user.last_access_at, "turns_today": store.turns_used(user.id),
-            "telegram": linked}
+            "telegram": linked, "game_name": user.game_name}
 
 
 @router.get("/users", dependencies=[Depends(in_browser)])
@@ -297,11 +308,24 @@ def change_role(user_id: str, body: RoleChange) -> Dict[str, Any]:
     return {"user": _listed(_guest(user_id), user_id in store.telegram_linked())}
 
 
+@router.put("/users/{user_id}/game-name", dependencies=[Depends(in_browser)])
+def change_game_name(user_id: str, body: GameNameChange) -> Dict[str, Any]:
+    user = _guest(user_id)
+    try:
+        store.set_game_name(user.id, body.game_name)
+    except store.NameTaken:
+        raise _error(409, "name_taken", NAME_TAKEN) from None
+    _log("user_game_name", name=user.name, game_name=body.game_name)
+    return {"user": _listed(_guest(user_id), user_id in store.telegram_linked())}
+
+
 @router.post("/users", status_code=201, dependencies=[Depends(in_browser)])
 def create_guest(body: GuestRequest) -> Dict[str, Any]:
     """Un utente con un ruolo: un secondo amministratore non si crea da qui."""
     try:
-        user = store.create_guest(body.name, body.password, body.expires_in_days, _assignable(body.role))
+        user = store.create_guest(body.name, body.password, body.expires_in_days, _assignable(body.role), body.game_name)
+    except store.NameTaken:
+        raise _error(409, "name_taken", NAME_TAKEN) from None
     except store.Exists:
         raise _error(409, "exists", "C'è già un utente con questo nome.") from None
     _log("guest_create", name=user.name, expires_in_days=body.expires_in_days, role=roles.role_of(user.role).label)

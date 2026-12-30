@@ -219,7 +219,7 @@ def _run(row: Mapping[str, Any]) -> bool:
     from app.security import approvals
 
     tool, args, role = row["tool"], json.loads(row["arguments_json"]), store.role_of_user(row["user_id"])
-    if role is None or grants.access(role, tool) is None:
+    if role is None or grants.access(role, tool) is None or not grants.is_own(role, tool, args):
         logger.warning(f"Richiesta {row['id']}: '{tool}' non è più tra gli strumenti di chi l'ha chiesto")
         return False
     approved, dest = approvals.granted(tool, args), _exit(row)

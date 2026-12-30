@@ -6,7 +6,7 @@ come `chat_modes.incognito_var`. Il modulo non importa niente dell'applicazione:
 ruoli creati dalla Web UI stanno in `users.db`: come leggerli lo dice `app.users.store` (`read_with`)."""
 import contextvars
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Callable, Iterator, Mapping, Optional
 
@@ -28,6 +28,16 @@ class Role:
     # Può collegare il suo Telegram; può lavorare mentre lavora l'amministratore, se il modello ha due posti (U5_TELEGRAM_CONTRACT)
     telegram: bool = False
     alongside: bool = False
+    # Strumento -> l'argomento che vale sempre `own_name`, il nome di gioco di chi sta usando il ruolo (U6_FIXED_ARGS_CONTRACT)
+    fixed: Mapping[str, str] = MappingProxyType({})
+    own_name: Optional[str] = None
+
+    def of(self, own_name: Optional[str]) -> "Role":
+        """Il ruolo di una persona: senza un nome di gioco non ha gli strumenti che lo vogliono."""
+        if not self.fixed:
+            return self
+        tools = self.tools if own_name else {k: v for k, v in (self.tools or {}).items() if k not in self.fixed}
+        return replace(self, tools=MappingProxyType(dict(tools or {})), own_name=own_name)
 
 
 ADMIN = Role("admin", "Amministratore")

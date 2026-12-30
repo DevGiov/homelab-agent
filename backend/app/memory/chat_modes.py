@@ -127,5 +127,9 @@ def refusal(tool_name: str, thread_id: Optional[str] = None) -> Optional[str]:
 def offered_tools(tools: List[Dict[str, Any]], thread_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """I tool da mandare al modello: senza quelli che l'esecuzione rifiuterebbe, e per un ospite solo quelli del suo ruolo."""
     role = roles.current()
-    return [t for t in tools if refusal(t["name"], thread_id) is None
-            and (role is None or role.tools is None or t["name"] in role.tools)]
+    offered = [t for t in tools if refusal(t["name"], thread_id) is None
+               and (role is None or role.tools is None or t["name"] in role.tools)]
+    if role is None or not role.fixed:
+        return offered
+    from app.users import grants
+    return [grants.without_own(role, t) for t in offered]

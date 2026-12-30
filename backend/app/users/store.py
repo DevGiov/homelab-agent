@@ -31,6 +31,11 @@ class User:
     role: str = roles.ADMIN.id
     expires_at: Optional[str] = None  # mai per un amministratore; None = non scade
     last_access_at: Optional[str] = None
+    game_name: Optional[str] = None  # lo scrive l'amministratore (U6_FIXED_ARGS_CONTRACT)
+
+    def own_role(self) -> roles.Role:
+        """Il suo ruolo, con gli strumenti che può usare lui."""
+        return roles.role_of(self.role).of(self.game_name)
 
     def expired(self) -> bool:
         if roles.role_of(self.role) is roles.ADMIN or self.expires_at is None:
@@ -40,6 +45,10 @@ class User:
 
 class Exists(Exception):
     """C'è già un utente (alla creazione del primo, o con quel nome), o una chiave con quel nome."""
+
+
+class NameTaken(Exception):
+    """Il nome di gioco è già di un altro utente."""
 
 
 class NotAllowed(Exception):
@@ -145,7 +154,10 @@ def init_db() -> None:
             );
         """)
         # Gli utenti creati prima dei ruoli sono l'amministratore
-        ensure_columns(conn, "users", {"role": "TEXT NOT NULL DEFAULT 'admin'", "expires_at": "TEXT", "last_access_at": "TEXT"})
+        ensure_columns(conn, "users", {"role": "TEXT NOT NULL DEFAULT 'admin'", "expires_at": "TEXT", "last_access_at": "TEXT",
+                                       "game_name": "TEXT"})
+        # `game_name` nasce qui anche in un database nuovo: SQLite non aggiunge una colonna con il suo vincolo
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_game_name ON users (game_name COLLATE NOCASE)")
 
 
 def _now() -> datetime:
@@ -201,22 +213,31 @@ def by_id(user_id: str) -> Optional[User]:
         return _user(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
 
 
-def create_guest(name: str, password: str, expires_in_days: Optional[int], role: str = roles.GUEST.id) -> User:
-    """Un utente oltre al primo, mai amministratore. `Exists` se il nome c'è già."""
+def create_guest(name: str, password: str, expires_in_days: Optional[int], role: str = roles.GUEST.id,
+                 game_name: Optional[str] = None) -> User:
+    """Un utente oltre al primo, mai amministratore. `Exists` se il nome c'è già, `NameTaken` se è di un altro quello di gioco."""
     if roles.role_of(role) is roles.ADMIN:
         raise NotAllowed
     now = _now()
     user = User(uuid.uuid4().hex, name, _iso(now), _iso(now), passwords.hash_password(password), role=role,
-                expires_at=_iso(now + timedelta(days=expires_in_days)) if expires_in_days else None)
+                expires_at=_iso(now + timedelta(days=expires_in_days)) if expires_in_days else None, game_name=game_name)
     try:
         with closing(_connect()) as conn, conn:
-            conn.execute("INSERT INTO users (id, name, password_hash, created_at, password_changed_at, role, expires_at) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            conn.execute("INSERT INTO users (id, name, password_hash, created_at, password_changed_at, role, expires_at, game_name) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (user.id, name, user.password_hash, user.created_at, user.password_changed_at, user.role,
-                          user.expires_at))
-    except sqlite3.IntegrityError:
-        raise Exists from None
+                          user.expires_at, game_name))
+    except sqlite3.IntegrityError as e:
+        raise (NameTaken if "game_name" in str(e) else Exists) from None
     return user
+
+
+def set_game_name(user_id: str, game_name: Optional[str]) -> None:
+    try:
+        with closing(_connect()) as conn, conn:
+            conn.execute("UPDATE users SET game_name = ? WHERE id = ?", (game_name, user_id))
+    except sqlite3.IntegrityError:
+        raise NameTaken from None
 
 
 def list_users() -> List[User]:
@@ -248,7 +269,8 @@ def _role(row: Optional[sqlite3.Row]) -> Optional[roles.Role]:
     spec = json.loads(row["spec_json"])
     tools = {str(k): (roles.FREE if v == roles.FREE else roles.ASK) for k, v in (spec.get("tools") or {}).items()}
     return roles.Role(row["id"], row["label"], tools=MappingProxyType(tools), **{k: int(spec[k]) for k in _SPEC},
-                      **{k: spec.get(k) is True for k in _FLAGS})
+                      **{k: spec.get(k) is True for k in _FLAGS},
+                      fixed=MappingProxyType({str(k): str(v) for k, v in (spec.get("fixed") or {}).items() if k in tools}))
 
 
 def saved_role(role_id: str) -> Optional[roles.Role]:
@@ -263,14 +285,14 @@ def saved_roles() -> List[roles.Role]:
 
 def role_of_user(user_id: str) -> Optional[roles.Role]:
     user = by_id(user_id)
-    return None if user is None or user.expired() else roles.role_of(user.role)
+    return None if user is None or user.expired() else user.own_role()
 
 
 def save_role(role_id: Optional[str], label: str, spec: Mapping[str, Any]) -> Optional[roles.Role]:
     """Un ruolo nuovo (`role_id` None) o quello che c'era; None se non c'è più. `Exists` se il nome è di un altro."""
     if label.casefold() in (roles.ADMIN.label.casefold(), roles.GUEST.label.casefold()):
         raise Exists
-    text = json.dumps({"tools": dict(spec["tools"]), **{k: int(spec[k]) for k in _SPEC},
+    text = json.dumps({"tools": dict(spec["tools"]), "fixed": dict(spec.get("fixed") or {}), **{k: int(spec[k]) for k in _SPEC},
                        **{k: spec.get(k) is True for k in _FLAGS}}, ensure_ascii=False)
     try:
         with closing(_connect()) as conn, conn:
