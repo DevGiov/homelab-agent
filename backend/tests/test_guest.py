@@ -269,7 +269,8 @@ def test_a_guest_has_no_named_keys(owner):
 def test_every_route_refuses_a_guest(owner, guest):
     """Una route nuova è chiusa agli ospiti da sola: si apre solo se sta in questo elenco."""
     open_to_guests = OPEN | {"/v1/auth/me", "/v1/auth/logout", "/v1/guest", "/v1/guest/message", "/v1/guest/stop",
-                             "/v1/guest/chat", "/v1/guest/chats", "/v1/guest/chats/{chat_id}", "/v1/guest/requests"}
+                             "/v1/guest/chat", "/v1/guest/chats", "/v1/guest/chats/{chat_id}", "/v1/guest/requests",
+                             "/v1/guest/telegram"}
     checked = 0
     for route in _routes():
         if route.path in open_to_guests:
@@ -329,7 +330,8 @@ def test_a_guest_can_leave(guest):
 def test_what_a_guest_sees(owner, guest, monkeypatch):
     status = guest.get("/v1/guest").json()
     assert set(status) == {"name", "assistant_name", "turns_left", "turns_per_day", "expires_at", "busy", "role_label",
-                           "max_input_chars", "keep_days", "tools"}
+                           "max_input_chars", "keep_days", "tools", "telegram"}
+    assert status["telegram"]["allowed"] is False and code(guest.post("/v1/guest/telegram")) == "not_allowed"
     assert status["tools"] == [{"title": "Cerca sul web", "access": "free"}] and status["keep_days"] == 0
     assert (status["name"], status["turns_left"], status["turns_per_day"], status["busy"]) == ("Ospite", 30, 30, False)
     assert status["expires_at"]

@@ -22,10 +22,16 @@ _SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 @dataclass(frozen=True)
 class Caller:
     """`user` è None finché nessuno ha creato un accesso. `session_id` c'è solo per chi entra dal browser, `key_id` per chi
-    usa una chiave con nome."""
+    usa una chiave con nome, `telegram_id` per un utente che scrive dal suo Telegram."""
     user: Optional[User] = None
     session_id: Optional[str] = None
     key_id: Optional[str] = None
+    telegram_id: Optional[str] = None
+
+    @property
+    def seat(self) -> Optional[str]:
+        """Da dove parla: la conversazione in memoria di un utente nasce da qui, mai da ciò che manda."""
+        return store.telegram_seat(self.telegram_id) if self.telegram_id else self.session_id
 
     @property
     def role(self) -> roles.Role:
@@ -36,6 +42,9 @@ class Caller:
         """Perché chi è entrato così non può più continuare, o None. Per ciò che dura, come una chiamata."""
         if self.session_id:
             return None if store.session_open(self.session_id) else "La sessione è finita: entra di nuovo."
+        if self.telegram_id:
+            user = store.telegram_user(self.telegram_id)
+            return None if user is not None and self.user is not None and user.id == self.user.id else "Telegram non è più collegato."
         if self.key_id:
             return None if store.key_exists(self.key_id) else "La chiave è stata revocata."
         return "Ora serve un accesso: ricarica la pagina." if self.user is None and store.active() else None

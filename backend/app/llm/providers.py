@@ -427,7 +427,7 @@ class LLMProvider(ABC):
         try:
             # Sul provider locale la conversazione passa davanti ai task (app.tasks.gate).
             # La durata registrata è quella della chiamata, senza l'attesa al semaforo
-            with gate.provider_call(local, lambda: self.parallel_slots(model)), _LOCAL_CALLS.running(local):
+            with gate.provider_call(local, lambda: self.parallel_slots(model), model or self.default_model), _LOCAL_CALLS.running(local):
                 start = time.monotonic()
                 concurrent = _LOCAL_CALLS.others() if local else None
                 # Solo chi chiede i tool li riceve: gli adapter che non li conoscono non cambiano firma

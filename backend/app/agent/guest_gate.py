@@ -41,8 +41,13 @@ def halt(sess: "StreamSession", reason: str) -> None:
         sess.stop()
 
 
-def preempt() -> None:
-    """Arriva un turno dell'amministratore o una chiamata: quello di un ospite si ferma subito."""
+def preempt(call: bool = False, model: Optional[str] = None) -> None:
+    """Arriva un turno dell'amministratore: quello di un utente si ferma subito, a meno che possa andare avanti accanto
+    (`guest_alongside`, U5_TELEGRAM_CONTRACT). Una chiamata a voce lo ferma sempre, e anche un altro `model`: i due si
+    toglierebbero la memoria a vicenda."""
     with lock:
-        if _current is not None:
+        if _current is None:
+            return
+        beside = _current.guest_alongside
+        if call or not beside or (model is not None and model != beside):
             halt(_current, BUSY)

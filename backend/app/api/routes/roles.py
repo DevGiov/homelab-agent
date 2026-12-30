@@ -3,7 +3,7 @@ password e utenti. Una chiave rubata a uno script non può allargare un ruolo n�
 from typing import Annotated, Any, Dict, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StrictBool
 
 from app.api.routes.auth import Discreet, _not_blank, in_browser
 from app.security import audit_log
@@ -21,6 +21,8 @@ class RoleBody(BaseModel):
     max_input_chars: Annotated[int, Field(ge=200, le=8000)]
     max_answer_tokens: Annotated[int, Field(ge=256, le=8192)]
     keep_days: Annotated[int, Field(ge=0, le=365)]
+    telegram: StrictBool = False
+    alongside: StrictBool = False
 
 
 def _error(status: int, code: str, message: str, **more: Any) -> HTTPException:
@@ -34,7 +36,7 @@ def _log(event: str, **details: Any) -> None:
 def _shown(role: roles.Role, users: int) -> Dict[str, Any]:
     return {"id": role.id, "label": role.label, "tools": dict(role.tools or {}), "turns_per_day": role.turns_per_day,
             "turn_seconds": role.turn_seconds, "max_input_chars": role.max_input_chars, "max_answer_tokens": role.max_answer_tokens,
-            "keep_days": role.keep_days, "builtin": role.id in roles.BUILTIN, "users": users}
+            "keep_days": role.keep_days, "telegram": role.telegram, "alongside": role.alongside, "builtin": role.id in roles.BUILTIN, "users": users}
 
 
 def _users_with() -> Dict[str, int]:
@@ -105,9 +107,8 @@ def _decide(request_id: str, approve: bool) -> Dict[str, Any]:
     found = requests.get(request_id)
     if found is None:
         raise _error(404, "not_found", "Questa richiesta non c'è più.")
-    if not requests.decide(request_id, approve):
+    if not requests.decide(request_id, approve, "web"):
         raise _error(409, "closed", "Questa richiesta è già stata decisa, o è scaduta.")
-    _log("user_request", id=request_id, tool=found["tool"], user=found["user_name"], approved=approve)
     return {"request": requests.get(request_id)}
 
 

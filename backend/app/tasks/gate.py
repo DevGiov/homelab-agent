@@ -148,9 +148,9 @@ def _in_voice_call() -> bool:
 
 
 @contextmanager
-def provider_call(local: bool, slots: Callable[[], int] = lambda: 1) -> Iterator[None]:
+def provider_call(local: bool, slots: Callable[[], int] = lambda: 1, model: Optional[str] = None) -> Iterator[None]:
     """Il passaggio di una chiamata: libero per i provider cloud, con la sua classe per quello locale. `slots`: quante
-    richieste insieme serve il modello; si chiede solo per un task o un lavoro di fondo, una volta, prima di aspettare."""
+    richieste insieme serve il modello; si chiede solo per un task o un lavoro di fondo, una volta, prima di aspettare. `model`: quello della chiamata."""
     if not local:
         yield
         return
@@ -158,7 +158,7 @@ def provider_call(local: bool, slots: Callable[[], int] = lambda: 1) -> Iterator
         with GATE.background(aborted, 1 if _in_voice_call() else slots()):
             yield
         return
-    guest_gate.preempt()  # anche un'automazione o un task: il turno di un ospite lascia il posto
+    guest_gate.preempt(model=model)  # anche un'automazione o un task: il turno di un ospite lascia il posto
     if task_id_var.get():
         with GATE.task(_task_stopped, 1 if _in_voice_call() else slots()):
             yield

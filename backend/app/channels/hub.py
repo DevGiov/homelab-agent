@@ -29,7 +29,7 @@ from fastapi import HTTPException
 
 from app.agent.stream_session import StreamSession, get_session
 from app.api import agent_runner
-from app.channels import messages, project_menu, render, speech, threads, voice
+from app.channels import messages, project_menu, render, speech, threads, user_chat, voice
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.connectors import guard as things_guard
 from app.core import runtime_settings
@@ -547,6 +547,8 @@ class ChannelHub:
         try:
             if data.startswith(TASK_PREFIX):
                 return self._task_callback(channel, str(chat_id), data)
+            if data.startswith(user_chat.REQUEST_PREFIX):
+                return user_chat.decide(channel, str(chat_id), str(user_id), data)
             if data.startswith(APPROVAL_PREFIX):
                 return self._approval_callback(channel, str(chat_id), str(user_id), data)
             if data.startswith(project_menu.SHOW_PREFIX):

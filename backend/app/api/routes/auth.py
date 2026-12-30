@@ -261,14 +261,23 @@ def _guest(user_id: str) -> store.User:
     return user
 
 
-def _listed(user: store.User) -> Dict[str, Any]:
+def _listed(user: store.User, linked: bool = False) -> Dict[str, Any]:
     return {"id": user.id, "name": user.name, "role": roles.role_of(user.role).id, "role_label": roles.role_of(user.role).label, "expires_at": user.expires_at,
-            "expired": user.expired(), "last_access_at": user.last_access_at, "turns_today": store.turns_used(user.id)}
+            "expired": user.expired(), "last_access_at": user.last_access_at, "turns_today": store.turns_used(user.id),
+            "telegram": linked}
 
 
 @router.get("/users", dependencies=[Depends(in_browser)])
 def users() -> Dict[str, Any]:
-    return {"users": [_listed(user) for user in store.list_users()]}
+    linked = store.telegram_linked()
+    return {"users": [_listed(user, user.id in linked) for user in store.list_users()]}
+
+
+@router.delete("/users/{user_id}/telegram", status_code=204, dependencies=[Depends(in_browser)])
+def unlink_telegram(user_id: str) -> None:
+    user = _guest(user_id)
+    store.unlink_telegram(user.id)
+    _log("user_telegram_unlink", name=user.name)
 
 
 def _assignable(role_id: str) -> str:
@@ -285,7 +294,7 @@ def change_role(user_id: str, body: RoleChange) -> Dict[str, Any]:
     store.set_role(user.id, role_id)
     store.sweep_chats()  # un ruolo che conserva meno vale anche per ciò che c'è già
     _log("user_role", name=user.name, role=roles.role_of(role_id).label)
-    return {"user": _listed(_guest(user_id))}
+    return {"user": _listed(_guest(user_id), user_id in store.telegram_linked())}
 
 
 @router.post("/users", status_code=201, dependencies=[Depends(in_browser)])

@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
@@ -126,6 +126,17 @@ def init_db() -> None:
                 expires_at TEXT NOT NULL,
                 decided_at TEXT
             );
+            CREATE TABLE IF NOT EXISTS telegram_links (
+                telegram_id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+                chat_id TEXT,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS telegram_codes (
+                user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                code_hash TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS guest_turns (
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 day TEXT NOT NULL,
@@ -218,7 +229,7 @@ def delete_guest(user_id: str) -> bool:
     with closing(_connect()) as conn, conn:
         if conn.execute("SELECT 1 FROM users WHERE id = ? AND role IS NOT ?", (user_id, roles.ADMIN.id)).fetchone() is None:
             return False
-        closed = _delete_sessions(conn, "user_id = ?", (user_id,))
+        closed = _delete_sessions(conn, "user_id = ?", (user_id,)) + _unlink(conn, "user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     _closed(closed)
     chats.forget_user(user_id)
@@ -227,6 +238,7 @@ def delete_guest(user_id: str) -> bool:
 
 # --- Ruoli creati dalla Web UI (U4_ROLES_CONTRACT, 1) ---
 
+_FLAGS = ("telegram", "alongside")
 _SPEC = ("turns_per_day", "turn_seconds", "max_input_chars", "max_answer_tokens", "keep_days")
 
 
@@ -235,7 +247,8 @@ def _role(row: Optional[sqlite3.Row]) -> Optional[roles.Role]:
         return None
     spec = json.loads(row["spec_json"])
     tools = {str(k): (roles.FREE if v == roles.FREE else roles.ASK) for k, v in (spec.get("tools") or {}).items()}
-    return roles.Role(row["id"], row["label"], tools=MappingProxyType(tools), **{k: int(spec[k]) for k in _SPEC})
+    return roles.Role(row["id"], row["label"], tools=MappingProxyType(tools), **{k: int(spec[k]) for k in _SPEC},
+                      **{k: spec.get(k) is True for k in _FLAGS})
 
 
 def saved_role(role_id: str) -> Optional[roles.Role]:
@@ -257,7 +270,8 @@ def save_role(role_id: Optional[str], label: str, spec: Mapping[str, Any]) -> Op
     """Un ruolo nuovo (`role_id` None) o quello che c'era; None se non c'è più. `Exists` se il nome è di un altro."""
     if label.casefold() in (roles.ADMIN.label.casefold(), roles.GUEST.label.casefold()):
         raise Exists
-    text = json.dumps({"tools": dict(spec["tools"]), **{k: int(spec[k]) for k in _SPEC}}, ensure_ascii=False)
+    text = json.dumps({"tools": dict(spec["tools"]), **{k: int(spec[k]) for k in _SPEC},
+                       **{k: spec.get(k) is True for k in _FLAGS}}, ensure_ascii=False)
     try:
         with closing(_connect()) as conn, conn:
             if role_id is None:
@@ -297,6 +311,91 @@ def sweep_chats() -> None:
             chats.forget_user(user_id)
         else:
             chats.purge(user_id, roles.role_of(user.role).keep_days)
+
+
+# --- Il Telegram di un utente (U5_TELEGRAM_CONTRACT, 2) ---
+
+LINK_CODE_LASTS = timedelta(minutes=10)
+
+
+def telegram_seat(telegram_id: str) -> str:
+    """Ciò che per il browser è la sessione: da qui nasce la conversazione in memoria."""
+    return f"tg{telegram_id}"
+
+
+def _unlink(conn: sqlite3.Connection, where: str, params: Tuple[Any, ...]) -> List[str]:
+    """I posti che si chiudono: chi chiama li passa a `_closed` dopo il commit."""
+    rows = conn.execute(f"DELETE FROM telegram_links WHERE {where} RETURNING telegram_id", params).fetchall()
+    return [telegram_seat(row["telegram_id"]) for row in rows]
+
+
+def new_link_code(user_id: str) -> Tuple[str, str]:
+    """Il codice, che si vede solo ora, e la sua scadenza. Quello di prima non vale più."""
+    code, until = secrets.token_urlsafe(16), _iso(_now() + LINK_CODE_LASTS)
+    with closing(_connect()) as conn, conn:
+        conn.execute("INSERT OR REPLACE INTO telegram_codes (user_id, code_hash, expires_at) VALUES (?, ?, ?)",
+                     (user_id, _digest(code), until))
+    return code, until
+
+
+def redeem_link_code(code: str, telegram_id: str) -> Optional[User]:
+    """Collega questo Telegram a chi ha chiesto il codice, che da qui non vale più. Il collegamento di prima, dell'uno o
+    dell'altro, finisce."""
+    with closing(_connect()) as conn, conn:
+        row = conn.execute("DELETE FROM telegram_codes WHERE code_hash = ? RETURNING user_id, expires_at", (_digest(code),)).fetchone()
+        if row is None or row["expires_at"] <= _iso(_now()):
+            return None
+        user = _user(conn.execute("SELECT * FROM users WHERE id = ?", (row["user_id"],)).fetchone())
+        if not _may_use_telegram(user):
+            return None
+        closed = _unlink(conn, "telegram_id = ? OR user_id = ?", (telegram_id, user.id))
+        conn.execute("INSERT INTO telegram_links (telegram_id, user_id, created_at) VALUES (?, ?, ?)", (telegram_id, user.id, _iso(_now())))
+    _closed(closed)
+    return user
+
+
+def _may_use_telegram(user: Optional[User]) -> bool:
+    return user is not None and not user.expired() and roles.role_of(user.role).telegram
+
+
+def telegram_user(telegram_id: str) -> Optional[User]:
+    """Di chi è questo Telegram, se adesso può usarlo."""
+    with closing(_connect()) as conn:
+        user = _user(conn.execute("SELECT u.* FROM users u JOIN telegram_links l ON l.user_id = u.id WHERE l.telegram_id = ?",
+                                  (telegram_id,)).fetchone())
+    return user if _may_use_telegram(user) else None
+
+
+def telegram_of(user_id: str) -> Optional[str]:
+    """Il Telegram collegato a un utente, se adesso può usarlo."""
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT telegram_id FROM telegram_links WHERE user_id = ?", (user_id,)).fetchone()
+    return row["telegram_id"] if row and _may_use_telegram(by_id(user_id)) else None
+
+
+def telegram_linked() -> Set[str]:
+    """Gli utenti con un Telegram collegato."""
+    with closing(_connect()) as conn:
+        return {row["user_id"] for row in conn.execute("SELECT user_id FROM telegram_links")}
+
+
+def unlink_telegram(user_id: str) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute("DELETE FROM telegram_codes WHERE user_id = ?", (user_id,))
+        closed = _unlink(conn, "user_id = ?", (user_id,))
+    _closed(closed)
+
+
+def telegram_chat(telegram_id: str) -> Optional[str]:
+    """La conversazione salvata in cui si sta parlando da Telegram."""
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT chat_id FROM telegram_links WHERE telegram_id = ?", (telegram_id,)).fetchone()
+    return row["chat_id"] if row else None
+
+
+def set_telegram_chat(telegram_id: str, chat_id: Optional[str]) -> None:
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE telegram_links SET chat_id = ? WHERE telegram_id = ?", (chat_id, telegram_id))
 
 
 roles.read_with(saved_role, role_of_user)

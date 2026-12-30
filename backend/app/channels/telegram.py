@@ -31,11 +31,12 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tup
 
 import httpx
 
-from app.channels import hearing, render, threads, voice
+from app.channels import hearing, render, threads, user_chat, voice
 from app.channels.base import Capabilities, Channel, InboundMessage, OutgoingMessage
 from app.channels.hub import COMMANDS_HELP, GONE, ChannelHub
 from app.core import image_utils, runtime_settings
 from app.security.flows import Label, tag_of
+from app.users import store
 
 logger = logging.getLogger("channels.telegram")
 
@@ -299,6 +300,7 @@ class TelegramChannel(Channel):
         self.ignored: Counter = Counter()  # messaggi e pulsanti scartati, per tipo
         self.last_error: Optional[str] = None  # l'ultimo errore della Bot API (già ripulito); None dopo una lettura riuscita
         self._ignored_users: set = set()
+        self._username: Optional[str] = None
         self._sleep: Callable[[float], None] = time.sleep
         self.album_wait = ALBUM_WAIT_SECONDS
         self._albums: Dict[Tuple[str, str], _Album] = {}  # (chat, media_group_id): gli album ancora in arrivo
@@ -527,8 +529,7 @@ class TelegramChannel(Channel):
         user_id = (message.get("from") or {}).get("id")
         chat = message.get("chat") or {}
         if not self._allowed_private(user_id, chat):
-            self._ignore("message", user_id)
-            return None
+            return self._from_user(message, user_id, chat)
         chat_id = str(chat["id"])
         if message.get("media_group_id"):
             return self._collect((chat_id, str(message["media_group_id"])), message)
@@ -552,6 +553,44 @@ class TelegramChannel(Channel):
             text = ""
         inbound = InboundMessage(CHANNEL_ID, chat_id, str(user_id), text, forwarded=forwarded, reply_to=_replied_to(message))
         return self._spawn(self._run_inbound, inbound, note, [image] if image is not None else [])
+
+    def _from_user(self, message: Dict[str, Any], user_id: Any, chat: Dict[str, Any]) -> Optional[threading.Thread]:
+        """Chi non è ammesso: un utente collegato parla con il suo ruolo (app.channels.user_chat), uno sconosciuto può solo
+        collegarsi con un codice valido. Tutti gli altri non ricevono niente, nemmeno un rifiuto."""
+        if not isinstance(user_id, int) or chat.get("type") != "private" or chat.get("id") != user_id:
+            self._ignore("message", user_id)
+            return None
+        chat_id = str(user_id)
+        text = message.get("text") if isinstance(message.get("text"), str) else None
+        welcome = user_chat.accept(chat_id, text)
+        if welcome is not None:
+            return self._spawn(self._reply, chat_id, welcome)
+        if store.telegram_user(chat_id) is None:
+            self._ignore("message", user_id)
+            return None
+        age = _age(message)
+        if age > STALE_MESSAGE_SECONDS:
+            self.ignored["stale"] += 1
+            return self._spawn(self._reply, chat_id, STALE_TEXT.format(minutes=int(age // 60)))
+        return self._spawn(self._answer_user, chat_id, text)
+
+    def _answer_user(self, chat_id: str, text: Optional[str]) -> None:
+        try:
+            user_chat.handle(self, chat_id, chat_id, text)
+        except Exception as e:
+            logger.error(f"Messaggio di un utente non gestito: {redact(type(e).__name__, self._token)}")
+
+    def username(self) -> Optional[str]:
+        """Il nome del bot, letto una volta."""
+        if self._username is None:
+            try:
+                me = self._call("getMe", {})
+            except TelegramError as e:
+                logger.warning(f"getMe non riuscita: {e}")
+                return None
+            name = me.get("username") if isinstance(me, dict) else None
+            self._username = name if isinstance(name, str) and name else None
+        return self._username
 
     def _collect(self, key: Tuple[str, str], message: Dict[str, Any]) -> Optional[threading.Thread]:
         """Un messaggio di un album: il primo avvia il thread che aspetta gli altri, gli altri si aggiungono."""

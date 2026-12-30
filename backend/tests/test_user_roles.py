@@ -336,7 +336,7 @@ def test_who_lost_the_tool_gets_nothing_from_an_old_request(owner, role, player,
 
 def test_two_approvals_together_run_once(owner, role, player, servers):
     wanted, servers.hold, done = request_of(owner, role), threading.Event(), []
-    threads = [threading.Thread(target=lambda: done.append(requests.decide(wanted, True))) for _ in range(6)]
+    threads = [threading.Thread(target=lambda: done.append(requests.decide(wanted, True, "web"))) for _ in range(6)]
     for t in threads:
         t.start()
     _wait(lambda: len(done) == 5)

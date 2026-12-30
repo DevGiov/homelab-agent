@@ -25,6 +25,9 @@ class Role:
     max_input_chars: Optional[int] = None
     max_answer_tokens: Optional[int] = None
     keep_days: int = 0
+    # Può collegare il suo Telegram; può lavorare mentre lavora l'amministratore, se il modello ha due posti (U5_TELEGRAM_CONTRACT)
+    telegram: bool = False
+    alongside: bool = False
 
 
 ADMIN = Role("admin", "Amministratore")

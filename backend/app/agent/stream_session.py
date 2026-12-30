@@ -105,6 +105,7 @@ class StreamSession:
         # Il turno di chi non è l'amministratore: il suo ruolo e la sua conversazione salvata (app.api.guest_runner)
         self.guest_role: Optional[roles.Role] = None
         self.guest_chat: Optional[str] = None
+        self.guest_alongside: Optional[str] = None  # il modello con cui va avanti anche se lavora l'amministratore
         self.guest_saved = threading.Event()
         self.guest_saved.set()  # la sua risposta è già nella conversazione salvata, o non ci va
         self.delivered = threading.Event()

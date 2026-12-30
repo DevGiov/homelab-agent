@@ -11,6 +11,7 @@ from app.agent.stream_session import SSE_HEADERS
 from app.api import guest_runner
 from app.api.deps import rate_limited, signed_in
 from app.api.routes.auth import Discreet
+from app.channels import user_chat
 from app.users import chats, grants, requests, roles, store
 from app.users.auth import Caller
 
@@ -45,6 +46,27 @@ class GuestMessage(BaseModel):
         return value.strip()
 
 
+def _telegram(caller: Caller) -> Dict[str, bool]:
+    return {"allowed": caller.role.telegram, "linked": store.telegram_of(caller.user.id) is not None,
+            "available": user_chat.available()}
+
+
+@router.post("/telegram", status_code=201)
+def telegram_code(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
+    """Un codice per collegare il proprio Telegram: si vede solo in questa risposta."""
+    if not caller.role.telegram:
+        raise HTTPException(status_code=403, detail={"code": "not_allowed", "message": "Con questo accesso Telegram non si usa."})
+    if not user_chat.available():
+        raise HTTPException(status_code=409, detail={"code": "no_telegram", "message": "Telegram ora non è disponibile."})
+    code, until = store.new_link_code(caller.user.id)
+    return {"code": code, "link": user_chat.link(code), "expires_at": until}
+
+
+@router.delete("/telegram", status_code=204)
+def leave_telegram(caller: Caller = Depends(guest_caller)) -> None:
+    store.unlink_telegram(caller.user.id)
+
+
 @router.get("")
 def status(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
     role = caller.role
@@ -53,7 +75,7 @@ def status(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
             "tools": [{"title": grants.title(name), "access": access} for name in role.tools if (access := grants.access(role, name))],
             "name": caller.user.name, "assistant_name": identity.current().name,
             "turns_left": max(0, limit - store.turns_used(caller.user.id)), "turns_per_day": limit,
-            "expires_at": caller.user.expires_at, "busy": guest_runner.busy()}
+            "expires_at": caller.user.expires_at, "busy": guest_runner.busy(), "telegram": _telegram(caller)}
 
 
 @router.post("/message")

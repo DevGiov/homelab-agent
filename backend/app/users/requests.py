@@ -8,9 +8,9 @@ import threading
 import uuid
 from contextlib import closing
 from datetime import timedelta
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Callable, Dict, List, Mapping, Optional
 
-from app.security import flows
+from app.security import audit_log, flows
 from app.security.approval_question import question
 from app.users import chats, grants, roles, store
 
@@ -112,7 +112,30 @@ def ask(user_id: str, chat_id: Optional[str], tool: str, args: Mapping[str, Any]
         conn.execute("INSERT INTO user_requests (id, user_id, chat_id, tool, arguments_json, label, status, created_at, expires_at) "
                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (request_id, user_id, chat_id, tool, text, label, PENDING, store._iso(now), store._iso(now + LASTS)))
+    _tell(_announce, request_id)
     return request_id
+
+
+def _tell(what: Callable[..., None], *args: Any) -> None:
+    """Un messaggio su Telegram, fuori dal turno: se non parte la richiesta è comunque nella pagina."""
+    def run() -> None:
+        try:
+            what(*args)
+        except Exception as e:
+            logger.warning(f"Messaggio per la richiesta di un utente non inviato: {type(e).__name__}")
+    threading.Thread(target=run, daemon=True, name="user-request-notice").start()
+
+
+def _announce(request_id: str) -> None:
+    from app.channels import user_chat
+    found = _rows("r.id = ? AND r.status = ?", (request_id, PENDING))
+    if found:
+        user_chat.ask_admin(_for_admin(found[0]), _tag(found[0]))
+
+
+def _tell_user(user_id: str, text: str, tag: flows.Tag) -> None:
+    from app.channels import user_chat
+    user_chat.tell_user(user_id, text, tag)
 
 
 def _rows(where: str, params: tuple) -> List[Dict[str, Any]]:
@@ -157,8 +180,9 @@ def get(request_id: str) -> Optional[Dict[str, Any]]:
     return _for_admin(found[0]) if found else None
 
 
-def decide(request_id: str, approve: bool) -> bool:
-    """False se non è più in attesa. Il passaggio da `pending` è una sola istruzione: due «Approva» insieme eseguono una volta."""
+def decide(request_id: str, approve: bool, by: str) -> bool:
+    """`by`: da dove ha deciso l'amministratore, per l'audit. False se non è più in attesa. Il passaggio da `pending` è una sola
+    istruzione: due «Approva» insieme eseguono una volta."""
     with closing(store._connect()) as conn, conn:
         _expire(conn)
         if not conn.execute("UPDATE user_requests SET status = ?, outcome = ?, decided_at = ? WHERE id = ? AND status = ?",
@@ -172,9 +196,12 @@ def decide(request_id: str, approve: bool) -> bool:
             conn.execute("UPDATE user_requests SET status = ?, outcome = ? WHERE id = ?", (status, SAID[status], request_id))
     else:
         status = DENIED
+    audit_log.log_tool_call("user_request", {"id": request_id, "tool": row["tool"], "user": row["user_name"], "approved": approve,
+                                             "by": by}, registry="auth")
+    told = f"Risposta dell'amministratore: la richiesta «{_question(row)}» {TOLD[status]}"
     if row["chat_id"]:
-        chats.append(row["user_id"], row["chat_id"], "assistant",
-                     f"Risposta dell'amministratore: la richiesta «{_question(row)}» {TOLD[status]}", row["label"])
+        chats.append(row["user_id"], row["chat_id"], "assistant", told, row["label"])
+    _tell(_tell_user, row["user_id"], told, _tag(row))
     return True
 
 
