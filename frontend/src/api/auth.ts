@@ -94,6 +94,8 @@ export interface Account {
   expired: boolean;
   last_access_at: string | null;
   turns_today: number;
+  /** Il suo Telegram è collegato. Manca su un server precedente. */
+  telegram?: boolean;
 }
 
 export const listUsers = () => http.get<{ users: Account[] }>('/auth/users').then((r) => r.users);
@@ -104,3 +106,4 @@ export const setUserRole = (id: string, role: string) => http.put<{ user: Accoun
 export const setUserPassword = (id: string, password: string) =>
   http.post(`/auth/users/${encodeURIComponent(id)}/password`, { password });
 export const deleteUser = (id: string) => http.delete(`/auth/users/${encodeURIComponent(id)}`);
+export const unlinkUserTelegram = (id: string) => http.delete(`/auth/users/${encodeURIComponent(id)}/telegram`);

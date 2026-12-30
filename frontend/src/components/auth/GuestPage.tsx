@@ -9,6 +9,7 @@ import { ThemeQuickSelector } from '../ThemeQuickSelector';
 import { GuestChats } from './GuestChats';
 import { GuestIntro } from './GuestIntro';
 import { GuestRequests } from './GuestRequests';
+import { GuestTelegram } from './GuestTelegram';
 import { useGuestConversation } from './useGuestConversation';
 
 const buttonClass =
@@ -31,6 +32,9 @@ export const GuestPage: React.FC = () => {
       onError(formatApiError(err));
     }
   }, []);
+
+  // Al ritorno sulla pagina: se non riesce resta ciò che c'era, senza avvisi
+  const reread = useCallback(() => read(() => {}), [read]);
 
   const chat = useGuestConversation(keeps, () => {
     setTurns((n) => n + 1);
@@ -95,6 +99,7 @@ export const GuestPage: React.FC = () => {
               <LogOut size={14} aria-hidden="true" /> Esci
             </button>
             {status && <GuestIntro status={status} />}
+            {status?.telegram && <GuestTelegram telegram={status.telegram} reread={reread} />}
           </div>
         </header>
 

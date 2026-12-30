@@ -15,6 +15,10 @@ export interface RoleDraft {
   max_answer_tokens: number;
   /** 0: la conversazione non si salva. */
   keep_days: number;
+  /** Chi ha il ruolo può collegare il suo Telegram (docs/users/U5_TELEGRAM_CONTRACT.md, 1). */
+  telegram: boolean;
+  /** Il suo turno può andare avanti mentre lavora l'amministratore, se il modello ha due posti. */
+  alongside: boolean;
 }
 
 export interface Role extends RoleDraft {

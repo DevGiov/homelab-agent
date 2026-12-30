@@ -1,6 +1,6 @@
 import React, { useId, useState } from 'react';
-import { KeyRound, Trash2, UserPlus } from 'lucide-react';
-import { createUser, deleteUser, NAME_MAX, PASSWORD_MAX, PASSWORD_MIN, setUserPassword, setUserRole, type Account } from '../../../api/auth';
+import { KeyRound, Trash2, Unlink, UserPlus } from 'lucide-react';
+import { createUser, deleteUser, NAME_MAX, PASSWORD_MAX, PASSWORD_MIN, setUserPassword, setUserRole, unlinkUserTelegram, type Account } from '../../../api/auth';
 import { errorCode } from '../../../api/http';
 import { ADMIN_ROLE, GUEST_ROLE, type RoleInfo } from '../../../api/roles';
 import { useConfirm } from '../../../hooks/useConfirm';
@@ -111,6 +111,18 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
     });
   };
 
+  const unlink = async (user: Account) => {
+    const confirmed = await confirm({
+      message: `Scollegare il Telegram di «${user.name}»? Non potrà più parlare con l'assistente da lì.`,
+      confirmLabel: 'Scollega',
+    });
+    if (!confirmed) return;
+    await run(async () => {
+      await unlinkUserTelegram(user.id);
+      notify('success', 'Telegram scollegato.');
+    });
+  };
+
   // `justify-end`: un'etichetta che va a capo non sposta il suo campo rispetto a quello accanto
   const field = (key: string, label: string, props: React.InputHTMLAttributes<HTMLInputElement>) => (
     <div className="min-w-0 flex-1 basis-40 flex flex-col justify-end gap-1">
@@ -180,6 +192,14 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
                   </button>
                 </div>
               </div>
+              {user.telegram && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-fg-muted">Telegram collegato</span>
+                  <button type="button" onClick={() => unlink(user)} disabled={busy} aria-label={`Scollega il Telegram di ${user.name}`} className={touchButtonClass}>
+                    <Unlink size={14} aria-hidden="true" /> Scollega
+                  </button>
+                </div>
+              )}
               {/* Il ruolo si salva con un pulsante: con la tastiera le frecce scorrono le voci senza applicarle */}
               <div className="flex flex-wrap items-end gap-2">
                 {select(`role-${user.id}`, `Ruolo di ${user.name}`, next, (value) => setPicked((all) => ({ ...all, [user.id]: value })), roleItems(user))}

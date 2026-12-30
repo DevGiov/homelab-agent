@@ -19,6 +19,15 @@ const FIELDS: Array<{ key: Limit; label: string; hint?: string }> = [
   { key: 'keep_days', label: 'Conversazioni tenute (giorni)' },
 ];
 
+const FLAGS: Array<{ key: 'telegram' | 'alongside'; label: string; hint?: string }> = [
+  { key: 'telegram', label: 'Può usare Telegram' },
+  {
+    key: 'alongside',
+    label: 'Può lavorare insieme a te',
+    hint: "Se il modello ha due posti. Le tue risposte rallentano un po' mentre lavora",
+  },
+];
+
 interface Problem {
   /** `label`, un limite, `tool:<nome>` o `form`. */
   at: string;
@@ -61,6 +70,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     () => Object.fromEntries(FIELDS.map(({ key }) => [key, String(initial[key])])) as Record<Limit, string>,
   );
   const [chosen, setChosen] = useState(() => allowedNow(tools, initial.tools));
+  const [flags, setFlags] = useState({ telegram: initial.telegram, alongside: initial.alongside });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
   const form = useRef<HTMLFormElement>(null);
@@ -103,6 +113,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
       max_input_chars: Number(limits.max_input_chars),
       max_answer_tokens: Number(limits.max_answer_tokens),
       keep_days: Number(limits.keep_days),
+      ...flags,
     };
     setBusy(true);
     try {
@@ -172,6 +183,27 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
             />
             {key === 'keep_days' && Number(limits.keep_days) === 0 && <p className="text-xs text-fg-muted">Non si salvano</p>}
             {errorAt(key)}
+          </div>
+        ))}
+      </div>
+      <div className="stack-y-1">
+        {FLAGS.map(({ key, label: text, hint }) => (
+          <div key={key}>
+            <label className="flex min-h-10 items-center gap-2 text-xs text-fg cursor-pointer">
+              <input
+                type="checkbox"
+                checked={flags[key]}
+                onChange={(e) => setFlags((all) => ({ ...all, [key]: e.target.checked }))}
+                aria-describedby={hint ? `${id}-${key}-hint` : undefined}
+                className="size-4 shrink-0 accent-accent cursor-pointer"
+              />
+              {text}
+            </label>
+            {hint && (
+              <p id={`${id}-${key}-hint`} className="pl-6 text-xs text-fg-muted">
+                {hint}
+              </p>
+            )}
           </div>
         ))}
       </div>
