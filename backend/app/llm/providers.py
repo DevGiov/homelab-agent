@@ -35,6 +35,40 @@ from app.users import roles as user_roles
 
 logger = logging.getLogger("providers")
 
+# Quanto la richiesta in corso ha aspettato il caricamento del modello; None: non c'è stato. Lo scrive
+# `ensure_model_loaded`, lo legge `chat` per le metriche
+_load_wait_ms: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("load_wait_ms", default=None)
+
+
+class _LocalCalls:
+    """Le chiamate in corso al modello locale, per dire di ciascuna se è partita da sola (metriche, `concurrent`)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._running = 0
+
+    @contextmanager
+    def running(self, local: bool) -> Iterator[None]:
+        """Conta la chiamata per la durata del blocco; un provider non locale non si conta."""
+        if not local:
+            yield
+            return
+        with self._lock:
+            self._running += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._running -= 1
+
+    def others(self) -> int:
+        """Le altre in corso, per chi è dentro `running`."""
+        with self._lock:
+            return self._running - 1
+
+
+_LOCAL_CALLS = _LocalCalls()
+
 StreamCallback = Callable[[Dict[str, str]], Any]
 # Lo restituisce la callback a un pezzo di testo quando il resto non serve: la generazione si ferma (solo il motore
 # locale lo guarda) e il risultato ha `cut`. Non vale se il modello ha già cominciato una chiamata a tool
@@ -337,9 +371,18 @@ class LLMProvider(ABC):
             except Exception as e:
                 logger.debug(f"Forma del prompt non registrata: {e}")
 
+        local = self.name == fallback_provider_name()
+        concurrent: Optional[int] = None  # None: provider non locale, o chiamata mai partita
+
         def account(result: Dict[str, Any], started: float) -> None:
             """Contesto, ragionamento e metriche di un tentativo: un nuovo tentativo si conta a parte."""
             metrics = result.get("metrics") or {}
+            first_word_at = result.pop("first_word_at", None)
+            error_type = result.pop("error_type", None)
+            if result.get("error"):
+                error_type = error_type or llm_errors.TYPE_OTHER
+            elif _stopped(sess):
+                error_type = llm_errors.TYPE_STOPPED
             if sess is not None and metrics.get("prompt_tokens"):
                 # Anche i provider che non passano le metriche dalla sessione (il massimo non cambia se già registrato)
                 try:
@@ -370,17 +413,23 @@ class LLMProvider(ABC):
                 label=tag.label.key,
                 destination=destination.id,
                 fallback=fallback,
+                first_token_ms=None if first_word_at is None else int((first_word_at - started) * 1000),
+                load_ms=_load_wait_ms.get(),
+                concurrent=concurrent,
+                error_type=error_type,
             )
 
         # Il testo arriva a chi guarda? Lo dice la callback (app.agent.llm_calls); senza indicazioni si presume di sì
         visible = stream_callback is not None and getattr(stream_callback, "shows_content", True)
         partial = ""
         role_token = current_llm_role_var.set(role)
+        _load_wait_ms.set(None)
         try:
             # Il provider locale serve una richiesta alla volta: la conversazione passa davanti ai task (app.tasks.gate).
             # La durata registrata è quella della chiamata, senza l'attesa al semaforo
-            with gate.provider_call(local=self.name == fallback_provider_name()):
+            with gate.provider_call(local=local), _LOCAL_CALLS.running(local):
                 start = time.monotonic()
+                concurrent = _LOCAL_CALLS.others() if local else None
                 # Solo chi chiede i tool li riceve: gli adapter che non li conoscono non cambiano firma
                 extra = {"tools": tools, "tool_choice": tool_choice or "auto"} if tools else {}
                 if tools and not self.supports_tools(model):
@@ -408,6 +457,8 @@ class LLMProvider(ABC):
                         if stream_callback and result["reasoning_content"]:
                             stream_callback({"type": "reasoning", "delta": "\n\n"})
                         start = time.monotonic()
+                        concurrent = _LOCAL_CALLS.others() if local else None
+                        _load_wait_ms.set(None)
                         # Senza vincolo sull'output: la generazione vincolata è la causa probabile, e chi vuole un JSON
                         # lo chiede già nel prompt e lo valida
                         result = self._chat(messages, json_mode=False, json_schema=None, **request)
@@ -419,7 +470,7 @@ class LLMProvider(ABC):
                             logger.warning(f"[{self.name}] stream fallito anche al secondo tentativo (modello '{model}', "
                                            f"fase '{role}'): {result['error']}")
         except gate.GateAborted:
-            result = _failed("task fermato prima della chiamata al modello")
+            result = _failed("task fermato prima della chiamata al modello", error_type=llm_errors.TYPE_STOPPED)
         finally:
             current_llm_role_var.reset(role_token)
         if tools and result.get("error_param") in TOOL_PARAMS:
@@ -1031,7 +1082,7 @@ class OpenAICompatProvider(LLMProvider):
         """Il risultato fallito di una risposta HTTP non riuscita."""
         error = llm_errors.parse_http_error(status, body)
         extra = {"error_param": error.param} if error.param else {}
-        return _failed(self._reason(status, body), llm_errors.kind_of(error), **extra)
+        return _failed(self._reason(status, body), llm_errors.kind_of(error), error_type=llm_errors.http_type(status), **extra)
 
     def _prepare(self, model: str) -> Optional[str]:
         """Prima della richiesta: il motivo per cui il modello non si può usare, altrimenti lo carica (None = si parte).
@@ -1084,6 +1135,7 @@ class OpenAICompatProvider(LLMProvider):
             pass
 
         logger.info(f"[{self.name}] Modello '{effective_model}' non caricato in VRAM. Richiesta di load in corso...")
+        requested = time.monotonic()
         load_res = self.load_model(effective_model)
         if load_res.get("detail") == "already_loaded":
             return True
@@ -1092,6 +1144,13 @@ class OpenAICompatProvider(LLMProvider):
             logger.warning(f"[{self.name}] Load del modello '{effective_model}' non avviato: {load_res.get('detail')}")
             return False
 
+        try:
+            return self._wait_until_loaded(effective_model, timeout)
+        finally:
+            _load_wait_ms.set(int((time.monotonic() - requested) * 1000))
+
+    def _wait_until_loaded(self, effective_model: str, timeout: float) -> bool:
+        """Attende che il server dica caricato il modello di cui ha avviato il load."""
         start_wait = time.time()
         while time.time() - start_wait < timeout:
             sess = current_session_var.get()
@@ -1140,7 +1199,7 @@ class OpenAICompatProvider(LLMProvider):
                             if res.status_code == 502 and has_image and self.local_gpu:
                                 # llama-swap risponde 502 quando il processo muore a metà richiesta: con un'immagine è
                                 # il grafo dell'encoder che non entra nella VRAM (il corpo dell'errore non lo dice)
-                                return _failed(GPU_MEMORY_REASON)
+                                return _failed(GPU_MEMORY_REASON, error_type=llm_errors.http_type(502))
                             if (res.status_code == 400 and attempt < CONNECT_ATTEMPTS and "response_format" in payload
                                     and "response_format" in res.text):
                                 # Il server non sa vincolare l'output: il prompt chiede comunque il JSON e chi chiama lo
@@ -1156,11 +1215,12 @@ class OpenAICompatProvider(LLMProvider):
             except httpx.TimeoutException as e:
                 # Il server ha la richiesta ma non risponde: un retry si accoderebbe dietro quella abbandonata
                 logger.warning(f"[{self.name}] timeout LLM, nessun retry: {type(e).__name__ if _quiet_call() else repr(e)}")
-                return _failed("timeout", llm_errors.OVERLOADED)
+                return _failed("timeout", llm_errors.OVERLOADED, error_type=llm_errors.TYPE_TIMEOUT)
             except Exception as e:
                 logger.warning(f"[{self.name}] LLM call failed unexpectedly: {_exception_text(e)}")
-                return _failed(_exception_text(e))
-        return _failed("connessione fallita", llm_errors.OVERLOADED)
+                kind = llm_errors.TYPE_CONNECTION if isinstance(e, httpx.TransportError) else llm_errors.TYPE_OTHER
+                return _failed(_exception_text(e), error_type=kind)
+        return _failed("connessione fallita", llm_errors.OVERLOADED, error_type=llm_errors.TYPE_CONNECTION)
 
     def _consume_stream(self, res, stream_callback: Optional[StreamCallback], sess, start_t: float) -> Dict[str, Any]:
         content_acc, reasoning_acc = "", ""
@@ -1185,6 +1245,7 @@ class OpenAICompatProvider(LLMProvider):
         raw_usage = None
         timings = None
         first_token_time = None
+        first_word_at: Optional[float] = None  # il primo pezzo di testo o di ragionamento, per le metriche
         # Chiamate di tool a pezzi: indice -> {id, name, arguments (stringa che cresce)}
         tool_calls: Dict[int, Dict[str, str]] = {}
         # Il motivo e la classe di un errore del server nello stream; `finished`: è arrivata la fine della risposta
@@ -1219,6 +1280,8 @@ class OpenAICompatProvider(LLMProvider):
                             failure = llm_errors.stream_error(None)
                     delta = choices[0].get("delta") or {}
                     r_part = delta.get("reasoning_content")
+                    if first_word_at is None and (r_part or delta.get("content")):
+                        first_word_at = time.monotonic()
                     if r_part:
                         if first_token_time is None:
                             first_token_time = time.time()
@@ -1313,11 +1376,12 @@ class OpenAICompatProvider(LLMProvider):
             stream_callback({"type": "metrics", "metrics": metrics})
         elif sess:
             sess.record_metrics(metrics)
+        word = {} if first_word_at is None else {"first_word_at": first_word_at}
         if failure:
             # Niente `content` né chiamate di tool: chi legge il risultato non li scambia per una risposta intera
             return _failed(*failure, metrics=metrics, reasoning_content=reasoning_acc.strip(),
-                           partial_content=content_acc.strip())
-        result = {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), "metrics": metrics}
+                           partial_content=content_acc.strip(), error_type=llm_errors.TYPE_STREAM, **word)
+        result = {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), "metrics": metrics, **word}
         calls = _finish_tool_calls(tool_calls)
         if calls:
             result["tool_calls"] = calls
@@ -1552,7 +1616,7 @@ class CloudOpenAIProvider(OpenAICompatProvider):
             # Un cloud risponde 403 a un modello che l'account non può usare: il suo messaggio è la nota del catalogo
             reason = self._reason(status, body)
             note = reason if _quiet_call() else error.message or reason
-            return _failed(reason, llm_errors.MODEL_UNAVAILABLE, note=note[:200])
+            return _failed(reason, llm_errors.MODEL_UNAVAILABLE, note=note[:200], error_type=llm_errors.http_type(status))
         result = super()._http_failure(status, body)
         if result["error_kind"] == llm_errors.PARAMETER_REJECTED and error.param in SAMPLING_PARAMS:
             result["rejected_param"] = error.param
@@ -1676,6 +1740,7 @@ class OllamaProvider(LLMProvider):
         try:
             if stream_callback:
                 content_acc, reasoning_acc = "", ""
+                first_word: Dict[str, float] = {}
                 with httpx.Client(timeout=self.timeout) as client:
                     with client.stream("POST", url, json=payload) as res:
                         for line in res.iter_lines():
@@ -1684,6 +1749,8 @@ class OllamaProvider(LLMProvider):
                             data = json.loads(line)
                             msg = data.get("message", {})
                             r_part = msg.get("thinking")
+                            if r_part or msg.get("content"):
+                                first_word.setdefault("first_word_at", time.monotonic())
                             if r_part:
                                 reasoning_acc += r_part
                                 stream_callback({"type": "reasoning", "delta": r_part})
@@ -1693,7 +1760,7 @@ class OllamaProvider(LLMProvider):
                                 stream_callback({"type": "content", "delta": c_part})
                             if data.get("done"):
                                 break
-                return {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip()}
+                return {"content": content_acc.strip(), "reasoning_content": reasoning_acc.strip(), **first_word}
             else:
                 with httpx.Client(timeout=self.timeout) as client:
                     res = client.post(url, json=payload)

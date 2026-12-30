@@ -231,5 +231,6 @@ def test_summary_groups_calls_by_role_sorted_by_calls_and_unlabelled_ones_under_
     assert list(got) == ["answer", "plan", "?"]
     assert got["answer"] == {"role": "answer", "calls": 3, "errors": 1, "prompt_tokens": 151, "cached_tokens": 40,
                              "completion_tokens": 15, "reasoning_tokens": 0, "p50_ms": 200, "cost_usd": 0,
-                             "fallbacks": {}, "efforts": {"-": 3}}
+                             "fallbacks": {}, "efforts": {"-": 3},
+                             "prompt_tok_s": None, "gen_tok_s": None, "cache_hit_pct": None}  # senza tempi di llama.cpp
     assert (got["plan"]["calls"], got["?"]["calls"]) == (1, 1)
