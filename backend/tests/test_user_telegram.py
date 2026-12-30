@@ -275,6 +275,14 @@ def test_a_chat_deleted_from_the_page_starts_another(tg, linked, model):
     assert say_on(tg, "Come si chiama?") == model.answer and "Zorro" not in model.calls[-1]["text"]
 
 
+def test_typing_is_shown_while_it_answers(tg, linked, model, monkeypatch):
+    monkeypatch.setattr("app.channels.telegram.TYPING_DELAY_SECONDS", 0.01)
+    model.hold = threading.Event()
+    worker = tg.write(tg.nives, "Racconta", wait=False)
+    assert tg.api.wait_for(lambda: tg.api.of("sendChatAction"))
+    assert finish(tg, model, worker) == model.answer and str(tg.api.of("sendChatAction")[0]["chat_id"]) == str(tg.nives)
+
+
 def test_help_other_things_and_old_messages(tg, linked, model):
     assert "/stop" in say_on(tg, "/help")
     tg.write(tg.nives, None, photo=[{"file_id": "x", "file_size": 10, "width": 1, "height": 1}], caption="guarda")

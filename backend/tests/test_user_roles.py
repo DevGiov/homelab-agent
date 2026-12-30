@@ -424,6 +424,7 @@ def test_the_model_has_the_tools_of_the_role_and_nothing_of_the_admin(owner, pla
     assert offered and all(names == {"web_search", STATE, GIVE} for names in offered)
     prompts = "\n".join(c["text"] + json.dumps(c["tools"], ensure_ascii=False) for c in model.calls)
     assert STATE in next(c["text"] for c in model.calls if c["json"])  # il router
+    assert "use only these tools: Cerca sul web, give item, server status" in prompts and "keep automations" not in prompts
     for name, value in ADMIN_DATA.items():
         assert value not in prompts, name
 

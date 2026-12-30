@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from app.agent.identity import opening
 from app.registry.search_security import UNTRUSTED_CONTEXT_POLICY
+from app.users import grants, roles
 
 # Regola in più delle risposte per la Web UI (e solo per la Web UI: Telegram e la voce non disegnano questi blocchi né le schede
 # dei risultati dei tool). La aggiunge
@@ -67,12 +68,21 @@ def no_tools_prompt(task: str, now: str, memory_context: Optional[str], prefetch
     return "\n\n".join(parts)
 
 
+def _what_it_can_do() -> str:
+    role = roles.current()
+    if role is None:
+        return "You can use the tools connected to you, look at images, search the web, run code in a sandbox and keep automations."
+    names = ", ".join(sorted(grants.title(name) for name in role.tools or ())) or "none"
+    return (f"The person you are talking to is not the administrator. For them you can talk, answer questions and use only these tools: {names}. "
+            "If they ask what you can do, say only that: you keep no automations, files, notes or memories for them.")
+
+
 def base_system_prompt(mode: str) -> str:
     """Chi è l'assistente e in che lingua risponde: prefisso comune a selezione, sintesi e risposta diretta. Le istruzioni
     dei gruppi di tool (app.agent.tool_guides) si aggiungono in fondo, solo dove quei tool ci sono."""
     return (
         f"{opening(f'mode: {mode.upper()}')}"
-        "You can use the tools connected to you, look at images, search the web, run code in a sandbox and keep automations.\n"
+        f"{_what_it_can_do()}\n"
         f"{UNTRUSTED_CONTEXT_POLICY}\n"
     )
 

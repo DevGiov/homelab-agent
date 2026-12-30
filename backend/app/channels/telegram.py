@@ -26,8 +26,9 @@ import socket
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterator, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -576,7 +577,8 @@ class TelegramChannel(Channel):
 
     def _answer_user(self, chat_id: str, text: Optional[str]) -> None:
         try:
-            user_chat.handle(self, chat_id, chat_id, text)
+            with self._shows_typing(chat_id):
+                user_chat.handle(self, chat_id, chat_id, text)
         except Exception as e:
             logger.error(f"Messaggio di un utente non gestito: {redact(type(e).__name__, self._token)}")
 
@@ -727,16 +729,20 @@ class TelegramChannel(Channel):
 
     def _run_inbound(self, message: InboundMessage, note: Optional[Dict[str, Any]] = None,
                      files: Sequence[Dict[str, Any]] = (), album: bool = False) -> None:
-        done = threading.Event()
-        typing = threading.Thread(target=self._typing, args=(message.chat_id, done), name="telegram-typing", daemon=True)
-        typing.start()
-        try:
+        with self._shows_typing(message.chat_id):
             if note is not None:
                 ready = self._hear(message, note)
             else:
                 ready = self._see(message, files, album) if files else message
             if ready is not None:
                 self._hub.handle_inbound(ready)
+
+    @contextmanager
+    def _shows_typing(self, chat_id: str) -> Iterator[None]:
+        done = threading.Event()
+        threading.Thread(target=self._typing, args=(chat_id, done), name="telegram-typing", daemon=True).start()
+        try:
+            yield
         finally:
             done.set()
 
