@@ -38,7 +38,7 @@ function until(user: Account): string {
 }
 
 const tooShort = `La password deve avere almeno ${PASSWORD_MIN} caratteri.`;
-const badGameName = `Solo lettere, cifre e _, al massimo ${GAME_NAME_MAX} caratteri.`;
+const badGameName = `Solo lettere, cifre e _, al massimo ${GAME_NAME_MAX} caratteri. Chi gioca da Bedrock ha un punto davanti.`;
 
 interface UserListProps {
   users: Account[] | null;
@@ -304,7 +304,7 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
                     `Nome di gioco di ${user.name}`,
                     {
                       type: 'text',
-                      maxLength: GAME_NAME_MAX,
+                      maxLength: GAME_NAME_MAX + 1,
                       value: renaming.name,
                       onChange: (e) => {
                         setRefused(null);
@@ -350,7 +350,7 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
           'Nome di gioco (facoltativo)',
           {
             type: 'text',
-            maxLength: GAME_NAME_MAX,
+            maxLength: GAME_NAME_MAX + 1,
             value: gameName,
             onChange: (e) => {
               setRefused(null);

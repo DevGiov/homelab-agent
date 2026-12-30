@@ -185,7 +185,7 @@ describe('utenti', () => {
 
 describe('nome di gioco (docs/users/U6_FIXED_ARGS_CONTRACT.md)', () => {
   const GAME = /^Nome di gioco \(/;
-  const BAD = 'Solo lettere, cifre e _, al massimo 32 caratteri.';
+  const BAD = 'Solo lettere, cifre e _, al massimo 32 caratteri. Chi gioca da Bedrock ha un punto davanti.';
   const TAKEN = 'Quel nome di gioco è di un altro utente.';
   const taken = () => jsonResponse({ detail: { code: 'name_taken', message: TAKEN } }, 409);
   const create = (game: string) => {
@@ -226,7 +226,7 @@ describe('nome di gioco (docs/users/U6_FIXED_ARGS_CONTRACT.md)', () => {
     await waitFor(() => expect((addForm().getByLabelText(GAME) as HTMLInputElement).value).toBe(''));
   });
 
-  it.each(['due parole', 'trattino-no', 'così', 'x'.repeat(33)])('alla creazione «%s» non parte, e si dice accanto al campo', async (game) => {
+  it.each(['due parole', 'trattino-no', 'così', '..due', 'x'.repeat(33)])('alla creazione «%s» non parte, e si dice accanto al campo', async (game) => {
     const { sent, notify } = setup();
     await loaded();
     create(game);
@@ -265,7 +265,7 @@ describe('nome di gioco (docs/users/U6_FIXED_ARGS_CONTRACT.md)', () => {
     const field = await open();
     expect(document.activeElement).toBe(field);
     expect(field.value).toBe('Bea_99');
-    expect(field.maxLength).toBe(32);
+    expect(field.maxLength).toBe(33);
     expect(opener().getAttribute('aria-expanded')).toBe('true');
     write(field, ' Ape_7 ');
     submit();

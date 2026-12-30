@@ -4,7 +4,7 @@ Fase 2c di [USERS_DESIGN.md](USERS_DESIGN.md), prima parte (30/12/2026). Finita 
 
 ## 1. Dati
 
-- **Utente:** `game_name`, facoltativo, 1–32 caratteri tra lettere, cifre e `_`. Lo scrive solo l'amministratore. Unico tra gli utenti, senza distinguere maiuscole e minuscole.
+- **Utente:** `game_name`, facoltativo, 1–32 caratteri tra lettere, cifre e `_`, con un punto facoltativo davanti (i giocatori Minecraft da Bedrock). Lo scrive solo l'amministratore. Unico tra gli utenti, senza distinguere maiuscole e minuscole.
 - **Ruolo:** `fixed: {<strumento>: <argomento>}`, facoltativo. Quell'argomento vale sempre il nome di gioco di chi chiede. L'argomento deve stare tra quelli dichiarati dallo strumento, al primo livello, ed essere una stringa. Solo per strumenti che il ruolo ha.
 
 ## 2. Regole

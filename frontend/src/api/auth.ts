@@ -43,8 +43,8 @@ export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 200;
 export const NAME_MAX = 60;
 export const GAME_NAME_MAX = 32;
-/** Lettere, cifre e `_` (docs/users/U6_FIXED_ARGS_CONTRACT.md, 1). */
-export const GAME_NAME_PATTERN = new RegExp(`^[A-Za-z0-9_]{1,${GAME_NAME_MAX}}$`);
+/** Lettere, cifre e `_`, con il punto iniziale dei giocatori Bedrock (docs/users/U6_FIXED_ARGS_CONTRACT.md, 1). */
+export const GAME_NAME_PATTERN = new RegExp(`^\\.?[A-Za-z0-9_]{1,${GAME_NAME_MAX}}$`);
 
 export const getMe = () => http.get<Me>('/auth/me');
 

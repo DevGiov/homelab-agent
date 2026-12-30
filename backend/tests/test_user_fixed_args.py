@@ -90,7 +90,8 @@ def test_game_names(owner, role, player):
     assert owner.post("/v1/auth/users", json={**other, "game_name": "Oreste"}).json()["user"]["game_name"] == "Oreste"
     assert code(named(owner, "nives_7", "Oreste")) == "name_taken"
     assert named(owner, "nives_7").status_code == 200  # il suo, scritto diverso
-    for bad in ("", "a b", "x" * 33, "@a", "a\n", "a;op", 'a"'):
+    assert named(owner, ".Nives_7").json()["user"]["game_name"] == ".Nives_7"  # da Bedrock
+    for bad in ("", "a b", "x" * 33, "@a", "a\n", "a;op", 'a"', ".", "..a", "a.b", "a."):
         assert named(owner, bad).status_code == 422
     assert named(owner, None).json()["user"]["game_name"] is None
     assert named(owner, None, "Oreste").status_code == 200  # senza nome si può essere in tanti

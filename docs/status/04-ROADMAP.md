@@ -217,7 +217,8 @@ Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02
 | U2b.1 | ~~Ruoli creati dalla Web UI, richieste all'amministratore, conversazioni salvate per utente~~ | **Fatto** il 30/12/2026, con revisione indipendente ([contratto](../users/U4_ROLES_CONTRACT.md)) |
 | U2b.2 | Telegram degli utenti, richieste su Telegram, precedenza ([contratto](../users/U5_TELEGRAM_CONTRACT.md)) | **In uso** dal 30/12/2026, con revisione indipendente; dispositivi legati a un utente: con il primo dispositivo vero |
 | U2c.1 | Argomenti legati all'utente: uno strumento che vale solo per chi lo chiede ([contratto](../users/U6_FIXED_ARGS_CONTRACT.md)) | **In uso** dal 30/12/2026 |
-| U2c.2–U4 | Server MCP del gioco con argomenti chiusi; dati personali per utente; identità unica | 2c.2 aspetta l'utente (dove metterlo, quali oggetti) |
+| U2c.2 | Server MCP del gioco con argomenti chiusi: stato, chi è online, «dai un oggetto» da un elenco. Il nome di gioco accetta il punto dei giocatori Bedrock | **In uso** dal 31/12/2026 |
+| U3–U4 | Dati personali per utente; identità unica | Da fare |
 | M1 | ~~Interfacce generate dal modello (`show_ui`) nella Web UI~~ | **Fatto** il 29/12/2026 ([contratto](../mobile/M1_SHOW_UI_CONTRACT.md)) |
 | M0, M2–M5 | App Android, orologio, registratore, iOS | Disegno ([MOBILE_DESIGN.md](../mobile/MOBILE_DESIGN.md)); M0 aspetta i dispositivi collegati |
 | X2 | In chiamata, capire quando chi parla non si rivolge all'agente | Osservato nell'uso reale, da disegnare |

@@ -74,7 +74,8 @@ class KeyRequest(_Body):
     name: Name
 
 
-GameName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_]{1,32}$")]
+# Il punto iniziale è dei giocatori Minecraft da Bedrock
+GameName = Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9_]{1,32}$")]
 
 
 class GuestRequest(_Body):
