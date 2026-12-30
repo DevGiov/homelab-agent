@@ -1,6 +1,6 @@
 # Login, utenti e ruoli
 
-Stato: fase 1 (login) in uso dal 29/12/2026; fase 2a (ospite) costruita e rivista il 29/12/2026 ([contratto](U3_GUEST_CONTRACT.md)). Le scelte della sezione 8 sono approvate come consigliate. Il proprietario delle conversazioni (`owner_id`) passa alla 2b: un ospite non ne ha nel database.
+Stato: fase 1 (login) in uso dal 29/12/2026; fase 2a (ospite) costruita e rivista il 29/12/2026 ([contratto](U3_GUEST_CONTRACT.md)). Le scelte della sezione 8 sono approvate come consigliate. Fase 2b, prima parte (ruoli dalla Web UI, richieste all'amministratore, conversazioni salvate): [contratto](U4_ROLES_CONTRACT.md). Le conversazioni degli altri stanno in un file per utente, quindi `owner_id` (sezione 5) non serve.
 
 ## 1. Com'è oggi
 

@@ -19,7 +19,7 @@ Solo `web_search` e gli strumenti dei server MCP, per nome esatto. **Mai** quell
 | Natura (la decide il codice, dalle classi della modalità auto) | Si può dare | Valori |
 | :--- | :--- | :--- |
 | Lettura | sì | `free`, `ask` |
-| Modifica leggera, azione su una cosa | sì | `free`, `ask` |
+| Modifica leggera, azione su una cosa, o un'azione che l'amministratore ha già messo a «Libero» per sé nelle impostazioni MCP (una luce che il suo server dichiara distruttiva); quest'ultima non vale per l'infrastruttura | sì | `free`, `ask` |
 | Distruttiva, sconosciuta, infrastruttura leggera | sì | solo `ask` |
 | Host, infrastruttura, comandi, automazioni, agenti esterni | no | |
 
@@ -36,6 +36,7 @@ Tabella `user_requests` in `users.db`. Quando il modello chiama uno strumento `a
 - Approvarla esegue **quegli** argomenti, una volta: il passaggio da `pending` a `running` è una sola istruzione. Una rimasta `running` dopo un riavvio diventa `failed` («interrotta: controlla se è stata fatta»).
 - L'esito torna nella conversazione da cui è nata, se il ruolo le conserva, e nell'elenco delle richieste dell'utente. È una frase fissa: il risultato dello strumento non si mostra all'utente e non passa da un modello.
 - Ciò che l'amministratore legge (`detail`) l'ha scritto un altro: è testo semplice, mai Markdown, e la pagina dice di chi è.
+- L'audit dice che lo strumento è partito, senza le parole dell'utente: lo leggono anche i lavori che imparano dall'uso dell'amministratore. Il testo resta in `user_requests`.
 - L'eliminazione dell'utente cancella le sue richieste.
 
 ## 4. API
