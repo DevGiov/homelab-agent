@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from app.agent.mode_router import RouteDecision, route_turn
 from app.agent.nodes.delegate import CONTINUE, DELEGATE, delegate_choice, delegation_of, should_delegate
+from app.agent.tool_groups import ToolGroup
 from app.api.schemas import ChatRequest
 from app.core import runtime_settings as rs
 from app.security.flows import PUBLIC_TAG
@@ -51,6 +52,8 @@ def test_chat_and_ask_never_delegate(setting, effort, channel):
     ("always", "act", "quick", ["code"], False), ("always", "act", "quick", [], False),
     ("always", "act", "quick", ["calendar", "mcp:server"], True), ("always", "act", "long", ["code"], True),
     ("always", "act", "quick", None, True), ("always", "plan", "long", ["code"], True),
+    # la casa risponde in pochi secondi
+    ("always", "act", "quick", ["things"], False), ("always", "act", "long", ["things"], True),
     # una ricerca lunga lascerebbe la chiamata in silenzio
     ("always", "ask", "long", ["web"], True), ("auto", "ask", "long", ["web"], True),
     ("always", "ask", "quick", ["web"], False), ("always", "ask", None, None, False), ("never", "ask", "long", ["web"], False),
@@ -61,6 +64,13 @@ def test_a_call_delegates_what_would_leave_it_silent(setting, mode, effort, grou
     state = _state(mode, effort)
     state["route_decision"]["tool_groups"] = groups
     assert delegation_of(state, _config(setting, "voice"))["delegated"] is expected
+
+
+def test_the_mcp_server_of_the_house_is_as_quick_as_the_house():
+    groups = [ToolGroup("mcp:casa", "", ("casa__HassTurnOn", "casa__GetLiveContext")), ToolGroup("mcp:server", "", ("server__exec",))]
+    with patch("app.agent.tool_groups.router_groups", return_value=groups):
+        assert should_delegate("always", "act", "quick", "voice", ["mcp:casa", "things"]) is False
+        assert should_delegate("always", "act", "quick", "voice", ["mcp:casa", "mcp:server"]) is True
 
 
 def _state(mode="act", effort=None, **extra):

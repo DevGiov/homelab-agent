@@ -147,6 +147,18 @@ def test_no_repair_in_a_call_for_what_is_not_an_answer_or_when_the_sources_are_i
     assert _turn(**state) == (BAD, 0)
 
 
+def test_the_result_of_a_job_asked_in_a_call_is_read_in_the_chat_and_comes_out_repaired():
+    assert _turn(channel="voice", task_id="tsk_1") == (FIXED, 1)
+
+
+def test_in_a_short_title_the_right_words_may_be_longer_than_the_sentence():
+    title = "Data\u7406\u89e3\u7684 giorno"
+    fixed = "Data di riferimento del giorno"
+    assert _repair(f"## {title}\n\nTesto.", Repairs(repairs=[Repair(index=0, text=fixed)]))[0] == f"## {fixed}\n\nTesto."
+    far = fixed + " e molte altre cose che nella frase non c'erano affatto"
+    assert _repair(f"## {title}", Repairs(repairs=[Repair(index=0, text=far)]))[0] == f"## {title}"
+
+
 def test_the_saved_episode_has_the_repaired_answer():
     with patch("app.agent.nodes.respond._remember_after_delivery") as remember:
         _turn(mode="act", incognito=False, execution_trace=[{"tool_name": "things_list", "result": {}}])

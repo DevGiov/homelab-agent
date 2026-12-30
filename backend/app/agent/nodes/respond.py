@@ -160,8 +160,9 @@ def respond_node(state: AgentState) -> AgentState:
 
     incognito = state.get("incognito", False)
 
-    # Caratteri di un'altra scrittura nella risposta scritta: a voce non si corregge, e nemmeno ciò che non è una risposta
-    if state.get("channel") != VOICE and not (state.get("error") or state.get("approval_required") or turn_stopped()):
+    # Caratteri di un'altra scrittura nella risposta scritta: a voce non si corregge (il risultato di un lavoro chiesto in una
+    # chiamata però si legge nella chat), e nemmeno ciò che non è una risposta
+    if (state.get("channel") != VOICE or state.get("task_id")) and not (state.get("error") or state.get("approval_required") or turn_stopped()):
         formatted = answer_repair.repair(formatted, request=task, sources=answer_repair.sources_of(state),
                                          tag=flows.join(state.get("tag")), model=state.get("model"))
         state = {**state, "final_response": formatted}

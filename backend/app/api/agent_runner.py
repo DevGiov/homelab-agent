@@ -548,6 +548,8 @@ def _run_sync_turn(sess: StreamSession, task: str, effective_thread_id: str, for
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
             thread_store.set_thread_title(effective_thread_id, provisional_title)
             needs_title_generation = bool(title_prompt)
+        elif title_prompt and thread_store.title_is_provisional(effective_thread_id):
+            needs_title_generation = True
 
     cfg = {"configurable": {"thread_id": effective_thread_id}}
     session_token = current_session_var.set(sess)
@@ -731,6 +733,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
             provisional_title = task.strip()[:35] if (task and task.strip()) else ("Analisi immagine" if images else "Nuova conversazione")
             thread_store.set_thread_title(effective_thread_id, provisional_title)
             needs_title_generation = bool(title_prompt)
+        elif title_prompt and thread_store.title_is_provisional(effective_thread_id):
+            needs_title_generation = True
 
     sess = create_session(effective_thread_id, task=graph_task, mode=force_mode)
     sess.provider_grant = provider_grant.grant(provider, grant)

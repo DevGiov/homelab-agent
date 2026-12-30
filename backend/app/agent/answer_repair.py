@@ -28,6 +28,8 @@ MAX_REQUEST_CHARS = 1500
 # Tanti caratteri di una scrittura nelle fonti del turno: parlano di quella lingua. Meno sono il menu delle lingue di un sito
 SOURCE_CHARS = 20
 MAX_GROWTH, MIN_SHRINK = 1.5, 0.5
+# Un carattere cinese vale una parola: in una frase corta (un titolo) la parola giusta supera da sola MAX_GROWTH
+GROWTH_PER_FOREIGN_CHAR = 12
 
 # Cinese e giapponese insieme: chi scrive in giapponese usa entrambe
 _SCRIPTS = {
@@ -108,7 +110,8 @@ def flagged(answer: str, request: str = "", sources: str = "") -> List[Tuple[int
 
 
 def _acceptable(old: str, new: str) -> bool:
-    if "\n" in new or not MIN_SHRINK * len(old) <= len(new) <= MAX_GROWTH * len(old):
+    longest = MAX_GROWTH * len(old) + GROWTH_PER_FOREIGN_CHAR * _foreign(_mask(old), list(_SCRIPTS.values()))
+    if "\n" in new or not MIN_SHRINK * len(old) <= len(new) <= longest:
         return False
     if _foreign(_mask(new), list(_SCRIPTS.values())):
         return False

@@ -149,6 +149,13 @@ def router_groups(force_refresh: bool = False) -> List[ToolGroup]:
     return groups
 
 
+def same_service_group(name: str) -> bool:
+    """Il gruppo è il server MCP di un servizio che è anche un connettore (Home Assistant)."""
+    from app.connectors import registry
+
+    return name.startswith(MCP_PREFIX) and any(g.name == name and any(map(registry.same_service, g.tools)) for g in router_groups())
+
+
 def valid_groups(value: Any, known: Collection[str]) -> Optional[List[str]]:
     """I gruppi dichiarati dal router: i nomi che esistono, senza doppioni. None se non è una lista di stringhe o se,
     non vuota, non ne nomina nessuno valido (nessuna decisione: tutti i tool). `[]` è una scelta."""

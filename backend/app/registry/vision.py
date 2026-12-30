@@ -53,6 +53,7 @@ class VisionRegistry(BaseToolRegistry):
             {
                 "name": "inspect_image",
                 "description": (
+                    "Non serve per le immagini allegate alla conversazione: quelle le vedi già. "
                     "Ispeziona e analizza visivamente un'immagine locale (file path sul filesystem) "
                     "oppure remota (URL web http/https). Utilizza il modello multimodale Vision per estrarre "
                     "dettagli, diagrammi, testo (OCR), grafici o verificare lo stato di elementi visivi."
@@ -103,7 +104,8 @@ class VisionRegistry(BaseToolRegistry):
                 return {"error": f"Percorso non ammesso: '{image_path_or_url}'. Si possono ispezionare solo le immagini caricate "
                                  "e gli artefatti dell'agente."}
             if not local_path.is_file():
-                return {"error": f"File immagine locale non trovato: '{image_path_or_url}'"}
+                return {"error": f"File immagine locale non trovato: '{image_path_or_url}'. Un'immagine allegata alla conversazione "
+                                 "non ha un percorso: la vedi già, rispondi guardandola."}
             raw_bytes, source_desc = local_path.read_bytes(), str(local_path)
 
         if not raw_bytes:

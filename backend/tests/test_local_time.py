@@ -185,5 +185,7 @@ def test_automation_times_are_local():
 def test_only_at_night_the_time_says_which_day_tomorrow_is(hour, minute, night):
     told = agent_prompts.current_time(datetime(2026, 12, 25, hour, minute))
     assert told.startswith("Friday 25 December 2026, ")
-    assert ("«domani»" in told and "Friday 25 December 2026. In your answer" in told) is night
+    assert ("«domani»" in told and "about to begin, Friday 25 December 2026" in told) is night
+    # Senza «domani» nella richiesta la nota non deve finire nella risposta («Riferimento temporale: oggi è…»)
+    assert ("this note does not apply" in told) is night
     assert len(told.splitlines()) == (2 if night else 1)

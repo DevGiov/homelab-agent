@@ -41,9 +41,9 @@ def current_time(now: Optional[datetime] = None) -> str:
     text = f"{now.strftime(TIME_FORMAT)} (UTC{offset[:3]}:{offset[3:]})"
     if now.hour >= NIGHT_END_HOUR:
         return text
-    return (f"{text}\nIt is night and the user has probably not slept yet: «domani»/\"tomorrow\" most likely means the day "
-            f"that is about to begin, {now.strftime('%A %d %B %Y')}. In your answer, state the date you understood, with the "
-            "day of the week.")
+    return (f"{text}\n(Only for a request that itself says «domani»/\"tomorrow\": it is night and the user has probably not slept "
+            f"yet, so they most likely mean the day about to begin, {now.strftime('%A %d %B %Y')}; say which date you "
+            "understood. For any other request this note does not apply: do not mention it, today's date or tomorrow.)")
 
 
 def _turn_context(now: str, memory_context: Optional[str]) -> str:

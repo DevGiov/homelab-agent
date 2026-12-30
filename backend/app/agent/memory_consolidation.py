@@ -208,7 +208,7 @@ Facts already in memory that may be related (id, date, text):
 
 Update the long-term memory with what these messages establish about the user and their world:
 - "add": a new durable fact about any part of the user's life: preferences and habits, decisions, projects, study and work,
-  people and their roles, commitments and dates, the home, the state of their devices and systems.
+  people and their roles, commitments and dates, the home, the devices and systems they own and how they are set up.
 - "update": the messages change an existing fact (a new job, a changed address, a service moved, a tool replaced): write the new
   fact, self-contained, and set "replaces" to the id of the old fact.
 - "invalidate": an existing fact is no longer true and nothing replaces it (a service removed, a plan dropped): set "replaces".
@@ -216,6 +216,8 @@ Update the long-term memory with what these messages establish about the user an
   states it, so the memory can still answer what happened.
 Every operation has "message": the number of the message it comes from.
 Each fact must be understandable on its own, without the conversation.
+Do NOT store momentary values, which a tool reads again when they are needed: whether a light or a device is on, its
+brightness or colour, a battery level, a meter reading, the load of a server, a download queued, running or finished.
 Do NOT store: the conversation itself ("the user asked..."), general knowledge the assistant explained, transient
 errors, how-to instructions or procedures (they belong to a separate procedural memory), or facts already in memory
 unchanged. Assistant messages count only when they report something about the user's world (e.g. a tool result),

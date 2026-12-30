@@ -17,7 +17,7 @@ from langchain_core.runnables import RunnableConfig
 
 from app.agent.nodes.act import executes_shown_plan
 from app.agent.state import AgentState
-from app.agent.tool_groups import TASKS_GROUP
+from app.agent.tool_groups import TASKS_GROUP, same_service_group
 from app.channels.base import VOICE
 from app.security import flows
 
@@ -25,8 +25,8 @@ DELEGATE = "delegate"
 CONTINUE = "retrieve_memory"
 DELEGATED_MODES = ("act", "plan")
 # Gruppi di tool che rispondono in pochi secondi, senza servizi esterni: in una chiamata un lavoro breve che usa solo questi
-# si fa subito ("quanto fa 17 per 23", "che impegni ho domani"), invece di annunciarne l'esito dopo
-SHORT_GROUPS = frozenset({"code", "memory", "calendar", "automations", "notes"})
+# si fa subito ("quanto fa 17 per 23", "che impegni ho domani", "quanto consuma la casa"), invece di annunciarne l'esito dopo
+SHORT_GROUPS = frozenset({"code", "memory", "calendar", "automations", "notes", "things"})
 FIXED_REPLY = "Ci penso io: ti scrivo qui quando ho finito."
 
 
@@ -51,7 +51,7 @@ def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], ch
     if mode not in DELEGATED_MODES:
         return False
     if setting == "always":
-        return not (channel == VOICE and effort == "quick" and groups is not None and SHORT_GROUPS.issuperset(groups))
+        return not (channel == VOICE and effort == "quick" and groups is not None and all(map(_is_short, groups)))
     if mode == "plan":
         return True
     if effort == "long":
@@ -59,6 +59,12 @@ def should_delegate(setting: str, mode: Optional[str], effort: Optional[str], ch
     if effort == "quick":
         return False
     return channel is not None
+
+
+def _is_short(group: str) -> bool:
+    """Un gruppo che risponde in pochi secondi: uno di `SHORT_GROUPS`, o il server MCP di un servizio della casa, che il
+    router sceglie insieme a `things`."""
+    return group in SHORT_GROUPS or same_service_group(group)
 
 
 def delegation_of(state: AgentState, config: Optional[RunnableConfig]) -> Optional[Dict[str, Any]]:
@@ -85,7 +91,7 @@ def delegate_node(state: AgentState, config: RunnableConfig) -> AgentState:
     from app.tasks import manager
 
     # La decisione del router (modalità e ricerca web) la riusa il task, senza chiamarlo di nuovo
-    options = {**(delegate_options(config) or {}), "route_decision": state.get("route_decision")}
+    options = {**(delegate_options(config) or {}), "route_decision": state.get("route_decision"), "images": state.get("images")}
     task = manager.create_task(thread_id=state["thread_id"], request=state.get("task", ""), mode=state["mode"],
                                options=options, tag=state.get("tag"))
     return {

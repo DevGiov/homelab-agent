@@ -828,6 +828,38 @@ def last_user_message_id(thread_id: str, content: Optional[str] = None) -> Optio
     return row[0] if row else None
 
 
+def last_images(thread_id: Optional[str], messages: int) -> Optional[Tuple[List[str], Optional[str]]]:
+    """Le immagini dell'ultimo messaggio dell'utente che ne ha, tra gli ultimi `messages` della conversazione, con
+    l'etichetta di quel messaggio. None se non ce ne sono."""
+    if not thread_id:
+        return None
+    conn = _get_conn()
+    try:
+        rows = conn.execute("SELECT sender, images_json, sensitivity FROM thread_messages WHERE thread_id = ?"
+                            " ORDER BY rowid DESC LIMIT ?", (thread_id, messages)).fetchall()
+    finally:
+        conn.close()
+    for sender, images_json, sensitivity in rows:
+        if sender == "user" and images_json:
+            try:
+                images = json.loads(images_json)
+            except ValueError:
+                return None
+            return (images, sensitivity) if images else None
+    return None
+
+
+def title_is_provisional(thread_id: str) -> bool:
+    """Il titolo è ancora l'inizio tagliato del primo messaggio e nessuna risposta è arrivata in fondo: il primo turno è
+    stato interrotto prima di chiederne uno al modello."""
+    from app.agent.nodes.respond import INTERRUPTED_NOTE
+    title = get_thread_title(thread_id)
+    messages = get_history(thread_id)
+    first = next((m["content"] for m in messages if m["role"] == "user"), "")
+    return bool(title) and title == first.strip()[:35].strip() and all(
+        m["content"].endswith(INTERRUPTED_NOTE) for m in messages if m["role"] == "assistant")
+
+
 def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
     """I tool chiamati nelle ultime `messages` risposte dell'assistente del thread (dalla traccia di esecuzione), dal più
     vecchio, senza doppioni. Il turno successivo li tiene tra i tool inviati al modello (W14)."""

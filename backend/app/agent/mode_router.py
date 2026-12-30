@@ -3,6 +3,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 from app.agent import tool_groups
@@ -40,6 +41,9 @@ class RouteDecision:
     # Deciso dal modello: quanto ragionamento chiede la richiesta, "easy" | "normal" | "hard". Sposta il livello di ogni
     # fase del turno (app.agent.turn_reasoning). Diverso da `effort`, che misura la durata. None = non deciso (`normal`)
     difficulty: Optional[str] = None
+    # Deciso dal modello, solo se la conversazione ha un'immagine nei messaggi precedenti: True = per rispondere bisogna
+    # guardarla di nuovo ("e la bottiglia di destra?"). None = non deciso
+    earlier_image: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -52,6 +56,7 @@ class RouteDecision:
             "tool_groups": self.tool_groups,
             "effort": self.effort,
             "difficulty": self.difficulty,
+            "earlier_image": self.earlier_image,
         }
 
 
@@ -120,6 +125,7 @@ def route_turn(
     *,
     tag: Tag,
     in_call: bool = False,
+    has_earlier_image: bool = False,
 ) -> RouteDecision:
     """
     Router unificato, intelligente e dinamico:
@@ -189,7 +195,7 @@ Web Search Policy:
 - web_search_needed = false ONLY when:
   1. The request is about the user's own data, devices and services (calendar, files, automations, servers and containers, home), where web information is irrelevant.
   2. Casual greetings, chit-chat, pleasantries, or questions about the assistant itself.
-- web_search_query: If web_search_needed is true, formulate a concise, targeted search query (3-6 words, no filler words). If false, set to null.
+- web_search_query: If web_search_needed is true, formulate a concise, targeted search query (3-6 words, no filler words). If false, set to null. Work out dates from "Today" in the message ("last week", "this year", "the latest"), never from what you remember; add a year only when it matters.
 
 Intent (in whatever language the user writes):
 - 'automation': the user wants to create, schedule or propose a recurring automation, loop or scheduled task (for example "every morning send me the weather").
@@ -198,6 +204,10 @@ Intent (in whatever language the user writes):
 Image Policy (only when the user message says that images are attached; otherwise image_only is false):
 - image_only = true when the request can be answered by looking at the image alone (describe it, read or transcribe its text, say what it shows, colours, positions). Then use mode 'chat' and web_search_needed = false, unless the user asks for something else.
 - image_only = false when the user also wants external information about what the image shows (prices, reviews, specifications, manuals, compatibility, where to buy, news) or wants an action performed.
+
+Earlier image Policy (only when the user message says that an image was sent earlier; otherwise earlier_image is false):
+- earlier_image = true when the request is about what that image shows and needs another look at it (a detail, one of the things in it, a better or deeper analysis, comparing it with something).
+- earlier_image = false when the request is about something else, or what was already said about the image is enough.
 
 Effort (how long the request takes to carry out):
 - 'quick': answered in about a minute with a few tool calls (read the calendar, status of a download, one command in a container, add one event, explain something).
@@ -215,12 +225,13 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
   "web_search_query": "concise query" | null,
   "intent": "automation" | "plan",
   "image_only": true | false,
+  "earlier_image": true | false,
   "effort": "quick" | "long",
   "difficulty": "easy" | "normal" | "hard",
 {groups_schema}  "reasoning": "one short sentence, at most 15 words"
 }}"""
 
-    context_parts = []
+    context_parts = [f"Today: {datetime.now().astimezone().strftime('%A %d %B %Y')}"]
     if conversation_context:
         context_parts.append(f"Recent Conversation Context:\n{conversation_context[-1200:]}")
     if previous_mode:
@@ -229,6 +240,8 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
         context_parts.append(f"Last Tool Used: {last_tool_used}")
     if has_images:
         context_parts.append("Attached images: yes")
+    elif has_earlier_image:
+        context_parts.append("Attached images: no. An image was sent earlier in this conversation: yes")
     context_parts.append(f"User Request: '{user_input}'")
     user_prompt = "\n\n".join(context_parts)
 
@@ -256,6 +269,11 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             if not web_search_query:
                 web_search_query = user_input
 
+        groups_chosen = tool_groups.valid_groups(parsed.get("tool_groups"), group_names) if group_names else None
+        if mode == "ask" and not force_mode and any(g.startswith(tool_groups.MCP_PREFIX) for g in groups_chosen or ()):
+            # In `ask` i tool dei server MCP non ci sono: "cerca con Scout" risponderebbe che non ha lo strumento
+            mode = "act"
+
         decision = RouteDecision(
             mode=mode,
             web_search_needed=web_search_needed,
@@ -263,9 +281,10 @@ Reply EXCLUSIVELY with a JSON object matching this schema:
             reasoning=parsed.get("reasoning"),
             intent=_valid_intent(parsed.get("intent")),
             image_only=parsed.get("image_only") if isinstance(parsed.get("image_only"), bool) and has_images else None,
-            tool_groups=tool_groups.valid_groups(parsed.get("tool_groups"), group_names) if group_names else None,
+            tool_groups=groups_chosen,
             effort=_valid_effort(parsed.get("effort")),
             difficulty=valid_difficulty(parsed.get("difficulty")),
+            earlier_image=parsed.get("earlier_image") is True if has_earlier_image and not has_images else None,
         )
         logger.info(f"Model router decision: mode={decision.mode}, web_search={decision.web_search_needed}, difficulty={decision.difficulty}, query='{decision.web_search_query}'")
         return decision
