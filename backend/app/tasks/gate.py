@@ -1,6 +1,6 @@
 """Precedenza alla conversazione sul provider locale (TASKS_DESIGN 5.2, opzione A; T1_CONTRACT, punto 4).
 
-Il server locale serve una richiesta alla volta: una chiamata di un task di 30 s farebbe aspettare 30 s la domanda
+Un modello locale può servire una richiesta alla volta: una chiamata di un task di 30 s farebbe aspettare 30 s la domanda
 dell'utente. Ogni chiamata al provider locale (quello di ripiego) passa da qui, in `LLMProvider.chat`, con una di due
 classi:
 
@@ -11,6 +11,11 @@ classi:
   due chiamate dello stesso turno (il router e la risposta). Le chiamate dei task passano una alla volta.
 - **di fondo** (`background_var` impostata, per esempio dalla percezione): la precedenza più bassa. Aspetta le
   conversazioni e anche i task, in corso o in attesa, e parte una alla volta.
+
+**Con più posti** (il modello caricato ne dichiara più di uno, `LLMProvider.parallel_slots`) uno resta sempre alla
+conversazione, e negli altri un task o un lavoro di fondo va avanti anche mentre lei risponde, senza la pausa. Con due
+posti: una chiamata interattiva e una di task insieme; con due conversazioni in corso il task aspetta. Durante una
+chiamata a voce vale la regola di un posto solo: lì mezzo secondo in più si sente.
 
 Le chiamate ai provider cloud non passano dal semaforo. Una chiamata di task che aspetta si arrende se la sessione del
 task viene fermata (annullamento), una di fondo se lo dice la sua funzione: `GateAborted`.
@@ -66,26 +71,35 @@ class PriorityGate:
                 self._last_interactive = time.monotonic()
                 self._cond.notify_all()
 
-    def _task_wait(self) -> Optional[float]:
+    def _no_room(self, slots: int) -> bool:
+        """Con più posti: un'altra chiamata non interattiva toglierebbe quello della conversazione, o non ne resta uno."""
+        others = self._task_calls + self._background_calls
+        return others >= slots - 1 or self._interactive + others >= slots
+
+    def _task_wait(self, slots: int = 1) -> Optional[float]:
         """None se la chiamata di un task può partire, altrimenti quanto aspettare prima di riguardare."""
+        if slots > 1:
+            return _POLL_SECONDS if self._no_room(slots) else None
         if self._interactive or self._task_calls or self._background_calls:
             return _POLL_SECONDS
         remaining = self.grace - (time.monotonic() - self._last_interactive)
         return remaining if remaining > 0 else None
 
-    def _background_wait(self) -> Optional[float]:
+    def _background_wait(self, slots: int = 1) -> Optional[float]:
         """Come `_task_wait`, ma cede il passo anche ai task: non si infila tra due chiamate di un task."""
+        if slots > 1:
+            return _POLL_SECONDS if self._tasks_waiting or self._no_room(slots) else None
         if self._interactive or self._task_calls or self._tasks_waiting or self._background_calls:
             return _POLL_SECONDS
         remaining = self.grace - (time.monotonic() - max(self._last_interactive, self._last_task))
         return remaining if remaining > 0 else None
 
     @contextmanager
-    def task(self, aborted: Callable[[], bool] = lambda: False) -> Iterator[None]:
+    def task(self, aborted: Callable[[], bool] = lambda: False, slots: int = 1) -> Iterator[None]:
         with self._cond:
             self._tasks_waiting += 1
             try:
-                while (wait := self._task_wait()) is not None:
+                while (wait := self._task_wait(slots)) is not None:
                     if aborted():
                         raise GateAborted()
                     self._cond.wait(timeout=min(wait, _POLL_SECONDS))
@@ -101,9 +115,9 @@ class PriorityGate:
                 self._cond.notify_all()
 
     @contextmanager
-    def background(self, aborted: Callable[[], bool] = lambda: False) -> Iterator[None]:
+    def background(self, aborted: Callable[[], bool] = lambda: False, slots: int = 1) -> Iterator[None]:
         with self._cond:
-            while (wait := self._background_wait()) is not None:
+            while (wait := self._background_wait(slots)) is not None:
                 if aborted():
                     raise GateAborted()
                 self._cond.wait(timeout=min(wait, _POLL_SECONDS))
@@ -128,16 +142,26 @@ def _task_stopped() -> bool:
     return bool(sess and sess.is_stopped())
 
 
+def _in_voice_call() -> bool:
+    from app.channels import call
+    return call.active()
+
+
 @contextmanager
-def provider_call(local: bool) -> Iterator[None]:
-    """Il passaggio di una chiamata: libero per i provider cloud, con la sua classe per quello locale."""
+def provider_call(local: bool, slots: Callable[[], int] = lambda: 1) -> Iterator[None]:
+    """Il passaggio di una chiamata: libero per i provider cloud, con la sua classe per quello locale. `slots`: quante
+    richieste insieme serve il modello; si chiede solo per un task o un lavoro di fondo, una volta, prima di aspettare."""
     if not local:
         yield
         return
     if aborted := background_var.get():
-        with GATE.background(aborted):
+        with GATE.background(aborted, 1 if _in_voice_call() else slots()):
             yield
         return
     guest_gate.preempt()  # anche un'automazione o un task: il turno di un ospite lascia il posto
-    with GATE.task(_task_stopped) if task_id_var.get() else GATE.interactive():
+    if task_id_var.get():
+        with GATE.task(_task_stopped, 1 if _in_voice_call() else slots()):
+            yield
+        return
+    with GATE.interactive():
         yield

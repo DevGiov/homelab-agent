@@ -3,6 +3,7 @@ provider finto aspetta un evento che il test apre."""
 import threading
 import time
 
+import httpx
 import pytest
 
 from app.agent.stream_session import StreamSession, current_session_var
@@ -256,3 +257,75 @@ def test_the_background_context_picks_the_lowest_class(monkeypatch):
     finally:
         gate.background_var.reset(token)
     assert seen == [(1, 0), (0, 0)]
+
+
+# --- Più posti ----------------------------------------------------------------------------------------------
+
+def _enter(g, kind, slots):
+    return Holder(lambda: getattr(g, kind)(lambda: False, slots))
+
+
+@pytest.mark.parametrize("kind", ["task", "background"])
+def test_with_two_places_a_job_goes_on_next_to_a_conversation_but_never_two(kind):
+    g = PriorityGate(grace_seconds=5)  # la pausa vale solo con un posto
+    chat = Holder(g.interactive)
+    assert chat.inside.wait(2)
+    job = _enter(g, kind, 2)
+    assert job.inside.wait(2)
+    other = _enter(g, "task", 2)
+    time.sleep(0.3)
+    assert not other.inside.is_set()
+    job.done()
+    assert other.inside.wait(2)
+    other.done()
+    chat.done()
+
+
+def test_with_two_places_two_conversations_leave_none_and_one_place_stays_free():
+    g = PriorityGate(grace_seconds=0)
+    chats = [Holder(g.interactive) for _ in range(2)]
+    assert all(c.inside.wait(2) for c in chats)
+    task = _enter(g, "task", 2)
+    time.sleep(0.3)
+    assert not task.inside.is_set()
+    chats[0].done()
+    assert task.inside.wait(2)
+    chats[1].done()
+    second = _enter(g, "background", 2)  # nessuna conversazione, ma il suo posto resta libero
+    time.sleep(0.3)
+    assert not second.inside.is_set()
+    task.done()
+    assert second.inside.wait(2)
+    second.done()
+
+
+@pytest.mark.parametrize("in_call", [False, True])
+def test_the_provider_says_how_many_places_and_a_voice_call_keeps_them_all(local, monkeypatch, in_call):
+    monkeypatch.setattr(gate, "_in_voice_call", lambda: in_call)
+    local.parallel_slots = lambda model=None: 2
+    chat = _call(local, "domanda")
+    assert local.in_flight.wait(2)
+    task = _call(local, "passo del task", task_id="tsk_aaaaaaaaaaaa")
+    assert _until(lambda: len(local.calls) == 2, 0.5) is not in_call
+    local.release.set()
+    chat.join(2)
+    task.join(2)
+    assert len(local.calls) == 2
+
+
+@pytest.mark.parametrize("running,props,slots", [
+    ([{"model": "m", "state": "ready"}], {"total_slots": 2}, 2), ([{"model": "m", "state": "ready"}], {}, 1),
+    ([{"model": "m", "state": "starting"}], {"total_slots": 2}, 1), ([{"model": "altro", "state": "ready"}], {"total_slots": 2}, 1),
+])
+def test_the_places_are_read_only_from_a_loaded_model(monkeypatch, running, props, slots):
+    asked = []
+
+    def answer(request):
+        asked.append(request.url.path)
+        return httpx.Response(200, json={"running": running} if request.url.path == "/running" else props)
+    client = httpx.Client
+    monkeypatch.setattr(providers.httpx, "Client", lambda **kw: client(transport=httpx.MockTransport(answer)))
+    provider = providers.OpenAICompatProvider("http://server/v1", "m")
+    assert provider.parallel_slots() == slots
+    loaded = running[0] == {"model": "m", "state": "ready"}
+    assert asked == ["/running"] + (["/upstream/m/props"] if loaded else [])  # `/upstream` caricherebbe un modello fermo

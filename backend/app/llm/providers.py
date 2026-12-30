@@ -425,9 +425,9 @@ class LLMProvider(ABC):
         role_token = current_llm_role_var.set(role)
         _load_wait_ms.set(None)
         try:
-            # Il provider locale serve una richiesta alla volta: la conversazione passa davanti ai task (app.tasks.gate).
+            # Sul provider locale la conversazione passa davanti ai task (app.tasks.gate).
             # La durata registrata è quella della chiamata, senza l'attesa al semaforo
-            with gate.provider_call(local=local), _LOCAL_CALLS.running(local):
+            with gate.provider_call(local, lambda: self.parallel_slots(model)), _LOCAL_CALLS.running(local):
                 start = time.monotonic()
                 concurrent = _LOCAL_CALLS.others() if local else None
                 # Solo chi chiede i tool li riceve: gli adapter che non li conoscono non cambiano firma
@@ -532,6 +532,10 @@ class LLMProvider(ABC):
     def ensure_model_loaded(self, model: Optional[str] = None, timeout: float = 180.0) -> bool:
         """Assicura che il modello sia caricato in VRAM prima di procedere."""
         return True
+
+    def parallel_slots(self, model: Optional[str] = None) -> int:
+        """Quante richieste insieme serve il modello adesso; 1 se non è caricato o il server non lo dice."""
+        return 1
 
 
 _VISION_MODEL_KEYWORDS = (
@@ -1119,6 +1123,22 @@ class OpenAICompatProvider(LLMProvider):
         except Exception as e:
             logger.warning(f"[{self.name}] Failed to load model {model}: {e}")
             return {"status": "error", "detail": str(e)}
+
+    def parallel_slots(self, model: Optional[str] = None) -> int:
+        effective_model = model or self.default_model
+        if not effective_model or not self.llama_cpp:
+            return 1
+        try:
+            with httpx.Client(timeout=CAPABILITY_TIMEOUT) as client:
+                # Prima si guarda se è caricato: chiedere a `/upstream` lo caricherebbe, al posto di quello in uso
+                running = client.get(f"{server_root(self.base_url)}/running").json().get("running", [])
+                if not any(r.get("model") == effective_model and r.get("state") == "ready" for r in running):
+                    return 1
+                props = client.get(f"{server_root(self.base_url)}/upstream/{quote(effective_model, safe='')}/props").json()
+            return max(1, int(props.get("total_slots") or 1))
+        except Exception as e:
+            logger.info(f"[{self.name}] Posti del modello non letti, ne vale uno: {type(e).__name__}")
+            return 1
 
     def ensure_model_loaded(self, model: Optional[str] = None, timeout: float = 180.0) -> bool:
         """Assicura che il modello sia caricato in VRAM prima di procedere con l'inferenza."""

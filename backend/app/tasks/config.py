@@ -3,7 +3,8 @@
 - `delegation_web`, `delegation_telegram`, `delegation_other`: quando un turno act o plan in streaming diventa un task,
   per canale (Web UI, Telegram, ogni altro canale). `auto` (decide il modello del router), `always`, `never`
   (il turno resta nella conversazione). Un messaggio può scegliere per sé (`delegation` della richiesta).
-- `cloud_parallel`: quanti task girano insieme sui provider cloud; sul provider locale uno alla volta, sempre.
+- `cloud_parallel`: quanti task girano insieme sui provider cloud; sul provider locale uno alla volta (anche
+  accanto alla conversazione, se il modello serve più richieste insieme: `gate`).
 
 Valgono subito: le prime le legge ogni turno quando parte, la seconda lo scheduler a ogni giro.
 """

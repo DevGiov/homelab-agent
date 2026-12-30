@@ -246,7 +246,7 @@ def test_a_user_stop_is_not_an_error(monkeypatch):
 
 def test_a_task_stopped_before_the_call_counts_as_stopped(monkeypatch):
     server = Server(monkeypatch, good())
-    monkeypatch.setattr(gate, "provider_call", lambda local: (_ for _ in ()).throw(gate.GateAborted()))
+    monkeypatch.setattr(gate, "provider_call", lambda local, slots=None: (_ for _ in ()).throw(gate.GateAborted()))
     server.chat()
     [row] = rows()
     assert row["error_type"] == "stopped" and row["concurrent"] is None
