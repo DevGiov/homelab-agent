@@ -215,7 +215,7 @@ Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02
 | U1 | ~~Login: sessioni, chiavi con nome, un amministratore~~ | **In uso** dal 29/12/2026 ([USERS_DESIGN.md](../users/USERS_DESIGN.md)) |
 | U2a | ~~Ruolo ospite: una pagina sua, solo ricerca web, conversazioni in memoria~~ | **Fatto** il 29/12/2026, con revisione indipendente ([contratto](../users/U3_GUEST_CONTRACT.md)) |
 | U2b.1 | ~~Ruoli creati dalla Web UI, richieste all'amministratore, conversazioni salvate per utente~~ | **Fatto** il 30/12/2026, con revisione indipendente ([contratto](../users/U4_ROLES_CONTRACT.md)) |
-| U2b.2–U4 | Telegram e dispositivi legati a un utente, richieste su Telegram, precedenza; tool Minecraft; dati personali per utente; identità unica | Prossimo: 2b.2 |
+| U2b.2–U4 | Telegram degli utenti, richieste su Telegram, precedenza ([contratto](../users/U5_TELEGRAM_CONTRACT.md)); tool Minecraft; dati personali per utente; identità unica | Prossimo: 2b.2 |
 | M1 | ~~Interfacce generate dal modello (`show_ui`) nella Web UI~~ | **Fatto** il 29/12/2026 ([contratto](../mobile/M1_SHOW_UI_CONTRACT.md)) |
 | M0, M2–M5 | App Android, orologio, registratore, iOS | Disegno ([MOBILE_DESIGN.md](../mobile/MOBILE_DESIGN.md)); M0 aspetta i dispositivi collegati |
 | X2 | In chiamata, capire quando chi parla non si rivolge all'agente | Osservato nell'uso reale, da disegnare |
