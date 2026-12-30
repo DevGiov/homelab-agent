@@ -1,0 +1,151 @@
+// La sezione «Utenti» di Impostazioni > Accesso (docs/users/U4_ROLES_CONTRACT.md, 4 e 5).
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Account } from '../../../api/auth';
+import type { RoleInfo } from '../../../api/roles';
+import { jsonResponse, mockBackend } from '../../../test/backend';
+import { UsersSection } from './UsersSection';
+
+afterEach(cleanup);
+
+const role = (id: string, label: string): RoleInfo => ({
+  id, label, builtin: id === 'admin' || id === 'guest', users: 0, tools: {},
+  turns_per_day: 30, turn_seconds: 120, max_input_chars: 2000, max_answer_tokens: 2048, keep_days: 0,
+});
+const ROLES = [role('admin', 'Amministratore'), role('guest', 'Ospite'), role('r_ab12', 'Famiglia')];
+
+const account = (over: Partial<Account>): Account => ({
+  id: 'g1', name: 'Bea', role: 'guest', role_label: 'Ospite', expires_at: null, expired: false, last_access_at: null, turns_today: 0, ...over,
+});
+const ADA = account({ id: 'a1', name: 'Ada', role: 'admin', role_label: 'Amministratore' });
+
+function setup(users: Account[] = [ADA, account({})], put?: () => Response) {
+  const data = { users };
+  const notify = vi.fn();
+  const backend = mockBackend({
+    'GET /v1/auth/users': () => jsonResponse({ users: data.users }),
+    'GET /v1/roles': () => jsonResponse({ roles: ROLES, tools: [] }),
+    'POST /v1/auth/users': (req) => {
+      data.users = [...data.users, account({ id: 'g2', name: req.body.name })];
+      return jsonResponse({ user: data.users.at(-1) }, 201);
+    },
+    'PUT /v1/auth/users/g1/role': (req) => {
+      if (put) return put();
+      data.users = data.users.map((u) => (u.id === 'g1' ? { ...u, role: req.body.role, role_label: 'Famiglia' } : u));
+      return jsonResponse({ user: data.users[1] });
+    },
+    'POST /v1/auth/users/g1/password': () => new Response(null, { status: 204 }),
+    'DELETE /v1/auth/users/g1': () => {
+      data.users = data.users.filter((u) => u.id !== 'g1');
+      return new Response(null, { status: 204 });
+    },
+  });
+  render(<UsersSection notify={notify} />);
+  const sent = (method: string) => backend.requests.filter((r) => r.method === method);
+  return { notify, sent };
+}
+
+const users = () => within(screen.getByRole('region', { name: 'Utenti' }));
+const addForm = () => within(screen.getByRole('form', { name: 'Aggiungi un utente' }));
+const fill = (label: string | RegExp, value: string) => fireEvent.change(addForm().getByLabelText(label), { target: { value } });
+/** I ruoli sono arrivati quando il modulo li propone. */
+const loaded = () => waitFor(() => expect(addForm().getByRole('option', { name: 'Famiglia' })).toBeTruthy());
+
+describe('utenti', () => {
+  it('elenca tutti quelli che non sono amministratori, con ruolo, scadenza, ultimo accesso e messaggi di oggi', async () => {
+    setup([
+      ADA,
+      account({}),
+      account({ id: 'g3', name: 'Carlo', role: 'r_ab12', role_label: 'Famiglia', expires_at: '2020-01-01T00:00:00Z', expired: true, turns_today: 3 }),
+    ]);
+    const bea = await screen.findByTestId('user-g1');
+    expect(bea.textContent).toContain('Ospite · Senza scadenza · mai entrato · messaggi di oggi: 0');
+    const carlo = screen.getByTestId('user-g3');
+    expect(carlo.textContent).toContain('Famiglia · Scaduto');
+    expect(screen.queryByTestId('user-a1')).toBeNull();
+  });
+
+  it.each([
+    ['1', 1],
+    ['7', 7],
+    ['30', 30],
+    ['', null],
+  ])('aggiunge un utente con la durata scelta (%s), come ospite se non si sceglie altro', async (value, days) => {
+    const { sent } = setup();
+    await loaded();
+    fill("Nome dell'utente", ' Dino ');
+    fill(/^Password \(/, 'password-inventata');
+    fill('Durata', value);
+    fireEvent.click(addForm().getByRole('button', { name: 'Aggiungi un utente' }));
+    await screen.findByTestId('user-g2');
+    expect(sent('POST')[0].body).toEqual({ name: 'Dino', password: 'password-inventata', expires_in_days: days, role: 'guest' });
+  });
+
+  it('il ruolo si sceglie alla creazione, e non c\'è quello di amministratore', async () => {
+    const { sent } = setup();
+    await loaded();
+    expect(addForm().queryByRole('option', { name: 'Amministratore' })).toBeNull();
+    fill("Nome dell'utente", 'Dino');
+    fill(/^Password \(/, 'password-inventata');
+    fill('Ruolo', 'r_ab12');
+    fireEvent.click(addForm().getByRole('button', { name: 'Aggiungi un utente' }));
+    await screen.findByTestId('user-g2');
+    expect(sent('POST')[0].body.role).toBe('r_ab12');
+  });
+
+  it('di partenza dura un giorno, e una password corta non parte', async () => {
+    const { sent, notify } = setup();
+    await loaded();
+    expect((addForm().getByLabelText('Durata') as HTMLSelectElement).value).toBe('1');
+    fill("Nome dell'utente", 'Dino');
+    fill(/^Password \(/, 'corta');
+    fireEvent.click(addForm().getByRole('button', { name: 'Aggiungi un utente' }));
+    expect(notify).toHaveBeenCalledWith('error', 'La password deve avere almeno 10 caratteri.');
+    expect(sent('POST')).toEqual([]);
+  });
+
+  it('il ruolo si cambia solo con il pulsante, e poi si vede quello nuovo', async () => {
+    const { sent } = setup();
+    await loaded();
+    const select = users().getByLabelText('Ruolo di Bea') as HTMLSelectElement;
+    expect(users().queryByRole('button', { name: 'Cambia ruolo' })).toBeNull();
+    fireEvent.change(select, { target: { value: 'r_ab12' } });
+    expect(sent('PUT')).toEqual([]);
+    fireEvent.click(users().getByRole('button', { name: 'Cambia ruolo' }));
+    await waitFor(() => expect(screen.getByTestId('user-g1').textContent).toContain('Famiglia · Senza scadenza'));
+    expect(sent('PUT')[0]).toMatchObject({ path: '/v1/auth/users/g1/role', body: { role: 'r_ab12' } });
+    expect(users().queryByRole('button', { name: 'Cambia ruolo' })).toBeNull();
+  });
+
+  it.each([
+    ['bad_role', 422, "Quel ruolo non si può dare: forse non c'è più."],
+    ['not_found', 404, "Quell'utente non c'è più."],
+  ])('il rifiuto %s si legge in parole', async (code, status, message) => {
+    const { notify } = setup(undefined, () => jsonResponse({ detail: { code } }, status));
+    await loaded();
+    fireEvent.change(users().getByLabelText('Ruolo di Bea'), { target: { value: 'r_ab12' } });
+    fireEvent.click(users().getByRole('button', { name: 'Cambia ruolo' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', message));
+  });
+
+  it('cambia la password', async () => {
+    const { sent } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cambia password di Bea' }));
+    fireEvent.change(screen.getByLabelText('Password nuova per Bea'), { target: { value: 'un-altra-inventata' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+    await waitFor(() => expect(screen.queryByLabelText('Password nuova per Bea')).toBeNull());
+    expect(sent('POST')[0]).toMatchObject({ path: '/v1/auth/users/g1/password', body: { password: 'un-altra-inventata' } });
+  });
+
+  it('elimina solo dopo la conferma, che dice che se ne vanno anche le conversazioni', async () => {
+    const { sent } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Elimina Bea' }));
+    expect(screen.getByRole('alertdialog').textContent).toContain('anche le sue conversazioni');
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Annulla' }));
+    expect(sent('DELETE')).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Elimina Bea' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Elimina' }));
+    await screen.findByText("Non c'è ancora nessun altro utente.");
+    expect(sent('DELETE')).toHaveLength(1);
+  });
+});

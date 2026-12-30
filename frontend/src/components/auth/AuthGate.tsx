@@ -13,8 +13,8 @@ const GuestPage = React.lazy(() => import('./GuestPage').then((m) => ({ default:
  * La pagina di login quando serve. Se l'app era in uso resta montata sotto (bozze, finestre aperte e turno in corso si
  * ritrovano); se non lo era, o dopo «Esci», si monta da capo appena entrati, sulla stessa URL.
  *
- * Con un utente, l'app si monta solo dopo aver saputo chi è entrato: per un ospite c'è la sua pagina e l'app non si carica
- * nemmeno, così non chiama le route che gli sono chiuse.
+ * Con un utente, l'app si monta solo dopo aver saputo chi è entrato: per chi non è l'amministratore c'è la pagina
+ * dell'utente e l'app non si carica nemmeno, così non chiama le route che gli sono chiuse.
  */
 export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { login, locked, covering, role, configured } = useAccess();
@@ -36,7 +36,7 @@ export const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) 
     };
   }, [asking, attempt]);
 
-  // Senza un utente non c'è nessun ospite
+  // Senza un utente c'è solo l'amministratore
   const who = login ? role : 'admin';
   const shown = configured && (!locked || covering);
   return (

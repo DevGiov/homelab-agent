@@ -65,6 +65,7 @@ async function setup({ user = true, keys = [], password }: Options = {}) {
         return new Response(null, { status: 204 });
       },
       'GET /v1/auth/users': () => jsonResponse({ users: [] }),
+      'GET /v1/roles': () => jsonResponse({ roles: [], tools: [] }),
       'GET /v1/auth/keys': () => jsonResponse({ keys: data.keys }),
       'POST /v1/auth/keys': (req) => {
         const made = { ...key, id: 'k2', name: req.body.name };
