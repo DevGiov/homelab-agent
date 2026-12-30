@@ -505,6 +505,21 @@ def test_old_chats_go_without_their_user(owner, role, player, model):
     assert chats.read(user_id(), chat) is None  # subito, senza che l'utente torni
 
 
+def test_the_cleaner_is_one_and_stops(monkeypatch):
+    swept = threading.Event()
+    monkeypatch.setattr(store, "sweep_chats", swept.set)
+
+    def running():
+        return [t for t in threading.enumerate() if t.name == "user-chats-cleaner"]
+    requests.stop_cleaner()
+    _wait(lambda: not running())
+    requests.start_cleaner()
+    requests.start_cleaner()
+    assert swept.wait(2) and len(running()) == 1
+    requests.stop_cleaner()
+    _wait(lambda: not running())
+
+
 def test_a_role_that_stops_keeping_during_the_turn(owner, role, player, model):
     model.hold = threading.Event()
     turn = threading.Thread(target=lambda: say(player, "Ciao"))

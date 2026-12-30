@@ -197,6 +197,7 @@ def stop() -> None:
     task_manager.get_manager().stop_watching()
     channel_hub.get_hub().stop()
     call_audio.stop_cleaner()
+    user_requests.stop_cleaner()
     memory_consolidation.stop_scheduler()
     perception.stop()
     with _services_lock:

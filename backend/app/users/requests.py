@@ -5,7 +5,6 @@ import json
 import logging
 import sqlite3
 import threading
-import time
 import uuid
 from contextlib import closing
 from datetime import timedelta
@@ -57,16 +56,32 @@ def recover() -> None:
         conn.execute("UPDATE user_requests SET status = ?, outcome = ? WHERE status = ?", (FAILED, INTERRUPTED, RUNNING))
 
 
+def _clean(stop: threading.Event) -> None:
+    while True:
+        try:
+            store.sweep_chats()
+        except Exception as e:
+            logger.error(f"Pulizia delle conversazioni degli utenti non riuscita: {type(e).__name__}")
+        if stop.wait(_SWEEP_SECONDS):
+            return
+
+
+_cleaner_stop: Optional[threading.Event] = None
+
+
 def start_cleaner() -> None:
-    """Le conversazioni scadute se ne vanno anche se il loro utente non torna: all'avvio e poi ogni sei ore."""
-    def clean() -> None:
-        while True:
-            try:
-                store.sweep_chats()
-            except Exception as e:
-                logger.error(f"Pulizia delle conversazioni degli utenti non riuscita: {type(e).__name__}")
-            time.sleep(_SWEEP_SECONDS)
-    threading.Thread(target=clean, daemon=True, name="user-chats-cleaner").start()
+    """Le conversazioni scadute se ne vanno anche se il loro utente non torna: subito e poi ogni sei ore, in un thread solo."""
+    global _cleaner_stop
+    if _cleaner_stop is None:
+        _cleaner_stop = threading.Event()
+        threading.Thread(target=_clean, args=(_cleaner_stop,), daemon=True, name="user-chats-cleaner").start()
+
+
+def stop_cleaner() -> None:
+    global _cleaner_stop
+    if _cleaner_stop is not None:
+        _cleaner_stop.set()
+        _cleaner_stop = None
 
 
 def _expire(conn: sqlite3.Connection) -> None:
