@@ -3,7 +3,7 @@ import { Activity, Loader2, Menu, RefreshCw } from 'lucide-react';
 import { METRICS_WINDOWS, useMetrics } from '../../hooks/useMetrics';
 import { formatDuration, formatMoney, formatRate } from '../../utils/metricsFormat';
 import { HealthPanel } from './HealthPanel';
-import { ModelsTable, RolesTable, ToolsTable, TurnsTable } from './MetricsTables';
+import { ConcurrencyTable, ModelsTable, RolesTable, ServerErrorsTable, ToolsTable, TurnsTable } from './MetricsTables';
 import { StatTiles } from './StatTiles';
 import { TimeChart } from './TimeChart';
 
@@ -124,6 +124,8 @@ export const MetricsView: React.FC<{ onOpenMobileSidebar?: () => void }> = ({ on
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
               <ModelsTable models={summary.models} />
               <RolesTable roles={summary.roles} />
+              <ConcurrencyTable models={summary.models} />
+              <ServerErrorsTable providers={summary.server_errors} />
             </div>
             <ToolsTable tools={summary.tools} />
             <TurnsTable turns={turns} />

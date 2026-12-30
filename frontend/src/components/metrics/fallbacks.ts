@@ -21,3 +21,18 @@ export function effortSummary(efforts: Record<string, number>): string {
     .map(([effort, n]) => `${n} ${effort}`)
     .join(', ');
 }
+
+const ERROR_LABELS: Record<string, string> = {
+  timeout: 'tempo scaduto',
+  connection: 'connessione',
+  stream: 'risposta interrotta dal server',
+  other: 'altro',
+};
+
+/** "2 HTTP 502, 1 tempo scaduto": gli errori per tipo, dal più frequente. */
+export function errorKindSummary(kinds: Record<string, number>): string {
+  return Object.entries(kinds)
+    .sort(([, a], [, b]) => b - a)
+    .map(([kind, n]) => `${n} ${ERROR_LABELS[kind] ?? kind.replace(/^http_/, 'HTTP ')}`)
+    .join(', ');
+}
