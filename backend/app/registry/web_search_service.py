@@ -14,7 +14,8 @@ import contextvars
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from typing import Any, Callable, Dict, List, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from app.registry import search_cache, search_config
 from app.registry.search_content import (
@@ -338,6 +339,19 @@ def search_with_fallback(
     return outcome(deduplicate_by_url(accumulated), provider_used)
 
 
+# Solo i risultati del motore, senza aprire le pagine: chi le ha scritte vedrebbe quale ricerca le ha trovate
+_results_only: contextvars.ContextVar[bool] = contextvars.ContextVar("web_search_results_only", default=False)
+
+
+@contextmanager
+def results_only() -> Iterator[None]:
+    token = _results_only.set(True)
+    try:
+        yield
+    finally:
+        _results_only.reset(token)
+
+
 def execute_search(
     query: str,
     count: int = 8,
@@ -349,6 +363,8 @@ def execute_search(
     Guaranteed to return a structured dictionary, never raising uncaught exceptions.
     """
     event_callback = event_callback or _event_sink.get()
+    if _results_only.get():
+        max_fetch_pages = 0
     raw_query = query.strip()
     clean_query = normalize_search_query(raw_query) or raw_query
     if not clean_query:
@@ -505,6 +521,8 @@ def execute_search(
         output_parts.append(
             "Nessuna fonte trovata per: " + ", ".join(unanswered) + ". Non vuol dire che non esistano."
         )
+    if not max_fetch_pages:
+        output_parts.append("Solo titoli ed estratti: le pagine non sono state aperte. Per leggerne una usa `http_get`.")
     if len(searches) > 1:
         output_parts.append("Ricerche eseguite: " + "; ".join(searches))
     output_parts.extend([

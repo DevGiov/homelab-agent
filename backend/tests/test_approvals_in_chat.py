@@ -149,9 +149,21 @@ def test_deciding_after_the_conversation_is_deleted_does_not_bring_it_back(clien
     assert done == [] and thread_id not in client.get("/v1/threads").text
 
 
-def test_deleting_every_conversation_keeps_the_requests_of_the_automations(client, monkeypatch):
+@pytest.mark.parametrize("linked", [None, "chat-9"])
+def test_the_request_of_a_run_outlives_the_conversations(client, monkeypatch, linked):
+    """In memoria la richiesta di una run ha la conversazione collegata, o niente: la run sta nella riga del database."""
     from app.automations.db import runs
-    request = approvals.create_approval_request("stop_container", {"vmid": 103}, thread_id="run-1", mode="act", risk_reason="mutazione")
     monkeypatch.setattr(runs, "get_run", lambda run_id, *a, **k: {"run_id": run_id} if run_id == "run-1" else None)
+    request = approvals.create_approval_request("stop_container", {"vmid": 103}, thread_id=linked, mode="act", risk_reason="mutazione")
+    approvals.bind_to_run(request.request_id, "run-1", "passo-1")
+    approvals.close_for_deleted()
+    approvals.close_for_deleted(["chat-9"])
+    assert request.request_id in [p["request_id"] for p in approvals.get_pending_approvals()]
+
+
+def test_deleting_the_conversations_leaves_an_incognito_chat(monkeypatch):
+    from app.memory import incognito_store
+    monkeypatch.setattr(incognito_store, "has", lambda thread_id: thread_id == "nascosta")
+    request = approvals.create_approval_request("stop_container", {"vmid": 104}, thread_id="nascosta", mode="act", risk_reason="mutazione")
     approvals.close_for_deleted()
     assert request.request_id in [p["request_id"] for p in approvals.get_pending_approvals()]

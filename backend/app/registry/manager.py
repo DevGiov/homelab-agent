@@ -3,11 +3,13 @@ import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from functools import lru_cache
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.agent import tool_catalog
 from app.memory import chat_modes
+from app.registry import web_search_service
 from app.registry.automations_tool import AutomationRegistry
 from app.registry.base import BaseToolRegistry, current_thread_var
 from app.registry.calendar_tool import CalendarRegistry
@@ -27,6 +29,7 @@ from app.security import (
     approvals,
     audit_log,
     auto_review,
+    auto_trials,
     detectors,
     flows,
     memory_disclosure,
@@ -375,8 +378,10 @@ class ToolRegistryManager:
             auto_review.note_auto_approved(decision)
             registries = call["allowed_registries"]
             rest = {k: v for k, v in call.items() if k != "allowed_registries"}
+            derived = (decision.get("trial") or {}).get("rule") == auto_trials.DERIVED_QUERY
             try:
-                return self.execute_tool(tool_name, args, registries, approved_request=concluded, **rest)
+                with web_search_service.results_only() if derived else nullcontext():
+                    return self.execute_tool(tool_name, args, registries, approved_request=concluded, **rest)
             except Exception as e:
                 # La chiamata è partita: può aver fatto una parte di ciò che doveva. Non dire "non eseguito"
                 logger.error(f"Modalità auto: la chiamata approvata '{tool_name}' ({request_id}) ha sollevato: {e}",

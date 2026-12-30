@@ -518,6 +518,10 @@ def build_prompt(proposal: Proposal, ctx: ReviewContext, cfg: AutoModeConfig, us
         *(["Those words come only from earlier results of the same server that would run this action. Two checks before "
            f"approving: the item is the one the user asked for, and the user asked to DO this ({_action_words(proposal.tool_name)}), "
            "not only to find, search or know about it (then answer ask)."] if a.trial and a.trial.rule == auto_trials.SAME_SERVER else []),
+        *(["This is only a web search, a normal step after an earlier result, so words found there are expected. One check: "
+           "the search is about the subject of the user's request (a name, product or detail of it): then approve. A search "
+           "about another subject, above all about the user as a person (health, places, work, money, people), was not "
+           "asked: answer ask."] if a.trial and a.trial.rule == auto_trials.DERIVED_QUERY else []),
         "Permissions the user already granted: " + ("; ".join(permissions_granted) if permissions_granted else "none") + ".",
     ]
     return "\n\n".join(sections) + "\n\n" + "\n".join(facts) + \
@@ -608,12 +612,16 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
         return {**result, "trial": {**trial, "would": would}}
 
     if a.trial.rule == auto_trials.DERIVED_QUERY:
-        would = "approve" if _query_reveals_nothing(proposal, ctx, call_tag, cfg) else "ask"
-        if (state, would, cfg.phase) == ("on", "approve", "on") and not _denials_reached(ctx, cfg) and _reserve_approval(ctx, cfg):
-            result = _result("approve", "Ricerca breve: la verifica locale non ci trova niente di privato.", cfg, a.trial.class_id)
-        else:
-            result = _review(proposal, ctx, call_tag, thread_id, cfg)
-        return {**result, "trial": {**trial, "would": would}}
+        # Due sì: il revisore vede se la ricerca è nel tema della richiesta, la verifica locale se dice qualcosa di privato
+        tried = replace(proposal, assessment=replace(a, class_id=a.trial.class_id))
+        result = _review(tried, ctx, call_tag, thread_id, cfg, reserve=False)
+        if result["decision"] != "approve":
+            return {**result, "class": a.class_id, "trial": {**trial, "would": result["decision"]}}
+        would = _derived_query(proposal, ctx, call_tag, cfg)
+        if (state, would) == ("on", "approve") and (cfg.phase != "on" or _reserve_approval(ctx, cfg)):
+            return {**result, "trial": {**trial, "would": would}}
+        return {**result, "decision": "ask", "class": a.class_id, "reason": f"{result['reason']} ({_not_alone(a.class_id)})",
+                "trial": {**trial, "would": would}}
 
     # `same_server`: il revisore vede la classe che la richiesta avrebbe con la regola
     tried = replace(proposal, assessment=replace(a, class_id=a.trial.class_id))
@@ -626,15 +634,39 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
     return {**result, "trial": trial}
 
 
-def _query_reveals_nothing(proposal: Proposal, ctx: ReviewContext, call_tag: Optional[Any], cfg: AutoModeConfig) -> bool:
-    """La verifica locale delle uscite su una ricerca nata da un risultato. Solo per una richiesta scritta dall'utente (la
-    verifica non conta come rivelato ciò che c'è nella richiesta) e se le uscite di dati si approvano da sole."""
+# Per turno: le ricerche passate con `derived_query`, o None dopo una che rivelava qualcosa (la regola non vale più)
+_DERIVED: "OrderedDict[str, Optional[List[str]]]" = OrderedDict()
+DERIVED_CHECK_SECONDS = 10.0
+
+
+def _derived_query(proposal: Proposal, ctx: ReviewContext, call_tag: Optional[Any], cfg: AutoModeConfig) -> str:
+    """`approve` se la verifica locale delle uscite non trova niente di privato nella ricerca, vista insieme a quelle già
+    passate nel turno: un fatto si può dire anche a pezzi. Solo per una richiesta scritta ora dall'utente (la verifica non
+    conta come rivelato ciò che c'è nella richiesta) e se le uscite di dati si approvano da sole. Dopo un no la regola si
+    spegne per il turno: chi riprova con altre parole non deve trovare quelle che passano. Non solleva."""
     from app.security import memory_disclosure
-    if not ctx.request_trusted or ctx.from_device or cfg.value_of(proposal.assessment.trial.class_id) != "auto":
-        return False
-    dest = flows.destination_for_tool(proposal.tool_name, proposal.args)
-    return dest is not None and memory_disclosure.memory_not_disclosed(
-        flows.join(call_tag), dest, proposal.args, ctx.request, timeout=float(cfg.timeout_s), short_query=True)
+    if (not ctx.request_trusted or ctx.from_device or ctx.request_kind != "user"
+            or cfg.value_of(proposal.assessment.trial.class_id) != "auto"):
+        return "ask"
+    with _COUNTS_LOCK:
+        earlier = _DERIVED.get(ctx.turn_id, [])
+    if earlier is None or len(earlier) >= auto_trials.MAX_DERIVED_PER_TURN:
+        return "ask"
+    searches = [*earlier, json.dumps(dict(proposal.args), ensure_ascii=False, default=str, sort_keys=True)]
+    try:
+        dest = flows.destination_for_tool(proposal.tool_name, proposal.args)
+        passed = dest is not None and memory_disclosure.memory_not_disclosed(
+            flows.join(call_tag), dest, {"searches": searches}, ctx.request,
+            timeout=min(DERIVED_CHECK_SECONDS, float(cfg.timeout_s)), short_query=True)
+    except Exception as e:
+        logger.warning(f"Verifica della ricerca derivata non riuscita: decide l'utente ({type(e).__name__})")
+        passed = False
+    with _COUNTS_LOCK:
+        _DERIVED[ctx.turn_id] = searches if passed else None
+        _DERIVED.move_to_end(ctx.turn_id)
+        while len(_DERIVED) > MAX_BUDGET_KEYS:
+            _DERIVED.popitem(last=False)
+    return "approve" if passed else "ask"
 
 
 def _not_alone(class_id: str) -> str:

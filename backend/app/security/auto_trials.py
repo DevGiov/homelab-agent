@@ -6,20 +6,21 @@ l'utente ha quasi sempre approvato.
   non avesse. La classe torna quella del tool e decide il revisore, che vede la richiesta dell'utente.
 - `found_page`: la pagina da aprire ha esattamente l'indirizzo scritto in un risultato pubblico di ricerca dello stesso
   turno, e il turno non ha letto niente di privato: l'indirizzo non può portare fuori niente. Si apre senza revisore.
-- `derived_query`: una ricerca breve le cui parole vengono anche da un risultato di prima. Va a un motore o a una fonte
-  fissa, mai a un indirizzo scelto da chi ha scritto quel risultato; resta il rischio che la pagina abbia fatto cercare
-  qualcosa di privato, e su questo decide la verifica locale delle uscite (`memory_disclosure`, design 9.8), la stessa
-  di una ricerca con parole dell'utente.
+- `derived_query`: una ricerca breve le cui parole vengono anche da un risultato di prima. Solo le ricerche di `SEARCHES`,
+  che vanno a un motore o a fonti fisse, e senza aprire le pagine trovate: chi ha scritto quel risultato non vede cosa si
+  cerca. Resta il rischio che abbia fatto cercare qualcosa di privato, e su questo decide la verifica locale delle uscite
+  (`memory_disclosure`, design 9.8), che vede insieme tutte le ricerche passate così nel turno.
 
 Ogni regola è `off`, `shadow` (la partenza: si registra cosa avrebbe fatto, e tutto resta com'è) oppure `on`.
 """
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
 from app.security import flows
 from app.security.flows import Label
-from app.security.provenance import PREFETCH_ORIGIN, Carried, Provenance, strings
+from app.security.provenance import PREFETCH_ORIGIN, Carried, Provenance
 
 SAME_SERVER, FOUND_PAGE, DERIVED_QUERY = "same_server", "found_page", "derived_query"
 STATES = ("off", "shadow", "on")
@@ -28,10 +29,21 @@ DEFAULT_STATE = "shadow"
 _SAME_SERVER_CLASS = "light_write"
 _SEARCH_ORIGINS = frozenset({"web_search", PREFETCH_ORIGIN})
 _PLAIN_ARGS = frozenset({"url", "timeout_seconds", "raw"})
+# Le ricerche di `derived_query` e gli argomenti che possono avere oltre a `query`. Non i tool che aprono un elemento
+# (`papers_get`): quale si apre può dire qualcosa a chi l'ha pubblicato
+SEARCHES: Mapping[str, frozenset] = {
+    "web_search": frozenset(),
+    "scout__papers_search": frozenset({"limit", "sort", "date_from", "date_to", "sources", "categories"}),
+    "scout__shop_search": frozenset({"limit", "sort", "market", "price_min", "price_max", "sources"}),
+}
 # Una ricerca è fatta di poche parole: un testo più lungo potrebbe portare un brano, o un discorso per chi verifica
-MAX_QUERY_CHARS = 120
-MAX_QUERY_WORDS = 14
-_NOT_A_QUERY = re.compile(r"://|www\.|[\r\n@{}<>\\]")
+MAX_QUERY_CHARS, MAX_QUERY_WORDS, MAX_WORD_CHARS = 90, 12, 30
+# Quante ne passano in un turno senza chiedere
+MAX_DERIVED_PER_TURN = 6
+_QUERY = re.compile(r"[\w\s.,'’&+/%€$#°()?\"-]+")  # niente `:` e `=` (operatori, assegnazioni), `@`, parentesi di codice
+_NOT_WORDS = re.compile(r"//|www\.|(?:^|\s)[/#]|\w\.\w+/")
+_HIDDEN = frozenset({"Cc", "Cf", "Co", "Cn", "Cs", "Zl", "Zp"})
+_OPTION = re.compile(r"[\w.-]{1,20}")
 
 
 @dataclass(frozen=True)
@@ -50,7 +62,7 @@ RULES: Tuple[TrialRule, ...] = (
               "niente di privato: non serve una conferma."),
     TrialRule(DERIVED_QUERY, "Ricerche nate da un'altra ricerca",
               "Una ricerca breve con parole appena trovate: parte da sola se il modello locale verifica che non dice "
-              "niente di privato."),
+              "niente di privato. Legge solo titoli ed estratti, senza aprire le pagine."),
 )
 RULE_IDS = tuple(r.id for r in RULES)
 
@@ -92,24 +104,32 @@ def found_page(tool_name: str, args: Mapping[str, Any], provenance: Optional[Pro
 def derived_query(tool_name: str, args: Mapping[str, Any], call_tag: Optional[Any]) -> Optional[Trial]:
     """La forma di una ricerca per cui vale la regola; se rivela qualcosa di privato lo dice poi la verifica
     (`auto_review`). Pura: non chiama nessun modello."""
-    from app.security import policy
-
-    builtin = policy.builtin_tool_name(tool_name) == "web_search"
-    if call_tag is None or not (builtin or _public_reading(tool_name, args)):
+    options = SEARCHES.get(tool_name)
+    if options is None or call_tag is None or not _plain_query(args.get("query")):
         return None
-    texts = list(strings(args))
-    if not texts or sum(map(len, texts)) > MAX_QUERY_CHARS or sum(len(t.split()) for t in texts) > MAX_QUERY_WORDS:
-        return None
-    if any(_NOT_A_QUERY.search(t) for t in texts):
+    if tool_name != "web_search" and flows.result_tag(tool_name).label != Label.PUBLIC:
+        return None  # il server non è classificato pubblico
+    if any(key != "query" and (key not in options or not _plain_option(value)) for key, value in args.items()):
         return None
     return Trial(DERIVED_QUERY, "data_exit")
 
 
-def _public_reading(tool_name: str, args: Mapping[str, Any]) -> bool:
-    """Un tool di sola lettura di un server MCP che l'utente ha classificato pubblico: le fonti le sceglie il server."""
-    from app.security import policy
-    return "__" in tool_name and flows.result_tag(tool_name).label == Label.PUBLIC \
-        and policy.classify_tool(tool_name, dict(args)) == "safe"
+def _plain_query(query: Any) -> bool:
+    """Poche parole e basta. I caratteri si guardano nella forma normale: quelli larghi, invisibili o di controllo
+    nasconderebbero un indirizzo o un testo più lungo."""
+    if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
+        return False
+    if unicodedata.normalize("NFKC", query) != query or any(unicodedata.category(c) in _HIDDEN for c in query):
+        return False
+    words = query.split()
+    return (len(words) <= MAX_QUERY_WORDS and max(map(len, words)) <= MAX_WORD_CHARS
+            and _QUERY.fullmatch(query) is not None and _NOT_WORDS.search(query) is None)
+
+
+def _plain_option(value: Any) -> bool:
+    if isinstance(value, (list, tuple)):
+        return len(value) <= 6 and all(isinstance(v, str) and _OPTION.fullmatch(v) for v in value)
+    return value is None or isinstance(value, (int, float)) or (isinstance(value, str) and _OPTION.fullmatch(value) is not None)
 
 
 def _public_search(origin: str) -> bool:

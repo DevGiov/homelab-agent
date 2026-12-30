@@ -574,18 +574,22 @@ def expire_if_past_deadline(request_id: str) -> bool:
 
 def close_for_deleted(thread_ids: Optional[Iterable[str]] = None) -> int:
     """Chiude le richieste in attesa di conversazioni eliminate (tutte, senza `thread_ids`) e butta il loro turno sospeso:
-    deciderle dopo scriverebbe la risposta, e la conversazione tornerebbe. Quelle delle run di automazione restano."""
+    deciderle dopo scriverebbe la risposta, e la conversazione tornerebbe. Restano quelle di una run di automazione, anche
+    collegata a una di queste conversazioni (la run la aspetta), e quelle delle chat in incognito, che non si eliminano qui."""
     from app.agent import turn_checkpoints
     from app.automations.db import runs as runs_db
+    from app.memory import incognito_store
 
     wanted = None if thread_ids is None else set(thread_ids)
     closed = 0
     for item in get_pending_approvals():
-        thread_id = item["thread_id"]
-        keep = bool(thread_id and runs_db.get_run(thread_id)) if wanted is None else thread_id not in wanted
-        if keep:
+        request_id, thread_id = item["request_id"], item["thread_id"]
+        if incognito_store.has(thread_id) if wanted is None else thread_id not in wanted:
             continue
-        request_id = item["request_id"]
+        # La run sta solo nella riga del database: in memoria c'è la conversazione a cui è collegata, se c'è
+        run_id = (approvals_db.get_automation_approval(request_id) or {}).get("run_id")
+        if run_id and runs_db.get_run(run_id):
+            continue
         with _approval_lock:
             req = _APPROVALS.get(request_id)
             if req is not None and req.status == "pending":
