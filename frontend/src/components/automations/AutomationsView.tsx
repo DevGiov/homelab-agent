@@ -2,10 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { FileText, Inbox, Key, Layers, Plus, Sparkles, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { getAutomationRunDetails, triggerAutomationRun, type AutomationRunDetails } from '../../api/automationRuns';
 import { deleteAutomation, getAutomation, toggleAutomationEnabled, type AutomationSummary } from '../../api/automations';
-import { useAutomationsData } from '../../hooks/useAutomationsData';
+import { POLL_INTERVAL_MS, useAutomationsData } from '../../hooks/useAutomationsData';
 import { useConfirm } from '../../hooks/useConfirm';
 import { useFeedback } from '../../hooks/useFeedback';
 import { useRunActions } from '../../hooks/useRunActions';
+import { useUserRequests } from '../../hooks/useUserRequests';
 import { STATUS_FILL } from '../../theme/statusFill';
 import { formatApiError } from '../../utils/error';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -21,6 +22,7 @@ import { RunInspectorModal } from './RunInspectorModal';
 import { RunsTab } from './RunsTab';
 import { TemplatesTab } from './TemplatesTab';
 import { TriggerEditorModal } from './triggers/TriggerEditorModal';
+import { UserRequests } from './UserRequests';
 
 type Tab = 'automations' | 'artifacts' | 'runs' | 'approvals' | 'templates' | 'integrations';
 
@@ -45,6 +47,9 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 }) => {
   const { feedback, notify } = useFeedback();
   const data = useAutomationsData(notify);
+  // Le richieste degli utenti stanno con le approvazioni e contano con loro
+  const userRequests = useUserRequests(POLL_INTERVAL_MS);
+  const waiting = data.approvals.length + userRequests.pending;
   const { confirm, dialog } = useConfirm();
   const runActions = useRunActions(notify, data.reload, data.setRuns, confirm);
 
@@ -123,7 +128,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     { id: 'automations', icon: Layers, label: `Automazioni (${data.automations.length})` },
     { id: 'artifacts', icon: FileText, label: 'Artefatti & Report' },
     { id: 'runs', icon: Zap, label: `Storico Run (${data.runs.length})` },
-    { id: 'approvals', icon: Inbox, label: 'Approvazioni in attesa', badge: data.approvals.length },
+    { id: 'approvals', icon: Inbox, label: 'Approvazioni in attesa', badge: waiting },
     { id: 'templates', icon: Sparkles, label: `Galleria template (${data.templates.length})` },
     { id: 'integrations', icon: Key, label: 'Integrazioni & Servizi' },
   ];
@@ -135,10 +140,13 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           automations: data.automations.length,
           jobs: data.scheduledJobs.length,
           runs: data.runs.length,
-          approvals: data.approvals.length,
+          approvals: waiting,
         }}
         isLoading={data.isLoading}
-        onRefresh={data.reload}
+        onRefresh={() => {
+          data.reload();
+          userRequests.reload();
+        }}
         onOpenMobileSidebar={onOpenMobileSidebar}
       />
 
@@ -213,13 +221,17 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
           )}
 
           {activeTab === 'approvals' && (
-            <ApprovalsTab
-              approvals={data.approvals}
-              notify={notify}
-              reload={data.reload}
-              onOpenConversation={onOpenConversation}
-              onApprovalResolved={onApprovalResolved}
-            />
+            <div className="stack-y-6">
+              <UserRequests state={userRequests} notify={notify} />
+              <ApprovalsTab
+                approvals={data.approvals}
+                notify={notify}
+                reload={data.reload}
+                othersWaiting={userRequests.pending > 0}
+                onOpenConversation={onOpenConversation}
+                onApprovalResolved={onApprovalResolved}
+              />
+            </div>
           )}
 
           {activeTab === 'templates' && (

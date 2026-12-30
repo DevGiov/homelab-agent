@@ -94,7 +94,7 @@ export async function fetchWithKey(url: string, { headers, ...init }: KeyedInit 
   const send = (key: string) =>
     fetch(url, { ...init, credentials: 'same-origin', headers: key ? { ...headers, 'X-API-Key': key } : { ...headers } });
   const done = async (res: Response) => {
-    // Il cookie ora è di un ospite (entrato da un'altra scheda): si richiede chi è
+    // Il cookie ora è di un altro utente (entrato da un'altra scheda): si richiede chi è
     if (res.status === 403 && (await responseCode(res)) === 'not_allowed') recheckRole();
     if (res.ok && !OPEN_PATHS.some((path) => url.startsWith(path))) markUsed();
     return res;

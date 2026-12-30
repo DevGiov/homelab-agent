@@ -21,6 +21,8 @@ interface ApprovalsTabProps {
   approvals: AutomationApprovalItem[];
   notify: Notify;
   reload: () => void;
+  /** Sopra c'è altro in attesa: un elenco vuoto non dice che non c'è niente. */
+  othersWaiting?: boolean;
   /** Apre la conversazione di una richiesta nata in chat. */
   onOpenConversation?: (threadId: string) => void;
   /** La richiesta di una chat è stata decisa da qui: la conversazione aperta riprende. */
@@ -145,7 +147,14 @@ const ApprovalEntry: React.FC<ApprovalEntryProps> = ({ apr, busy, onResolve, onR
   );
 };
 
-export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, reload, onOpenConversation, onApprovalResolved }) => {
+export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({
+  approvals,
+  notify,
+  reload,
+  othersWaiting = false,
+  onOpenConversation,
+  onApprovalResolved,
+}) => {
   const { confirm, dialog } = useConfirm();
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const attempt = async (action: () => Promise<string>, failure: string) => {
@@ -202,13 +211,17 @@ export const ApprovalsTab: React.FC<ApprovalsTabProps> = ({ approvals, notify, r
       </div>
 
       {approvals.length === 0 ? (
-        <div className="text-center py-16 border border-dashed border-border rounded-xl p-6 bg-panel/20">
-          <CheckCircle className="mx-auto text-emerald-400 mb-2" size={32} />
-          <h4 className="text-sm font-semibold text-fg">Nessuna approvazione pendente</h4>
-          <p className="text-xs text-fg-muted mt-1">
-            Tutti i workflow e le sessioni stanno procedendo normalmente entro i limiti autorizzati.
-          </p>
-        </div>
+        othersWaiting ? (
+          <p className="text-xs text-fg-muted">Nessun'altra approvazione in attesa.</p>
+        ) : (
+          <div className="text-center py-16 border border-dashed border-border rounded-xl p-6 bg-panel/20">
+            <CheckCircle className="mx-auto text-emerald-400 mb-2" size={32} />
+            <h4 className="text-sm font-semibold text-fg">Nessuna approvazione pendente</h4>
+            <p className="text-xs text-fg-muted mt-1">
+              Tutti i workflow e le sessioni stanno procedendo normalmente entro i limiti autorizzati.
+            </p>
+          </div>
+        )
       ) : (
         <div className="stack-y-3">
           {approvals.map((apr) => (

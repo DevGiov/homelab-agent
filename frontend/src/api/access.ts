@@ -1,7 +1,10 @@
 // Lo stato dell'accesso di questa pagina (docs/users/U1_CONTRACT.md): se l'installazione ha un utente, e se ora si deve
 // entrare. Lo cambia il client HTTP (config.json, 401) e il login; l'interfaccia lo legge con `useAccess`.
 
-/** Chi è entrato. Un ospite vede solo la sua pagina; il backend decide comunque lui cosa può fare. */
+/**
+ * Che pagina tocca a chi è entrato: l'app (`admin`) o la pagina dell'utente (`guest`, per ogni ruolo che non è
+ * l'amministratore). Il backend decide comunque lui cosa può fare.
+ */
 export type Role = 'admin' | 'guest';
 
 /** La chiave scritta a mano nelle impostazioni, finché non c'è un login. */

@@ -12,7 +12,7 @@ import './components/settings/SettingsModal';
 const ROUTES = {
   'GET /v1/threads': () => jsonResponse([]),
   'GET /v1/proposals': () => jsonResponse({ items: [], total: 0 }),
-  'GET /v1/auth/me': () => jsonResponse({ login: true, session_id: 's1', user: { id: 'u1', name: 'anna' } }),
+  'GET /v1/auth/me': () => jsonResponse({ login: true, session_id: 's1', user: { id: 'u1', name: 'anna' }, role: 'admin' }),
   'GET /v1/auth/sessions': () => jsonResponse({ sessions: [] }),
   'GET /v1/auth/keys': () => jsonResponse({ keys: [] }),
   'POST /v1/auth/logout': () => new Response(null, { status: 204 }),

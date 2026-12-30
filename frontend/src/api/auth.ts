@@ -7,12 +7,15 @@ export interface Me {
   login: boolean;
   session_id: string | null;
   user: { id: string; name: string } | null;
-  /** `null` finché non esiste un utente. */
-  role: Role | null;
+  /** L'id del ruolo (`admin`, `guest` o quello di un ruolo creato dall'amministratore); `null` finché non esiste un utente. */
+  role: string | null;
 }
 
-/** Il ruolo di una risposta di `/auth/me`: senza utente è l'amministratore. */
-export const roleOf = (me: Me): Role => (me.role === 'guest' ? 'guest' : 'admin');
+/**
+ * Che pagina tocca a una risposta di `/auth/me`: senza utente si è l'amministratore, e con un utente lo è solo il ruolo
+ * `admin`. Ogni altro ruolo, anche uno che questa pagina non conosce, ha la pagina dell'utente.
+ */
+export const roleOf = (me: Me): Role => (me.login && me.role !== 'admin' ? 'guest' : 'admin');
 
 export interface Session {
   id: string;
@@ -44,7 +47,7 @@ export const getMe = () => http.get<Me>('/auth/me');
 
 export async function login(name: string, password: string): Promise<void> {
   await http.post('/auth/login', { name, password });
-  // Il ruolo si sa prima di scoprire ciò che sta sotto: un ospite non deve vedere l'app rimasta dell'amministratore.
+  // Il ruolo si sa prima di scoprire ciò che sta sotto: un altro utente non deve vedere l'app rimasta dell'amministratore.
   // Se la domanda non riesce la rifà `AuthGate`, che intanto non mostra niente
   enter(await getMe().then(roleOf, () => null));
 }
@@ -83,7 +86,9 @@ export const revokeKey = (id: string) => http.delete(`/auth/keys/${encodeURIComp
 export interface Account {
   id: string;
   name: string;
-  role: Role;
+  /** L'id del ruolo. */
+  role: string;
+  role_label: string;
   /** `null`: senza scadenza. */
   expires_at: string | null;
   expired: boolean;
@@ -92,9 +97,10 @@ export interface Account {
 }
 
 export const listUsers = () => http.get<{ users: Account[] }>('/auth/users').then((r) => r.users);
-/** Un ospite; `days` `null` = senza scadenza. */
-export const createGuest = (name: string, password: string, days: number | null) =>
-  http.post('/auth/users', { name, password, expires_in_days: days });
-export const setGuestPassword = (id: string, password: string) =>
+/** Un utente con il ruolo `role` (mai `admin`); `days` `null` = senza scadenza. */
+export const createUser = (name: string, password: string, days: number | null, role: string) =>
+  http.post('/auth/users', { name, password, expires_in_days: days, role });
+export const setUserRole = (id: string, role: string) => http.put<{ user: Account }>(`/auth/users/${encodeURIComponent(id)}/role`, { role });
+export const setUserPassword = (id: string, password: string) =>
   http.post(`/auth/users/${encodeURIComponent(id)}/password`, { password });
-export const deleteGuest = (id: string) => http.delete(`/auth/users/${encodeURIComponent(id)}`);
+export const deleteUser = (id: string) => http.delete(`/auth/users/${encodeURIComponent(id)}`);

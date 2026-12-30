@@ -10,9 +10,12 @@ import { fakeInstallation, PASSWORD } from '../../test/installation';
 // Si importa qui: la prima trasformazione, lenta sotto carico, non conta nelle attese
 import './GuestPage';
 
-const status = { name: 'Ospite', assistant_name: 'Marvino', turns_left: 30, turns_per_day: 30, expires_at: null, busy: false };
-const me = (role: 'admin' | 'guest') => jsonResponse({ login: true, session_id: 's1', user: { id: 'u1', name: 'ospite' }, role });
-const NOTICE = 'Accesso di prova: può cercare sul web. La conversazione non si salva e si cancella quando esci.';
+const status = {
+  name: 'Ospite', assistant_name: 'Marvino', turns_left: 30, turns_per_day: 30, expires_at: null, busy: false,
+  role_label: 'Ospite', max_input_chars: 2000, keep_days: 0, tools: [{ title: 'Ricerca web', access: 'free' }],
+};
+const me = (role: string) => jsonResponse({ login: true, session_id: 's1', user: { id: 'u1', name: 'ospite' }, role });
+const NOTICE = 'Accesso «Ospite». Può usare: Ricerca web. La conversazione non si salva e si cancella quando esci.';
 
 beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
@@ -31,6 +34,7 @@ async function asGuest(routes: Routes = {}) {
       'GET /v1/guest': () => jsonResponse({ ...status, turns_left: left-- }),
       'POST /v1/guest/stop': () => new Response(null, { status: 204 }),
       'DELETE /v1/guest/chat': () => new Response(null, { status: 204 }),
+      'GET /v1/guest/requests': () => jsonResponse({ requests: [] }),
       'POST /v1/auth/logout': () => new Response(null, { status: 204 }),
       ...routes,
     },
@@ -49,7 +53,7 @@ const press = () => fireEvent.keyDown(field(), { key: 'Enter' });
 const answer = (text: string) => () => sseResponse([{ type: 'content', delta: text }, { type: 'final', response: { response: text } }, '[DONE]']);
 
 /** Le sole richieste che la pagina di un ospite può fare. */
-const ALLOWED = /^\/(config\.json|v1\/auth\/(me|login|logout)|v1\/guest(\/(message|stop|chat))?)$/;
+const ALLOWED = /^\/(config\.json|v1\/auth\/(me|login|logout)|v1\/guest(\/(message|stop|chat|requests))?)$/;
 const paths = (requests: RecordedRequest[]) => [...new Set(requests.map((r) => r.path))];
 
 describe('la pagina di un ospite', () => {
@@ -80,7 +84,7 @@ describe('la pagina di un ospite', () => {
 
   it('dice che sta cercando, si ferma, e mostra l\'errore del server', async () => {
     let stream!: ReturnType<typeof openSseResponse>;
-    const { sent } = await asGuest({ 'POST /v1/guest/message': () => (stream = openSseResponse([{ type: 'step', tool: 'web_search' }])) });
+    const { sent } = await asGuest({ 'POST /v1/guest/message': () => (stream = openSseResponse([{ type: 'step', tool: 'web_search', title: 'Ricerca web' }])) });
     write('Ciao');
     press();
     await screen.findByText('Cerco sul web...');
@@ -151,6 +155,51 @@ describe('la pagina di un ospite', () => {
 });
 
 describe('chi è entrato', () => {
+  it('con un ruolo creato dall\'amministratore: la pagina dell\'utente, e l\'app non si carica nemmeno', async () => {
+    const { requests } = fakeInstallation(
+      {
+        'GET /v1/auth/me': () => me('r_ab12cd34'),
+        'GET /v1/guest': () => jsonResponse({ ...status, role_label: 'Famiglia' }),
+        'GET /v1/guest/requests': () => jsonResponse({ requests: [] }),
+      },
+      { signedIn: true },
+    );
+    void initApiConfig();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'Marvino' }, { timeout: 5000 });
+    expect(screen.queryByRole('navigation', { name: 'Viste', hidden: true })).toBeNull();
+    expect(paths(requests).filter((p) => !ALLOWED.test(p))).toEqual([]);
+  });
+
+  it('con un ruolo creato dall\'amministratore che entra dal login: stessa cosa', async () => {
+    const { requests } = fakeInstallation({
+      'GET /v1/auth/me': () => me('r_ab12cd34'),
+      'GET /v1/guest': () => jsonResponse(status),
+      'GET /v1/guest/requests': () => jsonResponse({ requests: [] }),
+    });
+    void initApiConfig();
+    render(<App />);
+    await screen.findByRole('dialog', { name: 'Accedi' }, { timeout: 5000 });
+    fireEvent.change(screen.getByLabelText('Nome'), { target: { value: 'bea' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: PASSWORD } });
+    fireEvent.submit(screen.getByRole('button', { name: 'Entra' }).closest('form')!);
+    await screen.findByRole('heading', { name: 'Marvino' });
+    expect(paths(requests).filter((p) => !ALLOWED.test(p))).toEqual([]);
+  });
+
+  it('non si rilegge niente col passare del tempo: la pagina non ha attese periodiche', async () => {
+    const { requests } = await asGuest();
+    await screen.findByText('Messaggi rimasti oggi: 30 di 30');
+    vi.useFakeTimers();
+    try {
+      const before = requests.length;
+      await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+      expect(requests.length).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('un ospite che entra sopra l\'app dell\'amministratore non la vede', async () => {
     let role: 'admin' | 'guest' = 'admin';
     const { state } = fakeInstallation(
