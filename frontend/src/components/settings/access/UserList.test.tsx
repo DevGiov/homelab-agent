@@ -10,7 +10,7 @@ afterEach(cleanup);
 
 const role = (id: string, label: string): RoleInfo => ({
   id, label, builtin: id === 'admin' || id === 'guest', users: 0, tools: {},
-  turns_per_day: 30, turn_seconds: 120, max_input_chars: 2000, max_answer_tokens: 2048, keep_days: 0,
+  turns_per_day: 30, turn_seconds: 120, max_input_chars: 2000, max_answer_tokens: 2048, keep_days: 0, telegram: false, alongside: false,
 });
 const ROLES = [role('admin', 'Amministratore'), role('guest', 'Ospite'), role('r_ab12', 'Famiglia')];
 
@@ -33,6 +33,10 @@ function setup(users: Account[] = [ADA, account({})], put?: () => Response) {
       if (put) return put();
       data.users = data.users.map((u) => (u.id === 'g1' ? { ...u, role: req.body.role, role_label: 'Famiglia' } : u));
       return jsonResponse({ user: data.users[1] });
+    },
+    'DELETE /v1/auth/users/g1/telegram': () => {
+      data.users = data.users.map((u) => (u.id === 'g1' ? { ...u, telegram: false } : u));
+      return new Response(null, { status: 204 });
     },
     'POST /v1/auth/users/g1/password': () => new Response(null, { status: 204 }),
     'DELETE /v1/auth/users/g1': () => {
@@ -147,5 +151,28 @@ describe('utenti', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Elimina' }));
     await screen.findByText("Non c'è ancora nessun altro utente.");
     expect(sent('DELETE')).toHaveLength(1);
+  });
+
+  it.each([
+    ['non collegato', false],
+    ['un server che non ne parla', undefined],
+  ])('Telegram %s: non se ne parla', async (_, telegram) => {
+    setup([ADA, account({ telegram })]);
+    expect((await screen.findByTestId('user-g1')).textContent).not.toContain('Telegram');
+    expect(screen.queryByRole('button', { name: /Scollega/ })).toBeNull();
+  });
+
+  it('il Telegram collegato si scollega dopo la conferma', async () => {
+    const { sent, notify } = setup([ADA, account({ telegram: true })]);
+    const press = () => fireEvent.click(screen.getByRole('button', { name: 'Scollega il Telegram di Bea' }));
+    expect((await screen.findByTestId('user-g1')).textContent).toContain('Telegram collegato');
+    press();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Annulla' }));
+    expect(sent('DELETE')).toEqual([]);
+    press();
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Scollega' }));
+    await waitFor(() => expect(screen.getByTestId('user-g1').textContent).not.toContain('Telegram'));
+    expect(sent('DELETE').map((r) => r.path)).toEqual(['/v1/auth/users/g1/telegram']);
+    expect(notify).toHaveBeenCalledWith('success', 'Telegram scollegato.');
   });
 });

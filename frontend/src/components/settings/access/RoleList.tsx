@@ -24,6 +24,8 @@ function draftOf(role: RoleInfo | undefined, label: string): RoleDraft {
     max_input_chars: limit('max_input_chars'),
     max_answer_tokens: limit('max_answer_tokens'),
     keep_days: limit('keep_days'),
+    telegram: role?.telegram === true,
+    alongside: role?.alongside === true,
   };
 }
 
@@ -38,8 +40,12 @@ function summary(role: RoleInfo): string {
     tools.filter(Boolean).join(', ') || 'Nessuno strumento',
     plural(role.turns_per_day, 'messaggio al giorno', 'messaggi al giorno'),
     role.keep_days > 0 ? `conversazioni tenute ${plural(role.keep_days, 'giorno', 'giorni')}` : 'conversazioni non salvate',
+    role.telegram && 'Telegram',
+    role.alongside && 'lavora insieme a te',
     plural(role.users, 'utente', 'utenti'),
-  ].join(' · ');
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 interface RoleListProps {

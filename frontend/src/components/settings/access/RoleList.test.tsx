@@ -7,7 +7,7 @@ import { UsersSection } from './UsersSection';
 
 afterEach(cleanup);
 
-const limits = { turns_per_day: 30, turn_seconds: 120, max_input_chars: 2000, max_answer_tokens: 2048, keep_days: 0 };
+const limits = { turns_per_day: 30, turn_seconds: 120, max_input_chars: 2000, max_answer_tokens: 2048, keep_days: 0, telegram: false, alongside: false };
 const ADMIN: RoleInfo = { id: 'admin', label: 'Amministratore', builtin: true, users: 1, tools: {}, ...limits };
 const GUEST: RoleInfo = { id: 'guest', label: 'Ospite', builtin: true, users: 0, tools: { web_search: 'free' }, ...limits };
 const family = (over: Partial<RoleInfo> = {}): RoleInfo => ({
@@ -301,5 +301,53 @@ describe('editor di un ruolo', () => {
     expect(screen.queryByRole('form', { name: /Modifica il ruolo/ })).toBeNull();
     expect(document.activeElement).toBe(button('Modifica il ruolo Famiglia'));
     expect([...sent('PUT'), ...sent('POST')]).toEqual([]);
+  });
+});
+
+describe('Telegram e lavoro insieme', () => {
+  const box = (label: string) => screen.getByRole('checkbox', { name: label }) as HTMLInputElement;
+  const TELEGRAM = 'Può usare Telegram';
+  const ALONGSIDE = 'Può lavorare insieme a te';
+
+  it('un ruolo nuovo parte senza, e le caselle scelte partono col salvataggio', async () => {
+    const { sent } = setup();
+    await press('Nuovo ruolo');
+    expect([box(TELEGRAM).checked, box(ALONGSIDE).checked]).toEqual([false, false]);
+    const hint = document.getElementById(box(ALONGSIDE).getAttribute('aria-describedby')!)!;
+    expect(hint.textContent).toBe("Se il modello ha due posti. Le tue risposte rallentano un po' mentre lavora");
+    fireEvent.change(name(), { target: { value: 'Amici' } });
+    fireEvent.click(box(TELEGRAM));
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body).toMatchObject({ telegram: true, alongside: false });
+  });
+
+  it('«Modifica» le mostra come sono, e si tolgono', async () => {
+    const { sent } = setup({ roles: [ADMIN, GUEST, family({ telegram: true, alongside: true })] });
+    await press('Modifica il ruolo Famiglia');
+    expect([box(TELEGRAM).checked, box(ALONGSIDE).checked]).toEqual([true, true]);
+    fireEvent.click(box(TELEGRAM));
+    save();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body).toMatchObject({ telegram: false, alongside: true });
+  });
+
+  it('«Copia» le porta nel ruolo nuovo', async () => {
+    const { sent } = setup({ roles: [ADMIN, GUEST, family({ telegram: true, alongside: true })] });
+    await press('Copia il ruolo Famiglia');
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body).toMatchObject({ telegram: true, alongside: true });
+  });
+
+  it.each([
+    [{}, []],
+    [{ telegram: true }, ['Telegram']],
+    [{ alongside: true }, ['lavora insieme a te']],
+    [{ telegram: true, alongside: true }, ['Telegram', 'lavora insieme a te']],
+  ])('la riga del ruolo nomina solo quelle accese: %j', async (over, parts) => {
+    setup({ roles: [ADMIN, GUEST, family(over)] });
+    const line = (await screen.findByTestId('role-r_ab12')).textContent!;
+    expect(line).toContain(['conversazioni tenute 30 giorni', ...parts, '2 utenti'].join(' · '));
   });
 });

@@ -1,4 +1,4 @@
-// Le route `/v1/guest` (docs/users/U3_GUEST_CONTRACT.md e U4_ROLES_CONTRACT.md): tutto ciò che la pagina di un utente
+// Le route `/v1/guest` (docs/users/U3_GUEST_CONTRACT.md, U4_ROLES_CONTRACT.md e U5_TELEGRAM_CONTRACT.md): tutto ciò che la pagina di un utente
 // che non è l'amministratore può chiamare, con `logout`.
 import { http, postStream } from './http';
 import { readSseEvents } from './sse';
@@ -18,6 +18,24 @@ export interface GuestStatus {
   /** 0: la conversazione non si salva. */
   keep_days: number;
   tools: Array<{ title: string; access: ToolAccess }>;
+  /** Manca su un server precedente. */
+  telegram?: GuestTelegramStatus;
+}
+
+export interface GuestTelegramStatus {
+  /** Il ruolo permette di collegarlo. */
+  allowed: boolean;
+  linked: boolean;
+  /** Il bot è acceso. */
+  available: boolean;
+}
+
+/** Un codice per collegare Telegram: vale una volta sola, e uno nuovo annulla quello di prima. */
+export interface TelegramCode {
+  code: string;
+  /** `null` se il nome del bot non si legge: resta il testo da mandare. */
+  link: string | null;
+  expires_at: string;
 }
 
 /** Vale finché il server non ha detto il limite del ruolo. */
@@ -59,6 +77,8 @@ export const listGuestChats = () => http.get<{ chats: GuestChat[] }>('/guest/cha
 export const getGuestChat = (id: string) =>
   http.get<{ id: string; title: string; messages: GuestChatMessage[] }>(`/guest/chats/${encodeURIComponent(id)}`);
 export const deleteGuestChat = (id: string) => http.delete(`/guest/chats/${encodeURIComponent(id)}`);
+export const createTelegramCode = () => http.post<TelegramCode>('/guest/telegram');
+export const unlinkTelegram = () => http.delete('/guest/telegram');
 export const listGuestRequests = () => http.get<{ requests: GuestRequest[] }>('/guest/requests').then((r) => r.requests);
 
 export interface GuestTurn {
