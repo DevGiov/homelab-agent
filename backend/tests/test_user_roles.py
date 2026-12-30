@@ -11,7 +11,7 @@ import pytest
 from app.agent import guest_gate
 from app.api import agent_runner
 from app.core.config import settings
-from app.memory import incognito_store
+from app.memory import incognito_store, profile
 from app.registry.manager import get_registry_manager
 from app.security import approvals, audit_log, flows, policy
 from app.security.flows import Label
@@ -327,6 +327,13 @@ def test_a_tool_that_can_no_longer_be_given_does_not_run(owner, role, player, se
     assert owner.post(f"/v1/user-requests/{wanted}/approve").json()["request"]["status"] == "failed" and servers.calls == []
 
 
+def test_a_tool_that_became_infrastructure_does_not_run(owner, role, player, servers, monkeypatch):
+    from app.security import auto_review
+    wanted = request_of(owner, role)
+    monkeypatch.setattr(auto_review, "tool_class", lambda name: "host")
+    assert owner.post(f"/v1/user-requests/{wanted}/approve").json()["request"]["status"] == "failed" and servers.calls == []
+
+
 def test_a_user_sees_only_its_own_requests_and_they_go_with_it(owner, role, player):
     request_of(owner, role)
     other = join(owner, role, "Olmo")
@@ -345,7 +352,10 @@ def test_without_a_user_there_is_no_request(role):
 
 def test_the_model_has_the_tools_of_the_role_and_nothing_of_the_admin(owner, player, model, monkeypatch):
     _seed_admin_data(monkeypatch)
-    say(player, "Com'è il server?")
+    try:
+        say(player, "Com'è il server?")
+    finally:
+        profile.save_profile("")  # gli altri test non lo devono trovare
     offered = [{t["function"]["name"] for t in c["tools"]} for c in model.calls if c["tools"]]
     assert offered and all(names == {"web_search", STATE, GIVE} for names in offered)
     prompts = "\n".join(c["text"] + json.dumps(c["tools"], ensure_ascii=False) for c in model.calls)
@@ -448,6 +458,9 @@ def test_a_chat_deleted_during_the_turn_does_not_come_back(owner, player, model)
     model.hold.set()
     turn.join(10)
     assert result and chats.list_chats(user_id()) == []
+    assert chats.append(user_id(), chat, "assistant", "tardi", "public") is False
+    owner.delete(f"/v1/auth/users/{(gone := user_id())}")
+    assert chats.append(gone, chat, "assistant", "tardi", "public") is False and not chats._folder(gone).exists()
 
 
 def test_the_labels_come_back_with_the_chat(owner, player, model):
