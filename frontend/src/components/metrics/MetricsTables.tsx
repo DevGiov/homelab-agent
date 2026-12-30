@@ -1,6 +1,6 @@
 import React from 'react';
-import type { ModelStats, RoleStats, ToolStats, TurnRecord } from '../../api/metrics';
-import { effortSummary, fallbackSummary } from './fallbacks';
+import type { ModelStats, RoleStats, ServerErrorStats, ToolStats, TurnRecord } from '../../api/metrics';
+import { effortSummary, errorKindSummary, fallbackSummary } from './fallbacks';
 import { formatCompact, formatDateTime, formatDuration, formatMoney, formatPct, formatRate } from '../../utils/metricsFormat';
 
 interface Column<T> {
@@ -95,6 +95,8 @@ export const RolesTable: React.FC<{ roles: RoleStats[] }> = ({ roles }) => (
         },
       },
       { label: 'Durata p50', numeric: true, render: (r) => formatDuration(r.p50_ms) },
+      { label: 'Velocità generazione', numeric: true, render: (r) => formatRate(r.gen_tok_s) },
+      { label: 'Velocità prompt', numeric: true, render: (r) => formatRate(r.prompt_tok_s) },
       { label: 'Costo', numeric: true, render: (r) => formatMoney(r.cost_usd) },
       {
         label: 'Ripieghi',
@@ -103,6 +105,38 @@ export const RolesTable: React.FC<{ roles: RoleStats[] }> = ({ roles }) => (
           return text ? <span className="text-amber-400">{text}</span> : <span className="text-fg-muted">—</span>;
         },
       },
+    ]}
+  />
+);
+
+export const ServerErrorsTable: React.FC<{ providers: ServerErrorStats[] }> = ({ providers }) => (
+  <Table
+    title="Errori del server"
+    rows={providers}
+    rowKey={(p) => p.provider}
+    empty="Nessun errore registrato nella finestra."
+    columns={[
+      { label: 'Provider', render: (p) => <span className="text-fg-muted">{p.provider}</span> },
+      { label: 'Errori', numeric: true, render: (p) => errorsCell(p.errors) },
+      { label: 'Tipo', render: (p) => errorKindSummary(p.kinds) || <span className="text-fg-muted">—</span> },
+      { label: "Fermate dall'utente", numeric: true, render: (p) => formatCompact(p.stopped) },
+    ]}
+  />
+);
+
+/** La velocità di un modello locale quando la chiamata è partita da sola o con altre in corso. */
+export const ConcurrencyTable: React.FC<{ models: ModelStats[] }> = ({ models }) => (
+  <Table
+    title="Da sola / insieme ad altre"
+    rows={models.filter((m) => m.alone.calls + m.together.calls > 0)}
+    rowKey={(m) => `${m.provider}/${m.model}`}
+    empty="Nessun dato nella finestra."
+    columns={[
+      { label: 'Modello', render: (m) => <span className="font-medium">{m.model}</span> },
+      { label: 'Da sola', numeric: true, render: (m) => formatCompact(m.alone.calls) },
+      { label: 'Velocità da sola', numeric: true, render: (m) => formatRate(m.alone.gen_tok_s) },
+      { label: 'Insieme', numeric: true, render: (m) => formatCompact(m.together.calls) },
+      { label: 'Velocità insieme', numeric: true, render: (m) => formatRate(m.together.gen_tok_s) },
     ]}
   />
 );

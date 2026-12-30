@@ -91,6 +91,12 @@ def init_metrics_db() -> None:
         # Ragionamento (docs/reasoning/REASONING_EFFORT_DESIGN.md): il livello astratto chiesto dalla fase, il controllo
         # inviato al server (livello del template, `budget:N`, `off`) e i token di ragionamento (dichiarati o stimati)
         ensure_columns(conn, "llm_calls", {"effort": "TEXT", "effort_sent": "TEXT", "reasoning_tokens": "INTEGER"})
+        # Statistiche (report.summary): attesa del primo pezzo, attesa del caricamento del modello (NULL: era già caricato),
+        # altre chiamate locali in corso alla partenza (0: da sola) e tipo dell'errore (app.llm.llm_errors)
+        ensure_columns(conn, "llm_calls", {"first_token_ms": "INTEGER", "load_ms": "INTEGER", "concurrent": "INTEGER",
+                                           "error_type": "TEXT"})
+        # Attesa del primo pezzo della risposta mandato a chi ha chiesto
+        ensure_columns(conn, "turns", {"first_answer_ms": "INTEGER"})
 
 
 def _insert(table: str, row: Dict[str, Any]) -> None:

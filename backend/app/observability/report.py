@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from app.llm.llm_errors import TYPE_STOPPED
 from app.observability import store
 from app.security import audit_log
 
@@ -30,6 +31,34 @@ def _llm_speeds(calls: Iterable[Dict[str, Any]]) -> Dict[str, Optional[float]]:
         "gen_tok_s": rate(sum(c["completion_tokens"] for c in timed), sum(c["completion_ms"] or 0 for c in timed)),
         "cache_hit_pct": round(100 * sum(c["cached_tokens"] for c in timed) / prompt_total, 1) if prompt_total else None,
     }
+
+
+def _waits(values: Iterable[Optional[int]]) -> Dict[str, Optional[float]]:
+    """Quante attese sono registrate e i loro percentili; le righe senza il dato non contano."""
+    known = [v for v in values if v is not None]
+    return {"count": len(known), "p50_ms": percentile(known, 0.5), "p95_ms": percentile(known, 0.95)}
+
+
+def _concurrency(calls: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Le chiamate con i tempi di llama.cpp partite da sole o con altre in corso, e la velocità di generazione di ognuna."""
+    timed = [c for c in calls if c["prompt_ms"] is not None and c["concurrent"] is not None]
+    groups = {"alone": [c for c in timed if c["concurrent"] == 0], "together": [c for c in timed if c["concurrent"] > 0]}
+    return {name: {"calls": len(rows), "gen_tok_s": _llm_speeds(rows)["gen_tok_s"]} for name, rows in groups.items()}
+
+
+def _server_errors(calls: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Per provider: gli errori per tipo e, a parte, le chiamate fermate da chi le ha chieste (non sono errori). Le righe
+    senza tipo (riuscite, o di prima che si salvasse) non contano."""
+    by_provider: Dict[str, Dict[str, int]] = defaultdict(lambda: defaultdict(int))
+    for c in calls:
+        if c["error_type"]:
+            by_provider[c["provider"] or "?"][c["error_type"]] += 1
+    result = []
+    for provider, counts in sorted(by_provider.items()):
+        kinds = {kind: n for kind, n in counts.items() if kind != TYPE_STOPPED}
+        result.append({"provider": provider, "errors": sum(kinds.values()), "kinds": kinds,
+                       "stopped": counts.get(TYPE_STOPPED, 0)})
+    return result
 
 
 def _cost(calls: Iterable[Dict[str, Any]]) -> float:
@@ -70,6 +99,7 @@ def _turns_block(turns: List[Dict[str, Any]]) -> Dict[str, Any]:
         "max_ms": max(durations) if durations else None,
         "tool_calls": sum(t["tool_calls"] for t in turns),
         "tool_errors": sum(t["tool_errors"] for t in turns),
+        "first_answer": _waits(t["first_answer_ms"] for t in turns),
     }
 
 
@@ -114,6 +144,7 @@ def summary(hours: float) -> Dict[str, Any]:
             "completion_tokens": sum(r["completion_tokens"] for r in rows),
             "cost_usd": _cost(rows),
             **_llm_speeds(rows),
+            **_concurrency(rows),
         }
         for (provider, model), rows in sorted(by_model.items(), key=lambda item: (-len(item[1]), item[0]))
     ]
@@ -134,6 +165,7 @@ def summary(hours: float) -> Dict[str, Any]:
             "cost_usd": _cost(rows),
             "fallbacks": _fallbacks(rows),
             "efforts": _efforts(rows),
+            **_llm_speeds(rows),
         }
         for role, rows in sorted(by_role.items(), key=lambda item: -len(item[1]))
     ]
@@ -150,7 +182,10 @@ def summary(hours: float) -> Dict[str, Any]:
             "cost_usd": _cost(calls),
             "fallbacks": _fallbacks(calls),
             **_llm_speeds(calls),
+            "first_token": _waits(c["first_token_ms"] for c in calls),
+            "cold_starts": _waits(c["load_ms"] for c in calls),
         },
+        "server_errors": _server_errors(calls),
         "models": models,
         "roles": roles,
         "tools": audit_log.tool_stats(since)[:15],

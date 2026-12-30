@@ -13,8 +13,20 @@ PARAMETER_REJECTED = "parameter_rejected"  # il modello non accetta un parametro
 OVERLOADED = "overloaded"  # sovraccarico, limite di richieste, timeout, rete: riprovare può bastare
 SERVER_ERROR = "server_error"  # il server ha fallito a metà dello stream: il provider riprova una volta
 
+# Il tipo di un errore per le statistiche (metrics.db, `llm_calls.error_type`): breve, stabile e senza testo del server,
+# quindi si salva anche di un turno in incognito. Una risposta HTTP è `http_<stato>`
+TYPE_TIMEOUT = "timeout"
+TYPE_CONNECTION = "connection"
+TYPE_STREAM = "stream"  # il server ha fallito o chiuso lo stream a metà della risposta
+TYPE_STOPPED = "stopped"  # fermata da chi l'ha chiesta: non è un errore del server
+TYPE_OTHER = "other"
+
 # Valori di `error.code` (formato OpenAI) con cui un 400 dice che un valore o un parametro non è accettato
 REJECTION_CODES = ("invalid_value", "unsupported_parameter")
+
+
+def http_type(status: int) -> str:
+    return f"http_{status}"
 
 
 @dataclass(frozen=True)

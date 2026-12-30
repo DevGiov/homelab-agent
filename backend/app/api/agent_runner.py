@@ -447,7 +447,8 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
         providers.turn_provider_var.set(provider)
         context_usage.begin_turn(sess, model, meta.get("task", ""))
         try:
-            with observe_turn(thread_id, "chat", stopped=sess.is_stopped) as turn:
+            with observe_turn(thread_id, "chat", stopped=sess.is_stopped,
+                              answered_at=lambda: sess.first_answer_at) as turn:
                 turn.mode = mode
                 result = resume_checkpoint(checkpoint, request_id, approved)
                 state = {"task": meta.get("task", ""), "thread_id": thread_id, "mode": mode, "provider": provider,
@@ -766,7 +767,8 @@ def _start_turn_locked(task: str, effective_thread_id: str, force_mode: Optional
         providers.turn_provider_var.set(provider)
         context_usage.begin_turn(sess, model, graph_task)
         try:
-            with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped) as turn:
+            with observe_turn(effective_thread_id, "chat", stopped=sess.is_stopped,
+                              answered_at=lambda: sess.first_answer_at) as turn:
                 final_state = (get_incognito_graph() if incognito else get_app_graph()).invoke(initial_state, config=cfg)
                 turn.mode = final_state.get("mode")
             delegated.update(final_state.get("delegated_task") or {})

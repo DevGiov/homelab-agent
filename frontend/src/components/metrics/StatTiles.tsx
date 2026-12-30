@@ -13,14 +13,14 @@ const Tile: React.FC<{ label: string; value: string; detail: string; alert?: boo
   </div>
 );
 
-/** Riepilogo della finestra: volume e esito dei turni, durata, velocità del modello, cache del prompt e costo. */
+/** Riepilogo della finestra: volume e esito dei turni, durata e attese, velocità del modello, cache del prompt e costo. */
 export const StatTiles: React.FC<{ summary: MetricsSummary }> = ({ summary }) => {
   const { turns, llm } = summary;
   const errors = turns.by_status.error ?? 0;
   const stopped = turns.by_status.stopped ?? 0;
   const fallbackCalls = Object.values(llm.fallbacks).reduce((sum, n) => sum + (n ?? 0), 0);
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 2xl:grid-cols-7 gap-2">
+    <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-2">
       <Tile
         label="Turni"
         value={formatCompact(turns.total)}
@@ -33,6 +33,21 @@ export const StatTiles: React.FC<{ summary: MetricsSummary }> = ({ summary }) =>
         alert={errors > 0}
       />
       <Tile label="Durata mediana" value={formatDuration(turns.p50_ms)} detail={`p95 ${formatDuration(turns.p95_ms)}`} />
+      <Tile
+        label="Attesa della risposta"
+        value={formatDuration(turns.first_answer.p50_ms)}
+        detail={`p95 ${formatDuration(turns.first_answer.p95_ms)} · turno`}
+      />
+      <Tile
+        label="Attesa della prima parola"
+        value={formatDuration(llm.first_token.p50_ms)}
+        detail={`p95 ${formatDuration(llm.first_token.p95_ms)} · chiamata`}
+      />
+      <Tile
+        label="Avvii a freddo"
+        value={llm.cold_starts.count ? formatCompact(llm.cold_starts.count) : '—'}
+        detail={llm.cold_starts.count ? `attesa mediana ${formatDuration(llm.cold_starts.p50_ms)}` : 'nessun caricamento registrato'}
+      />
       <Tile label="Generazione" value={formatRate(llm.gen_tok_s)} detail={`prompt ${formatRate(llm.prompt_tok_s)}`} />
       <Tile
         label="Prompt dalla cache"

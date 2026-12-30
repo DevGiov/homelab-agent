@@ -66,6 +66,8 @@ class StreamSession:
         # L'etichetta dei prompt che hanno scritto il testo trasmesso (app.agent.llm_calls): chi lo legge ad alta voce decide
         # con questa se dirlo. None: non si sa
         self.content_tag: Optional[flows.Tag] = None
+        # Quando (time.monotonic) è partito il primo pezzo del testo che è ancora la risposta, per le metriche del turno
+        self.first_answer_at: Optional[float] = None
         self.active_tool: Optional[str] = None
         self.plan_steps: Optional[List[str]] = None
         self.plan_structure: Optional[Dict[str, Any]] = None
@@ -244,8 +246,11 @@ class StreamSession:
                 self.reasoning_content += event.get("delta", "")
             elif ev_type == "content":
                 self.partial_content += event.get("delta", "")
+                if self.first_answer_at is None and event.get("delta"):
+                    self.first_answer_at = time.monotonic()
             elif ev_type == "content_reset":
                 self.partial_content = ""
+                self.first_answer_at = None  # quel testo non era la risposta
             elif ev_type == "approval_required":
                 self.approval = {k: v for k, v in event.items() if k != "type"}
             elif ev_type == "plan":

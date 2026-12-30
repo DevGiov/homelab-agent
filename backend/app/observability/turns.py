@@ -33,15 +33,19 @@ class TurnTrace:
     prompt_tokens: int = 0
     cached_tokens: int = 0
     completion_tokens: int = 0
+    # L'istante (time.monotonic) del primo pezzo della risposta mandato a chi ha chiesto; None se non si trasmette
+    answered_at: Optional[Callable[[], Optional[float]]] = None
 
 
 _current_turn: contextvars.ContextVar[Optional[TurnTrace]] = contextvars.ContextVar("current_turn", default=None)
 
 
 @contextmanager
-def observe_turn(key: str, source: str, stopped: Optional[Callable[[], bool]] = None) -> Iterator[TurnTrace]:
-    """Misura il blocco come un turno; un'eccezione lo registra come errore e prosegue. `stopped` segnala l'interruzione."""
-    trace = TurnTrace(key=key, source=source)
+def observe_turn(key: str, source: str, stopped: Optional[Callable[[], bool]] = None,
+                 answered_at: Optional[Callable[[], Optional[float]]] = None) -> Iterator[TurnTrace]:
+    """Misura il blocco come un turno; un'eccezione lo registra come errore e prosegue. `stopped` segnala l'interruzione,
+    `answered_at` dice quando è partito il primo pezzo della risposta (letto a fine turno)."""
+    trace = TurnTrace(key=key, source=source, answered_at=answered_at)
     token = _current_turn.set(trace)
     try:
         yield trace
@@ -76,6 +80,7 @@ def _stored_error(error: Optional[str]) -> Optional[str]:
 def _save_turn(trace: TurnTrace) -> None:
     try:
         tool_calls, tool_errors = audit_log.count_calls(trace.key, trace.started_at)
+        answered = trace.answered_at() if trace.answered_at else None
         store.insert_turn(
             {
                 "ts": trace.started_at,
@@ -93,6 +98,7 @@ def _save_turn(trace: TurnTrace) -> None:
                 "tool_calls": tool_calls,
                 "tool_errors": tool_errors,
                 "error": _stored_error(trace.error),
+                "first_answer_ms": None if answered is None else int((answered - trace.started) * 1000),
             }
         )
     except Exception as e:
@@ -117,6 +123,10 @@ def record_llm_call(
     effort: Optional[str] = None,
     effort_sent: Optional[str] = None,
     reasoning_tokens: Optional[int] = None,
+    first_token_ms: Optional[int] = None,
+    load_ms: Optional[int] = None,
+    concurrent: Optional[int] = None,
+    error_type: Optional[str] = None,
 ) -> None:
     """Registra una chiamata LLM e la somma al turno in corso, se c'è (le chiamate in background non ne hanno)."""
     trace = _current_turn.get()
@@ -156,6 +166,10 @@ def record_llm_call(
                 "effort": effort,
                 "effort_sent": effort_sent,
                 "reasoning_tokens": reasoning_tokens,
+                "first_token_ms": first_token_ms,
+                "load_ms": load_ms,
+                "concurrent": concurrent,
+                "error_type": error_type,
             }
         )
     except Exception as e:
