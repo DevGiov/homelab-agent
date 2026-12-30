@@ -7,7 +7,7 @@ Fase 2b di [USERS_DESIGN.md](USERS_DESIGN.md), seconda parte (30/12/2026). Finit
 ## 1. Due campi del ruolo
 
 - `telegram` (predefinito no): chi ha il ruolo può collegare il suo Telegram.
-- `alongside` (predefinito no): il suo turno può andare avanti mentre lavora l'amministratore, se il modello caricato ha almeno due posti (`parallel_slots`, letto quando il turno parte). Altrimenti vale la regola di prima: si ferma e lascia il posto. Una chiamata vocale lo ferma sempre. Lo ferma anche una chiamata a un modello locale diverso: i due si toglierebbero la memoria a vicenda. Un solo turno di utenti alla volta, come prima.
+- `alongside` (predefinito no): il suo turno può andare avanti mentre lavora l'amministratore, se il modello caricato ha almeno due posti (`parallel_slots`, letto quando il turno parte). Altrimenti vale la regola di prima: si ferma e lascia il posto. Una chiamata vocale lo ferma sempre. Lo ferma anche una chiamata a un modello locale diverso: i due si toglierebbero la memoria a vicenda. Un task dell'amministratore lo ferma se i posti sono meno di tre. Un solo turno di utenti alla volta, come prima.
 
 `admin` non li ha; per `guest` sono no.
 
@@ -15,13 +15,13 @@ Fase 2b di [USERS_DESIGN.md](USERS_DESIGN.md), seconda parte (30/12/2026). Finit
 
 - L'utente, dalla sua pagina, chiede un codice: 128 bit, vale 10 minuti e una volta sola; nel database c'è l'impronta. Un codice nuovo annulla quello di prima. La pagina lo dà come link `https://t.me/<bot>?start=<codice>` e come testo.
 - Il bot risponde a uno sconosciuto **solo** se manda `/start <codice>` con un codice valido, in una chat privata. A tutto il resto non risponde, come prima. Un codice sbagliato non riceve risposta.
-- Un Telegram è di un utente solo, e un utente ne ha uno solo. L'id di un utente ammesso del bot (`allowed_users`: l'amministratore) non si collega a nessuno.
-- Il collegamento finisce quando lo toglie l'utente o l'amministratore, l'utente è eliminato o scade, o il suo ruolo non ha più `telegram`. Si rilegge a ogni messaggio, e durante un turno.
+- Un Telegram è di un utente solo, e un utente ne ha uno solo: un codice nuovo dello stesso utente sposta il suo collegamento, il codice di un altro no (chi preme il link di un altro finirebbe a scrivere nelle sue conversazioni). L'id di un utente ammesso del bot (`allowed_users`: l'amministratore) non si collega a nessuno.
+- Il collegamento finisce quando lo toglie l'utente o l'amministratore, l'utente è eliminato o scade, cambia password, o il suo ruolo non ha più `telegram`; non torna da solo se il permesso torna. Si rilegge a ogni messaggio, e durante un turno.
 
 ## 3. Un messaggio di un utente
 
 - È un turno di `guest_runner`: stesso ruolo, stessi limiti, stessa quota, stesse richieste. **Non passa mai** da `ChannelHub.handle_inbound`, che è la strada dell'amministratore (comandi, task, progetti, appunti, approvazioni).
-- Solo testo. Comandi: `/new` (anche `/nuova`, `/clear`), `/stop`, `/help`. I pulsanti mandati da un utente non valgono.
+- Solo testo. Comandi: `/new` (anche `/nuova`, `/clear`), `/stop`, `/help`. I pulsanti mandati da un utente non valgono, e un messaggio inoltrato non è un comando.
 - Se il ruolo conserva, la conversazione è tra quelle salvate e si ritrova nella sua pagina; `/new` ne comincia un'altra. Se no, sta in memoria.
 - La risposta è un'uscita di dati: oltre il livello di Telegram arriva solo un avviso con il link alla pagina.
 - Occupato, quota finita, messaggio troppo lungo: la frase di sempre.
@@ -65,3 +65,5 @@ Ogni «solo», «mai» e «non» ha un test. In più: due utenti con lo stesso c
 ## 9. Com'è stato provato
 
 Su una copia usa e getta, con il modello locale vero (due posti), una Bot API finta e un server MCP finto (30/12/2026): collegamento, risposta, richiesta con i pulsanti, tocco dell'utente senza effetto, approvazione eseguita una volta, esito a tutti e due, `/task` trattato come testo. Con `alongside` l'utente ha avuto la risposta in 1,8 s mentre l'amministratore riceveva una storia di 3.800 caratteri; senza, «L'assistente è occupato». Non provato: il Telegram vero di una seconda persona.
+
+**Revisione indipendente** (30/12/2026): nessuna strada verso ciò che è dell'amministratore o di un altro utente; tredici difetti, tutti corretti con un test. I più importanti: la password nuova non scollegava Telegram, caratteri che non si vedono nella richiesta da approvare, risposta persa se intanto si salvavano le impostazioni.
