@@ -217,8 +217,20 @@ Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02
 | U2b–U4 | Editor dei ruoli, proprietario delle conversazioni, tool Minecraft, dati personali per utente, identità unica | Disegno; prossimo: 2b |
 | M1 | ~~Interfacce generate dal modello (`show_ui`) nella Web UI~~ | **Fatto** il 29/12/2026 ([contratto](../mobile/M1_SHOW_UI_CONTRACT.md)) |
 | M0, M2–M5 | App Android, orologio, registratore, iOS | Disegno ([MOBILE_DESIGN.md](../mobile/MOBILE_DESIGN.md)); M0 aspetta i dispositivi collegati |
-| X1 | Mappe: itinerari con più tappe, punti di interesse, risultati su una mappa in chat | Chiesto il 28/12/2026, da disegnare |
 | X2 | In chiamata, capire quando chi parla non si rivolge all'agente | Osservato nell'uso reale, da disegnare |
+
+## Fase X — Idee dell'utente
+
+Dagli appunti salvati fino al 30/12/2026. Ordine proposto, non ancora approvato.
+
+| # | Idea | Cosa c'è già | Primo passo utile | Peso |
+| :--- | :--- | :--- | :--- | :--- |
+| X3 | Più richieste insieme (modelli con 2 posti) | Conversazioni in parallelo dal 29/12; i lavori in background sul modello locale restano uno alla volta | Il numero di posti si legge dal modello caricato; un posto resta sempre alla chat, l'altro ai lavori e ai servizi interni | Piccolo |
+| X4 | Statistiche (token/s) | Pagina Metriche con la velocità media di generazione, e ogni chiamata salvata con tempi, ruolo e modello | Velocità per modello e per fase, attesa della prima parola, avvii a freddo, errori del server, una o due richieste insieme | Piccolo |
+| X5 | Revisione di sé: dalle conversazioni e dai log, regole e correzioni | L'analisi fatta a mano in [12-USAGE-2026-12-30.md](12-USAGE-2026-12-30.md), le procedure approvabili, i progetti con gli agenti di coding | Un'analisi settimanale sul modello locale che scrive proposte con le prove; l'utente approva, e una correzione approvata diventa un lavoro su un ramo. Non cambia da sola regole di sicurezza né codice | Medio |
+| X1 | Mappe e viaggi: tappe, punti di interesse lungo la strada, orari dal sito | `show_ui`, ricerca web, calendario | Percorso, tappe e ordine migliore con dati OpenStreetMap, mappa in chat; poi luoghi lungo il percorso; Google solo per traffico e orari, con un tetto di richieste | Grande |
+| X6 | Scout: articoli completi, uscite di rete | `papers_get` legge i PDF ad accesso aperto di alcune fonti; profili di uscita configurabili | Unpaywall, Europe PMC e CORE per trovare una copia legale da un DOI; stato e prova delle uscite. Sci-Hub escluso: distribuisce copie non autorizzate | Medio |
+| X7 | driftwm guidato dall'agente: aprire e disporre finestre, sfondo, interfacce | `driftwm msg` (JSON) legge e muove finestre, vista e segnalibri | Prova dell'utente sul PC in una finestra; poi un piccolo server MCP sul PC con apri, disponi, vai a | Medio, sperimentale |
 
 ## Storico
 
