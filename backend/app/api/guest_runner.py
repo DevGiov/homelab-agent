@@ -1,6 +1,7 @@
-"""Il turno di un ospite (docs/users/U3_GUEST_CONTRACT.md, 3 e 4), deciso tutto qui: dall'ospite arrivano il testo e quanti
-messaggi tenere; conversazione, provider, modalità e limiti li sceglie il server. La conversazione sta solo in memoria
-(`incognito_store`) e si dimentica quando la sessione si chiude."""
+"""Il turno di chi non è l'amministratore (docs/users/U3_GUEST_CONTRACT.md, 3 e 4; U4_ROLES_CONTRACT.md), deciso tutto qui:
+dall'utente arrivano il testo, quanti messaggi tenere e quale delle sue conversazioni; provider, modalità e limiti li sceglie il
+server dal ruolo. Durante il turno la conversazione sta solo in memoria (`incognito_store`) e si dimentica quando la sessione si
+chiude; se il ruolo le conserva, i testi vanno anche nel database dell'utente (`app.users.chats`)."""
 import asyncio
 import logging
 import queue
@@ -16,8 +17,10 @@ from app.agent.stream_session import HEARTBEAT_SECONDS, StreamSession, sse_data
 from app.api import agent_runner
 from app.channels import call
 from app.llm import providers
+from app.memory import incognito_store
+from app.security import flows
 from app.tasks import gate
-from app.users import roles, store
+from app.users import chats, grants, roles, store
 from app.users.auth import Caller
 
 logger = logging.getLogger("guest")
@@ -29,6 +32,8 @@ QUOTA_MESSAGE = "Per oggi i messaggi sono finiti: torna domani."
 # Ogni quanto si guarda se il turno ha passato il suo tempo o la sua sessione si è chiusa
 _CHECK_SECONDS = 1.0
 _POLL_SECONDS = 0.25
+# Quanto si aspetta che un turno fermato finisca di chiudersi, prima di salvarne la risposta
+_SAVE_WAIT_SECONDS = 15.0
 _MODE_PREFIX = re.compile(r"^\[Mode:\s*[A-Za-z]+\]\n?")
 
 
@@ -60,43 +65,93 @@ def _local_provider() -> str:
     raise _refused(409, "no_local_model", NO_LOCAL_MODEL_MESSAGE)
 
 
-def start(caller: Caller, text: str, keep: Optional[int]) -> StreamSession:
-    """Avvia il turno, o 409/429. Il controllo «è libero?», la quota e la partenza stanno sotto lo stesso lock."""
-    user, thread_id = caller.user, conversation_id(caller.session_id)
+# Quanti messaggi di una conversazione salvata tornano nel turno
+MAX_RELOADED = 40
+
+
+def _reload(thread_id: str, chat: Dict[str, Any]) -> None:
+    """La conversazione salvata in memoria, con le etichette di allora: ciò che uno strumento aveva letto resta com'era."""
+    incognito_store.delete(thread_id)
+    for message in chat["messages"][-MAX_RELOADED:]:
+        tag = flows.tag_of(message["label"], "conversazione", untrusted=True)
+        incognito_store.add(thread_id, message["sender"], message["text"], tag=tag.to_dict())
+
+
+def _mode(role: roles.Role) -> str:
+    return "ask" if set(role.tools or ()) <= {grants.WEB_SEARCH} else "act"
+
+
+def start(caller: Caller, text: str, keep: Optional[int], chat_id: Optional[str] = None) -> StreamSession:
+    """Avvia il turno, o 404/409/422/429. Il controllo «è libero?», la quota e la partenza stanno sotto lo stesso lock."""
+    user, role, thread_id = caller.user, caller.role, conversation_id(caller.session_id)
+    if len(text) > role.max_input_chars:
+        raise _refused(422, "too_long", f"Il messaggio è troppo lungo: al più {role.max_input_chars} caratteri.")
+    if chat_id is not None and not role.keep_days:
+        raise _refused(422, "not_kept", "Con questo accesso le conversazioni non si salvano.")
     provider = _local_provider()
     started: List[StreamSession] = []
     with guest_gate.lock:
         if busy():
             raise _refused(409, "busy", BUSY_MESSAGE)
-        if not store.take_turn(user.id, roles.GUEST.turns_per_day):
+        chats.purge(user.id, role.keep_days)
+        saved = chats.read(user.id, chat_id) if chat_id else None
+        if chat_id and saved is None:
+            raise _refused(404, "not_found", "Questa conversazione non c'è più.")
+        if not store.take_turn(user.id, role.turns_per_day):
             raise _refused(429, "quota", QUOTA_MESSAGE)
-        with roles.run_as(roles.GUEST, user.name):
+        if role.keep_days:
+            _reload(thread_id, saved or {"messages": []})
+            chat_id, keep = chat_id or chats.create(user.id, text), None
+        with roles.run_as(role, user.name, user.id, chat_id):
             # Priorità più bassa sul modello di casa: un turno dell'amministratore non si mette in coda dietro
             background = gate.background_var.set(lambda: bool(started) and started[0].is_stopped())
             try:
                 # Ragionamento basso, non spento: senza, sulle ricerche sbaglia di più e a volte risponde in inglese
                 sess = agent_runner.start_turn(
-                    text, thread_id, "ask", False, "low", None, True, "auto", None, "safest", None,
+                    text, thread_id, _mode(role), False, "low", None, True, "auto", None, "safest", None,
                     provider=provider, delegation="never", incognito_keep=keep)
             except agent_runner.ThreadBusyError:
                 raise _refused(409, "busy", BUSY_MESSAGE) from None
             finally:
                 gate.background_var.reset(background)
+        if chat_id:
+            chats.append(user.id, chat_id, "user", text, _label(thread_id, "user"))
         started.append(sess)
+        sess.guest_role, sess.guest_chat = role, chat_id
         guest_gate.register(sess)
-    threading.Thread(target=_watch, args=(sess, caller), daemon=True, name="guest-watch").start()
+    threading.Thread(target=_watch, args=(sess, caller, role, chat_id), daemon=True, name="guest-watch").start()
     return sess
 
 
-def _watch(sess: StreamSession, caller: Caller) -> None:
-    """Ferma il turno che dura troppo o la cui sessione non vale più (anche chiusa da un altro processo)."""
-    deadline = time.monotonic() + roles.GUEST.turn_seconds
+def _last(thread_id: str, sender: str) -> Optional[Dict[str, Any]]:
+    return next((m for m in reversed(incognito_store.history(thread_id)) if m["role"] == sender), None)
+
+
+def _label(thread_id: str, sender: str) -> str:
+    """L'etichetta del messaggio in memoria; se non c'è più, la più alta che può avere."""
+    return str((_last(thread_id, sender) or {}).get("sensitivity") or flows.Label.PRIVATE.key)
+
+
+def _watch(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Optional[str]) -> None:
+    """Ferma il turno che dura troppo o la cui sessione non vale più (anche chiusa da un altro processo); alla fine salva la
+    risposta, se il ruolo la conserva."""
+    deadline = time.monotonic() + role.turn_seconds
     while not sess.delivered.wait(_CHECK_SECONDS):
         if time.monotonic() >= deadline:
             guest_gate.halt(sess, guest_gate.TIMEOUT)
         elif caller.revoked():
             sess.halted = guest_gate.REVOKED
             agent_runner.discard_incognito(sess.thread_id)
+    if chat_id is None:
+        return
+    end = time.monotonic() + _SAVE_WAIT_SECONDS
+    while agent_runner.thread_has_active_turn(sess.thread_id) and time.monotonic() < end:
+        time.sleep(0.05)
+    history = incognito_store.history(sess.thread_id)
+    # L'ultimo messaggio è la risposta solo se il turno ne ha lasciata una, anche a metà
+    if history and history[-1]["role"] == "assistant":
+        text = _MODE_PREFIX.sub("", history[-1]["content"]).strip()
+        chats.append(caller.user.id, chat_id, "assistant", text, str(history[-1].get("sensitivity") or flows.Label.PRIVATE.key))
 
 
 def stop(session_id: str) -> None:
@@ -132,7 +187,7 @@ def _final(response: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return _failed() if (response or {}).get("isError") or not text else _answer(text)
 
 
-def _visible(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _visible(item: Dict[str, Any], role: roles.Role = roles.GUEST) -> Optional[Dict[str, Any]]:
     """Ciò che di un evento arriva all'ospite, o niente. Si ricostruisce da capo: un campo nuovo di un evento non passa da
     solo. Traccia, ragionamento, modello, metriche, id e testi di errore restano qui."""
     kind = item.get("type")
@@ -140,10 +195,10 @@ def _visible(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return {"type": "content", "delta": str(item.get("delta") or "")}
     if kind == "content_reset":
         return {"type": "content_reset"}
-    if kind == "step" and item.get("phase") == "start" and item.get("tool") in roles.GUEST.tools:
-        return {"type": "step", "tool": item["tool"]}
+    if kind == "step" and item.get("phase") == "start" and item.get("tool") in role.tools:
+        return {"type": "step", "tool": item["tool"], "title": grants.title(item["tool"])}
     if kind == "retrieval" and item.get("event") == "web_prefetch.started":
-        return {"type": "step", "tool": "web_search"}
+        return {"type": "step", "tool": grants.WEB_SEARCH, "title": grants.title(grants.WEB_SEARCH)}
     if kind == "final":
         return _final(item.get("response"))
     if kind == "error":
@@ -169,7 +224,10 @@ async def stream(sess: StreamSession, is_disconnected: Callable[[], Awaitable[bo
     """Il flusso SSE di un turno per l'ospite. Chi si scollega non ha modo di riagganciarsi: il turno si ferma e libera il
     posto."""
     sub, snapshot = sess.attach(True)
+    role = sess.guest_role or roles.GUEST
     try:
+        if sess.guest_chat:
+            yield sse_data({"type": "chat", "id": sess.guest_chat})
         if snapshot and snapshot.get("content"):
             yield sse_data({"type": "content", "delta": snapshot["content"]})
         last_sent = time.monotonic()
@@ -186,7 +244,7 @@ async def stream(sess: StreamSession, is_disconnected: Callable[[], Awaitable[bo
                 continue
             if item is None or (item.get("type") == "status" and item.get("status") == "stopped"):
                 break
-            event = _visible(item)
+            event = _visible(item, role)
             if event is not None:
                 last_sent = time.monotonic()
                 ended = event["type"] in ("final", "error")

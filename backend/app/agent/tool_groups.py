@@ -30,6 +30,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Collection, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
+from app.users import roles as user_roles
+
 logger = logging.getLogger("tool_groups")
 
 # Sempre inviati (descrizioni brevi): la lettura della memoria, perché la richiesta può dipendere da ciò che l'utente ha
@@ -192,7 +194,7 @@ def narrowed_names(available: Sequence[Dict[str, Any]], groups: Optional[Sequenc
                    allowed_registries: Iterable[str], recent_tools: Collection[str] = (), task: str = "") -> Optional[List[str]]:
     """I nomi dei tool da inviare al primo passo (nell'ordine del catalogo), o None per inviarli tutti.
     `groups`: la scelta del router (None = nessuna decisione)."""
-    if groups is None:
+    if groups is None or user_roles.current() is not None:  # un ruolo ha già solo i suoi, e il router non conosce i gruppi
         return None
     names = [str(t.get("name") or "") for t in available]
     try:

@@ -79,6 +79,11 @@ class GuestRequest(_Body):
     password: NewPassword
     # Da dire sempre: un accesso senza scadenza non deve nascere per dimenticanza
     expires_in_days: Optional[Annotated[int, Field(ge=1, le=90)]]
+    role: Annotated[str, Field(max_length=40)] = roles.GUEST.id
+
+
+class RoleChange(_Body):
+    role: Annotated[str, Field(max_length=40)]
 
 
 class GuestPassword(_Body):
@@ -257,7 +262,7 @@ def _guest(user_id: str) -> store.User:
 
 
 def _listed(user: store.User) -> Dict[str, Any]:
-    return {"id": user.id, "name": user.name, "role": roles.role_of(user.role).id, "expires_at": user.expires_at,
+    return {"id": user.id, "name": user.name, "role": roles.role_of(user.role).id, "role_label": roles.role_of(user.role).label, "expires_at": user.expires_at,
             "expired": user.expired(), "last_access_at": user.last_access_at, "turns_today": store.turns_used(user.id)}
 
 
@@ -266,14 +271,30 @@ def users() -> Dict[str, Any]:
     return {"users": [_listed(user) for user in store.list_users()]}
 
 
+def _assignable(role_id: str) -> str:
+    """Un ruolo che esiste e non è quello dell'amministratore: da qui non ne nasce un secondo."""
+    if role_id == roles.ADMIN.id or roles.role_of(role_id).id != role_id:
+        raise _error(422, "bad_role", "Questo ruolo non c'è, o non si può assegnare.")
+    return role_id
+
+
+@router.put("/users/{user_id}/role", dependencies=[Depends(in_browser)])
+def change_role(user_id: str, body: RoleChange) -> Dict[str, Any]:
+    """Vale subito, anche per un turno in corso (`roles.current_now`)."""
+    user, role_id = _guest(user_id), _assignable(body.role)
+    store.set_role(user.id, role_id)
+    _log("user_role", name=user.name, role=roles.role_of(role_id).label)
+    return {"user": _listed(_guest(user_id))}
+
+
 @router.post("/users", status_code=201, dependencies=[Depends(in_browser)])
 def create_guest(body: GuestRequest) -> Dict[str, Any]:
-    """Un ospite: un secondo amministratore non si crea da qui."""
+    """Un utente con un ruolo: un secondo amministratore non si crea da qui."""
     try:
-        user = store.create_guest(body.name, body.password, body.expires_in_days)
+        user = store.create_guest(body.name, body.password, body.expires_in_days, _assignable(body.role))
     except store.Exists:
         raise _error(409, "exists", "C'è già un utente con questo nome.") from None
-    _log("guest_create", name=user.name, expires_in_days=body.expires_in_days)
+    _log("guest_create", name=user.name, expires_in_days=body.expires_in_days, role=roles.role_of(user.role).label)
     return {"user": _listed(user)}
 
 

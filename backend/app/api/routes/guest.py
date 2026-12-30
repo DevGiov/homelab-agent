@@ -1,4 +1,5 @@
-"""Le route di un ospite (U3_GUEST_CONTRACT, 3): le sole, con `me` e `logout`, che accettano la sua sessione."""
+"""Le route di chi non è l'amministratore (U3_GUEST_CONTRACT, 3; U4_ROLES_CONTRACT, 4): le sole, con `me` e `logout`, che
+accettano la sua sessione. L'utente viene dalla sessione: di una conversazione o richiesta di un altro si legge 404."""
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -10,30 +11,35 @@ from app.agent.stream_session import SSE_HEADERS
 from app.api import guest_runner
 from app.api.deps import rate_limited, signed_in
 from app.api.routes.auth import Discreet
-from app.users import roles, store
+from app.users import chats, grants, requests, roles, store
 from app.users.auth import Caller
 
 router = APIRouter(prefix="/v1/guest", tags=["guest"], route_class=Discreet)
 
 
 def guest_caller(caller: Caller = Depends(signed_in)) -> Caller:
-    """Solo un ospite entrato dal browser: l'amministratore usa le sue route, e la conversazione nasce dalla sessione."""
-    if caller.role.id != roles.GUEST.id or not caller.session_id:
+    """Solo chi è entrato dal browser e non è l'amministratore, che usa le sue route: la conversazione nasce dalla sessione."""
+    if caller.role is roles.ADMIN or not caller.session_id:
         raise HTTPException(status_code=403, detail={"code": "not_a_guest", "message": "Questa pagina è degli ospiti."})
     return caller
 
 
+MAX_INPUT_CHARS = 8000  # il più alto che un ruolo può avere
+
+
 class GuestMessage(BaseModel):
-    """Testo e quanti messaggi tenere, nient'altro: thread, modello, immagini e modalità non si scelgono."""
+    """Testo, quanti messaggi tenere e quale delle proprie conversazioni salvate, nient'altro: thread, modello, immagini e
+    modalità non si scelgono. Il limite di lunghezza è del ruolo (`guest_runner.start`)."""
     model_config = ConfigDict(extra="forbid")
     text: str
     keep: Optional[int] = Field(default=None, ge=0)
+    chat: Optional[str] = Field(default=None, max_length=64)
 
     @field_validator("text")
     @classmethod
     def _text(cls, value: str) -> str:
-        if len(value) > roles.GUEST.max_input_chars:
-            raise ValueError(f"al più {roles.GUEST.max_input_chars} caratteri")
+        if len(value) > MAX_INPUT_CHARS:
+            raise ValueError(f"al più {MAX_INPUT_CHARS} caratteri")
         if not value.strip():
             raise ValueError("manca il testo")
         return value.strip()
@@ -41,8 +47,11 @@ class GuestMessage(BaseModel):
 
 @router.get("")
 def status(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
-    limit = roles.GUEST.turns_per_day
-    return {"name": caller.user.name, "assistant_name": identity.current().name,
+    role = caller.role
+    limit = role.turns_per_day
+    return {"role_label": role.label, "max_input_chars": role.max_input_chars, "keep_days": role.keep_days,
+            "tools": [{"title": grants.title(name), "access": access} for name in role.tools if (access := grants.access(role, name))],
+            "name": caller.user.name, "assistant_name": identity.current().name,
             "turns_left": max(0, limit - store.turns_used(caller.user.id)), "turns_per_day": limit,
             "expires_at": caller.user.expires_at, "busy": guest_runner.busy()}
 
@@ -50,7 +59,7 @@ def status(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
 @router.post("/message")
 @rate_limited
 def message(body: GuestMessage, request: Request, caller: Caller = Depends(guest_caller)):
-    sess = guest_runner.start(caller, body.text, body.keep)
+    sess = guest_runner.start(caller, body.text, body.keep, body.chat)
     return StreamingResponse(guest_runner.stream(sess, request.is_disconnected), media_type="text/event-stream",
                              headers=SSE_HEADERS)
 
@@ -63,3 +72,35 @@ def stop(caller: Caller = Depends(guest_caller)) -> None:
 @router.delete("/chat", status_code=204)
 def forget(caller: Caller = Depends(guest_caller)) -> None:
     guest_runner.forget(caller.session_id)
+
+
+# --- Conversazioni salvate e richieste ---
+
+def _not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail={"code": "not_found", "message": "Questa conversazione non c'è più."})
+
+
+@router.get("/chats")
+def saved_chats(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
+    chats.purge(caller.user.id, caller.role.keep_days)
+    return {"chats": chats.list_chats(caller.user.id)}
+
+
+@router.get("/chats/{chat_id}")
+def saved_chat(chat_id: str, caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
+    chat = chats.read(caller.user.id, chat_id) if caller.role.keep_days else None
+    if chat is None:
+        raise _not_found()
+    return {"id": chat["id"], "title": chat["title"],
+            "messages": [{"from": m["sender"], "text": m["text"], "at": m["at"]} for m in chat["messages"]]}
+
+
+@router.delete("/chats/{chat_id}", status_code=204)
+def delete_chat(chat_id: str, caller: Caller = Depends(guest_caller)) -> None:
+    if not chats.delete(caller.user.id, chat_id):
+        raise _not_found()
+
+
+@router.get("/requests")
+def own_requests(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
+    return {"requests": requests.of_user(caller.user.id)}

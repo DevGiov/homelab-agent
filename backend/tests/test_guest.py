@@ -208,7 +208,7 @@ def user_row(user_id, **values):
 def test_the_guest_knows_its_role(owner, guest):
     assert guest.get("/v1/auth/me").json()["role"] == "guest"
     assert owner.get("/v1/auth/me").json()["role"] == "admin"
-    assert roles.GUEST.tools == {"web_search"}
+    assert roles.GUEST.tools == {"web_search": "free"}
     assert (roles.GUEST.turns_per_day, roles.GUEST.turn_seconds, roles.GUEST.max_input_chars) == (30, 120, 2000)
 
 
@@ -269,7 +269,7 @@ def test_a_guest_has_no_named_keys(owner):
 def test_every_route_refuses_a_guest(owner, guest):
     """Una route nuova è chiusa agli ospiti da sola: si apre solo se sta in questo elenco."""
     open_to_guests = OPEN | {"/v1/auth/me", "/v1/auth/logout", "/v1/guest", "/v1/guest/message", "/v1/guest/stop",
-                             "/v1/guest/chat"}
+                             "/v1/guest/chat", "/v1/guest/chats", "/v1/guest/chats/{chat_id}", "/v1/guest/requests"}
     checked = 0
     for route in _routes():
         if route.path in open_to_guests:
@@ -328,7 +328,9 @@ def test_a_guest_can_leave(guest):
 
 def test_what_a_guest_sees(owner, guest, monkeypatch):
     status = guest.get("/v1/guest").json()
-    assert set(status) == {"name", "assistant_name", "turns_left", "turns_per_day", "expires_at", "busy"}
+    assert set(status) == {"name", "assistant_name", "turns_left", "turns_per_day", "expires_at", "busy", "role_label",
+                           "max_input_chars", "keep_days", "tools"}
+    assert status["tools"] == [{"title": "Cerca sul web", "access": "free"}] and status["keep_days"] == 0
     assert (status["name"], status["turns_left"], status["turns_per_day"], status["busy"]) == ("Ospite", 30, 30, False)
     assert status["expires_at"]
 
@@ -355,7 +357,7 @@ def test_the_search_shows_only_its_name(guest, model, monkeypatch):
     model.tool_calls = [("web_search", {"query": "meteo settimana"})]
     out = ask(guest)
     assert seen == ["meteo domani", "meteo settimana"]
-    assert [e for e in out if e["type"] == "step"] == [{"type": "step", "tool": "web_search"}] * 2
+    assert [e for e in out if e["type"] == "step"] == [{"type": "step", "tool": "web_search", "title": "Cerca sul web"}] * 2
     assert {e["type"] for e in out} <= {"step", "content", "content_reset", "final"}
     assert out[-1]["response"] == {"response": ANSWER}
 

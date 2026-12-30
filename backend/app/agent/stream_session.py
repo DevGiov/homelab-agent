@@ -102,6 +102,9 @@ class StreamSession:
         self._lock = threading.RLock()
         # Scatta quando il turno ha consegnato `final`, `error` o la sentinella, o è stato fermato: chi deve lavorare
         # "dopo la risposta" (memoria del turno) aspetta questo
+        # Il turno di chi non è l'amministratore: il suo ruolo e la sua conversazione salvata (app.api.guest_runner)
+        self.guest_role: Optional[roles.Role] = None
+        self.guest_chat: Optional[str] = None
         self.delivered = threading.Event()
         # Solo `create_session` conta il turno per il lavoro in background; la chiusura è una sola (final, errore, stop,
         # sentinella, sessione sostituita o tolta)

@@ -1,17 +1,19 @@
 """Utenti, sessioni e chiavi con nome, in `users.db`. Di sessioni e chiavi si salva solo l'impronta: il valore lo vede una
 volta chi lo riceve. Un'altra copia del processo (`python -m app.users`) può cambiare questi dati: si rileggono sempre."""
 import hashlib
+import json
 import secrets
 import sqlite3
 import uuid
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
-from app.users import passwords, roles
+from app.users import chats, passwords, roles
 
 SESSION_IDLE = timedelta(days=30)
 SESSION_MAX = timedelta(days=90)
@@ -27,7 +29,7 @@ class User:
     password_changed_at: str
     password_hash: str = field(repr=False)
     role: str = roles.ADMIN.id
-    expires_at: Optional[str] = None  # solo per un ospite; None = mai
+    expires_at: Optional[str] = None  # mai per un amministratore; None = non scade
     last_access_at: Optional[str] = None
 
     def expired(self) -> bool:
@@ -105,6 +107,24 @@ def init_db() -> None:
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS roles (
+                id TEXT PRIMARY KEY,
+                label TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                spec_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS user_requests (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                chat_id TEXT,
+                tool TEXT NOT NULL,
+                arguments_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                outcome TEXT,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                decided_at TEXT
+            );
             CREATE TABLE IF NOT EXISTS guest_turns (
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 day TEXT NOT NULL,
@@ -169,10 +189,12 @@ def by_id(user_id: str) -> Optional[User]:
         return _user(conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone())
 
 
-def create_guest(name: str, password: str, expires_in_days: Optional[int]) -> User:
-    """Un ospite: il solo utente che si crea oltre al primo. `Exists` se il nome c'è già."""
+def create_guest(name: str, password: str, expires_in_days: Optional[int], role: str = roles.GUEST.id) -> User:
+    """Un utente oltre al primo, mai amministratore. `Exists` se il nome c'è già."""
+    if roles.role_of(role) is roles.ADMIN:
+        raise NotAllowed
     now = _now()
-    user = User(uuid.uuid4().hex, name, _iso(now), _iso(now), passwords.hash_password(password), role=roles.GUEST.id,
+    user = User(uuid.uuid4().hex, name, _iso(now), _iso(now), passwords.hash_password(password), role=role,
                 expires_at=_iso(now + timedelta(days=expires_in_days)) if expires_in_days else None)
     try:
         with closing(_connect()) as conn, conn:
@@ -198,7 +220,74 @@ def delete_guest(user_id: str) -> bool:
         closed = _delete_sessions(conn, "user_id = ?", (user_id,))
         conn.execute("DELETE FROM users WHERE id = ?", (user_id,))
     _closed(closed)
+    chats.forget_user(user_id)
     return True
+
+
+# --- Ruoli creati dalla Web UI (U4_ROLES_CONTRACT, 1) ---
+
+_SPEC = ("turns_per_day", "turn_seconds", "max_input_chars", "max_answer_tokens", "keep_days")
+
+
+def _role(row: Optional[sqlite3.Row]) -> Optional[roles.Role]:
+    if row is None:
+        return None
+    spec = json.loads(row["spec_json"])
+    tools = {str(k): (roles.FREE if v == roles.FREE else roles.ASK) for k, v in (spec.get("tools") or {}).items()}
+    return roles.Role(row["id"], row["label"], tools=MappingProxyType(tools), **{k: int(spec[k]) for k in _SPEC})
+
+
+def saved_role(role_id: str) -> Optional[roles.Role]:
+    with closing(_connect()) as conn:
+        return _role(conn.execute("SELECT * FROM roles WHERE id = ?", (role_id,)).fetchone())
+
+
+def saved_roles() -> List[roles.Role]:
+    with closing(_connect()) as conn:
+        return [_role(row) for row in conn.execute("SELECT * FROM roles ORDER BY created_at, rowid")]
+
+
+def role_of_user(user_id: str) -> Optional[roles.Role]:
+    user = by_id(user_id)
+    return None if user is None or user.expired() else roles.role_of(user.role)
+
+
+def save_role(role_id: Optional[str], label: str, spec: Mapping[str, Any]) -> Optional[roles.Role]:
+    """Un ruolo nuovo (`role_id` None) o quello che c'era; None se non c'è più. `Exists` se il nome è di un altro."""
+    if label.casefold() in (roles.ADMIN.label.casefold(), roles.GUEST.label.casefold()):
+        raise Exists
+    text = json.dumps({"tools": dict(spec["tools"]), **{k: int(spec[k]) for k in _SPEC}}, ensure_ascii=False)
+    try:
+        with closing(_connect()) as conn, conn:
+            if role_id is None:
+                role_id = f"r_{uuid.uuid4().hex[:12]}"
+                conn.execute("INSERT INTO roles (id, label, spec_json, created_at) VALUES (?, ?, ?, ?)",
+                             (role_id, label, text, _iso(_now())))
+            elif not conn.execute("UPDATE roles SET label = ?, spec_json = ? WHERE id = ?", (label, text, role_id)).rowcount:
+                return None
+    except sqlite3.IntegrityError:
+        raise Exists from None
+    return saved_role(role_id)
+
+
+def delete_role(role_id: str) -> Optional[bool]:
+    """False se qualcuno lo usa, None se non c'è. Controllo e cancellazione sono la stessa istruzione."""
+    with closing(_connect()) as conn, conn:
+        if conn.execute("DELETE FROM roles WHERE id = ? AND NOT EXISTS (SELECT 1 FROM users WHERE role = ?)",
+                        (role_id, role_id)).rowcount:
+            return True
+        return False if conn.execute("SELECT 1 FROM roles WHERE id = ?", (role_id,)).fetchone() else None
+
+
+def set_role(user_id: str, role_id: str) -> None:
+    """Mai da o verso `admin`: chi chiama l'ha già rifiutato, qui la riga di un amministratore non cambia comunque."""
+    if roles.role_of(role_id) is roles.ADMIN:
+        raise NotAllowed
+    with closing(_connect()) as conn, conn:
+        conn.execute("UPDATE users SET role = ? WHERE id = ? AND role IS NOT ?", (role_id, user_id, roles.ADMIN.id))
+
+
+roles.read_with(saved_role, role_of_user)
 
 
 # --- Turni degli ospiti ---

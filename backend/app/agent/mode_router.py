@@ -142,9 +142,10 @@ def route_turn(
     # concettuali li decide il modello (sotto, il ripiego a parole serve solo se la sua chiamata fallisce)
 
     # 1. Classificazione via LLM con le capabilities dinamiche
-    guest = user_roles.current() is not None
-    # Il riassunto elenca i server collegati e ciò che l'assistente fa per l'amministratore: un ospite sa solo la ricerca
-    capabilities_str = "- Web search" if guest else get_dynamic_capabilities_summary()
+    role = user_roles.current()
+    guest = role is not None
+    # Il riassunto elenca i server collegati e ciò che l'assistente fa per l'amministratore: chi ha un ruolo sa solo i suoi
+    capabilities_str = "\n".join(f"- {name}" for name in sorted(role.tools or ())) if guest else get_dynamic_capabilities_summary()
 
     extra_instructions = []
     if force_mode and force_mode.lower() in ["chat", "ask", "act", "plan"]:

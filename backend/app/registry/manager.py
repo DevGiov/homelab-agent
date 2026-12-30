@@ -41,7 +41,8 @@ from app.security.auto_mode_config import config as auto_mode_config
 from app.tasks import gate
 from app.tasks import store as task_store
 from app.ui import surfaces
-from app.users import roles
+from app.users import grants, roles
+from app.users import requests as user_requests
 
 logger = logging.getLogger("registry_manager")
 
@@ -49,6 +50,10 @@ PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}
                        "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
                        "it, or tell the user what they have to set by hand.")
 GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
+USER_REQUEST_SENT = ("The request was sent to the administrator and has NOT been executed. Do not call the tool again. Tell the user, in "
+                     "their language, that the administrator has to approve it and that the outcome will appear here.")
+USER_REQUESTS_FULL = ("Not sent: this user already has too many requests waiting for the administrator. Tell the user to wait for "
+                      "an answer first.")
 
 class ToolRegistryManager:
     def __init__(self):
@@ -107,13 +112,34 @@ class ToolRegistryManager:
         passed = dict(thread_id=thread_id, mode=mode, security_mode=security_mode, task=task, automation_id=automation_id,
                       run_id=run_id, step_run_id=step_run_id, approved_request=approved_request, tag=tag, clean=clean,
                       provenance=provenance, compensation=compensation, review=review)
-        role = roles.current()
-        if role is not None and role.tools is not None and tool_name not in role.tools:
-            return self._refused_to_guest(args, thread_id, mode)
+        role = roles.current_now()
+        if role is not None and role.tools is not None:
+            access = grants.access(role, tool_name)
+            if access is None:
+                return self._refused_to_guest(args, thread_id, mode)
+            if access == roles.ASK:
+                return self._ask_admin(tool_name, args, thread_id, mode)
+            # «Libero» in un ruolo è già il sì dell'amministratore per il tool; un'uscita di dati si giudica lo stesso
+            passed["approved_request"] = None if tool_name == grants.WEB_SEARCH else approvals.granted(tool_name, args)
         try:
             return self._execute(tool_name, args, allowed_registries, **passed)
         except approvals.NotForGuests:
             return self._refused_to_guest(args, thread_id, mode)
+
+    @staticmethod
+    def _ask_admin(tool_name: str, args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:
+        """Lo strumento non parte: nasce una richiesta all'amministratore, e il turno va avanti."""
+        user_id = roles.user_var.get()
+        if user_id is None:
+            return {"error": GUEST_REFUSED, "blocked_by_guardrail": True}
+        try:
+            user_requests.ask(user_id, roles.chat_var.get(), tool_name, args)
+            result = {"status": "sent_to_administrator", "executed": False, "message": USER_REQUEST_SENT}
+        except user_requests.Full:
+            result = {"error": USER_REQUESTS_FULL}
+        audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry="user_request", result=result,
+                                is_error="error" in result, duration_ms=0)
+        return result
 
     @staticmethod
     def _refused_to_guest(args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:

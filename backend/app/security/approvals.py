@@ -155,6 +155,14 @@ def create_approval_request(
     return req
 
 
+def granted(tool_name: str, arguments: Dict[str, Any]) -> ApprovalRequest:
+    """L'approvazione che l'amministratore ha già dato fuori da qui: mettendo uno strumento «Libero» in un ruolo, o
+    approvando la richiesta di un utente (app.users). Vale per questa chiamata e solo per il tool: senza prefisso, quindi non
+    copre un'uscita di dati né una capability, qualunque cosa dicano gli argomenti. Non si registra tra le richieste."""
+    return ApprovalRequest(request_id=f"apr_{uuid.uuid4().hex[:12]}", tool_name=tool_name, arguments=arguments, thread_id=None,
+                           mode=None, status="approved", resolved_by="user", decision="approve", approved_at=time.time())
+
+
 def _persist(row: Dict[str, Any]) -> None:
     from app.memory import chat_modes
 
