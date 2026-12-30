@@ -50,7 +50,7 @@ PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}
                        "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
                        "it, or tell the user what they have to set by hand.")
 GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
-NOT_OWN = ("Not executed: this tool acts only on the person you are talking to. Call it without naming anyone; if they asked for somebody "
+NOT_OWN = ("Not executed: this tool acts only on the person you are talking to. Call it with only the arguments it declares, without naming anyone; if they asked for somebody "
            "else, tell them it is not possible.")
 USER_REQUEST_SENT = ("Request sent to the administrator; the action has NOT been executed yet. Answer the user now, in their language and in one "
                      "or two sentences: what was asked, that the administrator has to approve it, and that the outcome will appear in "

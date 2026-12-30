@@ -10,7 +10,7 @@ Fase 2c di [USERS_DESIGN.md](USERS_DESIGN.md), prima parte (30/12/2026). Finita 
 ## 2. Regole
 
 - Il modello non vede l'argomento: non c'è nello schema che riceve. Lo mette il server quando lo strumento parte, dal nome di adesso.
-- Se il modello lo manda lo stesso, uguale o diverso, lo strumento non parte e il modello legge che quell'argomento non si indica.
+- Se il modello lo manda lo stesso, uguale o diverso, lo strumento non parte e il modello legge che quell'argomento non si indica. Lo stesso per un argomento che lo strumento non dichiara.
 - Un utente senza nome di gioco non ha quello strumento. Lo stesso se lo strumento non dichiara più quell'argomento.
 - La richiesta all'amministratore mostra il nome messo dal server. Se tra la richiesta e l'approvazione il nome è cambiato, la richiesta fallisce: non si dà a un altro.
 - Un ruolo che lega un argomento e poi non lo lega più, o il contrario, vale dalla chiamata dopo, e anche per le richieste in attesa.
@@ -29,7 +29,7 @@ Elenco degli oggetti, quantità massima e comandi ammessi sono del server del gi
 | `POST /v1/auth/users` | `game_name` facoltativo |
 | `PUT /v1/auth/users/{id}/game-name` | `{game_name: string \| null}` → 200 `{user}`; `null` lo toglie; 409 `name_taken`; 422 se non è valido |
 
-- **Editor del ruolo:** sotto uno strumento scelto che ha `text_args`, la scelta «Vale per»: «Chiunque» (predefinita) o «Solo chi lo chiede», e se gli argomenti sono più di uno, quale. Sotto: «Chi non ha un nome di gioco non avrà questo strumento».
+- **Editor del ruolo:** sotto uno strumento scelto che ha `text_args`, la scelta «Vale per»: «Chiunque» (predefinita) o «Solo chi lo chiede», e se gli argomenti sono più di uno, quale (nessuno è scelto in anticipo, e senza scelta non si salva). Sotto: «Chi non ha un nome di gioco non avrà questo strumento».
 - **Utenti:** campo «Nome di gioco», alla creazione e dopo.
 
 ## 5. Prove

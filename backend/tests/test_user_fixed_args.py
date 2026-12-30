@@ -129,7 +129,7 @@ def test_the_model_does_not_see_the_argument_and_the_server_fills_it(owner, role
 
 
 @pytest.mark.parametrize("args", [{"player": "Oreste"}, {"player": "Nives_7"}, {"Player": "Oreste"}, {"PLAYER": ""}, {"player": None},
-                                  {"player": ["Oreste"]}])
+                                  {"player": ["Oreste"]}, {"player ": "Oreste"}, {"target": "Oreste"}, {"\u0440layer": "Oreste"}])
 @pytest.mark.parametrize("access", ["free", "ask"])
 def test_the_model_never_names_it(owner, role, player, game, args, access):
     game.risk[GIVE] = "free"

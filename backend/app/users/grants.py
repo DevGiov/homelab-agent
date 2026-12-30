@@ -78,7 +78,7 @@ def bad_fixed(fixed: Mapping[str, str], tools: Mapping[str, str], before: Mappin
 
 
 class NotOwn(Exception):
-    """La chiamata nomina l'argomento che vale solo per chi chiede, o lo strumento non lo dichiara più."""
+    """La chiamata nomina l'argomento che vale solo per chi chiede, o uno che lo strumento non dichiara."""
 
 
 def own_args(role: Role, tool: Optional[Mapping[str, Any]], args: Mapping[str, Any]) -> Dict[str, Any]:
@@ -87,7 +87,9 @@ def own_args(role: Role, tool: Optional[Mapping[str, Any]], args: Mapping[str, A
     arg = role.fixed.get(tool["name"]) if tool else None
     if arg is None:
         return dict(args)
-    if not role.own_name or arg not in text_args(tool) or any(str(k).casefold() == arg.casefold() for k in args):
+    declared = (tool.get("parameters") or {}).get("properties") or {}
+    # Solo argomenti dichiarati: uno scritto in un altro modo il server del gioco potrebbe leggerlo lo stesso
+    if not role.own_name or arg not in text_args(tool) or set(args) - (set(declared) - {arg}):
         raise NotOwn
     return {**args, arg: role.own_name}
 

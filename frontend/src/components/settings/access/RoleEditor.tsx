@@ -98,7 +98,10 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     const open = unsettled(tools, chosen);
     if (open) return { at: `tool:${open.name}`, message: 'Questo strumento non può più chiedere a te: scegli tra le voci qui sopra.' };
     const lost = untied(tools, chosen, fixed);
-    if (lost) return { at: `tool:${lost.name}`, message: 'Questo argomento non si può più legare: scegli per chi vale.' };
+    if (lost) {
+      const message = fixed[lost.name] ? 'Questo argomento non si può più legare: scegli per chi vale.' : 'Scegli quale argomento è il nome di gioco.';
+      return { at: `tool:${lost.name}`, message };
+    }
     const wrong = FIELDS.find(({ key }) => {
       const value = Number(limits[key]);
       const [min, max] = ROLE_LIMITS[key];

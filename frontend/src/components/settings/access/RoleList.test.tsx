@@ -388,7 +388,7 @@ describe('argomenti legati a chi chiede (docs/users/U6_FIXED_ARGS_CONTRACT.md)',
     expect(scoped('Dai un oggetto')).toBe('Solo chi lo chiede');
     const radio = scope('Dai un oggetto').getByRole('radio', { name: 'Solo chi lo chiede' });
     expect(document.getElementById(radio.getAttribute('aria-describedby')!)!.textContent).toBe(HINT);
-    expect(screen.queryByLabelText('Quale argomento')).toBeNull();
+    expect(screen.queryByLabelText('Quale argomento è il suo nome di gioco')).toBeNull();
     save();
     await waitFor(() => expect(sent('POST')).toHaveLength(1));
     expect(sent('POST')[0].body.fixed).toEqual({ gioco__dai: 'player' });
@@ -409,10 +409,14 @@ describe('argomenti legati a chi chiede (docs/users/U6_FIXED_ARGS_CONTRACT.md)',
     await press('Nuovo ruolo');
     fireEvent.change(name(), { target: { value: 'Amici' } });
     pick('Sposta', 'Chiede a te');
-    expect(screen.queryByLabelText('Quale argomento')).toBeNull();
+    expect(screen.queryByLabelText('Quale argomento è il suo nome di gioco')).toBeNull();
     tie('Sposta');
-    const which = card('Sposta').getByLabelText('Quale argomento') as HTMLSelectElement;
-    expect([which.value, ...Array.from(which.options, (o) => o.value)]).toEqual(['chi', 'chi', 'dove']);
+    const which = card('Sposta').getByLabelText('Quale argomento è il suo nome di gioco') as HTMLSelectElement;
+    expect([which.value, ...Array.from(which.options, (o) => o.value)]).toEqual(['', '', 'chi', 'dove']);
+    save();
+    // Non se ne sceglie uno al posto suo: legare «oggetto» invece di «giocatore» lascerebbe agire su altri
+    expect(card('Sposta').getByRole('alert').textContent).toBe('Scegli quale argomento è il nome di gioco.');
+    expect(sent('POST')).toHaveLength(0);
     fireEvent.change(which, { target: { value: 'dove' } });
     expect(scoped('Sposta')).toBe('Solo chi lo chiede');
     save();
@@ -438,7 +442,7 @@ describe('argomenti legati a chi chiede (docs/users/U6_FIXED_ARGS_CONTRACT.md)',
     const { sent } = withRole(family({ tools: { gioco__sposta: 'free' }, fixed: { gioco__sposta: 'dove' } }));
     await press('Modifica il ruolo Famiglia');
     expect(scoped('Sposta')).toBe('Solo chi lo chiede');
-    expect((card('Sposta').getByLabelText('Quale argomento') as HTMLSelectElement).value).toBe('dove');
+    expect((card('Sposta').getByLabelText('Quale argomento è il suo nome di gioco') as HTMLSelectElement).value).toBe('dove');
     pick('Sposta', 'Chiede a te');
     save();
     await waitFor(() => expect(sent('PUT')).toHaveLength(1));

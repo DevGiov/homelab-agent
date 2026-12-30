@@ -22,7 +22,7 @@ const Pill: React.FC<React.InputHTMLAttributes<HTMLInputElement> & { label: stri
 interface ToolScopeProps {
   /** Gli argomenti che si possono legare. */
   args: string[];
-  /** Quello legato; `undefined`: nessuno. */
+  /** Quello legato; `undefined`: nessuno; `''`: da scegliere tra più di uno. */
   value: string | undefined;
   /** Accanto allo strumento c'è già un errore: non si ripete l'avviso. */
   refused: boolean;
@@ -32,7 +32,7 @@ interface ToolScopeProps {
 /** «Vale per»: chiunque, o solo chi chiede (un argomento vale sempre il suo nome di gioco). */
 const ToolScope: React.FC<ToolScopeProps> = ({ args, value, refused, onChange }) => {
   const id = useId();
-  const tied = value !== undefined && args.includes(value);
+  const tied = value === '' || (value !== undefined && args.includes(value));
   return (
     <fieldset className="min-w-0 stack-y-1.5">
       <legend className="text-xs font-medium text-fg-muted">Vale per</legend>
@@ -43,7 +43,7 @@ const ToolScope: React.FC<ToolScopeProps> = ({ args, value, refused, onChange })
             label="Solo chi lo chiede"
             name={`${id}-scope`}
             checked={tied}
-            onChange={() => onChange(args[0])}
+            onChange={() => onChange(args.length === 1 ? args[0] : '')}
             aria-describedby={tied ? `${id}-hint` : undefined}
           />
         )}
@@ -51,9 +51,10 @@ const ToolScope: React.FC<ToolScopeProps> = ({ args, value, refused, onChange })
       {tied && args.length > 1 && (
         <div className="stack-y-1">
           <label htmlFor={`${id}-arg`} className="text-xs font-medium text-fg-muted">
-            Quale argomento
+            Quale argomento è il suo nome di gioco
           </label>
           <select id={`${id}-arg`} value={value} onChange={(e) => onChange(e.target.value)} className={touchFieldClass}>
+            {value === '' && <option value="">Scegli…</option>}
             {args.map((arg) => (
               <option key={arg} value={arg}>
                 {arg}
