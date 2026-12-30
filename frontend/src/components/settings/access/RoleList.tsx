@@ -19,6 +19,7 @@ function draftOf(role: RoleInfo | undefined, label: string): RoleDraft {
   return {
     label,
     tools: {},
+    fixed: {},
     turns_per_day: limit('turns_per_day'),
     turn_seconds: limit('turn_seconds'),
     max_input_chars: limit('max_input_chars'),
@@ -29,15 +30,20 @@ function draftOf(role: RoleInfo | undefined, label: string): RoleDraft {
   };
 }
 
+/** Gli strumenti di un ruolo, con gli argomenti che lega. */
+const toolsOf = (role: RoleInfo) => ({ tools: { ...role.tools }, fixed: { ...role.fixed } });
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 function summary(role: RoleInfo): string {
   const values = Object.values(role.tools);
   const free = values.filter((v) => v === 'free').length;
   const ask = values.length - free;
+  const tied = Object.keys(role.fixed ?? {}).length;
   const tools = [free > 0 && plural(free, 'strumento libero', 'strumenti liberi'), ask > 0 && plural(ask, 'che chiede a te', 'che chiedono a te')];
   return [
     tools.filter(Boolean).join(', ') || 'Nessuno strumento',
+    tied > 0 && `${tied} solo su chi lo chiede`,
     plural(role.turns_per_day, 'messaggio al giorno', 'messaggi al giorno'),
     role.keep_days > 0 ? `conversazioni tenute ${plural(role.keep_days, 'giorno', 'giorni')}` : 'conversazioni non salvate',
     role.telegram && 'Telegram',
@@ -128,7 +134,7 @@ export const RoleList: React.FC<RoleListProps> = ({ data, notify, reload }) => {
                         <button
                           type="button"
                           id={`${id}-edit-${role.id}`}
-                          onClick={() => open(`${id}-edit-${role.id}`, role.id, { ...draftOf(role, role.label), tools: { ...role.tools } })}
+                          onClick={() => open(`${id}-edit-${role.id}`, role.id, { ...draftOf(role, role.label), ...toolsOf(role) })}
                           aria-label={`Modifica il ruolo ${role.label}`}
                           className={touchButtonClass}
                         >
@@ -142,7 +148,7 @@ export const RoleList: React.FC<RoleListProps> = ({ data, notify, reload }) => {
                           onClick={() =>
                             open(`${id}-copy-${role.id}`, null, {
                               ...draftOf(role, role.label.slice(0, ROLE_LABEL_MAX - COPY_SUFFIX.length) + COPY_SUFFIX),
-                              tools: { ...role.tools },
+                              ...toolsOf(role),
                             })
                           }
                           aria-label={`Copia il ruolo ${role.label}`}

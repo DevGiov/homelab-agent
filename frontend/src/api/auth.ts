@@ -42,6 +42,9 @@ export interface NewKey {
 export const PASSWORD_MIN = 10;
 export const PASSWORD_MAX = 200;
 export const NAME_MAX = 60;
+export const GAME_NAME_MAX = 32;
+/** Lettere, cifre e `_` (docs/users/U6_FIXED_ARGS_CONTRACT.md, 1). */
+export const GAME_NAME_PATTERN = new RegExp(`^[A-Za-z0-9_]{1,${GAME_NAME_MAX}}$`);
 
 export const getMe = () => http.get<Me>('/auth/me');
 
@@ -96,12 +99,17 @@ export interface Account {
   turns_today: number;
   /** Il suo Telegram è collegato. Manca su un server precedente. */
   telegram?: boolean;
+  /** Il nome con cui sta nel gioco. Manca su un server precedente: nessuno. */
+  game_name?: string | null;
 }
 
 export const listUsers = () => http.get<{ users: Account[] }>('/auth/users').then((r) => r.users);
 /** Un utente con il ruolo `role` (mai `admin`); `days` `null` = senza scadenza. */
-export const createUser = (name: string, password: string, days: number | null, role: string) =>
-  http.post('/auth/users', { name, password, expires_in_days: days, role });
+export const createUser = (name: string, password: string, days: number | null, role: string, gameName = '') =>
+  http.post('/auth/users', { name, password, expires_in_days: days, role, ...(gameName && { game_name: gameName }) });
+/** `null` lo toglie. */
+export const setGameName = (id: string, name: string | null) =>
+  http.put<{ user: Account }>(`/auth/users/${encodeURIComponent(id)}/game-name`, { game_name: name });
 export const setUserRole = (id: string, role: string) => http.put<{ user: Account }>(`/auth/users/${encodeURIComponent(id)}/role`, { role });
 export const setUserPassword = (id: string, password: string) =>
   http.post(`/auth/users/${encodeURIComponent(id)}/password`, { password });

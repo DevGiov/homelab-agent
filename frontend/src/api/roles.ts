@@ -9,6 +9,11 @@ export interface RoleDraft {
   label: string;
   /** Per nome esatto dello strumento. */
   tools: Record<string, ToolAccess>;
+  /**
+   * Per strumento, l'argomento che vale sempre il nome di gioco di chi chiede (docs/users/U6_FIXED_ARGS_CONTRACT.md).
+   * Manca su un server precedente: nessuno.
+   */
+  fixed?: Record<string, string>;
   turns_per_day: number;
   turn_seconds: number;
   max_input_chars: number;
@@ -46,6 +51,8 @@ export interface RoleTool {
   private: boolean;
   /** Il servizio dà dati che non può ricevere: di solito non ha ancora un livello di riservatezza. */
   one_way?: boolean;
+  /** Gli argomenti di testo che un ruolo può legare a chi chiede. Manca su un server precedente: nessuno. */
+  text_args?: string[];
 }
 
 export const ADMIN_ROLE = 'admin';

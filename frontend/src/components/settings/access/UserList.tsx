@@ -1,6 +1,19 @@
-import React, { useId, useState } from 'react';
-import { KeyRound, Trash2, Unlink, UserPlus } from 'lucide-react';
-import { createUser, deleteUser, NAME_MAX, PASSWORD_MAX, PASSWORD_MIN, setUserPassword, setUserRole, unlinkUserTelegram, type Account } from '../../../api/auth';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Gamepad2, KeyRound, Trash2, Unlink, UserPlus } from 'lucide-react';
+import {
+  createUser,
+  deleteUser,
+  GAME_NAME_MAX,
+  GAME_NAME_PATTERN,
+  NAME_MAX,
+  PASSWORD_MAX,
+  PASSWORD_MIN,
+  setGameName,
+  setUserPassword,
+  setUserRole,
+  unlinkUserTelegram,
+  type Account,
+} from '../../../api/auth';
 import { errorCode } from '../../../api/http';
 import { ADMIN_ROLE, GUEST_ROLE, type RoleInfo } from '../../../api/roles';
 import { useConfirm } from '../../../hooks/useConfirm';
@@ -25,6 +38,7 @@ function until(user: Account): string {
 }
 
 const tooShort = `La password deve avere almeno ${PASSWORD_MIN} caratteri.`;
+const badGameName = `Solo lettere, cifre e _, al massimo ${GAME_NAME_MAX} caratteri.`;
 
 interface UserListProps {
   users: Account[] | null;
@@ -40,6 +54,13 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
   const [password, setPassword] = useState('');
   const [days, setDays] = useState(DURATIONS[0].value);
   const [role, setRole] = useState(GUEST_ROLE);
+  const [gameName, setNewGameName] = useState('');
+  // Di chi si sta cambiando il nome di gioco, e quello scritto
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  // Il nome di gioco rifiutato: `at` è il modulo di un nuovo utente (`new`) o l'id di quello che lo cambia
+  const [refused, setRefused] = useState<{ at: string; message: string } | null>(null);
+  // Il pulsante che ha aperto il nome di gioco: salvato, il focus torna lì
+  const opener = useRef<string | null>(null);
   // I ruoli scelti nell'elenco e non ancora salvati, per id dell'utente
   const [picked, setPicked] = useState<Record<string, string>>({});
   // Di chi si sta cambiando la password, e quella nuova
@@ -47,19 +68,27 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
   const [busy, setBusy] = useState(false);
   const { confirm, dialog } = useConfirm();
 
+  useEffect(() => {
+    if (renaming || busy || !opener.current) return;
+    document.getElementById(opener.current)?.focus();
+    opener.current = null;
+  }, [renaming, busy]);
+
   const shown = users?.filter((user) => user.role !== ADMIN_ROLE);
   // Un secondo amministratore non si crea; finché i ruoli non ci sono, c'è sempre l'ospite
   const assignable = roles.filter((r) => r.id !== ADMIN_ROLE);
   const options = assignable.length > 0 ? assignable.map((r) => ({ id: r.id, label: r.label })) : [{ id: GUEST_ROLE, label: 'Ospite' }];
   const chosen = options.some((o) => o.id === role) ? role : GUEST_ROLE;
 
-  const run = async (action: () => Promise<void>) => {
+  /** `gameField`: il campo del nome di gioco accanto a cui dire che è già di un altro. */
+  const run = async (action: () => Promise<void>, gameField?: string) => {
     setBusy(true);
     try {
       await action();
     } catch (err) {
       const code = errorCode(err);
-      if (code === 'bad_role') notify('error', "Quel ruolo non si può dare: forse non c'è più.");
+      if (code === 'name_taken' && gameField) setRefused({ at: gameField, message: formatApiError(err) });
+      else if (code === 'bad_role') notify('error', "Quel ruolo non si può dare: forse non c'è più.");
       else notify('error', code === 'not_found' ? "Quell'utente non c'è più." : formatApiError(err));
     } finally {
       await reload();
@@ -71,12 +100,29 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
     e.preventDefault();
     if (busy || !name.trim()) return;
     if (password.length < PASSWORD_MIN) return notify('error', tooShort);
+    const game = gameName.trim();
+    if (game && !GAME_NAME_PATTERN.test(game)) return setRefused({ at: 'new', message: badGameName });
+    setRefused(null);
     run(async () => {
-      await createUser(name.trim(), password, days ? Number(days) : null, chosen);
+      await createUser(name.trim(), password, days ? Number(days) : null, chosen, game);
       setName('');
       setPassword('');
+      setNewGameName('');
       notify('success', 'Utente aggiunto.');
-    });
+    }, 'new');
+  };
+
+  const rename = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy || !renaming) return;
+    const game = renaming.name.trim();
+    if (game && !GAME_NAME_PATTERN.test(game)) return setRefused({ at: renaming.id, message: badGameName });
+    setRefused(null);
+    run(async () => {
+      await setGameName(renaming.id, game || null);
+      setRenaming(null);
+      notify('success', game ? 'Nome di gioco salvato.' : 'Nome di gioco tolto.');
+    }, renaming.id);
   };
 
   const change = (e: React.FormEvent) => {
@@ -124,12 +170,23 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
   };
 
   // `justify-end`: un'etichetta che va a capo non sposta il suo campo rispetto a quello accanto
-  const field = (key: string, label: string, props: React.InputHTMLAttributes<HTMLInputElement>) => (
+  const field = (key: string, label: string, props: React.InputHTMLAttributes<HTMLInputElement>, error?: string) => (
     <div className="min-w-0 flex-1 basis-40 flex flex-col justify-end gap-1">
       <label htmlFor={`${id}-${key}`} className="text-xs font-medium text-fg-muted">
         {label}
       </label>
-      <input id={`${id}-${key}`} autoComplete="off" className={touchFieldClass} {...props} />
+      <input
+        id={`${id}-${key}`}
+        autoComplete="off"
+        className={touchFieldClass}
+        {...(error && { 'aria-invalid': true, 'aria-describedby': `${id}-${key}-error` })}
+        {...props}
+      />
+      {error && (
+        <p id={`${id}-${key}-error`} role="alert" className="text-xs text-rose-300 [overflow-wrap:anywhere]">
+          {error}
+        </p>
+      )}
     </div>
   );
 
@@ -174,6 +231,7 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
                   <p className="text-fg-muted [overflow-wrap:anywhere]">
                     {user.role_label} · {until(user)} · {user.last_access_at ? `entrato ${relativeTime(user.last_access_at)}` : 'mai entrato'}{' '}
                     · messaggi di oggi: {user.turns_today}
+                    {user.game_name && ` · nome di gioco: ${user.game_name}`}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
@@ -186,6 +244,21 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
                     className={touchButtonClass}
                   >
                     <KeyRound size={14} aria-hidden="true" /> Cambia password
+                  </button>
+                  <button
+                    type="button"
+                    id={`${id}-rename-${user.id}`}
+                    onClick={() => {
+                      setRefused(null);
+                      opener.current = `${id}-rename-${user.id}`;
+                      setRenaming(renaming?.id === user.id ? null : { id: user.id, name: user.game_name ?? '' });
+                    }}
+                    disabled={busy}
+                    aria-expanded={renaming?.id === user.id}
+                    aria-label={`Cambia il nome di gioco di ${user.name}`}
+                    className={touchButtonClass}
+                  >
+                    <Gamepad2 size={14} aria-hidden="true" /> Nome di gioco
                   </button>
                   <button type="button" onClick={() => remove(user)} disabled={busy} aria-label={`Elimina ${user.name}`} className={touchButtonClass}>
                     <Trash2 size={14} aria-hidden="true" /> Elimina
@@ -224,6 +297,29 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
                   </button>
                 </form>
               )}
+              {renaming?.id === user.id && (
+                <form onSubmit={rename} noValidate className="flex flex-wrap items-end gap-2">
+                  {field(
+                    `rename-field-${user.id}`,
+                    `Nome di gioco di ${user.name}`,
+                    {
+                      type: 'text',
+                      maxLength: GAME_NAME_MAX,
+                      value: renaming.name,
+                      onChange: (e) => {
+                        setRefused(null);
+                        setRenaming({ id: user.id, name: e.target.value });
+                      },
+                      autoFocus: true,
+                    },
+                    refused?.at === user.id ? refused.message : undefined,
+                  )}
+                  <button type="submit" disabled={busy} className={touchPrimaryClass}>
+                    Salva
+                  </button>
+                  <p className="basis-full text-xs text-fg-muted">Lasciato vuoto, si toglie.</p>
+                </form>
+              )}
             </li>
           );
         })}
@@ -248,6 +344,20 @@ export const UserList: React.FC<UserListProps> = ({ users, roles, notify, reload
               {d.label}
             </option>
           )),
+        )}
+        {field(
+          'game-name',
+          'Nome di gioco (facoltativo)',
+          {
+            type: 'text',
+            maxLength: GAME_NAME_MAX,
+            value: gameName,
+            onChange: (e) => {
+              setRefused(null);
+              setNewGameName(e.target.value);
+            },
+          },
+          refused?.at === 'new' ? refused.message : undefined,
         )}
         <button type="submit" disabled={busy || !name.trim() || !password} className={`${touchPrimaryClass} sm:col-span-2 sm:justify-self-start`}>
           <UserPlus size={14} aria-hidden="true" /> Aggiungi un utente

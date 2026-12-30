@@ -19,19 +19,25 @@ const account = (over: Partial<Account>): Account => ({
 });
 const ADA = account({ id: 'a1', name: 'Ada', role: 'admin', role_label: 'Amministratore' });
 
-function setup(users: Account[] = [ADA, account({})], put?: () => Response) {
+function setup(users: Account[] = [ADA, account({})], put?: () => Response, taken?: () => Response) {
   const data = { users };
   const notify = vi.fn();
   const backend = mockBackend({
     'GET /v1/auth/users': () => jsonResponse({ users: data.users }),
     'GET /v1/roles': () => jsonResponse({ roles: ROLES, tools: [] }),
     'POST /v1/auth/users': (req) => {
+      if (taken) return taken();
       data.users = [...data.users, account({ id: 'g2', name: req.body.name })];
       return jsonResponse({ user: data.users.at(-1) }, 201);
     },
     'PUT /v1/auth/users/g1/role': (req) => {
       if (put) return put();
       data.users = data.users.map((u) => (u.id === 'g1' ? { ...u, role: req.body.role, role_label: 'Famiglia' } : u));
+      return jsonResponse({ user: data.users[1] });
+    },
+    'PUT /v1/auth/users/g1/game-name': (req) => {
+      if (taken) return taken();
+      data.users = data.users.map((u) => (u.id === 'g1' ? { ...u, game_name: req.body.game_name } : u));
       return jsonResponse({ user: data.users[1] });
     },
     'DELETE /v1/auth/users/g1/telegram': () => {
@@ -174,5 +180,137 @@ describe('utenti', () => {
     await waitFor(() => expect(screen.getByTestId('user-g1').textContent).not.toContain('Telegram'));
     expect(sent('DELETE').map((r) => r.path)).toEqual(['/v1/auth/users/g1/telegram']);
     expect(notify).toHaveBeenCalledWith('success', 'Telegram scollegato.');
+  });
+});
+
+describe('nome di gioco (docs/users/U6_FIXED_ARGS_CONTRACT.md)', () => {
+  const GAME = /^Nome di gioco \(/;
+  const BAD = 'Solo lettere, cifre e _, al massimo 32 caratteri.';
+  const TAKEN = 'Quel nome di gioco è di un altro utente.';
+  const taken = () => jsonResponse({ detail: { code: 'name_taken', message: TAKEN } }, 409);
+  const create = (game: string) => {
+    fill("Nome dell'utente", 'Dino');
+    fill(/^Password \(/, 'password-inventata');
+    fill(GAME, game);
+    fireEvent.click(addForm().getByRole('button', { name: 'Aggiungi un utente' }));
+  };
+  const opener = () => screen.getByRole('button', { name: 'Cambia il nome di gioco di Bea' }) as HTMLButtonElement;
+  const open = async () => {
+    await screen.findByTestId('user-g1');
+    fireEvent.click(opener());
+    return screen.getByLabelText('Nome di gioco di Bea') as HTMLInputElement;
+  };
+  const write = (field: HTMLInputElement, value: string) => fireEvent.change(field, { target: { value } });
+  const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Salva' }));
+  const described = (field: HTMLElement) => document.getElementById(field.getAttribute('aria-describedby') ?? '')?.textContent;
+
+  it.each([
+    ['nessuno', null],
+    ['un server che non ne parla', undefined],
+  ])('%s: la riga non ne parla', async (_, game_name) => {
+    setup([ADA, account({ game_name })]);
+    expect((await screen.findByTestId('user-g1')).textContent).not.toContain('nome di gioco:');
+  });
+
+  it('chi lo ha lo mostra nella riga', async () => {
+    setup([ADA, account({ game_name: 'Bea_99' })]);
+    expect((await screen.findByTestId('user-g1')).textContent).toContain('nome di gioco: Bea_99');
+  });
+
+  it('alla creazione parte senza spazi attorno, e il campo si svuota', async () => {
+    const { sent } = setup();
+    await loaded();
+    create(` ${'D'.repeat(32)} `);
+    await screen.findByTestId('user-g2');
+    expect(sent('POST')[0].body.game_name).toBe('D'.repeat(32));
+    await waitFor(() => expect((addForm().getByLabelText(GAME) as HTMLInputElement).value).toBe(''));
+  });
+
+  it.each(['due parole', 'trattino-no', 'così', 'x'.repeat(33)])('alla creazione «%s» non parte, e si dice accanto al campo', async (game) => {
+    const { sent, notify } = setup();
+    await loaded();
+    create(game);
+    const field = addForm().getByLabelText(GAME);
+    expect(addForm().getByRole('alert').textContent).toBe(BAD);
+    expect(field.getAttribute('aria-invalid')).toBe('true');
+    expect(described(field)).toBe(BAD);
+    expect(sent('POST')).toEqual([]);
+    expect(notify).not.toHaveBeenCalled();
+    write(field as HTMLInputElement, 'Dino_1');
+    expect(addForm().queryByRole('alert')).toBeNull();
+  });
+
+  it('alla creazione il nome di un altro si dice accanto al campo, e ciò che si è scritto resta', async () => {
+    const { notify } = setup(undefined, undefined, taken);
+    await loaded();
+    create('Bea_99');
+    expect((await addForm().findByRole('alert')).textContent).toBe(TAKEN);
+    const field = addForm().getByLabelText(GAME) as HTMLInputElement;
+    expect(described(field)).toBe(TAKEN);
+    expect(field.value).toBe('Bea_99');
+    expect((addForm().getByLabelText("Nome dell'utente") as HTMLInputElement).value).toBe('Dino');
+    expect(notify).not.toHaveBeenCalled();
+  });
+
+  it('un altro rifiuto alla creazione si legge come prima', async () => {
+    const { notify } = setup(undefined, undefined, () => jsonResponse({ detail: { code: 'exists', message: "C'è già un utente con questo nome." } }, 409));
+    await loaded();
+    create('Dino_1');
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', "C'è già un utente con questo nome."));
+    expect(addForm().queryByRole('alert')).toBeNull();
+  });
+
+  it('si cambia con il pulsante, partendo da quello che c\'è, e il focus torna al pulsante', async () => {
+    const { sent, notify } = setup([ADA, account({ game_name: 'Bea_99' })]);
+    const field = await open();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('Bea_99');
+    expect(field.maxLength).toBe(32);
+    expect(opener().getAttribute('aria-expanded')).toBe('true');
+    write(field, ' Ape_7 ');
+    submit();
+    await waitFor(() => expect(screen.queryByLabelText('Nome di gioco di Bea')).toBeNull());
+    expect(sent('PUT').map((r) => [r.path, r.body])).toEqual([['/v1/auth/users/g1/game-name', { game_name: 'Ape_7' }]]);
+    expect(screen.getByTestId('user-g1').textContent).toContain('nome di gioco: Ape_7');
+    expect(notify).toHaveBeenCalledWith('success', 'Nome di gioco salvato.');
+    await waitFor(() => expect(document.activeElement).toBe(opener()));
+  });
+
+  it('lasciato vuoto si toglie', async () => {
+    const { sent, notify } = setup([ADA, account({ game_name: 'Bea_99' })]);
+    write(await open(), '  ');
+    submit();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body).toEqual({ game_name: null });
+    await waitFor(() => expect(screen.getByTestId('user-g1').textContent).not.toContain('nome di gioco:'));
+    expect(notify).toHaveBeenCalledWith('success', 'Nome di gioco tolto.');
+  });
+
+  it('uno non valido non parte, e richiudendo il modulo l\'errore se ne va', async () => {
+    const { sent } = setup();
+    const field = await open();
+    write(field, 'due parole');
+    submit();
+    expect(screen.getByRole('alert').textContent).toBe(BAD);
+    expect(described(field)).toBe(BAD);
+    expect(sent('PUT')).toEqual([]);
+    fireEvent.click(opener());
+    expect(screen.queryByLabelText('Nome di gioco di Bea')).toBeNull();
+    fireEvent.click(opener());
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('il nome di un altro si dice accanto al campo, che resta aperto', async () => {
+    const { notify } = setup(undefined, undefined, taken);
+    const field = await open();
+    write(field, 'Carlo');
+    submit();
+    expect((await screen.findByRole('alert')).textContent).toBe(TAKEN);
+    expect(described(screen.getByLabelText('Nome di gioco di Bea'))).toBe(TAKEN);
+    expect((screen.getByLabelText('Nome di gioco di Bea') as HTMLInputElement).value).toBe('Carlo');
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(notify).not.toHaveBeenCalled();
+    write(screen.getByLabelText('Nome di gioco di Bea') as HTMLInputElement, 'Carlo2');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });

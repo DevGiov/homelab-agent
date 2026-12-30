@@ -127,7 +127,7 @@ describe('editor di un ruolo', () => {
     pick('Stato della casa', 'No');
     save();
     await waitFor(() => expect(notify).toHaveBeenCalledWith('success', 'Ruolo salvato.'));
-    expect(sent('POST')[0].body).toEqual({ label: 'Amici', tools: { web_search: 'free', casa__accendi: 'ask' }, ...limits, keep_days: 7 });
+    expect(sent('POST')[0].body).toEqual({ label: 'Amici', tools: { web_search: 'free', casa__accendi: 'ask' }, fixed: {}, ...limits, keep_days: 7 });
     expect(screen.queryByRole('form', { name: 'Nuovo ruolo' })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button('Nuovo ruolo')));
   });
@@ -179,7 +179,7 @@ describe('editor di un ruolo', () => {
     expect(chosen('Ricerca web')).toBe('Libero');
     save();
     await waitFor(() => expect(sent('POST')).toHaveLength(1));
-    expect(sent('POST')[0].body).toEqual({ label: 'Ospite (copia)', tools: { web_search: 'free' }, ...limits });
+    expect(sent('POST')[0].body).toEqual({ label: 'Ospite (copia)', tools: { web_search: 'free' }, fixed: {}, ...limits });
     expect(sent('PUT')).toEqual([]);
   });
 
@@ -349,5 +349,165 @@ describe('Telegram e lavoro insieme', () => {
     setup({ roles: [ADMIN, GUEST, family(over)] });
     const line = (await screen.findByTestId('role-r_ab12')).textContent!;
     expect(line).toContain(['conversazioni tenute 30 giorni', ...parts, '2 utenti'].join(' · '));
+  });
+});
+
+describe('argomenti legati a chi chiede (docs/users/U6_FIXED_ARGS_CONTRACT.md)', () => {
+  const GAME = [
+    tool('gioco__dai', 'Dai un oggetto', { server: 'gioco', text_args: ['player'] }),
+    tool('gioco__sposta', 'Sposta', { server: 'gioco', text_args: ['chi', 'dove'] }),
+    tool('gioco__ora', 'Che ora è', { server: 'gioco', text_args: [] }),
+    tool('casa__accendi', 'Accendi'),
+  ];
+  const HINT = 'Chi non ha un nome di gioco non avrà questo strumento';
+  const scope = (title: string) => within(card(title).getByRole('group', { name: 'Vale per' }));
+  const scoped = (title: string) => (scope(title).getAllByRole('radio') as HTMLInputElement[]).find((r) => r.checked)?.parentElement?.textContent;
+  const tie = (title: string, choice = 'Solo chi lo chiede') => fireEvent.click(scope(title).getByRole('radio', { name: choice }));
+  const player = (over: Partial<RoleInfo> = {}) => family({ tools: { gioco__dai: 'free' }, fixed: { gioco__dai: 'player' }, ...over });
+  const withRole = (role: RoleInfo, tools = GAME) => setup({ roles: [ADMIN, GUEST, role], tools });
+
+  it('«Vale per» c\'è solo sotto uno strumento scelto che ha argomenti da legare', async () => {
+    setup({ tools: GAME });
+    await press('Nuovo ruolo');
+    expect(screen.queryByRole('group', { name: 'Vale per' })).toBeNull();
+    pick('Che ora è', 'Libero');
+    pick('Accendi', 'Libero');
+    expect(screen.queryByRole('group', { name: 'Vale per' })).toBeNull();
+    pick('Dai un oggetto', 'Libero');
+    expect(scoped('Dai un oggetto')).toBe('Chiunque');
+    expect(screen.getAllByRole('group', { name: 'Vale per' })).toHaveLength(1);
+    expect(screen.queryByText(HINT)).toBeNull();
+  });
+
+  it('«Solo chi lo chiede» lega l\'unico argomento, lo spiega, e «Chiunque» lo slega', async () => {
+    const { sent } = setup({ tools: GAME });
+    await press('Nuovo ruolo');
+    fireEvent.change(name(), { target: { value: 'Amici' } });
+    pick('Dai un oggetto', 'Libero');
+    tie('Dai un oggetto');
+    expect(scoped('Dai un oggetto')).toBe('Solo chi lo chiede');
+    const radio = scope('Dai un oggetto').getByRole('radio', { name: 'Solo chi lo chiede' });
+    expect(document.getElementById(radio.getAttribute('aria-describedby')!)!.textContent).toBe(HINT);
+    expect(screen.queryByLabelText('Quale argomento')).toBeNull();
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body.fixed).toEqual({ gioco__dai: 'player' });
+
+    await press('Nuovo ruolo');
+    fireEvent.change(name(), { target: { value: 'Altri' } });
+    pick('Dai un oggetto', 'Libero');
+    tie('Dai un oggetto');
+    tie('Dai un oggetto', 'Chiunque');
+    expect(screen.queryByText(HINT)).toBeNull();
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(2));
+    expect(sent('POST')[1].body.fixed).toEqual({});
+  });
+
+  it('con più argomenti si sceglie quale', async () => {
+    const { sent } = setup({ tools: GAME });
+    await press('Nuovo ruolo');
+    fireEvent.change(name(), { target: { value: 'Amici' } });
+    pick('Sposta', 'Chiede a te');
+    expect(screen.queryByLabelText('Quale argomento')).toBeNull();
+    tie('Sposta');
+    const which = card('Sposta').getByLabelText('Quale argomento') as HTMLSelectElement;
+    expect([which.value, ...Array.from(which.options, (o) => o.value)]).toEqual(['chi', 'chi', 'dove']);
+    fireEvent.change(which, { target: { value: 'dove' } });
+    expect(scoped('Sposta')).toBe('Solo chi lo chiede');
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body.fixed).toEqual({ gioco__sposta: 'dove' });
+  });
+
+  it('togliere lo strumento toglie il suo argomento, anche se poi lo si rimette', async () => {
+    const { sent } = withRole(player());
+    await press('Modifica il ruolo Famiglia');
+    pick('Dai un oggetto', 'No');
+    save();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body).toMatchObject({ tools: {}, fixed: {} });
+
+    await press('Modifica il ruolo Famiglia');
+    pick('Dai un oggetto', 'No');
+    pick('Dai un oggetto', 'Libero');
+    expect(scoped('Dai un oggetto')).toBe('Chiunque');
+  });
+
+  it('«Modifica» mostra ciò che è legato, e cambiare «Libero» in «Chiede a te» non lo slega', async () => {
+    const { sent } = withRole(family({ tools: { gioco__sposta: 'free' }, fixed: { gioco__sposta: 'dove' } }));
+    await press('Modifica il ruolo Famiglia');
+    expect(scoped('Sposta')).toBe('Solo chi lo chiede');
+    expect((card('Sposta').getByLabelText('Quale argomento') as HTMLSelectElement).value).toBe('dove');
+    pick('Sposta', 'Chiede a te');
+    save();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body).toMatchObject({ tools: { gioco__sposta: 'ask' }, fixed: { gioco__sposta: 'dove' } });
+  });
+
+  it('«Copia» porta gli argomenti legati nel ruolo nuovo', async () => {
+    const { sent } = withRole(player());
+    await press('Copia il ruolo Famiglia');
+    save();
+    await waitFor(() => expect(sent('POST')).toHaveLength(1));
+    expect(sent('POST')[0].body.fixed).toEqual({ gioco__dai: 'player' });
+  });
+
+  it('l\'argomento di uno strumento che ora non c\'è resta, finché non si toglie lo strumento', async () => {
+    const role = family({ tools: { spento__dai: 'free', spento__leggi: 'ask' }, fixed: { spento__dai: 'player', spento__leggi: 'chi' } });
+    const { sent } = withRole(role);
+    await press('Modifica il ruolo Famiglia');
+    const gone = within(screen.getByRole('group', { name: 'Strumenti non disponibili ora' }));
+    expect(gone.getByText('spento__dai').textContent).toContain('Libero · Solo chi lo chiede');
+    fireEvent.click(gone.getByRole('button', { name: 'Togli spento__leggi' }));
+    save();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body.fixed).toEqual({ spento__dai: 'player' });
+  });
+
+  it.each([
+    ['ne ha altri', ['chi'], ['Chiunque', 'Solo chi lo chiede']],
+    ['non ne ha più', [], ['Chiunque']],
+  ])('un argomento che lo strumento non dichiara più (%s) non si slega da solo: si sceglie', async (_, text_args, choices) => {
+    const { sent } = withRole(player(), [tool('gioco__dai', 'Dai un oggetto', { server: 'gioco', text_args })]);
+    await press('Modifica il ruolo Famiglia');
+    expect(scoped('Dai un oggetto')).toBeUndefined();
+    expect(scope('Dai un oggetto').getAllByRole('radio').map((r) => r.parentElement!.textContent)).toEqual(choices);
+    expect(card('Dai un oggetto').getByText(/«player», che ora non si può legare/)).toBeTruthy();
+    save();
+    expect(card('Dai un oggetto').getByRole('alert').textContent).toContain('scegli per chi vale');
+    expect(card('Dai un oggetto').queryByText(/che ora non si può legare/)).toBeNull();
+    expect(sent('PUT')).toEqual([]);
+    tie('Dai un oggetto', 'Chiunque');
+    save();
+    await waitFor(() => expect(sent('PUT')).toHaveLength(1));
+    expect(sent('PUT')[0].body.fixed).toEqual({});
+  });
+
+  it('il rifiuto `bad_fixed` si legge accanto allo strumento, anche se la ricerca lo nascondeva', async () => {
+    const message = '«Dai un oggetto» non si può legare così.';
+    const tools = [...GAME, ...Array.from({ length: 9 }, (_, i) => tool(`casa__altro_${i}`, `Altro ${i}`))];
+    setup({ tools, post: failure(422, { code: 'bad_fixed', tool: 'gioco__dai', message }) });
+    await press('Nuovo ruolo');
+    fireEvent.change(name(), { target: { value: 'Amici' } });
+    pick('Dai un oggetto', 'Libero');
+    tie('Dai un oggetto');
+    fireEvent.change(screen.getByLabelText('Cerca tra gli strumenti'), { target: { value: 'altro' } });
+    save();
+    await screen.findByRole('alert');
+    expect(card('Dai un oggetto').getByRole('alert').textContent).toBe(message);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+  });
+
+  it.each([
+    [{}, '30 messaggi'],
+    [{ fixed: {} }, '30 messaggi'],
+    [{ fixed: { gioco__dai: 'player' } }, '1 solo su chi lo chiede'],
+    [{ fixed: { gioco__dai: 'player', casa__accendi: 'stanza' } }, '2 solo su chi lo chiede'],
+  ])('la riga del ruolo conta gli strumenti legati: %j', async (over, next) => {
+    withRole(family(over));
+    const line = (await screen.findByTestId('role-r_ab12')).textContent!;
+    expect(line).toContain(`1 che chiede a te · ${next}`);
+    expect(line.includes('solo su chi lo chiede')).toBe(next !== '30 messaggi');
   });
 });
