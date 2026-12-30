@@ -57,6 +57,15 @@ const pick = (title: string, choice: string) => fireEvent.click(card(title).getB
 const chosen = (title: string) => (card(title).getAllByRole('radio') as HTMLInputElement[]).find((r) => r.checked)?.parentElement?.textContent;
 const failure = (status: number, detail: object) => () => jsonResponse({ detail }, status);
 
+describe('un servizio senza livello di riservatezza', () => {
+  it('lo dice una volta, solo per quel servizio', async () => {
+    setup({ tools: [...TOOLS, tool('gioco__stato', 'Stato', { server: 'gioco', one_way: true }), tool('gioco__dai', 'Dai', { server: 'gioco', one_way: true })] });
+    await press(/Nuovo ruolo/);
+    expect(screen.getAllByText(/Dà dati che non può ricevere/)).toHaveLength(1);
+    expect(within(screen.getByRole('group', { name: 'gioco' })).getByText(/Dà dati che non può ricevere/)).toBeTruthy();
+  });
+});
+
 describe('elenco dei ruoli', () => {
   it('`admin` non si tocca, l\'ospite si può solo copiare, gli altri si modificano', async () => {
     setup();

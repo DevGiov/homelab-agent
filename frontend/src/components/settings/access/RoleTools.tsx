@@ -68,6 +68,11 @@ export const RoleTools: React.FC<RoleToolsProps> = ({ tools, chosen, problem, on
       {servers.map((server) => (
         <div key={server ?? ''} role="group" aria-label={server ?? 'Web'} className="stack-y-2">
           <p className="text-xs font-semibold text-fg-muted [overflow-wrap:anywhere]">{server ?? 'Web'}</p>
+          {tools.some((t) => t.server === server && t.one_way) && (
+            <p className="text-xs text-amber-300">
+              Dà dati che non può ricevere: dopo la prima lettura si ferma, nella stessa conversazione. Scegli il suo livello di riservatezza tra i server MCP.
+            </p>
+          )}
           {shown
             .filter((t) => t.server === server)
             .map((tool) => (

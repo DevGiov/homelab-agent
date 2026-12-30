@@ -40,6 +40,8 @@ export interface RoleTool {
   access: ToolAccess[];
   /** Ciò che restituisce è classificato sopra `public`: chi ha il ruolo lo legge. */
   private: boolean;
+  /** Il servizio dà dati che non può ricevere: di solito non ha ancora un livello di riservatezza. */
+  one_way?: boolean;
 }
 
 export const ADMIN_ROLE = 'admin';

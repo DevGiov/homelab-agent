@@ -50,8 +50,9 @@ PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}
                        "read. You do not know the real value and must not write the placeholder in its place. Do the rest without "
                        "it, or tell the user what they have to set by hand.")
 GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
-USER_REQUEST_SENT = ("The request was sent to the administrator and has NOT been executed. Do not call the tool again. Tell the user, in "
-                     "their language, that the administrator has to approve it and that the outcome will appear here.")
+USER_REQUEST_SENT = ("Request sent to the administrator; the action has NOT been executed yet. Answer the user now, in their language and in one "
+                     "or two sentences: what was asked, that the administrator has to approve it, and that the outcome will appear in "
+                     "«Le tue richieste». Do not mention tools or commands, and do not ask for the same thing again in this turn.")
 USER_REQUEST_ARGS = ("Not sent: use only the arguments the tool declares, with short and simple values, so that the administrator can read "
                      "all of them.")
 USER_REQUESTS_FULL = ("Not sent: this user already has too many requests waiting for the administrator. Tell the user to wait for "

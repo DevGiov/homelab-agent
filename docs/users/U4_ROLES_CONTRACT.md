@@ -48,7 +48,7 @@ Amministratore, solo dal browser (`in_browser`):
 
 | Route | Corpo e risposta |
 | :--- | :--- |
-| `GET /v1/roles` | `{roles: [Role + {builtin, users}], tools: [{name, title, description, server, kind: "read"\|"write", access: ["free"] \| ["ask"] \| ["free","ask"], private}]}`. `server` è `null` per `web_search`. Uno strumento di un ruolo che ora non c'è (server spento) resta nel ruolo e non compare in `tools` |
+| `GET /v1/roles` | `{roles: [Role + {builtin, users}], tools: [{name, title, description, server, kind: "read"\|"write", access: ["free"] \| ["ask"] \| ["free","ask"], private, one_way}]}`. `one_way`: il servizio dà dati che non può ricevere (di solito perché non ha ancora un livello in Impostazioni > Server MCP), quindi dopo la prima lettura si ferma. `server` è `null` per `web_search`. Uno strumento di un ruolo che ora non c'è (server spento) resta nel ruolo e non compare in `tools` |
 | `POST /v1/roles` | `{label, tools, turns_per_day, turn_seconds, max_input_chars, max_answer_tokens, keep_days}` → 201 `{role}`; 409 `exists`; 422 `bad_tool` con `{tool}` |
 | `PUT /v1/roles/{id}` | lo stesso corpo → `{role}`; 403 `builtin`; 404 `not_found` |
 | `DELETE /v1/roles/{id}` | 204; 403 `builtin`; 409 `in_use` |
@@ -89,3 +89,7 @@ Ogni «solo», «mai» e «non può» di questo documento ha un test che fallisc
 ## 7. Revisione del server (30/12/2026)
 
 Una revisione indipendente non ha trovato un modo di arrivare ai dati dell'amministratore, a uno strumento fuori dal ruolo o alle cose di un altro utente. Ha trovato nove difetti, provandone sette: argomenti nascosti dal taglio del dettaglio, una richiesta annidata che bloccava l'elenco, l'etichetta persa nella richiesta, strumenti dell'host concedibili se il server li dichiara in un certo modo, richieste nate dalla ricerca preventiva, richieste che sopravvivevano al ruolo, conversazioni tenute oltre il tempo, una risposta che poteva finire nella conversazione sbagliata, file rimasti dopo un'eliminazione. Corretti, ognuno con un test.
+
+## 8. Provato (30/12/2026)
+
+Su una copia, in Chromium (1280 e 390 px), con il modello di casa e un server MCP finto: ruolo creato dalla pagina, login dell'utente, lettura libera, richiesta inviata e approvata, strumento eseguito una volta con gli argomenti mostrati, esito conosciuto dal turno dopo, conversazione ritrovata dopo una ricarica, route dell'amministratore chiuse, niente dell'amministratore nelle risposte. La prova ha fatto cambiare tre testi: l'avviso al modello, che lo ripeteva all'utente; l'esito nella conversazione, che non si capiva; l'avviso per un servizio senza livello di riservatezza. Non provato: Safari, un server MCP vero.

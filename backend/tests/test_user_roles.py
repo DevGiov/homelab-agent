@@ -175,6 +175,17 @@ def test_what_can_be_given(owner, servers):
     assert tools[LIGHT] == ["free", "ask"] and tools["proxmox-mcp__start_container"] == ["ask"] and GIVE not in tools
 
 
+def test_a_server_without_a_level_is_said(owner, servers):
+    def one_way():
+        return {t["name"]: t["one_way"] for t in owner.get("/v1/roles").json()["tools"]}
+    assert one_way()[STATE] and not one_way()["web_search"]
+    flows.save_mcp_flow_setting("gioco", "private", "private", True)
+    try:
+        assert not one_way()[STATE] and one_way()[LIGHT]
+    finally:
+        flows.delete_mcp_flow_setting("gioco")
+
+
 @pytest.mark.parametrize("name,given", [
     ("recall_memory", "ask"), ("search_conversations", "ask"), ("calendar_create_event", "ask"), ("things_act", "ask"), ("http_get", "free"),
     ("python_interpreter", "ask"), ("start_external_task", "ask"), ("email_read", "ask"), ("note_add", "ask"), ("inventato", "ask"),
@@ -421,15 +432,15 @@ def test_a_request_in_a_turn_and_its_outcome_in_the_chat(owner, player, model, s
     found = say(player, "Dammi del pane")
     chat = found[0]["id"]
     assert found[0]["type"] == "chat" and {"type": "step", "tool": GIVE, "title": "give item"} in found
-    assert servers.calls == [] and "NOT been executed" in model.calls[-1]["text"]
+    assert servers.calls == [] and "NOT been executed yet" in model.calls[-1]["text"]
     wanted = owner.get("/v1/user-requests").json()["requests"][0]
     assert MARK in wanted["detail"]
     owner.post(f"/v1/user-requests/{wanted['id']}/approve")
     messages = player.get(f"/v1/guest/chats/{chat}").json()["messages"]
-    assert [m["from"] for m in messages] == ["user", "assistant", "assistant"] and messages[-1]["text"] == "Uso give_item di gioco? Fatto."
+    assert [m["from"] for m in messages] == ["user", "assistant", "assistant"] and messages[-1]["text"].endswith("«Uso give_item di gioco?» è stata approvata ed eseguita.")
     model.calls.clear()
     say(player, "Grazie", chat=chat)
-    assert "Fatto." in model.calls[-1]["text"]  # il turno dopo lo sa
+    assert "è stata approvata ed eseguita" in model.calls[-1]["text"]  # il turno dopo lo sa
 
 
 def test_the_audit_has_no_words_of_a_user(owner, player, model):

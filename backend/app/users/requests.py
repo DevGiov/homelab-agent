@@ -23,6 +23,8 @@ MAX_DETAIL_CHARS = 4000
 PENDING, RUNNING, DONE, FAILED, DENIED, EXPIRED = "pending", "running", "done", "failed", "denied", "expired"
 SAID = {DONE: "Fatto.", FAILED: "Approvata, ma non è riuscita.", DENIED: "L'amministratore non l'ha approvata.",
         EXPIRED: "Nessuno ha risposto in tempo."}
+# Nella conversazione: per l'utente e per il modello del turno dopo, che altrimenti la crede ancora in attesa
+TOLD = {DONE: "è stata approvata ed eseguita.", FAILED: "è stata approvata, ma non è riuscita.", DENIED: "non è stata approvata."}
 EXIT_WARNING = "Può contenere dati riservati letti da un altro strumento, che questo servizio di norma non riceve."
 INTERRUPTED = "Interrotta da un riavvio: controlla se è stata fatta."
 
@@ -171,7 +173,8 @@ def decide(request_id: str, approve: bool) -> bool:
     else:
         status = DENIED
     if row["chat_id"]:
-        chats.append(row["user_id"], row["chat_id"], "assistant", f"{_question(row)} {SAID[status]}", row["label"])
+        chats.append(row["user_id"], row["chat_id"], "assistant",
+                     f"Risposta dell'amministratore: la richiesta «{_question(row)}» {TOLD[status]}", row["label"])
     return True
 
 

@@ -84,8 +84,11 @@ def catalog() -> List[Dict[str, Any]]:
         kind = nature(name)
         if kind is None:
             continue
+        reads, dest = flows.result_tag(name), flows.destination_for_tool(name, {})
         result.append({
             "name": name, "title": title(name), "description": str(tool.get("description") or "")[:300],
             "server": name.partition("__")[0] if "__" in name else None, "kind": kind.kind, "access": list(kind.access),
-            "private": name != WEB_SEARCH and flows.result_tag(name).label > Label.PUBLIC})
+            "private": name != WEB_SEARCH and reads.label > Label.PUBLIC,
+            # Ciò che dà non lo può ricevere indietro: dopo la prima lettura, nella stessa conversazione, si ferma
+            "one_way": name != WEB_SEARCH and dest is not None and not flows.can_flow(reads, dest).allowed})
     return result
