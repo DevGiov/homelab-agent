@@ -88,7 +88,7 @@ def catalog() -> List[Dict[str, Any]]:
         result.append({
             "name": name, "title": title(name), "description": str(tool.get("description") or "")[:300],
             "server": name.partition("__")[0] if "__" in name else None, "kind": kind.kind, "access": list(kind.access),
-            "private": name != WEB_SEARCH and reads.label > Label.PUBLIC,
+            "private": name != WEB_SEARCH and FREE in kind.access and reads.label > Label.PUBLIC,
             # Ciò che dà non lo può ricevere indietro: dopo la prima lettura, nella stessa conversazione, si ferma
             "one_way": name != WEB_SEARCH and dest is not None and not flows.can_flow(reads, dest).allowed})
     return result

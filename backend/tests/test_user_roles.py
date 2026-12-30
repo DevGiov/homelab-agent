@@ -170,6 +170,7 @@ def test_what_can_be_given(owner, servers):
     assert {n: t["access"] for n, t in tools.items()} == {
         "web_search": ["free"], STATE: ["free"], GIVE: ["ask"], LIGHT: ["ask"], WIPE: ["ask"], "proxmox-mcp__start_container": ["ask"]}
     assert tools["web_search"]["server"] is None and tools[STATE]["server"] == "gioco" and tools[STATE]["private"] and not tools["web_search"]["private"]
+    assert not tools[GIVE]["private"]  # l'esito di una richiesta non si mostra
     servers.risk = {LIGHT: "free", "proxmox-mcp__start_container": "free", GIVE: "blocked"}
     tools = {t["name"]: t["access"] for t in owner.get("/v1/roles").json()["tools"]}
     assert tools[LIGHT] == ["free", "ask"] and tools["proxmox-mcp__start_container"] == ["ask"] and GIVE not in tools

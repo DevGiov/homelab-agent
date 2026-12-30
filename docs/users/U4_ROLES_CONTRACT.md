@@ -26,7 +26,7 @@ Solo `web_search` e gli strumenti dei server MCP, per nome esatto. **Mai** quell
 - `free`: parte da solo. Averlo messo nel ruolo è l'approvazione dell'amministratore; restano i blocchi (Tier 1, tool bloccato) e il controllo delle uscite di dati, che per un utente rifiuta senza chiedere.
 - `ask`: diventa una richiesta (sezione 3).
 - Le due regole valgono al salvataggio **e** all'esecuzione: uno strumento che cambia natura dopo (il server lo dichiara distruttivo) segue la natura di adesso.
-- `private: true` nell'elenco: ciò che lo strumento restituisce è classificato sopra `public`. Chi ha il ruolo lo legge: la pagina lo dice.
+- `private: true` nell'elenco: lo strumento può essere `free` e ciò che restituisce è classificato sopra `public`. Chi ha il ruolo lo legge: la pagina lo dice.
 
 ## 3. Le richieste all'amministratore
 
