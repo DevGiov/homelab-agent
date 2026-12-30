@@ -7,7 +7,7 @@ Fase 2b di [USERS_DESIGN.md](USERS_DESIGN.md), seconda parte (30/12/2026). Finit
 ## 1. Due campi del ruolo
 
 - `telegram` (predefinito no): chi ha il ruolo può collegare il suo Telegram.
-- `alongside` (predefinito no): il suo turno può andare avanti mentre lavora l'amministratore, se il modello caricato ha almeno due posti (`parallel_slots`, letto quando il turno parte). Altrimenti vale la regola di prima: si ferma e lascia il posto. Una chiamata vocale lo ferma sempre. Un solo turno di utenti alla volta, come prima.
+- `alongside` (predefinito no): il suo turno può andare avanti mentre lavora l'amministratore, se il modello caricato ha almeno due posti (`parallel_slots`, letto quando il turno parte). Altrimenti vale la regola di prima: si ferma e lascia il posto. Una chiamata vocale lo ferma sempre. Lo ferma anche una chiamata a un modello locale diverso: i due si toglierebbero la memoria a vicenda. Un solo turno di utenti alla volta, come prima.
 
 `admin` non li ha; per `guest` sono no.
 
@@ -53,3 +53,15 @@ Fase 2b di [USERS_DESIGN.md](USERS_DESIGN.md), seconda parte (30/12/2026). Finit
 ## 7. Prove
 
 Ogni «solo», «mai» e «non» ha un test. In più: due utenti con lo stesso codice insieme; un codice usato da un utente ammesso; un collegamento tolto a turno partito; `/task`, `/projects`, `/note` e un pulsante di approvazione da un utente; una richiesta decisa insieme da pagina e Telegram.
+
+## 8. Com'è costruito
+
+- `app/users/store.py`: tabelle `telegram_links` e `telegram_codes` in `users.db`. Togliere un collegamento chiude la conversazione in memoria come la fine di una sessione del browser.
+- `app/users/auth.py`: `Caller.seat` è da dove parla un utente, la sessione del browser o `tg<id Telegram>`; da lì nasce l'id della conversazione.
+- `app/channels/user_chat.py`: i messaggi di un utente, le richieste all'amministratore e i loro pulsanti (`ureq:ok:<id>`, `ureq:no:<id>`). `telegram.py` ci manda chi non è ammesso (`_from_user`).
+- `app/agent/guest_gate.py`: `StreamSession.guest_alongside` è il modello con cui il turno può andare avanti accanto; `preempt` lo guarda.
+- Test: `backend/tests/test_user_telegram.py`.
+
+## 9. Com'è stato provato
+
+Su una copia usa e getta, con il modello locale vero (due posti), una Bot API finta e un server MCP finto (30/12/2026): collegamento, risposta, richiesta con i pulsanti, tocco dell'utente senza effetto, approvazione eseguita una volta, esito a tutti e due, `/task` trattato come testo. Con `alongside` l'utente ha avuto la risposta in 1,8 s mentre l'amministratore riceveva una storia di 3.800 caratteri; senza, «L'assistente è occupato». Non provato: il Telegram vero di una seconda persona.
