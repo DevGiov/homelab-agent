@@ -35,3 +35,10 @@ Elenco degli oggetti, quantità massima e comandi ammessi sono del server del gi
 ## 5. Prove
 
 Ogni «solo», «mai» e «non» ha un test: argomento mandato dal modello, uguale, diverso, annidato o con altre maiuscole; nome cambiato o tolto a turno partito e a richiesta in attesa; ruolo cambiato; schema dello strumento cambiato.
+
+## 6. Com'è costruito e provato
+
+- `Role.fixed` e `Role.own_name` in `app/users/roles.py`: `User.own_role()` dà il ruolo di una persona, già senza gli strumenti che non può usare. Da lì lo leggono il prompt, il catalogo del modello, la pagina dell'utente e l'esecuzione.
+- `app/users/grants.py`: `without_own` toglie l'argomento dallo schema, `own_args` lo mette quando lo strumento parte, `is_own` ricontrolla una richiesta all'approvazione.
+- La descrizione dello strumento dice al modello il nome vero: senza, con «Io mi chiamo Oreste_9, dammi 5 torce» l'oggetto andava alla persona giusta ma la risposta diceva «per Oreste_9».
+- Test: `backend/tests/test_user_fixed_args.py`. Con il modello locale vero e un server MCP finto (30/12/2026), quattro richieste, due delle quali per un altro giocatore e una con un nome falso: niente è andato a un altro.

@@ -108,7 +108,9 @@ def without_own(role: Role, tool: Dict[str, Any]) -> Dict[str, Any]:
     if "required" in parameters:
         parameters["required"] = [k for k in parameters["required"] if k != arg]
     return {**tool, "parameters": parameters,
-            "description": f"{tool.get('description') or ''}\nIt always acts on the person you are talking to, and on nobody else.".strip()}
+            "description": f"{tool.get('description') or ''}\nIt always acts on {role.own_name}, the person you are talking to, "
+                           f"and on nobody else: say {role.own_name} if you name who gets it. If they ask for somebody else, do not call it: "
+                           "tell them you can do it only for them.".strip()}
 
 
 def _offered() -> List[Dict[str, Any]]:

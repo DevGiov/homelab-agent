@@ -120,7 +120,7 @@ def test_the_model_does_not_see_the_argument_and_the_server_fills_it(owner, role
     say(player, "Dammi del pane")
     for tool in (t["function"] for c in model.calls for t in c["tools"] or []):
         assert set(tool["parameters"]["properties"]) == {"item", "count", "slot"} and tool["parameters"]["required"] == ["item"]
-        assert "player" not in json.dumps(tool) and "on nobody else" in tool["description"]
+        assert "player" not in json.dumps(tool) and "acts on Nives_7" in tool["description"]
     assert [c[:2] for c in game.calls] == [(STATE, {"item": "x", "player": "Nives_7"})]
     [wanted] = waiting(owner)
     assert '"player": "Nives_7"' in wanted["detail"]
