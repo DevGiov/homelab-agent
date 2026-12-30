@@ -11,17 +11,85 @@ const CHOICES: Array<{ value: ToolAccess | ''; label: string }> = [
   { value: 'free', label: 'Libero' },
 ];
 
+/** Una voce tra poche: un pulsante di scelta che si vede premuto. */
+const Pill: React.FC<React.InputHTMLAttributes<HTMLInputElement> & { label: string }> = ({ label, ...props }) => (
+  <label className="relative inline-flex items-center justify-center min-h-10 px-3 rounded-lg border border-border text-xs text-fg cursor-pointer hover:bg-panel-hover has-checked:bg-accent has-checked:border-accent has-checked:text-accent-contrast has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent">
+    <input type="radio" className="sr-only" {...props} />
+    {label}
+  </label>
+);
+
+interface ToolScopeProps {
+  /** Gli argomenti che si possono legare. */
+  args: string[];
+  /** Quello legato; `undefined`: nessuno. */
+  value: string | undefined;
+  /** Accanto allo strumento c'è già un errore: non si ripete l'avviso. */
+  refused: boolean;
+  onChange: (arg: string | undefined) => void;
+}
+
+/** «Vale per»: chiunque, o solo chi chiede (un argomento vale sempre il suo nome di gioco). */
+const ToolScope: React.FC<ToolScopeProps> = ({ args, value, refused, onChange }) => {
+  const id = useId();
+  const tied = value !== undefined && args.includes(value);
+  return (
+    <fieldset className="min-w-0 stack-y-1.5">
+      <legend className="text-xs font-medium text-fg-muted">Vale per</legend>
+      <div className="flex flex-wrap gap-1">
+        <Pill label="Chiunque" name={`${id}-scope`} checked={value === undefined} onChange={() => onChange(undefined)} />
+        {args.length > 0 && (
+          <Pill
+            label="Solo chi lo chiede"
+            name={`${id}-scope`}
+            checked={tied}
+            onChange={() => onChange(args[0])}
+            aria-describedby={tied ? `${id}-hint` : undefined}
+          />
+        )}
+      </div>
+      {tied && args.length > 1 && (
+        <div className="stack-y-1">
+          <label htmlFor={`${id}-arg`} className="text-xs font-medium text-fg-muted">
+            Quale argomento
+          </label>
+          <select id={`${id}-arg`} value={value} onChange={(e) => onChange(e.target.value)} className={touchFieldClass}>
+            {args.map((arg) => (
+              <option key={arg} value={arg}>
+                {arg}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {tied && (
+        <p id={`${id}-hint`} className="text-xs text-fg-muted">
+          Chi non ha un nome di gioco non avrà questo strumento
+        </p>
+      )}
+      {value !== undefined && !tied && !refused && (
+        <p className="text-xs text-amber-300 [overflow-wrap:anywhere]">
+          Era «Solo chi lo chiede» sull'argomento «{value}», che ora non si può legare: scegli di nuovo.
+        </p>
+      )}
+    </fieldset>
+  );
+};
+
 interface RoleToolsProps {
   tools: RoleTool[];
   /** Gli strumenti del ruolo; anche quelli che ora non ci sono. */
   chosen: Record<string, ToolAccess>;
+  /** Per strumento, l'argomento legato a chi chiede. */
+  fixed: Record<string, string>;
   /** Lo strumento che il server ha rifiutato. */
   problem: { tool: string; message: string } | null;
   onChange: (name: string, access: ToolAccess | undefined) => void;
+  onTie: (name: string, arg: string | undefined) => void;
 }
 
 /** Gli strumenti di un ruolo, per servizio, ognuno con «No / Chiede a te / Libero». */
-export const RoleTools: React.FC<RoleToolsProps> = ({ tools, chosen, problem, onChange }) => {
+export const RoleTools: React.FC<RoleToolsProps> = ({ tools, chosen, fixed, problem, onChange, onTie }) => {
   const id = useId();
   const [search, setSearch] = useState('');
   const missing = Object.keys(chosen).filter((name) => !tools.some((t) => t.name === name));
@@ -84,24 +152,26 @@ export const RoleTools: React.FC<RoleToolsProps> = ({ tools, chosen, problem, on
                 {tool.private && <p className="text-xs text-amber-300">Chi ha questo ruolo legge ciò che restituisce.</p>}
                 <div className="flex flex-wrap gap-1">
                   {CHOICES.filter((c) => !c.value || tool.access.includes(c.value)).map((choice) => (
-                    <label
+                    <Pill
                       key={choice.value}
-                      className="relative inline-flex items-center justify-center min-h-10 px-3 rounded-lg border border-border text-xs text-fg cursor-pointer hover:bg-panel-hover has-checked:bg-accent has-checked:border-accent has-checked:text-accent-contrast has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-accent"
-                    >
-                      <input
-                        type="radio"
-                        name={`${id}-${tool.name}`}
-                        className="sr-only"
-                        checked={(chosen[tool.name] ?? '') === choice.value}
-                        onChange={() => onChange(tool.name, choice.value || undefined)}
-                      />
-                      {choice.label}
-                    </label>
+                      label={choice.label}
+                      name={`${id}-${tool.name}`}
+                      checked={(chosen[tool.name] ?? '') === choice.value}
+                      onChange={() => onChange(tool.name, choice.value || undefined)}
+                    />
                   ))}
                 </div>
                 {chosen[tool.name] && !tool.access.includes(chosen[tool.name]) && !problem && (
                   <p className="text-xs text-amber-300">Era «Chiede a te», che ora non si può: scegli di nuovo.</p>
                 )}
+                {chosen[tool.name] && (tool.text_args?.length || fixed[tool.name] !== undefined) ? (
+                  <ToolScope
+                    args={tool.text_args ?? []}
+                    value={fixed[tool.name]}
+                    refused={problem?.tool === tool.name}
+                    onChange={(arg) => onTie(tool.name, arg)}
+                  />
+                ) : null}
                 {refused(tool.name)}
               </fieldset>
             ))}
@@ -114,7 +184,7 @@ export const RoleTools: React.FC<RoleToolsProps> = ({ tools, chosen, problem, on
             <div key={name} className="rounded-lg border border-dashed border-border p-2 stack-y-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="min-w-0 text-xs text-fg [overflow-wrap:anywhere]">
-                  {name} <span className="text-fg-muted">· non disponibile ora · {chosen[name] === 'free' ? 'Libero' : 'Chiede a te'}</span>
+                  {name} <span className="text-fg-muted">· non disponibile ora · {chosen[name] === 'free' ? 'Libero' : 'Chiede a te'}{fixed[name] !== undefined && ' · Solo chi lo chiede'}</span>
                 </p>
                 <button type="button" onClick={() => onChange(name, undefined)} aria-label={`Togli ${name}`} className={touchButtonClass}>
                   Togli

@@ -34,7 +34,7 @@ interface Problem {
   message: string;
 }
 
-/** Il `detail.tool` di un 422 `bad_tool`. */
+/** Il `detail.tool` di un 422 `bad_tool` o `bad_fixed`. */
 const refusedTool = (err: unknown) => (err instanceof ApiError ? (err.detail as { tool?: unknown } | null)?.tool : undefined);
 
 /**
@@ -54,6 +54,13 @@ function allowedNow(tools: RoleTool[], chosen: Record<string, ToolAccess>): Reco
 const unsettled = (tools: RoleTool[], chosen: Record<string, ToolAccess>) =>
   tools.find((t) => chosen[t.name] && !t.access.includes(chosen[t.name]));
 
+/**
+ * Uno strumento del ruolo legato a un argomento che non dichiara più. Non lo si slega da soli: diventerebbe di chiunque
+ * senza che l'amministratore lo scelga.
+ */
+const untied = (tools: RoleTool[], chosen: Record<string, ToolAccess>, fixed: Record<string, string>) =>
+  tools.find((t) => chosen[t.name] && fixed[t.name] !== undefined && !t.text_args?.includes(fixed[t.name]));
+
 interface RoleEditorProps {
   /** `null`: un ruolo nuovo. */
   roleId: string | null;
@@ -70,6 +77,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     () => Object.fromEntries(FIELDS.map(({ key }) => [key, String(initial[key])])) as Record<Limit, string>,
   );
   const [chosen, setChosen] = useState(() => allowedNow(tools, initial.tools));
+  const [fixed, setFixed] = useState<Record<string, string>>(() => ({ ...initial.fixed }));
   const [flags, setFlags] = useState({ telegram: initial.telegram, alongside: initial.alongside });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [busy, setBusy] = useState(false);
@@ -89,6 +97,8 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     if (!label.trim()) return { at: 'label', message: 'Scrivi un nome.' };
     const open = unsettled(tools, chosen);
     if (open) return { at: `tool:${open.name}`, message: 'Questo strumento non può più chiedere a te: scegli tra le voci qui sopra.' };
+    const lost = untied(tools, chosen, fixed);
+    if (lost) return { at: `tool:${lost.name}`, message: 'Questo argomento non si può più legare: scegli per chi vale.' };
     const wrong = FIELDS.find(({ key }) => {
       const value = Number(limits[key]);
       const [min, max] = ROLE_LIMITS[key];
@@ -108,6 +118,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     const draft: RoleDraft = {
       label: label.trim(),
       tools: chosen,
+      fixed,
       turns_per_day: Number(limits.turns_per_day),
       turn_seconds: Number(limits.turn_seconds),
       max_input_chars: Number(limits.max_input_chars),
@@ -124,11 +135,22 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
       if (errorCode(err) === 'exists') setProblem({ at: 'label', message: "C'è già un ruolo con questo nome." });
       else if (errorCode(err) === 'bad_tool' && typeof tool === 'string') {
         setProblem({ at: `tool:${tool}`, message: 'Questo strumento non si può dare in questo modo: toglilo o cambia la scelta.' });
+      } else if (errorCode(err) === 'bad_fixed' && typeof tool === 'string') {
+        setProblem({ at: `tool:${tool}`, message: formatApiError(err) });
       } else if (errorCode(err) === 'not_found') setProblem({ at: 'form', message: "Questo ruolo non c'è più: annulla e ricomincia." });
       else setProblem({ at: 'form', message: formatApiError(err) });
       setBusy(false);
     }
   };
+
+  /** Senza `arg` lo strumento vale per chiunque. */
+  const tie = (name: string, arg: string | undefined) =>
+    setFixed((all) => {
+      const next = { ...all };
+      if (arg === undefined) delete next[name];
+      else next[name] = arg;
+      return next;
+    });
 
   const errorAt = (at: string) =>
     problem?.at === at && (
@@ -210,15 +232,19 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
       <RoleTools
         tools={tools}
         chosen={chosen}
+        fixed={fixed}
+        onTie={tie}
         problem={problem?.at.startsWith('tool:') ? { tool: problem.at.slice(5), message: problem.message } : null}
-        onChange={(name, access) =>
+        onChange={(name, access) => {
           setChosen((all) => {
             const next = { ...all };
             if (access) next[name] = access;
             else delete next[name];
             return next;
-          })
-        }
+          });
+          // Uno strumento tolto dal ruolo non lascia il suo argomento legato
+          if (!access) tie(name, undefined);
+        }}
       />
       {errorAt('form')}
       <div className="flex flex-wrap gap-2">
