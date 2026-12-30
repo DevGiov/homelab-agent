@@ -689,7 +689,7 @@ async def serve(call: Call, entry: str) -> None:
     if previous is not None:
         previous.hang_up(TAKEN_OVER)
     _live[entry] = call
-    guest_gate.preempt(call=True)  # una chiamata passa davanti agli ospiti; dopo `_live`, così chi controlla la vede
+    guest_gate.preempt(everyone=True)  # una chiamata passa davanti agli ospiti; dopo `_live`, così chi controlla la vede
     logger.info(f"Chiamata iniziata ({entry})")
     try:
         # L'ingresso può essere stato revocato mentre la chiamata nasceva, quando non c'era ancora niente da chiudere

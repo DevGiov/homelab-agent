@@ -158,10 +158,13 @@ def provider_call(local: bool, slots: Callable[[], int] = lambda: 1, model: Opti
         with GATE.background(aborted, 1 if _in_voice_call() else slots()):
             yield
         return
-    guest_gate.preempt(model=model)  # anche un'automazione o un task: il turno di un ospite lascia il posto
     if task_id_var.get():
-        with GATE.task(_task_stopped, 1 if _in_voice_call() else slots()):
+        room = 1 if _in_voice_call() else slots()
+        # Con due posti uno è della conversazione: un utente nell'altro farebbe aspettare il task per tutta la sua risposta
+        guest_gate.preempt(everyone=room < 3, model=model)
+        with GATE.task(_task_stopped, room):
             yield
         return
+    guest_gate.preempt(model=model)  # anche un'automazione: il turno di un utente lascia il posto
     with GATE.interactive():
         yield

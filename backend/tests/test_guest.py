@@ -571,6 +571,7 @@ def test_a_call_stops_the_guest(guest, model, monkeypatch):
             return "fine"
 
     monkeypatch.setattr(call, "_live", {})
+    guest_gate.current().guest_alongside = model.default_model  # nemmeno chi può lavorare insieme all'amministratore resta
     asyncio.run(call.serve(Call(), "web"))
     assert turn.ended()[-1] == {"type": "error", "error": guest_runner.BUSY_MESSAGE}
 

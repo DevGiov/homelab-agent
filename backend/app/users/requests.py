@@ -37,9 +37,14 @@ class Unshowable(Exception):
     """Gli argomenti non si possono mostrare interi: non diventano una richiesta. Chi approva vede tutto ciò che parte."""
 
 
+# Per Python si stampano, ma non si vedono: riempitivi e selettori di variante
+_UNSEEN = frozenset(map(chr, (0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0, *range(0x180B, 0x1810),
+                              *range(0xFE00, 0xFE10), *range(0xE0100, 0xE01F0))))
+
+
 def _plain(text: str) -> str:
     """I caratteri che non si vedono, o che cambiano il verso del testo, scritti per esteso."""
-    return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in text)
+    return "".join(c if c == "\n" or (c.isprintable() and c not in _UNSEEN) else f"\\u{ord(c):04x}" for c in text)
 
 
 def detail(args: Mapping[str, Any]) -> str:

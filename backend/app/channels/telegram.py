@@ -563,7 +563,8 @@ class TelegramChannel(Channel):
             return None
         chat_id = str(user_id)
         text = message.get("text") if isinstance(message.get("text"), str) else None
-        welcome = user_chat.accept(chat_id, text)
+        forwarded = _forwarded(message)
+        welcome = None if forwarded else user_chat.accept(chat_id, text)
         if welcome is not None:
             return self._spawn(self._reply, chat_id, welcome)
         if store.telegram_user(chat_id) is None:
@@ -573,14 +574,15 @@ class TelegramChannel(Channel):
         if age > STALE_MESSAGE_SECONDS:
             self.ignored["stale"] += 1
             return self._spawn(self._reply, chat_id, STALE_TEXT.format(minutes=int(age // 60)))
-        return self._spawn(self._answer_user, chat_id, text)
+        return self._spawn(self._answer_user, chat_id, text, forwarded)
 
-    def _answer_user(self, chat_id: str, text: Optional[str]) -> None:
+    def _answer_user(self, chat_id: str, text: Optional[str], forwarded: bool) -> None:
         try:
             with self._shows_typing(chat_id):
-                user_chat.handle(self, chat_id, chat_id, text)
+                user_chat.handle(self, chat_id, chat_id, text, forwarded)
         except Exception as e:
-            logger.error(f"Messaggio di un utente non gestito: {redact(type(e).__name__, self._token)}")
+            logger.error(f"Messaggio di un utente non gestito: {type(e).__name__}")
+            self._reply(chat_id, user_chat.FAILED)
 
     def username(self) -> Optional[str]:
         """Il nome del bot, letto una volta."""
@@ -846,6 +848,7 @@ def apply_settings(hub: Optional[ChannelHub] = None) -> Optional[TelegramChannel
         if hub.unregister(CHANNEL_ID) is not None:
             logger.info("Canale Telegram fermato dalle impostazioni")
         return None
+    store.unlink_admins(channel._allowed)
     hub.replace(channel)
     logger.info(f"Canale Telegram riconfigurato: {len(channel._allowed)} utenti ammessi, livello "
                 f"{channel.capabilities.clearance.key} senza conferma")
@@ -876,6 +879,7 @@ def register_configured(hub: ChannelHub) -> Optional[TelegramChannel]:
         return existing  # type: ignore[return-value]
     channel = from_settings(hub)
     if channel is not None:
+        store.unlink_admins(channel._allowed)
         hub.register(channel)
         logger.info(f"Canale Telegram configurato: {len(channel._allowed)} utenti ammessi, livello "
                     f"{channel.capabilities.clearance.key} senza conferma")

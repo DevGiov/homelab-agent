@@ -9,7 +9,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from types import MappingProxyType
-from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
@@ -282,6 +282,7 @@ def save_role(role_id: Optional[str], label: str, spec: Mapping[str, Any]) -> Op
                 return None
     except sqlite3.IntegrityError:
         raise Exists from None
+    _drop_links()
     return saved_role(role_id)
 
 
@@ -300,6 +301,7 @@ def set_role(user_id: str, role_id: str) -> None:
         raise NotAllowed
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE users SET role = ? WHERE id = ? AND role IS NOT ?", (role_id, user_id, roles.ADMIN.id))
+    _drop_links()
 
 
 def sweep_chats() -> None:
@@ -339,9 +341,15 @@ def new_link_code(user_id: str) -> Tuple[str, str]:
 
 
 def redeem_link_code(code: str, telegram_id: str) -> Optional[User]:
-    """Collega questo Telegram a chi ha chiesto il codice, che da qui non vale più. Il collegamento di prima, dell'uno o
-    dell'altro, finisce."""
+    """Collega questo Telegram a chi ha chiesto il codice, che da qui non vale più. Se era già di un altro utente non si
+    sposta: chi preme il link di un altro finirebbe a scrivere nelle sue conversazioni. Il Telegram di prima dell'utente
+    si scollega."""
     with closing(_connect()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = conn.execute("SELECT u.* FROM users u JOIN telegram_links l ON l.user_id = u.id WHERE l.telegram_id = ?", (telegram_id,)).fetchone()
+        asked = conn.execute("SELECT user_id FROM telegram_codes WHERE code_hash = ?", (_digest(code),)).fetchone()
+        if asked is None or (now is not None and now["id"] != asked["user_id"] and _may_use_telegram(_user(now))):
+            return None
         row = conn.execute("DELETE FROM telegram_codes WHERE code_hash = ? RETURNING user_id, expires_at", (_digest(code),)).fetchone()
         if row is None or row["expires_at"] <= _iso(_now()):
             return None
@@ -371,6 +379,20 @@ def telegram_of(user_id: str) -> Optional[str]:
     with closing(_connect()) as conn:
         row = conn.execute("SELECT telegram_id FROM telegram_links WHERE user_id = ?", (user_id,)).fetchone()
     return row["telegram_id"] if row and _may_use_telegram(by_id(user_id)) else None
+
+
+def _drop_links() -> None:
+    """Un ruolo è cambiato: chi non può più usare Telegram perde il collegamento, che non torna da solo se il permesso torna."""
+    for user_id in telegram_linked():
+        if not _may_use_telegram(by_id(user_id)):
+            unlink_telegram(user_id)
+
+
+def unlink_admins(telegram_ids: Iterable[int]) -> None:
+    """Gli utenti ammessi del bot non sono il Telegram di nessun utente, nemmeno se lo erano prima di essere ammessi."""
+    with closing(_connect()) as conn, conn:
+        closed = [seat for one in telegram_ids for seat in _unlink(conn, "telegram_id = ?", (str(one),))]
+    _closed(closed)
 
 
 def telegram_linked() -> Set[str]:
@@ -424,13 +446,13 @@ def turns_used(user_id: str) -> int:
 
 
 def set_password(user_id: str, password: str, *, revoke_keys: bool = False) -> None:
-    """La password nuova chiude tutte le sessioni e fa dimenticare i browser conosciuti; con `revoke_keys` toglie anche le
+    """La password nuova chiude tutte le sessioni, scollega Telegram e fa dimenticare i browser conosciuti; con `revoke_keys` toglie anche le
     chiavi con nome."""
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE users SET password_hash = ?, password_changed_at = ? WHERE id = ?",
                      (passwords.hash_password(password), _now().isoformat(), user_id))
-        closed = _delete_sessions(conn, "user_id = ?", (user_id,))
-        for table in ("known_browsers", *(["access_keys"] if revoke_keys else [])):
+        closed = _delete_sessions(conn, "user_id = ?", (user_id,)) + _unlink(conn, "user_id = ?", (user_id,))
+        for table in ("known_browsers", "telegram_codes", *(["access_keys"] if revoke_keys else [])):
             conn.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
     _closed(closed)
 

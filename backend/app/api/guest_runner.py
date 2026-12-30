@@ -158,11 +158,14 @@ def _follow(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Opti
     risposta, se il ruolo la conserva."""
     deadline = time.monotonic() + role.turn_seconds
     while not sess.delivered.wait(_CHECK_SECONDS):
-        if time.monotonic() >= deadline:
-            guest_gate.halt(sess, guest_gate.TIMEOUT)
-        elif caller.revoked():
-            sess.halted = guest_gate.REVOKED
-            agent_runner.discard_incognito(sess.thread_id)
+        try:
+            if time.monotonic() >= deadline:
+                guest_gate.halt(sess, guest_gate.TIMEOUT)
+            elif caller.revoked():
+                sess.halted = guest_gate.REVOKED
+                agent_runner.discard_incognito(sess.thread_id)
+        except Exception as e:  # un errore passeggero non lascia il turno senza chi lo ferma
+            logger.warning(f"Controllo del turno di un utente non riuscito, si riprova: {type(e).__name__}")
     if chat_id is None:
         return
     end = time.monotonic() + _SAVE_WAIT_SECONDS
@@ -178,8 +181,9 @@ def _follow(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Opti
         chats.append(caller.user.id, chat_id, "assistant", text, str(history[-1].get("sensitivity") or flows.Label.PRIVATE.key))
 
 
-def stop(seat: str) -> None:
-    agent_runner.stop_turn(conversation_id(seat))
+def stop(seat: str) -> bool:
+    """False se non c'era niente da fermare."""
+    return agent_runner.stop_turn(conversation_id(seat))
 
 
 def forget(seat: str) -> None:
