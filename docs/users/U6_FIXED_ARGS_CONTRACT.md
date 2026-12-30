@@ -21,10 +21,16 @@ Elenco degli oggetti, quantità massima e comandi ammessi sono del server del gi
 
 ## 4. API e interfaccia
 
-- `GET/POST/PUT /v1/roles`: in più `fixed`. `GET /v1/roles/tools` (il catalogo): per ogni strumento `text_args`, i nomi degli argomenti che si possono legare.
-- `GET/POST /v1/auth/users`: in più `game_name`. `PUT /v1/auth/users/{id}/game-name` con `{game_name}` (vuoto: lo toglie); 409 `name_taken`.
-- **Editor del ruolo:** sotto uno strumento scelto che ha `text_args`, «Solo su di sé» con l'argomento da legare.
-- **Utenti:** campo «Nome di gioco».
+| Route | Cosa |
+| :--- | :--- |
+| `GET /v1/roles` | ogni ruolo ha `fixed: {<strumento>: <argomento>}` (vuoto se non ne lega); ogni strumento del catalogo `tools` ha `text_args: string[]`, gli argomenti che si possono legare |
+| `POST/PUT /v1/roles` | `fixed` facoltativo, predefinito `{}`; 422 `bad_fixed` con `tool` se lo strumento non è del ruolo o l'argomento non si può legare |
+| `GET /v1/auth/users` | ogni utente ha `game_name: string \| null` |
+| `POST /v1/auth/users` | `game_name` facoltativo |
+| `PUT /v1/auth/users/{id}/game-name` | `{game_name: string \| null}` → 200 `{user}`; `null` lo toglie; 409 `name_taken`; 422 se non è valido |
+
+- **Editor del ruolo:** sotto uno strumento scelto che ha `text_args`, la scelta «Vale per»: «Chiunque» (predefinita) o «Solo chi lo chiede», e se gli argomenti sono più di uno, quale. Sotto: «Chi non ha un nome di gioco non avrà questo strumento».
+- **Utenti:** campo «Nome di gioco», alla creazione e dopo.
 
 ## 5. Prove
 
