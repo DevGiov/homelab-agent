@@ -221,16 +221,22 @@ Gli ISS-62…77 trovati in questo lavoro sono nella tabella di [02-ISSUES.md](02
 
 ## Fase X — Idee dell'utente
 
-Dagli appunti salvati fino al 30/12/2026. Ordine proposto, non ancora approvato.
+Dagli appunti salvati fino al 30/12/2026. **Ordine approvato il 30/12:** X3 e X4, poi i ruoli (U2b), poi X5, X1 e X6; X7 rimandato.
 
 | # | Idea | Cosa c'è già | Primo passo utile | Peso |
 | :--- | :--- | :--- | :--- | :--- |
 | X3 | Più richieste insieme (modelli con 2 posti) | Conversazioni in parallelo dal 29/12; i lavori in background sul modello locale restano uno alla volta | Il numero di posti si legge dal modello caricato; un posto resta sempre alla chat, l'altro ai lavori e ai servizi interni | Piccolo |
 | X4 | Statistiche (token/s) | Pagina Metriche con la velocità media di generazione, e ogni chiamata salvata con tempi, ruolo e modello | Velocità per modello e per fase, attesa della prima parola, avvii a freddo, errori del server, una o due richieste insieme | Piccolo |
 | X5 | Revisione di sé: dalle conversazioni e dai log, regole e correzioni | L'analisi fatta a mano in [12-USAGE-2026-12-30.md](12-USAGE-2026-12-30.md), le procedure approvabili, i progetti con gli agenti di coding | Un'analisi settimanale sul modello locale che scrive proposte con le prove; l'utente approva, e una correzione approvata diventa un lavoro su un ramo. Non cambia da sola regole di sicurezza né codice | Medio |
-| X1 | Mappe e viaggi: tappe, punti di interesse lungo la strada, orari dal sito | `show_ui`, ricerca web, calendario | Percorso, tappe e ordine migliore con dati OpenStreetMap, mappa in chat; poi luoghi lungo il percorso; Google solo per traffico e orari, con un tetto di richieste | Grande |
-| X6 | Scout: articoli completi, uscite di rete | `papers_get` legge i PDF ad accesso aperto di alcune fonti; profili di uscita configurabili | Unpaywall, Europe PMC e CORE per trovare una copia legale da un DOI; stato e prova delle uscite. Sci-Hub escluso: distribuisce copie non autorizzate | Medio |
-| X7 | driftwm guidato dall'agente: aprire e disporre finestre, sfondo, interfacce | `driftwm msg` (JSON) legge e muove finestre, vista e segnalibri | Prova dell'utente sul PC in una finestra; poi un piccolo server MCP sul PC con apri, disponi, vai a | Medio, sperimentale |
+| X1 | Mappe e viaggi, dentro un **aggregatore di dati sul mondo**: un servizio a sé, con la sua interfaccia per l'utente e un server MCP per l'agente | `show_ui`, ricerca web, calendario | Il servizio con le fonti a moduli e la prima, OpenStreetMap: luoghi, percorso, tappe e ordine migliore. Poi Google solo per traffico e orari, con un tetto di richieste. Il modulo deve bastare per aggiungere dopo meteo, satelliti, telecamere pubbliche e altro | Grande |
+| X6 | Scout: articoli completi, uscite di rete | `papers_get` legge i PDF ad accesso aperto di alcune fonti; profili di uscita configurabili | Unpaywall, Europe PMC e CORE per trovare una copia legale da un DOI, con i preprint e le versioni depositate dagli autori; stato e prova delle uscite | Medio |
+| X7 | driftwm guidato dall'agente: aprire e disporre finestre, sfondo, interfacce | `driftwm msg` (JSON) legge e muove finestre, vista e segnalibri | **Rimandato** (30/12): prima gli esperimenti dell'utente sul suo PC; l'integrazione solo dopo un risultato. Come riprenderlo: sotto | Medio, sperimentale |
+
+**Come riprendere X7.** `driftwm` è un compositore Wayland con una tela infinita (github.com/malbiruk/driftwm; nell'appunto dell'utente era scritto «DriftVM»). La sua documentazione, letta il 29 e 30/12/2026: `docs/ipc.md` (i comandi `driftwm msg`, risposte JSON), `docs/window-rules.md`, `docs/background.md`.
+
+1. L'utente lo prova sul PC, in una finestra dentro la sessione che usa già. Domande a cui rispondere: è stabile con i suoi programmi e la sua scheda video? la tela serve davvero nel lavoro di ogni giorno? quali tre gesti vorrebbe chiedere all'agente?
+2. A mano, `driftwm msg` per quei tre gesti: aprire un programma, disporre le finestre di un lavoro, tornare a un punto salvato.
+3. Solo se 1 e 2 vanno bene: un piccolo server MCP sul PC con quei gesti e nient'altro (nessun comando libero, nessuna lettura del contenuto delle finestre), registrato come gli altri. Aprire un programma chiede conferma.
 
 ## Storico
 

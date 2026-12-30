@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from app.api import agent_runner
 from app.api.deps import login_if_any, verify_api_key
 from app.api.schemas import (
     LoadModelRequest,
@@ -20,6 +21,7 @@ from app.api.schemas import (
     SpendCeilingRequest,
 )
 from app.llm import costs, provider_config, providers
+from app.llm.preload import preload
 from app.llm.provider_config import ProviderConfigError
 from app.llm.providers import (
     OpenAICompatProvider,
@@ -208,6 +210,18 @@ def load_provider_model_endpoint(name: str, req: LoadModelRequest):
         raise HTTPException(status_code=404, detail=str(e)) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Errore durante il caricamento del modello '{req.model}': {e}") from e
+
+
+class WarmModelRequest(BaseModel):
+    thread_id: Optional[str] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+
+
+@router.post("/v1/models/warm", dependencies=AUTH)
+def warm_model(req: WarmModelRequest):
+    """L'utente comincia a scrivere: il modello che gli risponderà si carica adesso, se la GPU è libera."""
+    return {"status": preload(*agent_runner.turn_selection(req.thread_id, req.provider, req.model))}
 
 
 @router.put("/v1/providers/{name}/models/{model:path}/price", dependencies=AUTH)

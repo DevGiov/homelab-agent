@@ -189,14 +189,18 @@ def _ask_model(provider_name: str, prompt: str, tag: Tag) -> Optional[MemoryDisc
 
 
 def memory_not_disclosed(tag: Tag, dest: Destination, args: Mapping[str, Any], request: Optional[str] = None,
-                         timeout: float = CHECK_TIMEOUT_SECONDS, provenance: Optional[Provenance] = None) -> bool:
+                         timeout: float = CHECK_TIMEOUT_SECONDS, provenance: Optional[Provenance] = None,
+                         short_query: bool = False) -> bool:
     """True solo se il modello locale risponde che gli argomenti non contengono né lasciano dedurre nulla delle parti
     verificabili del tag. Ogni altro esito è False: si chiede conferma come prima. Prima del modello valgono, senza
     chiamarlo: `can_relax`, `untrusted_text_absent` nei turni non attendibili, i rilevatori deterministici sugli
-    argomenti (`detected_personal_data`) e i limiti di lunghezza."""
+    argomenti (`detected_personal_data`) e i limiti di lunghezza.
+
+    `short_query`: gli argomenti sono una ricerca breve verso una fonte fissa (`auto_trials.derived_query`), e possono
+    avere parole venute da fuori: in poche parole una pagina non ha posto per convincere la verifica."""
     if not can_relax(tag, dest):
         return False
-    if not untrusted_text_absent(tag, args, provenance):
+    if not short_query and not untrusted_text_absent(tag, args, provenance):
         logger.info(f"Turno non attendibile con testo esterno negli argomenti, o senza provenienza completa, verso "
                     f"{dest.id}: si chiede conferma senza verificare")
         return False

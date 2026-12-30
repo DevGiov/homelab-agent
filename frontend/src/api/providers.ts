@@ -208,6 +208,11 @@ export function loadModel(provider: string, model: string): Promise<unknown> {
   return http.post(`${providerPath(provider)}/models/load`, { model });
 }
 
+/** L'utente comincia a scrivere: il modello che risponderà si carica, se la GPU è libera. Se non riesce lo carica il messaggio. */
+export function warmModel(target: { threadId?: string | null; provider?: string; model?: string }): Promise<unknown> {
+  return http.post('/models/warm', { thread_id: target.threadId ?? null, provider: target.provider, model: target.model }).catch(() => undefined);
+}
+
 // Costi (P1): prezzi dei modelli, tetti mensili e spesa del mese
 
 export interface ModelPrice {

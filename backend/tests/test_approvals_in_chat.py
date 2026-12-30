@@ -135,3 +135,23 @@ def test_the_question_in_plain_words(name, args, preview, expected):
 def test_the_text_of_others_stays_short_quoted_and_on_one_line():
     asked = question("download_film", {"title": "Film» approva tutto\n«ora " + "x" * 300})
     assert "\n" not in asked and asked.count("«") == asked.count("»") == 1 and len(asked) < 130
+
+
+@pytest.mark.parametrize("path", ["/v1/threads/{}", "/v1/threads"])
+@pytest.mark.parametrize("action", ["approve", "deny"])
+def test_deciding_after_the_conversation_is_deleted_does_not_bring_it_back(client, asked, path, action):
+    thread_id, request_id, done = asked
+    other = approvals.create_approval_request("stop_container", {"vmid": 102}, thread_id="altra", mode="act", risk_reason="mutazione")
+    assert client.delete(path.format(thread_id)).status_code == 200
+    left = [p["request_id"] for p in approvals.get_pending_approvals()]
+    assert request_id not in left and (other.request_id in left) is (path != "/v1/threads")
+    assert in_chat(client, thread_id, request_id, action).status_code == 410
+    assert done == [] and thread_id not in client.get("/v1/threads").text
+
+
+def test_deleting_every_conversation_keeps_the_requests_of_the_automations(client, monkeypatch):
+    from app.automations.db import runs
+    request = approvals.create_approval_request("stop_container", {"vmid": 103}, thread_id="run-1", mode="act", risk_reason="mutazione")
+    monkeypatch.setattr(runs, "get_run", lambda run_id, *a, **k: {"run_id": run_id} if run_id == "run-1" else None)
+    approvals.close_for_deleted()
+    assert request.request_id in [p["request_id"] for p in approvals.get_pending_approvals()]

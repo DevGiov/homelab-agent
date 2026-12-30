@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { AlertTriangle, Image as ImageIcon, Loader2, Mic, Paperclip, Pause, Phone, Play, Send, Square, WandSparkles, X } from 'lucide-react';
 import type { Brief } from '../../api/brief';
 import type { ImageAttachments } from '../../hooks/useImageAttachments';
@@ -32,6 +32,8 @@ interface ChatComposerProps {
   onImprove?: (text: string) => Promise<Brief | null>;
   /** Dettatura: il testo finisce nel campo, da controllare e inviare. Assente = il server non trascrive. */
   dictation?: DictationTarget & { maxSeconds: number; onError: (message: string) => void; onStart?: () => void };
+  /** L'utente comincia un messaggio: a voce, con una foto o con la prima lettera. */
+  onStart?: () => void;
   /** Comincia una chiamata. Assente = non si può (manca la voce, o ce n'è già una). */
   onCall?: () => void;
 }
@@ -56,6 +58,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   onCommand,
   onImprove,
   dictation,
+  onStart,
   onCall,
 }) => {
   const [input, setInput] = useState('');
@@ -81,6 +84,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (input && box.scrollHeight > 0) box.style.height = `${Math.min(box.scrollHeight, MAX_INPUT_HEIGHT)}px`;
   }, [input]);
 
+  const startRef = useRef(onStart);
+  startRef.current = onStart;
+  const started = canSend && !input.startsWith('/'); // un comando non usa il modello
+  useEffect(() => {
+    if (started) startRef.current?.();
+  }, [started]);
+
   // Il dettato si aggiunge a ciò che c'è già: chi parla può completare una frase scritta
   const addDictated = useCallback((text: string) => {
     setInput((current) => (current.trim() ? `${current.trimEnd()} ${text}` : text));
@@ -92,6 +102,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const toggleMic = () => {
     if (isRecording) return voice.stop();
     dictation?.onStart?.();
+    onStart?.();
     // Senza HTTPS il browser non dà il microfono: resta la scelta di un file, che sul telefono apre il registratore
     if (!canRecord()) audioInputRef.current?.click();
     else void voice.start();

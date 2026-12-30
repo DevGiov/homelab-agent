@@ -284,3 +284,19 @@ describe('ChatComposer: Invio', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 });
+
+describe('ChatComposer: inizio di un messaggio', () => {
+  afterEach(cleanup);
+
+  it('avvisa alla prima lettera, una volta per messaggio', () => {
+    const onStart = vi.fn();
+    render(<ChatComposer attachments={attachments} isLoading={false} isPaused={false} textOnlyModel={null} onSend={vi.fn()} onOpenImage={vi.fn()} onStart={onStart} />);
+    const box = screen.getByRole('textbox', { name: 'Messaggio' });
+    expect(onStart).not.toHaveBeenCalled();
+    for (const value of ['c', 'ci', 'ciao']) fireEvent.change(box, { target: { value } });
+    expect(onStart).toHaveBeenCalledTimes(1);
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.change(box, { target: { value: 'altro' } });
+    expect(onStart).toHaveBeenCalledTimes(2);
+  });
+});

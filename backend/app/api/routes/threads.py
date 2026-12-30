@@ -288,6 +288,7 @@ async def delete_single_thread(thread_id: str):
     _cancel_tasks(thread_id)
     # Anche i thread dei suoi task (`task:<id>`): la loro storia non ha più una conversazione a cui tornare
     task_threads = [f"{TASK_KEY_PREFIX}{t['task_id']}" for t in task_store.list_tasks("all", thread_id)]
+    approvals.close_for_deleted([thread_id, *task_threads])
     try:
         # Prima di tutto: se l'audio non si cancella la conversazione resta, e si può riprovare
         call_audio.delete_thread(thread_id)
@@ -313,6 +314,7 @@ async def delete_single_thread(thread_id: str):
 async def delete_all_threads():
     agent_runner.forget_thread()
     _cancel_tasks(None)
+    approvals.close_for_deleted()
     try:
         call_audio.wipe()
         conn = sqlite3.connect(settings.checkpoint_db_path)

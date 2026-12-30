@@ -276,3 +276,14 @@ Both code rules start in shadow for a few days: they record what they would have
 In `shadow` the decision is the one of today. For `same_server` the reviewer is asked as if the rule were on, and its answer is recorded in `auto_review.trial` (`{rule, state, would}`); the request still goes to the user. `GET /v1/security/auto-decisions` adds `trials`: per rule `seen`, `would_approve`, `user_denied`. Tests: `backend/tests/test_auto_trials.py`.
 
 **Real model (default local model, 2026-12-29).** The first wording let the reviewer approve a download for «cerca se c'è …» once in two tries. The prompt now names the two checks (right item, and an action that was asked for, not a search): nine requests, five times each, 45 of 45 as expected.
+
+**Third rule, `derived_query` (approved 2026-12-30, in trial).** From 15 to 30 December the user was asked 43 times about a web search, a page or a source search: 41 approved, 1 refused, 1 expired; 30 of the 43 had class `untrusted_args`, because after the first result every new query contains words of that result. The rule covers a **short search with words from outside**:
+
+- only `web_search`, or a read-only tool of an MCP server classified `public`: the destination is an engine or a source fixed by the server, never an address chosen by whoever wrote the page;
+- all the text of the arguments within 120 characters and 14 words, with no address, line break, `@`, braces or angle brackets;
+- no detector finds personal data, and the request was written by the user (not forwarded, not from a device);
+- the local check of the exits ([9.8](../sensitivity/SENSITIVITY_DESIGN.md)) says that the arguments reveal nothing of the private parts of the turn. A private part whose text is not known (the user's messages, a labelled fact, a log) makes it ask, as before.
+
+What it gives up: in a turn with untrusted content that check did not run at all, because a page could try to talk to the checker through the arguments. Here it runs, because a short query has little room for that, and the page does not receive the query. In `shadow` the check runs, its answer goes into `auto_review.trial.would`, and the user still decides. To be switched on after an independent review and some days of trial.
+
+`found_page` is `on` in the live instance since 2026-12-30 (4 cases in trial, 4 it would have approved, none refused by the user).

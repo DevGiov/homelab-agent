@@ -98,7 +98,8 @@ describe('Chat: comando /note', () => {
     answer(jsonResponse({ note: note(), created: true }, 201));
     await screen.findByText('Appunto salvato.');
     expect(box().value).toBe('intanto scrivo altro');
-    expect(posts()).toHaveLength(1);
+    // Il messaggio cominciato fa preparare il modello; l'appunto resta uno
+    expect(posts().filter((r) => r.path === '/v1/notes')).toHaveLength(1);
   });
 
   it('mentre l’assistente risponde funziona, senza mettere niente in coda', async () => {

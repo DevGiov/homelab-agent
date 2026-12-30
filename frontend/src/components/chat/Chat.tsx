@@ -3,7 +3,7 @@ import { Image as ImageIcon } from 'lucide-react';
 import type { ResolveApprovalResponse } from '../../api/approvals';
 import type { FormattedMessage } from '../../api/chat';
 import type { TaskSummary } from '../../api/tasks';
-import type { ModelRef } from '../../api/providers';
+import { warmModel, type ModelRef } from '../../api/providers';
 import type { PromptEdit, SendOptions } from '../../hooks/useChat';
 import type { QueuedMessage } from '../../hooks/useTurnQueue';
 import { useChatOptions } from '../../hooks/useChatOptions';
@@ -432,6 +432,7 @@ export const Chat: React.FC<ChatProps> = ({
           onCommand={runCommand}
           onImprove={improve}
           dictation={voice?.listen && !call ? { maxSeconds: voice.max_seconds, threadId: incognito ? null : currentThreadId, provider: options.selection?.provider, model: options.selection?.model, onError: voiceError, onStart: stopSpeaking } : undefined}
+          onStart={() => void warmModel({ threadId: incognito ? null : currentThreadId, provider: options.selection?.provider, model: options.selection?.model })}
           // In incognito la conversazione non si salva: a una chiamata, che è fatta di turni salvati, non resta dove stare.
           // Isolata e Pulita che il backend non ha ancora non le porterebbe: viaggiano solo con un messaggio
           onCall={voice?.listen && voice.speak && !call && memory.canCall && onCallTurn ? () => void beginCall() : undefined}

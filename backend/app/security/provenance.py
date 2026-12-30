@@ -97,7 +97,7 @@ def words(text: str) -> Set[str]:
     return found
 
 
-def _strings(value: Any) -> Iterator[str]:
+def strings(value: Any) -> Iterator[str]:
     """I valori di testo degli argomenti, a ogni profondità; i numeri contano (l'id di un container), i booleani no."""
     if isinstance(value, str):
         yield value
@@ -107,10 +107,10 @@ def _strings(value: Any) -> Iterator[str]:
         yield str(value)
     elif isinstance(value, dict):
         for v in value.values():
-            yield from _strings(v)
+            yield from strings(v)
     elif isinstance(value, (list, tuple, set)):
         for v in value:
-            yield from _strings(v)
+            yield from strings(v)
 
 
 def _all_words(texts: Iterable[str]) -> Set[str]:
@@ -126,7 +126,7 @@ def carried_text(args: Any, provenance: Optional[Provenance], approved_prefix: s
     fuori)."""
     if provenance is None or not provenance.untrusted:
         return None
-    candidates = _all_words(_strings(args)) - _all_words(provenance.trusted) - words(approved_prefix or "")
+    candidates = _all_words(strings(args)) - _all_words(provenance.trusted) - words(approved_prefix or "")
     if not candidates:
         return None
     hits: Set[str] = set()

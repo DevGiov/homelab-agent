@@ -13,7 +13,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 from app.automations.db import approvals as approvals_db
 from app.devices import origin
@@ -570,6 +570,30 @@ def expire_if_past_deadline(request_id: str) -> bool:
     if not row:
         return False
     return row.get("status") == "expired" or expire_if_overdue(row)
+
+
+def close_for_deleted(thread_ids: Optional[Iterable[str]] = None) -> int:
+    """Chiude le richieste in attesa di conversazioni eliminate (tutte, senza `thread_ids`) e butta il loro turno sospeso:
+    deciderle dopo scriverebbe la risposta, e la conversazione tornerebbe. Quelle delle run di automazione restano."""
+    from app.agent import turn_checkpoints
+    from app.automations.db import runs as runs_db
+
+    wanted = None if thread_ids is None else set(thread_ids)
+    closed = 0
+    for item in get_pending_approvals():
+        thread_id = item["thread_id"]
+        keep = bool(thread_id and runs_db.get_run(thread_id)) if wanted is None else thread_id not in wanted
+        if keep:
+            continue
+        request_id = item["request_id"]
+        with _approval_lock:
+            req = _APPROVALS.get(request_id)
+            if req is not None and req.status == "pending":
+                req.status = "expired"
+        _mark_expired([request_id])
+        turn_checkpoints.delete(request_id)
+        closed += 1
+    return closed
 
 
 def resolve_approval(

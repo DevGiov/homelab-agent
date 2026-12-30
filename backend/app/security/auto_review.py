@@ -319,6 +319,8 @@ def assess(tool_name: str, args: Mapping[str, Any], kinds: Sequence[str], *, pro
         trial = auto_trials.same_server(tool_name, tool_class(tool_name), write_carried)
     elif tuple(kinds) == (CAPABILITY,) and ids == ["web_read"]:
         trial = auto_trials.found_page(tool_name, args, provenance, call_tag)
+    elif tuple(kinds) == (DATA_EXIT,) and read_carried is not None and not detector_hit:
+        trial = auto_trials.derived_query(tool_name, args, call_tag)
     return Assessment(strictest(ids, cfg), tuple(kinds), write_carried or read_carried, detector_hit,
                       dest.id if dest is not None else None, trial)
 
@@ -605,6 +607,14 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
             result = _review(proposal, ctx, call_tag, thread_id, cfg)
         return {**result, "trial": {**trial, "would": would}}
 
+    if a.trial.rule == auto_trials.DERIVED_QUERY:
+        would = "approve" if _query_reveals_nothing(proposal, ctx, call_tag, cfg) else "ask"
+        if (state, would, cfg.phase) == ("on", "approve", "on") and not _denials_reached(ctx, cfg) and _reserve_approval(ctx, cfg):
+            result = _result("approve", "Ricerca breve: la verifica locale non ci trova niente di privato.", cfg, a.trial.class_id)
+        else:
+            result = _review(proposal, ctx, call_tag, thread_id, cfg)
+        return {**result, "trial": {**trial, "would": would}}
+
     # `same_server`: il revisore vede la classe che la richiesta avrebbe con la regola
     tried = replace(proposal, assessment=replace(a, class_id=a.trial.class_id))
     result = _review(tried, ctx, call_tag, thread_id, cfg, reserve=state == "on")
@@ -614,6 +624,17 @@ def review(proposal: Proposal, ctx: ReviewContext, *, call_tag: Optional[Any], t
         if result["decision"] == "approve":
             result.update(decision="ask", reason=f"{result['reason']} ({_not_alone(a.class_id)})")
     return {**result, "trial": trial}
+
+
+def _query_reveals_nothing(proposal: Proposal, ctx: ReviewContext, call_tag: Optional[Any], cfg: AutoModeConfig) -> bool:
+    """La verifica locale delle uscite su una ricerca nata da un risultato. Solo per una richiesta scritta dall'utente (la
+    verifica non conta come rivelato ciò che c'è nella richiesta) e se le uscite di dati si approvano da sole."""
+    from app.security import memory_disclosure
+    if not ctx.request_trusted or ctx.from_device or cfg.value_of(proposal.assessment.trial.class_id) != "auto":
+        return False
+    dest = flows.destination_for_tool(proposal.tool_name, proposal.args)
+    return dest is not None and memory_disclosure.memory_not_disclosed(
+        flows.join(call_tag), dest, proposal.args, ctx.request, timeout=float(cfg.timeout_s), short_query=True)
 
 
 def _not_alone(class_id: str) -> str:
