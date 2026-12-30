@@ -88,7 +88,8 @@ def saved_chats(caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
 
 @router.get("/chats/{chat_id}")
 def saved_chat(chat_id: str, caller: Caller = Depends(guest_caller)) -> Dict[str, Any]:
-    chat = chats.read(caller.user.id, chat_id) if caller.role.keep_days else None
+    chats.purge(caller.user.id, caller.role.keep_days)
+    chat = chats.read(caller.user.id, chat_id)
     if chat is None:
         raise _not_found()
     return {"id": chat["id"], "title": chat["title"],

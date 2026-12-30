@@ -105,6 +105,8 @@ class StreamSession:
         # Il turno di chi non è l'amministratore: il suo ruolo e la sua conversazione salvata (app.api.guest_runner)
         self.guest_role: Optional[roles.Role] = None
         self.guest_chat: Optional[str] = None
+        self.guest_saved = threading.Event()
+        self.guest_saved.set()  # la sua risposta è già nella conversazione salvata, o non ci va
         self.delivered = threading.Event()
         # Solo `create_session` conta il turno per il lavoro in background; la chiusura è una sola (final, errore, stop,
         # sentinella, sessione sostituita o tolta)

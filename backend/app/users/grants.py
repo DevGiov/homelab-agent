@@ -8,6 +8,10 @@ from app.users.roles import ASK, FREE, Role
 
 WEB_SEARCH = "web_search"
 _NEVER = frozenset({"host", "infra_change", "shell_read", "shell_write", "external_agent", "automation_change"})
+# Per nome, anche dietro un altro prefisso o con un'annotazione del server: fermare o cancellare l'infrastruttura, leggere un
+# indirizzo qualunque (anche della rete di casa), eseguire codice
+_NEVER_NAMES = frozenset({"stop_container", "rollback_lxc_snapshot", "release_ip", "delete_pihole_dns_record", "delete_npm_proxy_host",
+                          "http_get", "inspect_image", "python_interpreter"})
 _LIGHT = frozenset({"light_write", "thing_action"})
 
 
@@ -18,31 +22,35 @@ class Nature(NamedTuple):
 
 def nature(tool_name: str) -> Optional[Nature]:
     """None: non si dà a nessuno. Solo la ricerca web e gli strumenti dei server MCP: ogni altro strumento di questo codice
-    legge o cambia ciò che è dell'amministratore."""
+    legge o cambia ciò che è dell'amministratore. Una lettura non si chiede: l'utente non ne vedrebbe il risultato."""
     if tool_name == WEB_SEARCH:
-        return Nature("read", (FREE, ASK))
-    server, _, short = (tool_name or "").partition("__")
-    if not server or not short or policy.is_shell_tool(tool_name) or policy.is_foreign_shell_name(tool_name):
+        return Nature("read", (FREE,))
+    server, _, rest = (tool_name or "").partition("__")
+    if not server or not rest or policy.is_shell_tool(tool_name) or policy.is_foreign_shell_name(tool_name):
         return None
-    action = auto_review.tool_class(tool_name)
-    if action in _NEVER or policy.tool_setting(tool_name).risk == "blocked":
+    short = rest.rpartition("__")[2]
+    named = auto_review.TOOL_CLASSES.get(short) or auto_review.CATEGORY_CLASSES.get(policy.TOOL_CATEGORIES.get(short, ""))
+    action, risk = auto_review.tool_class(tool_name), policy.tool_setting(tool_name).risk
+    if short in _NEVER_NAMES or named in _NEVER or action in _NEVER or risk == "blocked":
         return None
-    if policy.is_view_tool(tool_name):
-        return Nature("read", (FREE, ASK))
+    builtin = policy.builtin_tool_name(tool_name) is not None
+    # Di un altro server conta ciò che dichiara o ciò che ha scelto l'amministratore, non un nome uguale a uno dei nostri
+    if policy.is_view_tool(tool_name) if builtin else risk == "view" or (risk == "auto" and policy.declared_read_only(tool_name)):
+        return Nature("read", (FREE,))
     # Un server può dichiarare distruttiva anche una luce: se l'amministratore l'ha messa a «Libero» per sé, la può dare
     # libera. Non vale per l'infrastruttura
-    if action in _LIGHT or (policy.is_free_tool(tool_name) and policy.builtin_tool_name(tool_name) is None):
+    if action in _LIGHT or (risk == "free" and not builtin):
         return Nature("write", (FREE, ASK))
     return Nature("write", (ASK,))
 
 
 def access(role: Role, tool_name: str) -> Optional[str]:
-    """`free`, `ask` o None, adesso."""
+    """`free`, `ask` o None, adesso. Ciò che non può più partire da solo si chiede; il resto non c'è."""
     given = (role.tools or {}).get(tool_name)
     allowed = nature(tool_name) if given else None
     if allowed is None:
         return None
-    return given if given in allowed.access else ASK
+    return given if given in allowed.access else ASK if ASK in allowed.access else None
 
 
 def refused(tools: Mapping[str, str], before: Mapping[str, str]) -> Optional[str]:

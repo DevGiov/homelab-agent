@@ -142,6 +142,7 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     _serving = True
     apply_system_settings()
     call_audio.start_cleaner()
+    user_requests.start_cleaner()
     memory_consolidation.start_scheduler()
     # A percezione spenta il lavoratore cancella solo ciò che è scaduto
     perception.start()

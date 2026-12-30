@@ -34,6 +34,7 @@ _CHECK_SECONDS = 1.0
 _POLL_SECONDS = 0.25
 # Quanto si aspetta che un turno fermato finisca di chiudersi, prima di salvarne la risposta
 _SAVE_WAIT_SECONDS = 15.0
+_SAVED_WAIT_SECONDS = 2.0
 _MODE_PREFIX = re.compile(r"^\[Mode:\s*[A-Za-z]+\]\n?")
 
 
@@ -51,7 +52,7 @@ def busy() -> bool:
     turno di un ospite che non ha ancora finito."""
     previous = guest_gate.current()
     return (background_gate.active_turns() > 0 or call.active()
-            or (previous is not None and (previous.is_active() or agent_runner.thread_has_active_turn(previous.thread_id))))
+            or (previous is not None and (previous.is_active() or not previous.guest_saved.is_set() or agent_runner.thread_has_active_turn(previous.thread_id))))
 
 
 def _local_provider() -> str:
@@ -90,6 +91,9 @@ def start(caller: Caller, text: str, keep: Optional[int], chat_id: Optional[str]
         raise _refused(422, "not_kept", "Con questo accesso le conversazioni non si salvano.")
     provider = _local_provider()
     started: List[StreamSession] = []
+    previous = guest_gate.current()
+    if previous is not None and not previous.is_active():
+        previous.guest_saved.wait(_SAVED_WAIT_SECONDS)  # la risposta di prima si sta salvando: leggerebbe questa conversazione
     with guest_gate.lock:
         if busy():
             raise _refused(409, "busy", BUSY_MESSAGE)
@@ -118,6 +122,7 @@ def start(caller: Caller, text: str, keep: Optional[int], chat_id: Optional[str]
             chats.append(user.id, chat_id, "user", text, _label(thread_id, "user"))
         started.append(sess)
         sess.guest_role, sess.guest_chat = role, chat_id
+        sess.guest_saved.clear()
         guest_gate.register(sess)
     threading.Thread(target=_watch, args=(sess, caller, role, chat_id), daemon=True, name="guest-watch").start()
     return sess
@@ -133,6 +138,13 @@ def _label(thread_id: str, sender: str) -> str:
 
 
 def _watch(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Optional[str]) -> None:
+    try:
+        _follow(sess, caller, role, chat_id)
+    finally:
+        sess.guest_saved.set()
+
+
+def _follow(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Optional[str]) -> None:
     """Ferma il turno che dura troppo o la cui sessione non vale più (anche chiusa da un altro processo); alla fine salva la
     risposta, se il ruolo la conserva."""
     deadline = time.monotonic() + role.turn_seconds
@@ -147,6 +159,9 @@ def _watch(sess: StreamSession, caller: Caller, role: roles.Role, chat_id: Optio
     end = time.monotonic() + _SAVE_WAIT_SECONDS
     while agent_runner.thread_has_active_turn(sess.thread_id) and time.monotonic() < end:
         time.sleep(0.05)
+    now = store.role_of_user(caller.user.id)
+    if now is None or not now.keep_days:
+        return  # nel frattempo l'utente non c'è più, o il suo ruolo non conserva
     history = incognito_store.history(sess.thread_id)
     # L'ultimo messaggio è la risposta solo se il turno ne ha lasciata una, anche a metà
     if history and history[-1]["role"] == "assistant":

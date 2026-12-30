@@ -71,6 +71,7 @@ def _save(role_id: Any, body: RoleBody, before: Dict[str, str]) -> Dict[str, Any
         raise _error(409, "exists", "C'è già un ruolo con questo nome.") from None
     if role is None:
         raise _error(404, "not_found", "Questo ruolo non c'è più.")
+    store.sweep_chats()  # un ruolo che conserva meno vale anche per ciò che c'è già
     _log("role_save", id=role.id, label=role.label, tools=dict(role.tools or {}))
     return {"role": _shown(role, _users_with().get(role.id, 0))}
 

@@ -4,11 +4,14 @@ all'utente: gli arriva una frase fissa."""
 import json
 import logging
 import sqlite3
+import threading
+import time
 import uuid
 from contextlib import closing
 from datetime import timedelta
 from typing import Any, Dict, List, Mapping, Optional
 
+from app.security import flows
 from app.security.approval_question import question
 from app.users import chats, grants, roles, store
 
@@ -16,15 +19,36 @@ logger = logging.getLogger("users")
 
 LASTS = timedelta(hours=24)
 MAX_PENDING = 5
-MAX_DETAIL_CHARS = 1500
+_SWEEP_SECONDS = 6 * 3600
+MAX_DETAIL_CHARS = 4000
 PENDING, RUNNING, DONE, FAILED, DENIED, EXPIRED = "pending", "running", "done", "failed", "denied", "expired"
 SAID = {DONE: "Fatto.", FAILED: "Approvata, ma non è riuscita.", DENIED: "L'amministratore non l'ha approvata.",
         EXPIRED: "Nessuno ha risposto in tempo."}
+EXIT_WARNING = "Può contenere dati riservati letti da un altro strumento, che questo servizio di norma non riceve."
 INTERRUPTED = "Interrotta da un riavvio: controlla se è stata fatta."
 
 
 class Full(Exception):
     """L'utente ha già troppe richieste in attesa."""
+
+
+class Unshowable(Exception):
+    """Gli argomenti non si possono mostrare interi: non diventano una richiesta. Chi approva vede tutto ciò che parte."""
+
+
+def _plain(text: str) -> str:
+    """I caratteri che non si vedono, o che cambiano il verso del testo, scritti per esteso."""
+    return "".join(c if c.isprintable() or c == "\n" else f"\\u{ord(c):04x}" for c in text)
+
+
+def detail(args: Mapping[str, Any]) -> str:
+    try:
+        text = _plain(json.dumps(dict(args), ensure_ascii=False, indent=1, sort_keys=True))
+    except (RecursionError, TypeError, ValueError):
+        raise Unshowable from None
+    if len(text) > MAX_DETAIL_CHARS:
+        raise Unshowable
+    return text
 
 
 def recover() -> None:
@@ -33,14 +57,30 @@ def recover() -> None:
         conn.execute("UPDATE user_requests SET status = ?, outcome = ? WHERE status = ?", (FAILED, INTERRUPTED, RUNNING))
 
 
+def start_cleaner() -> None:
+    """Le conversazioni scadute se ne vanno anche se il loro utente non torna: all'avvio e poi ogni sei ore."""
+    def clean() -> None:
+        while True:
+            try:
+                store.sweep_chats()
+            except Exception as e:
+                logger.error(f"Pulizia delle conversazioni degli utenti non riuscita: {type(e).__name__}")
+            time.sleep(_SWEEP_SECONDS)
+    threading.Thread(target=clean, daemon=True, name="user-chats-cleaner").start()
+
+
 def _expire(conn: sqlite3.Connection) -> None:
     conn.execute("UPDATE user_requests SET status = ?, outcome = ? WHERE status = ? AND expires_at <= ?",
                  (EXPIRED, SAID[EXPIRED], PENDING, store._iso(store._now())))
 
 
-def ask(user_id: str, chat_id: Optional[str], tool: str, args: Mapping[str, Any]) -> str:
-    """L'id della richiesta: quella uguale già in attesa, se c'è."""
-    text, now = json.dumps(dict(args), ensure_ascii=False, sort_keys=True, default=str), store._now()
+def ask(user_id: str, chat_id: Optional[str], tool: str, args: Mapping[str, Any], label: str) -> str:
+    """L'id della richiesta: quella uguale già in attesa, se c'è. `label`: l'etichetta di ciò che gli argomenti possono
+    portare. `Unshowable` se l'amministratore non li vedrebbe interi, o se portano un segreto."""
+    if flows.Label.parse(label, flows.Label.SECRET) == flows.Label.SECRET:
+        raise Unshowable
+    detail(args)
+    text, now = json.dumps(dict(args), ensure_ascii=False, sort_keys=True), store._now()
     with closing(store._connect()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")  # il conto e la scrittura insieme
         _expire(conn)
@@ -52,9 +92,9 @@ def ask(user_id: str, chat_id: Optional[str], tool: str, args: Mapping[str, Any]
         if len(rows) >= MAX_PENDING:
             raise Full
         request_id = uuid.uuid4().hex
-        conn.execute("INSERT INTO user_requests (id, user_id, chat_id, tool, arguments_json, status, created_at, expires_at) "
-                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                     (request_id, user_id, chat_id, tool, text, PENDING, store._iso(now), store._iso(now + LASTS)))
+        conn.execute("INSERT INTO user_requests (id, user_id, chat_id, tool, arguments_json, label, status, created_at, expires_at) "
+                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                     (request_id, user_id, chat_id, tool, text, label, PENDING, store._iso(now), store._iso(now + LASTS)))
     return request_id
 
 
@@ -67,15 +107,22 @@ def _rows(where: str, params: tuple) -> List[Dict[str, Any]]:
 
 
 def _question(row: Mapping[str, Any]) -> str:
-    return question(row["tool"], json.loads(row["arguments_json"]))
+    return _plain(question(row["tool"], json.loads(row["arguments_json"])))
+
+
+def _tag(row: Mapping[str, Any]) -> flows.Tag:
+    return flows.tag_of(row["label"], "richiesta di un utente", untrusted=True)
+
+
+def _exit(row: Mapping[str, Any]) -> Optional[flows.Destination]:
+    """Il servizio, se riceverebbe dati sopra il livello che gli è ammesso: la pagina lo dice, e approvare vale anche per questo."""
+    dest = flows.destination_for_tool(row["tool"], json.loads(row["arguments_json"]))
+    return None if dest is None or flows.can_flow(_tag(row), dest).allowed else dest
 
 
 def _for_admin(row: Mapping[str, Any]) -> Dict[str, Any]:
-    detail = json.dumps(json.loads(row["arguments_json"]), ensure_ascii=False, indent=1)
-    if len(detail) > MAX_DETAIL_CHARS:
-        detail = detail[:MAX_DETAIL_CHARS] + "\n… (tagliato: gli argomenti sono più lunghi)"
     return {"id": row["id"], "user_name": row["user_name"], "role_label": roles.role_of(row["user_role"]).label, "tool": row["tool"],
-            "question": _question(row), "detail": detail,
+            "question": _question(row), "detail": detail(json.loads(row["arguments_json"])), "warning": EXIT_WARNING if _exit(row) else None,
             **{k: row[k] for k in ("status", "outcome", "created_at", "expires_at", "decided_at")}}
 
 
@@ -109,7 +156,7 @@ def decide(request_id: str, approve: bool) -> bool:
     else:
         status = DENIED
     if row["chat_id"]:
-        chats.append(row["user_id"], row["chat_id"], "assistant", f"{_question(row)} {SAID[status]}", "public")
+        chats.append(row["user_id"], row["chat_id"], "assistant", f"{_question(row)} {SAID[status]}", row["label"])
     return True
 
 
@@ -119,17 +166,20 @@ def _run(row: Mapping[str, Any]) -> bool:
     dell'utente (come in incognito): l'audit lo leggono anche i lavori che imparano dall'uso dell'amministratore."""
     from app.memory import chat_modes
     from app.registry.manager import get_registry_manager
-    from app.security import approvals, flows
+    from app.security import approvals
 
-    tool, args = row["tool"], json.loads(row["arguments_json"])
-    if grants.nature(tool) is None:
-        logger.warning(f"Richiesta {row['id']}: '{tool}' non si può più eseguire per un utente")
+    tool, args, role = row["tool"], json.loads(row["arguments_json"]), store.role_of_user(row["user_id"])
+    if role is None or grants.access(role, tool) is None:
+        logger.warning(f"Richiesta {row['id']}: '{tool}' non è più tra gli strumenti di chi l'ha chiesto")
         return False
+    approved, dest = approvals.granted(tool, args), _exit(row)
+    if dest is not None:
+        approved.flow_capability = flows.flow_capability(dest, _tag(row))
     unseen = chat_modes.incognito_var.set(True)
     try:
         result = get_registry_manager().execute_tool(
-            tool, args, ["web", "mcp"], mode="act", security_mode="normal", approved_request=approvals.granted(tool, args),
-            tag=flows.tag_of(flows.Label.PUBLIC, "richiesta di un utente", untrusted=True))
+            tool, args, ["web", "mcp"], mode="act", security_mode="normal", approved_request=approved,
+            tag=_tag(row))
     except Exception as e:
         logger.error(f"Richiesta {row['id']}: '{tool}' ha sollevato {type(e).__name__}")
         return False

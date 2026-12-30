@@ -119,6 +119,7 @@ def init_db() -> None:
                 chat_id TEXT,
                 tool TEXT NOT NULL,
                 arguments_json TEXT NOT NULL,
+                label TEXT NOT NULL,
                 status TEXT NOT NULL,
                 outcome TEXT,
                 created_at TEXT NOT NULL,
@@ -285,6 +286,17 @@ def set_role(user_id: str, role_id: str) -> None:
         raise NotAllowed
     with closing(_connect()) as conn, conn:
         conn.execute("UPDATE users SET role = ? WHERE id = ? AND role IS NOT ?", (role_id, user_id, roles.ADMIN.id))
+
+
+def sweep_chats() -> None:
+    """Le conversazioni oltre il tempo del ruolo, anche di chi non torna, e i file di chi non c'è più."""
+    users = {user.id: user for user in list_users()}
+    for user_id in chats.users_with_files():
+        user = users.get(user_id)
+        if user is None:
+            chats.forget_user(user_id)
+        else:
+            chats.purge(user_id, roles.role_of(user.role).keep_days)
 
 
 roles.read_with(saved_role, role_of_user)

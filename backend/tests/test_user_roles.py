@@ -168,7 +168,7 @@ def test_roles_and_requests_are_the_admins_and_from_the_browser(owner, player):
 def test_what_can_be_given(owner, servers):
     tools = {t["name"]: t for t in owner.get("/v1/roles").json()["tools"]}
     assert {n: t["access"] for n, t in tools.items()} == {
-        "web_search": ["free", "ask"], STATE: ["free", "ask"], GIVE: ["ask"], LIGHT: ["ask"], WIPE: ["ask"], "proxmox-mcp__start_container": ["ask"]}
+        "web_search": ["free"], STATE: ["free"], GIVE: ["ask"], LIGHT: ["ask"], WIPE: ["ask"], "proxmox-mcp__start_container": ["ask"]}
     assert tools["web_search"]["server"] is None and tools[STATE]["server"] == "gioco" and tools[STATE]["private"] and not tools["web_search"]["private"]
     servers.risk = {LIGHT: "free", "proxmox-mcp__start_container": "free", GIVE: "blocked"}
     tools = {t["name"]: t["access"] for t in owner.get("/v1/roles").json()["tools"]}
@@ -179,10 +179,20 @@ def test_what_can_be_given(owner, servers):
     ("recall_memory", "ask"), ("search_conversations", "ask"), ("calendar_create_event", "ask"), ("things_act", "ask"), ("http_get", "free"),
     ("python_interpreter", "ask"), ("start_external_task", "ask"), ("email_read", "ask"), ("note_add", "ask"), ("inventato", "ask"),
     ("proxmox-mcp__exec_lxc_command", "ask"), ("proxmox-mcp__resize_lxc_disk", "ask"), ("altro__web_search", "free"),
-    ("altro__exec_host_command", "ask"), (GIVE, "free"), (WIPE, "free")])
+    ("altro__exec_host_command", "ask"), (GIVE, "free"), (WIPE, "free"), ("web_search", "ask"), (STATE, "ask"),
+    ("proxmox-mcp__stop_container", "ask"), ("proxmox-mcp__run_host_agy", "ask"), ("altro__run_host_agy", "ask"),
+    ("ponte__proxmox-mcp__run_host_agy", "ask"), ("altro__http_get", "free"), ("altro__calendar_create_event", "free")])
 def test_what_cannot_be_given(owner, name, given):
     res = owner.post("/v1/roles", json={"label": "Prova", **SPEC, "tools": {name: given}})
     assert res.status_code == 422 and res.json()["detail"]["tool"] == name
+
+
+def test_a_declaration_of_the_server_does_not_open_the_host(servers, monkeypatch):
+    from app.security import auto_review
+    monkeypatch.setattr(auto_review, "_annotations", lambda name: {"destructiveHint": True})
+    for name in ("proxmox-mcp__run_host_agy", "proxmox-mcp__create_service", "altro__run_host_agy"):
+        servers.tools[name] = True  # e anche se si dichiara di sola lettura
+        assert grants.nature(name) is None, name
 
 
 def test_a_tool_whose_server_is_off_stays_as_it_was(owner, servers):
@@ -190,14 +200,14 @@ def test_a_tool_whose_server_is_off_stays_as_it_was(owner, servers):
     del servers.tools[STATE]
     body = {"label": "Giocatore", **SPEC}
     assert owner.put(f"/v1/roles/{role}", json={**body, "tools": {STATE: "free", "web_search": "free"}}).status_code == 200
-    assert owner.put(f"/v1/roles/{role}", json={**body, "tools": {STATE: "ask"}}).status_code == 422
+    assert owner.put(f"/v1/roles/{role}", json={**body, "tools": {STATE: "ask", GIVE: "ask"}}).status_code == 422
     assert owner.post("/v1/roles", json={**body, "label": "Altro", "tools": {STATE: "free"}}).status_code == 422
 
 
-def _as(role, tool, **args):
+def _as(role, tool, label=Label.PUBLIC, **args):
     with roles.run_as(store.saved_role(role), "Nives", user_id()):
         return get_registry_manager().execute_tool(tool, args, ["web", "mcp"], thread_id="guest-x", mode="act", security_mode="safest",
-                                                   tag=flows.tag_of(Label.PUBLIC, "ospite", untrusted=True))
+                                                   tag=flows.tag_of(label, "ospite", untrusted=True))
 
 
 def test_free_runs_and_ask_becomes_a_request(owner, role, player, servers):
@@ -268,6 +278,48 @@ def test_an_approved_request_runs_once_with_its_arguments(owner, role, player, s
     assert len(owner.get("/v1/user-requests?all=true").json()["requests"]) == 1
     mine = player.get("/v1/guest/requests").json()["requests"]
     assert mine == [{"id": wanted, "question": "Uso give_item di gioco?", "status": "done", "outcome": "Fatto.", "created_at": res["created_at"]}]
+
+
+@pytest.mark.parametrize("args", [
+    {"item": "TNT", "a_nota": "x"}, {"item": "x" * 5000}, {"item": "pane", "title": "Paddington"}, {"item": json.loads("[" * 900 + "]" * 900)}])
+def test_what_the_admin_would_not_see_whole_is_not_asked(owner, role, player, servers, args):
+    assert "error" in _as(role, GIVE, **args) and owner.get("/v1/user-requests").json()["requests"] == []
+
+
+def test_hidden_characters_are_written_out(owner, role, player):
+    _as(role, GIVE, item="pane\u202e\u200bTNT")
+    found = owner.get("/v1/user-requests").json()["requests"][0]
+    assert "pane\\u202e\\u200bTNT" in found["detail"] and "\u202e" not in found["detail"] + found["question"]
+
+
+def test_the_label_travels_with_the_request(owner, role, player, servers, model):
+    chat = say(player, "Ciao")[0]["id"]
+    assert "error" in _as(role, GIVE, Label.SECRET, item="x") and owner.get("/v1/user-requests").json()["requests"] == []
+    _as(role, GIVE, item="pubblico")
+    flows.save_mcp_flow_setting("gioco", "private", "public", True)
+    try:
+        with roles.run_as(store.saved_role(role), "Nives", user_id(), chat):
+            get_registry_manager().execute_tool(GIVE, {"item": "riservato"}, ["mcp"], mode="act", security_mode="safest",
+                                                tag=flows.tag_of(Label.PRIVATE, "letto", untrusted=True))
+        listed = owner.get("/v1/user-requests").json()["requests"]
+        assert [bool(r["warning"]) for r in listed] == [True, False]
+        assert owner.post(f"/v1/user-requests/{listed[0]['id']}/approve").json()["request"]["status"] == "done"
+        assert chats.read(user_id(), chat)["messages"][-1]["label"] == "private"
+    finally:
+        flows.delete_mcp_flow_setting("gioco")
+
+
+@pytest.mark.parametrize("change", ["tool", "role", "expired"])
+def test_who_lost_the_tool_gets_nothing_from_an_old_request(owner, role, player, servers, change):
+    wanted = request_of(owner, role)
+    if change == "tool":
+        owner.put(f"/v1/roles/{role}", json={"label": "Giocatore", **SPEC, "tools": {"web_search": "free"}})
+    elif change == "role":
+        owner.put(f"/v1/auth/users/{user_id()}/role", json={"role": "guest"})
+    else:
+        with sqlite3.connect(settings.users_db_path) as conn:
+            conn.execute("UPDATE users SET expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (user_id(),))
+    assert owner.post(f"/v1/user-requests/{wanted}/approve").json()["request"]["status"] == "failed" and servers.calls == []
 
 
 def test_two_approvals_together_run_once(owner, role, player, servers):
@@ -437,6 +489,41 @@ def test_chats_last_as_long_as_the_role_says(owner, role, player, model):
     assert chats.list_chats(user_id()) == []
     assert player.post("/v1/guest/message", json={"text": "x", "chat": chat}).status_code == 422
     assert all(e["type"] != "chat" for e in say(player, "Senza traccia")) and chats.list_chats(user_id()) == []
+
+
+def test_old_chats_go_without_their_user(owner, role, player, model):
+    say(player, "Vecchia")
+    path = chats._folder(user_id()) / "chats.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE chats SET updated_at = '2020-01-01T00:00:00+00:00'")
+    lost = chats._folder("a" * 32)
+    lost.mkdir(parents=True)
+    store.sweep_chats()
+    assert chats.list_chats(user_id()) == [] and not lost.exists() and path.exists()
+    chat = say(player, "Nuova")[0]["id"]
+    owner.put(f"/v1/roles/{role}", json={"label": "Giocatore", **SPEC, "keep_days": 0})
+    assert chats.read(user_id(), chat) is None  # subito, senza che l'utente torni
+
+
+def test_a_role_that_stops_keeping_during_the_turn(owner, role, player, model):
+    model.hold = threading.Event()
+    turn = threading.Thread(target=lambda: say(player, "Ciao"))
+    turn.start()
+    assert model.entered.wait(5)
+    with sqlite3.connect(settings.users_db_path) as conn:
+        conn.execute("UPDATE roles SET spec_json = json_set(spec_json, '$.keep_days', 0)")
+    model.hold.set()
+    turn.join(10)
+    assert "assistant" not in [m["sender"] for c in chats.list_chats(user_id()) for m in chats.read(user_id(), c["id"])["messages"]]
+
+
+def test_the_next_turn_waits_for_the_answer_to_be_saved(owner, player, model):
+    first = say(player, "uno")[0]["id"]
+    sess = guest_gate.current()
+    sess.guest_saved.clear()
+    threading.Timer(0.3, sess.guest_saved.set).start()
+    started = time.monotonic()
+    assert ask(player, "due")[0]["id"] != first and time.monotonic() - started >= 0.25
 
 
 def test_a_deleted_user_leaves_nothing(owner, player, model):

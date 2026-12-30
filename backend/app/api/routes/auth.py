@@ -283,6 +283,7 @@ def change_role(user_id: str, body: RoleChange) -> Dict[str, Any]:
     """Vale subito, anche per un turno in corso (`roles.current_now`)."""
     user, role_id = _guest(user_id), _assignable(body.role)
     store.set_role(user.id, role_id)
+    store.sweep_chats()  # un ruolo che conserva meno vale anche per ciò che c'è già
     _log("user_role", name=user.name, role=roles.role_of(role_id).label)
     return {"user": _listed(_guest(user_id))}
 

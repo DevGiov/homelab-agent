@@ -52,6 +52,8 @@ PLACEHOLDER_REFUSED = (f"Not executed: the arguments contain {detectors.REMOVED}
 GUEST_REFUSED = "Not executed: this tool is not available here. Answer with what you have."
 USER_REQUEST_SENT = ("The request was sent to the administrator and has NOT been executed. Do not call the tool again. Tell the user, in "
                      "their language, that the administrator has to approve it and that the outcome will appear here.")
+USER_REQUEST_ARGS = ("Not sent: use only the arguments the tool declares, with short and simple values, so that the administrator can read "
+                     "all of them.")
 USER_REQUESTS_FULL = ("Not sent: this user already has too many requests waiting for the administrator. Tell the user to wait for "
                       "an answer first.")
 
@@ -118,7 +120,7 @@ class ToolRegistryManager:
             if access is None:
                 return self._refused_to_guest(args, thread_id, mode)
             if access == roles.ASK:
-                return self._ask_admin(tool_name, args, thread_id, mode)
+                return self._ask_admin(tool_name, args, thread_id, mode, tag)
             # «Libero» in un ruolo è già il sì dell'amministratore per il tool; un'uscita di dati si giudica lo stesso
             passed["approved_request"] = None if tool_name == grants.WEB_SEARCH else approvals.granted(tool_name, args)
         try:
@@ -126,17 +128,26 @@ class ToolRegistryManager:
         except approvals.NotForGuests:
             return self._refused_to_guest(args, thread_id, mode)
 
-    @staticmethod
-    def _ask_admin(tool_name: str, args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str]) -> Dict[str, Any]:
-        """Lo strumento non parte: nasce una richiesta all'amministratore, e il turno va avanti."""
+    def _ask_admin(self, tool_name: str, args: Dict[str, Any], thread_id: Optional[str], mode: Optional[str],
+                   tag: Optional[Any]) -> Dict[str, Any]:
+        """Lo strumento non parte: nasce una richiesta all'amministratore, e il turno va avanti. Un argomento che lo strumento
+        non dichiara non passa: la domanda potrebbe leggerlo, lo strumento no."""
         user_id = roles.user_var.get()
         if user_id is None:
             return {"error": GUEST_REFUSED, "blocked_by_guardrail": True}
+        tool = next((t for t in self.get_tools_for_mode(["mcp"]) if t["name"] == tool_name), None)
+        known = ((tool or {}).get("parameters") or {}).get("properties") or {}
+        label = (flows.join(tag) if tag is not None else flows.tag_of(flows.Label.PRIVATE, "senza etichetta")).label.key
         try:
-            user_requests.ask(user_id, roles.chat_var.get(), tool_name, args)
-            result = {"status": "sent_to_administrator", "executed": False, "message": USER_REQUEST_SENT}
+            if tool is None or set(args) - set(known):
+                result = {"error": USER_REQUEST_ARGS}
+            else:
+                user_requests.ask(user_id, roles.chat_var.get(), tool_name, args, label)
+                result = {"status": "sent_to_administrator", "executed": False, "message": USER_REQUEST_SENT}
         except user_requests.Full:
             result = {"error": USER_REQUESTS_FULL}
+        except user_requests.Unshowable:
+            result = {"error": USER_REQUEST_ARGS}
         audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry="user_request", result=result,
                                 is_error="error" in result, duration_ms=0)
         return result

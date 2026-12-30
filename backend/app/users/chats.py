@@ -114,8 +114,12 @@ def purge(user_id: str, keep_days: int) -> None:
         conn.execute("DELETE FROM chats WHERE updated_at < ?", (before,))
 
 
+def users_with_files() -> List[str]:
+    folder = Path(settings.users_db_path).parent / "users"
+    return [path.name for path in folder.iterdir() if _USER_ID.fullmatch(path.name)] if folder.is_dir() else []
+
+
 def forget_user(user_id: str) -> None:
-    try:
-        shutil.rmtree(_folder(user_id))
-    except (FileNotFoundError, ValueError):
-        pass  # non aveva salvato niente
+    """Se una scrittura in corso lascia un file, lo toglie `store.sweep_chats`."""
+    if _USER_ID.fullmatch(user_id or ""):
+        shutil.rmtree(_folder(user_id), ignore_errors=True)
