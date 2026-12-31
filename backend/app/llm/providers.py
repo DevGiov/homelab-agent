@@ -1763,10 +1763,17 @@ class OllamaProvider(LLMProvider):
                 first_word: Dict[str, float] = {}
                 with httpx.Client(timeout=self.timeout) as client:
                     with client.stream("POST", url, json=payload) as res:
+                        if res.status_code != 200:
+                            res.read()
+                            return self._refused(res.status_code, res.text)
                         for line in res.iter_lines():
                             if not line:
                                 continue
                             data = json.loads(line)
+                            if data.get("error"):
+                                return _failed(*llm_errors.stream_error(data["error"]), error_type=llm_errors.TYPE_STREAM,
+                                               partial_content=content_acc.strip(),
+                                               reasoning_content=reasoning_acc.strip(), **first_word)
                             msg = data.get("message", {})
                             r_part = msg.get("thinking")
                             if r_part or msg.get("content"):
@@ -1792,10 +1799,23 @@ class OllamaProvider(LLMProvider):
                         content, extracted = _extract_think_blocks(content)
                         reasoning = extracted
                     return {"content": content.strip(), "reasoning_content": reasoning.strip()}
-                logger.warning(f"[ollama] status {_status_detail(res.status_code, res.text)}")
+                return self._refused(res.status_code, res.text)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+            logger.warning(f"[ollama] connection failed: {_exception_text(e)}")
+            return _failed("connessione fallita", llm_errors.OVERLOADED, error_type=llm_errors.TYPE_CONNECTION)
+        except httpx.TimeoutException as e:
+            logger.warning(f"[ollama] timeout: {type(e).__name__}")
+            return _failed("timeout", llm_errors.OVERLOADED, error_type=llm_errors.TYPE_TIMEOUT)
         except Exception as e:
             logger.warning(f"[ollama] call failed: {_exception_text(e)}")
-        return {"content": "", "reasoning_content": ""}
+            kind = llm_errors.TYPE_CONNECTION if isinstance(e, httpx.TransportError) else llm_errors.TYPE_OTHER
+            return _failed(_exception_text(e), error_type=kind)
+
+    def _refused(self, status: int, body: str) -> Dict[str, Any]:
+        """Il risultato fallito di una risposta HTTP non riuscita: del corpo solo le etichette."""
+        logger.warning(f"[ollama] status {_status_detail(status, body)}")
+        return _failed(f"HTTP {status}{_error_labels(body)}", llm_errors.kind_of(llm_errors.parse_http_error(status, body)),
+                       error_type=llm_errors.http_type(status))
 
     def health(self) -> bool:
         try:
