@@ -10,16 +10,22 @@ type Draft = Omit<McpFlowSetting, 'scope'>;
 
 const STRICTEST: Draft = { result_label: 'private', result_untrusted: false, clearance: 'public' };
 
+const isTool = (scope: string) => scope.includes('__');
+const serverOf = (scope: string) => scope.split('__')[0];
+
 const selectClass = 'bg-bg/60 border border-border rounded-md px-1.5 py-0.5 text-xs text-fg focus:border-accent cursor-pointer';
 
 /**
  * Classificazione dei server per la sensibilità dei dati: quanto sono riservati i loro risultati e quali dati possono
  * ricevere negli argomenti. Un server non classificato vale come il più stretto (risultati privati, argomenti solo
- * pubblici): la classificazione la sceglie chi lo aggiunge.
+ * pubblici): la classificazione la sceglie chi lo aggiunge. Uno strumento può avere una regola sua, che vale al posto di
+ * quella del server: i terremoti di un servizio di mappe sono pubblici, i viaggi no.
  */
 export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = ({ tools, notify }) => {
   const [saved, setSaved] = useState<Record<string, Draft>>({});
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  // Gli strumenti a cui si sta dando una regola, prima di salvarla
+  const [added, setAdded] = useState<string[]>([]);
   // Finché la classificazione non arriva, nessun server va segnato come non classificato
   const [loaded, setLoaded] = useState(false);
 
@@ -39,17 +45,19 @@ export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = (
     load();
   }, [load]);
 
-  // Server del catalogo e server classificati che ora non rispondono
-  const scopes = useMemo(() => [...new Set([...serverScopes(tools.map((tool) => tool.name)), ...Object.keys(saved).filter((s) => !s.includes('__'))])].sort(), [tools, saved]);
+  // Server del catalogo, server classificati che ora non rispondono e strumenti con una regola propria: ognuno sotto il suo server
+  const scopes = useMemo(() => [...new Set([...serverScopes(tools.map((tool) => tool.name)), ...Object.keys(saved), ...added])].sort(), [tools, saved, added]);
+  const others = useMemo(() => tools.map((tool) => tool.name).filter((name) => isTool(name) && !scopes.includes(name)).sort(), [tools, scopes]);
 
-  const draftOf = (scope: string): Draft => drafts[scope] ?? saved[scope] ?? STRICTEST;
+  // Uno strumento parte dalla regola del suo server
+  const draftOf = (scope: string): Draft => drafts[scope] ?? saved[scope] ?? (isTool(scope) ? draftOf(serverOf(scope)) : STRICTEST);
   const change = (scope: string, patch: Partial<Draft>) => setDrafts((d) => ({ ...d, [scope]: { ...draftOf(scope), ...patch } }));
   const dirty = (scope: string) => JSON.stringify(draftOf(scope)) !== JSON.stringify(saved[scope] ?? STRICTEST) || !saved[scope];
 
   const save = async (scope: string) => {
     try {
       await saveMcpFlow(scope, draftOf(scope));
-      notify('success', `Server '${scope}' classificato.`);
+      notify('success', isTool(scope) ? `Regola di '${scope}' salvata.` : `Server '${scope}' classificato.`);
       await load();
     } catch (err) {
       notify('error', formatApiError(err));
@@ -59,7 +67,8 @@ export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = (
   const reset = async (scope: string) => {
     try {
       await deleteMcpFlow(scope);
-      notify('success', `Server '${scope}' torna non classificato (il più stretto).`);
+      notify('success', isTool(scope) ? `'${scope}' torna alla regola del suo server.` : `Server '${scope}' torna non classificato (il più stretto).`);
+      setAdded((list) => list.filter((s) => s !== scope));
       setDrafts((d) => {
         const next = { ...d };
         delete next[scope];
@@ -97,14 +106,14 @@ export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = (
         <strong>Risultati</strong>: quanto sono riservati i dati che il server restituisce (l'output di comandi e log resta sempre
         privato). <strong>Può ricevere</strong>: l'etichetta più alta che gli argomenti possono avere; oltre, l'agente chiede
         conferma mostrando cosa invierebbe. Un server che inoltra le richieste a servizi esterni dovrebbe ricevere solo dati
-        pubblici. Un server non classificato vale come il più stretto.
+        pubblici. Un server non classificato vale come il più stretto. Uno strumento può avere una regola sua.
       </p>
       {scopes.length === 0 && <p className="text-xs text-fg-muted italic">Nessun server MCP nel catalogo.</p>}
       <div className="stack-y-1.5">
         {scopes.map((scope) => (
-          <div key={scope} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 p-2 rounded-lg border border-border bg-bg/40">
+          <div key={scope} className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 p-2 rounded-lg border border-border bg-bg/40 ${isTool(scope) ? 'ml-4' : ''}`}>
             <span className="font-mono text-xs text-fg min-w-[8rem] break-all">{scope}</span>
-            {loaded && !saved[scope] && <span className="text-xs text-amber-300">non classificato</span>}
+            {loaded && !saved[scope] && <span className="text-xs text-amber-300">{isTool(scope) ? 'da salvare' : 'non classificato'}</span>}
             <label className="flex items-center gap-1 text-xs text-fg-muted">
               Risultati {levelSelect(scope, 'result_label', 'Etichetta dei risultati')}
             </label>
@@ -139,6 +148,15 @@ export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = (
           </div>
         ))}
       </div>
+      {others.length > 0 && (
+        <label className="flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+          Regola per un solo strumento
+          <select value="" onChange={(e) => setAdded((list) => [...list, e.target.value])} className={`${selectClass} max-w-full`}>
+            <option value="" disabled className="bg-panel text-fg">Scegli…</option>
+            {others.map((name) => <option key={name} value={name} className="bg-panel text-fg">{name}</option>)}
+          </select>
+        </label>
+      )}
     </div>
   );
 };

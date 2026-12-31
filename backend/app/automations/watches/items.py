@@ -209,7 +209,11 @@ def _credited(items: List[Item], result: Mapping[str, Any]) -> List[Item]:
     """Una fonte sola per tutta la risposta: si dice nei messaggi, ma non entra nelle chiavi."""
     credit = result.get("source")
     name = credit.get("name") if isinstance(credit, Mapping) else credit
-    return [replace(i, source=i.source or name[:60]) for i in items] if isinstance(name, str) else items
+    if not isinstance(name, str):
+        return items
+    # «INGV (https://…), CC BY 4.0, …»: nel messaggio basta chi è
+    name = re.split(r"\s*\(https?://", name)[0]
+    return [replace(i, source=i.source or name[:60]) for i in items]
 
 
 def _web(url: str) -> str:

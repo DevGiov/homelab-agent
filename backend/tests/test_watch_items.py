@@ -111,7 +111,9 @@ def test_a_stale_bulletin_and_a_missing_level_are_not_no_alert():
 
 def test_the_earthquakes_of_horizon():
     quake = {"id": "ingv:123", "magnitude": 3.4, "text": "2026-12-31 10:00 · Lucca · profondità 8 km"}
-    one = read({"search": "ultime 24 ore", "earthquakes": [quake], "found": 1, "notes": ["a"], "source": "INGV"})
+    one = read({"search": "ultime 24 ore", "earthquakes": [quake], "found": 1, "notes": ["a"],
+                "source": "INGV, ISIDe (DOI 10.1/x) (https://terremoti.example/), CC BY 4.0"})
+    assert one.items[0].source == "INGV, ISIDe (DOI 10.1/x)"
     two = read({"search": "altro", "earthquakes": [quake], "found": 9, "notes": ["b"], "source": "INGV"})
     [item] = one.items
     assert (item.key, item.fingerprint) == (two.items[0].key, two.items[0].fingerprint) and item.key == "ingv:123"
