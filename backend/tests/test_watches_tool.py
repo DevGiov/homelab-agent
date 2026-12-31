@@ -504,3 +504,31 @@ def test_the_eval_cases_name_real_tools():
     wanted = {c["expected_tool"] for c in cases if c["id"].startswith("watch-")}
     assert {"watch_create", "watch_list", "watch_stop"} <= wanted
     assert sources.REGISTRIES == ["mcp", "web", "things_read"]
+
+
+# --- Ciò che si cerca a parole ----------------------------------------------------------------------
+
+def test_a_search_in_words_is_checked_to_be_the_thing(world):  # noqa: F811
+    """Trovato dal vivo il 31/12/2026: per un portatile sotto un prezzo erano tutte novità tastiere e docking station."""
+    preview = approval_preview(ARGS)
+    assert "prezzo sotto 200" in preview and "non un accessorio" in preview
+    world.servers.answer = shop(ad(1, 150))
+    made()
+    [watch] = store.all_watches()
+    assert "non un accessorio" in watch["condition"]
+    assert "un accessorio, un ricambio" in judge.SYSTEM_PROMPT
+    # Chi ha già detto che cosa vuole, o non cerca a parole, resta com'è
+    assert "accessorio" not in approval_preview({**ARGS, "condition": "in buone condizioni"})
+    assert "accessorio" not in approval_preview({"what": "Allerta", "tool": WORLD, "arguments": {"what": "alerts", "place": "Borgofinto"}})
+
+
+def test_a_list_is_read_from_the_newest(world, monkeypatch):  # noqa: F811
+    sort = {"type": "string", "enum": ["relevance", "newest", "price_asc"]}
+    monkeypatch.setattr(world.servers, "schema", {"type": "object", "properties": {"query": {"type": "string"}, "sort": sort}})
+    wanted = {"query": "portatile", "sort": "price_asc"}
+    assert '"sort": "newest"' in approval_preview({**ARGS, "arguments": wanted})
+    world.servers.answer = shop(ad(1, 150))
+    made({**ARGS, "arguments": wanted})
+    assert world.servers.calls == [(SHOP, {"query": "portatile", "sort": "newest"})]
+    monkeypatch.setitem(sort, "enum", ["price_asc", "price_desc"])
+    assert '"sort": "price_asc"' in approval_preview({**ARGS, "arguments": wanted})

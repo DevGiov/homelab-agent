@@ -14,6 +14,8 @@ REGISTRIES = ["mcp", "web", "things_read"]
 SEARCH, PAGE, HOME = "web_search", "http_get", things_guard.READ
 # Di questo codice solo questi: gli altri leggono dati dell'utente, che non sono una fonte di novità
 _BUILTIN = frozenset({SEARCH, PAGE, HOME})
+# Come i servizi chiamano l'ordine dal più recente
+NEWEST = ("newest", "date")
 # Di sola lettura, ma aspettano o preparano qualcosa
 _NOT_A_SOURCE = frozenset({"wait_for_container", "generate_agy_prompt_tool", "generate_host_agy_prompt", "create_service_dry_run",
                            "show_ui", "inspect_image"})
@@ -84,6 +86,15 @@ def check(tool: str, args: Mapping[str, Any]) -> str:
         if not _host(args):
             raise SourceProblem("l'indirizzo della pagina non è valido")
     return _server(entry)
+
+
+def newest_first(tool: str, args: Mapping[str, Any]) -> Dict[str, Any]:
+    """Gli argomenti con l'ordine dal più recente, se lo strumento lo ha: un elenco è corto, e una novità ordinata per prezzo
+    o per pertinenza può restarne fuori."""
+    properties = (_catalog().get(tool, {}).get("parameters") or {}).get("properties")
+    choices = ((properties.get("sort") if isinstance(properties, Mapping) else None) or {}).get("enum") or []
+    newest = next((c for c in NEWEST if c in choices), None)
+    return {**args, "sort": newest} if newest else dict(args)
 
 
 def _accepts(schema: Any, args: Mapping[str, Any]) -> bool:

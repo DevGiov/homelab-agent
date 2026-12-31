@@ -18,6 +18,8 @@ from app.security.provenance import Caller, caller_var
 CREATE, LIST, STOP = "watch_create", "watch_list", "watch_stop"
 DELETE, RESUME = "watch_delete", "watch_resume"  # solo per annullare
 SHOWN = 3
+# Chi cerca a parole trova anche altro: per «ThinkPad T480» tastiere, docking station e altri modelli
+SAME_THING = "è proprio ciò che l'utente cerca, non un accessorio, un ricambio o altro"
 UNKNOWN_TAG = flows.tag_of(Label.PRIVATE, "avviso senza etichetta")
 
 
@@ -128,8 +130,11 @@ def order_of(args: Mapping[str, Any]) -> service.Order:
     if not currency:
         raise service.WatchError("`currency` è un codice di tre lettere, come USD; lasciala vuota per l'euro.")
     days = parse_number(args.get("days"))
-    return service.Order(what=notice.clean(args.get("what"), 160), tool=str(args.get("tool") or "").strip(), args=watched,
-                         field=name[:60], op=op, value=value, currency=currency, condition=" ".join(str(args.get("condition") or "").split())[:300],
+    tool, condition = str(args.get("tool") or "").strip(), " ".join(str(args.get("condition") or "").split())[:300]
+    if not condition and tool != sources.SEARCH and isinstance(watched.get("query"), str):
+        condition = SAME_THING
+    return service.Order(what=notice.clean(args.get("what"), 160), tool=tool, args=sources.newest_first(tool, watched),
+                         field=name[:60], op=op, value=value, currency=currency, condition=condition,
                          every_minutes=_hours(args.get("every_hours")), days=int(days) if days and days >= 1 else service.DAYS)
 
 

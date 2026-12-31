@@ -24,6 +24,7 @@ TAG = flows.tag_of(flows.Label.PRIVATE, "avviso", untrusted=True)
 SYSTEM_PROMPT = """L'utente ha chiesto di essere avvisato quando succede una cosa. Ricevi che cosa vuole, la condizione e una voce \
 trovata adesso da una fonte. Dici se la voce soddisfa la condizione.
 - fits: true solo se ciò che la voce dice soddisfa la condizione. Se la nega, o non ne parla, false.
+- Se la voce è un'altra cosa da quella che l'utente vuole (un accessorio, un ricambio, un modello diverso), fits è false.
 - why: se fits è true, in una frase breve che cosa c'è nella voce che la soddisfa; altrimenti vuoto."""
 
 SAFETY = f"""{UNTRUSTED_CONTEXT_POLICY}
