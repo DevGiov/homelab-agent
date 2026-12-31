@@ -80,7 +80,7 @@ def validate_tool_args(tool_name: str, arguments: dict, tools_catalog: List[dict
         jsonschema.validate(instance=arguments or {}, schema=schema)
         return None
     except jsonschema.ValidationError as e:
-        err_msg = f"Validazione schema fallita per '{tool_name}': {e.message}"
-        logger.warning(err_msg)
-        return err_msg
+        # Il messaggio di jsonschema cita gli argomenti: va al modello, nel log resta dove e che cosa non va
+        logger.warning(f"Validazione schema fallita per '{tool_name}': {e.validator} in '{'.'.join(map(str, e.schema_path))[:80]}'")
+        return f"Validazione schema fallita per '{tool_name}': {e.message}"
 
