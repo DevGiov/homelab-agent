@@ -440,3 +440,11 @@ def test_pending_or_blocked_results_are_not_cached(manager, outcome):
 
     assert res == outcome and cached is False
     assert loop.call_cache == {}
+
+
+def test_a_refused_argument_is_told_to_the_model_not_to_the_log(caplog):
+    from app.agent.tool_schemas import validate_tool_args
+
+    with caplog.at_level("DEBUG"):
+        told = validate_tool_args("get_container_status", {"vmid": "via dei Finti 3"}, TOOLS)
+    assert "via dei Finti 3" in told and "via dei Finti" not in caplog.text and "get_container_status" in caplog.text
