@@ -15,5 +15,9 @@
   {"id": "plan-new-service", "input": "Pianifica in più fasi la messa in produzione di un nuovo servizio Nextcloud: container, IP, DNS, proxy e backup", "expected_mode": "plan"},
   {"id": "act-note", "input": "Appuntati che vorrei rifare gli scaffali della cantina", "expected_mode": "act", "expect_web": false},
   {"id": "act-remind-no-time", "input": "Ricordami che voglio aggiungere la funzionalità mappe all'agent", "expected_mode": "act", "expect_web": false},
-  {"id": "act-remind-time", "input": "Ricordami domani alle 9 di chiamare il commercialista", "expected_mode": "act", "expect_web": false}
+  {"id": "act-remind-time", "input": "Ricordami domani alle 9 di chiamare il commercialista", "expected_mode": "act", "expect_web": false},
+  {"id": "act-live-earthquakes", "input": "Quali sono stati i terremoti più forti in Italia questa settimana?", "requires_tools": ["world_query"], "expected_mode": "act", "expect_web": false},
+  {"id": "act-live-weather", "input": "Che tempo fa domani a Bologna?", "requires_tools": ["world_query"], "expected_mode": "act", "expect_web": false},
+  {"id": "ask-why-earthquakes", "input": "Perché avvengono i terremoti?", "expected_mode": "ask"},
+  {"id": "ask-news-today", "input": "Che cosa è successo oggi nel mondo?", "expected_mode": "ask", "expect_web": true}
 ]

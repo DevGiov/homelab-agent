@@ -220,3 +220,17 @@ def test_router_reads_fields_from_truncated_json():
         decision = route_turn("Crea un evento domani alle 10 per il dentista", tag=PUBLIC_TAG)
     assert decision.mode == "act"
     assert decision.web_search_needed is False
+
+
+def test_the_router_reads_what_a_tool_knows_to_the_end(monkeypatch):
+    """Tagliata a 80 caratteri, «allerte, terremoti, qualità dell'aria» si perdeva e il router cercava sul web."""
+    from app.registry import manager
+
+    knows = "Weather, civil protection alerts, earthquakes and air quality at a place, without a trip: hour by hour, with pollen."
+    fake = type("M", (), {"get_tools_for_mode": lambda self, registries: [{"name": "mappe__world_query", "description": knows + "\nAltro"},
+                                                                          {"name": "x__lungo", "description": "parola " * 200}]})()
+    monkeypatch.setattr(manager, "get_registry_manager", lambda: fake)
+    lines = get_dynamic_capabilities_summary(force_refresh=True).splitlines()
+    assert f"   - mappe__world_query: {knows}" in lines and len(lines[-1]) < 250
+    monkeypatch.undo()
+    get_dynamic_capabilities_summary(force_refresh=True)

@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+import textwrap
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +17,7 @@ from app.users import roles as user_roles
 logger = logging.getLogger("router")
 
 _capabilities_cache: Dict[str, Any] = {"summary": "", "timestamp": 0}
+CAPABILITY_CHARS = 200
 CAPABILITIES_CACHE_TTL = 180  # 3 minuti di cache TTL per MetaMCP tools
 
 
@@ -89,7 +91,8 @@ def get_dynamic_capabilities_summary(force_refresh: bool = False) -> str:
             mcp_lines.append("2. External MCP Tools (from the registered MCP servers):")
             for t in mcp_tools:
                 t_name = str(t.get("name", "")).replace("proxmox-mcp__", "")
-                t_desc = str(t.get("description", "")).strip().split("\n")[0][:80]
+                # Un taglio corto nasconde ciò che uno strumento sa: «allerte, terremoti, qualità dell'aria» stava dopo l'ottantesimo
+                t_desc = textwrap.shorten(str(t.get("description", "")).strip().split("\n")[0], CAPABILITY_CHARS, placeholder="…")
                 if t_name:
                     mcp_lines.append(f"   - {t_name}: {t_desc}")
     except Exception as e:
@@ -196,6 +199,7 @@ Web Search Policy:
 - web_search_needed = false ONLY when:
   1. The request is about the user's own data, devices and services (calendar, files, automations, servers and containers, home), where web information is irrelevant.
   2. Casual greetings, chit-chat, pleasantries, or questions about the assistant itself.
+  3. One of the External MCP Tools listed above gives exactly the data asked for (its description names that kind of data: for example routes, weather, earthquakes, scientific papers, flights, prices of an online shop). Its data is fresher and more precise than web pages: use mode 'act' and include its tool group. If no listed tool names that kind of data, this does not apply.
 - web_search_query: If web_search_needed is true, formulate a concise, targeted search query (3-6 words, no filler words). If false, set to null. Work out dates from "Today" in the message ("last week", "this year", "the latest"), never from what you remember; add a year only when it matters.
 
 Intent (in whatever language the user writes):

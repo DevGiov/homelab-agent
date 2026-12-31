@@ -525,3 +525,15 @@ def test_a_tool_case_may_start_from_a_conversation(monkeypatch):
     for context in ("User: ciao\nAssistant: eccomi", None):
         suites.run_tools({"input": "x", "expected_tool": None, "context": context}, "m")
     assert seen == ["### Messaggi recenti:\nUser: ciao\nAssistant: eccomi", None]
+
+
+def test_a_routing_case_that_needs_a_service_is_skipped_without_it(monkeypatch):
+    from app.registry import manager
+
+    tools = []
+    monkeypatch.setattr(manager, "get_registry_manager", lambda: type("M", (), {"get_tools_for_mode": lambda self, r: tools})())
+    monkeypatch.setattr("app.agent.mode_router.route_turn", lambda *a, **k: type("D", (), {"mode": "act", "web_search_needed": False})())
+    case = {"input": "x", "requires_tools": ["world_query"], "expected_mode": "act", "expect_web": False}
+    assert suites.run_routing(case, "m").skipped
+    tools.append({"name": "mappe__world_query"})
+    assert suites.run_routing(case, "m").passed

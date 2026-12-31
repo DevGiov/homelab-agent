@@ -63,7 +63,7 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "calendar": "calendar events, calendars and reminders at a day or time: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
-    "things": "real-world things the user connected (house, devices, sensors, doorbell, phone, systems): the complete list, their state and its history (consumption, room temperatures over past days), actions on them. Not the weather or forecasts: those are on the web",
+    "things": "real-world things the user connected (house, devices, sensors, doorbell, phone, systems): the complete list, their state and its history (consumption, room temperatures over past days), actions on them. Not the weather or forecasts of the world outside",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
     "trips": "a trip already computed with the maps: put it in the calendar, send it to the user's phone (Telegram)",
     "ui": "draw on the user's screen data to look at (consumption, weather, state), a short comparison or options to tap",

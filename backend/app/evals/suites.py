@@ -385,6 +385,14 @@ def _catalog() -> List[str]:
 def run_routing(case: Dict[str, Any], model: str) -> Outcome:
     from app.agent.mode_router import route_turn
 
+    # Un dato che un servizio collegato dà in diretta: senza quel servizio il web è la risposta giusta
+    if case.get("requires_tools"):
+        from app.registry.manager import get_registry_manager
+
+        catalog = {_short(tool["name"]) for tool in get_registry_manager().get_tools_for_mode(["mcp"])}
+        if missing := [tool for tool in case["requires_tools"] if tool not in catalog]:
+            return Outcome(False, f"tool non nel catalogo: {', '.join(missing)}", skipped=True)
+
     decision = route_turn(case["input"], previous_mode=case.get("previous_mode"), conversation_context=case.get("context"), model=model,
                           tag=EVAL_TAG)
     return grade_routing(case, decision.mode, decision.web_search_needed)
