@@ -68,3 +68,6 @@ export const formatClock = (iso: string) => {
   const d = new Date(iso);
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 };
+
+/** "1 immagine", "8 immagini": quante ne ha restituite il tool di un passo. */
+export const imagesLabel = (count: number) => `${count} ${count === 1 ? 'immagine' : 'immagini'}`;

@@ -15,6 +15,8 @@ export interface StepItem {
   argsPreview?: string;
   resultPreview?: string;
   durationMs?: number;
+  /** Quante immagini ha restituito il tool. */
+  images?: number;
   /** Ciò che il modello ha scritto prima della chiamata (ISS-64). */
   note?: string;
   ts: string;
@@ -94,6 +96,7 @@ export function buildTimeline(events: TaskEvent[], status: TaskStatus): Timeline
         resultPreview: str(d.result_preview),
         durationMs: typeof d.duration_ms === 'number' ? d.duration_ms : undefined,
         note: str(d.note),
+        images: typeof d.images === 'number' && d.images > 0 ? d.images : undefined,
       };
       if (d.phase === 'start') {
         const item: StepItem = { kind: 'step', key, index, tool: String(d.tool ?? ''), summary: str(d.summary) ?? String(d.tool ?? ''), state: 'running', ts: e.ts, ...fields };
@@ -111,6 +114,7 @@ export function buildTimeline(events: TaskEvent[], status: TaskStatus): Timeline
         match.resultPreview ??= fields.resultPreview;
         match.durationMs ??= fields.durationMs;
         match.note ??= fields.note;
+        match.images ??= fields.images;
         if (str(d.summary)) match.summary = str(d.summary)!;
         return;
       }

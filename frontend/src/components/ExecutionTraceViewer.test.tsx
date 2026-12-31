@@ -71,3 +71,17 @@ describe('ExecutionTraceViewer: note di avanzamento (ISS-64)', () => {
     expect(screen.queryByTestId('trace-note')).toBeNull();
   });
 });
+
+describe('ExecutionTraceViewer: immagini dei tool', () => {
+  afterEach(cleanup);
+
+  it('un passo dice quante immagini sono arrivate; senza immagini non dice nulla', () => {
+    render(
+      <ExecutionTraceViewer
+        initialCollapsed={false}
+        trace={[{ step_id: 1, tool_name: 'shop_get', images: 8 }, { step_id: 2, tool_name: 'screenshot', images: 1 }, { step_id: 3, tool_name: 'list' }]}
+      />
+    );
+    expect(screen.getAllByTestId('trace-images').map((b) => b.textContent)).toEqual(['8 immagini', '1 immagine']);
+  });
+});

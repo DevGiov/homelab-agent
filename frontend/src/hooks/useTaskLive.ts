@@ -4,7 +4,7 @@ import { getTask, isActiveTask, streamTask, type TaskDetails, type TaskSummary, 
 
 const POLL_MS = 3000;
 
-/** I campi di un passo che lo stream porta oltre al riassunto: anteprime, durata e nota (W17, ISS-64). */
+/** I campi di un passo che lo stream porta oltre al riassunto: anteprime, durata, nota (W17, ISS-64) e numero di immagini. */
 const stepData = (event: TaskStreamEvent, phase: 'start' | 'end') => ({
   phase,
   index: event.index,
@@ -15,6 +15,7 @@ const stepData = (event: TaskStreamEvent, phase: 'start' | 'end') => ({
   ...(event.args_preview ? { args_preview: event.args_preview } : {}),
   ...(event.result_preview ? { result_preview: event.result_preview } : {}),
   ...(typeof event.duration_ms === 'number' ? { duration_ms: event.duration_ms } : {}),
+  ...(event.images ? { images: event.images } : {}),
 });
 
 /** Applica un evento `step` al task; `null` se l'evento non cambia nulla che si veda sulla scheda. */

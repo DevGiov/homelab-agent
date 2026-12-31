@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Bot, ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Wrench, MessageSquareText } from 'lucide-react';
+import { Bot, ShieldCheck, ShieldAlert, ChevronDown, ChevronUp, RotateCcw, Brain, Images, Wrench, MessageSquareText } from 'lucide-react';
 import type { ExecutionTraceItem, RollbackAction } from '../api/chat';
+import { imagesLabel } from '../utils/taskLabels';
 import { MarkdownRenderer } from './MarkdownRenderer';
 
 interface ExecutionTraceViewerProps {
@@ -120,6 +121,17 @@ export const ExecutionTraceViewer: React.FC<ExecutionTraceViewerProps> = ({
                           >
                             {isSandboxed ? <ShieldCheck size={10} /> : <ShieldAlert size={10} />}
                             {isSandboxed ? 'Firecracker' : 'Locale'}
+                          </span>
+                        )}
+
+                        {Boolean(tr.images) && (
+                          <span
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-sm text-xs border bg-panel border-border text-fg-muted whitespace-nowrap"
+                            title="Immagini arrivate con il risultato. Non vengono conservate"
+                            data-testid="trace-images"
+                          >
+                            <Images size={10} aria-hidden="true" />
+                            {imagesLabel(tr.images!)}
                           </span>
                         )}
 

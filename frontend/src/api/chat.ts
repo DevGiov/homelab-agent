@@ -96,6 +96,8 @@ export interface ExecutionTraceItem {
   reasoning?: string;
   /** Ciò che il modello ha scritto prima di chiamare i tool di questo passo (nota di avanzamento, ISS-64). */
   note?: string;
+  /** Quante immagini ha restituito il tool: il modello le ha guardate nel turno, qui non arrivano. */
+  images?: number;
   execution_time_ms?: number;
   sandboxed?: boolean;
   timestamp?: string;

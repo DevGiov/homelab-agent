@@ -1,6 +1,6 @@
 import React from 'react';
 import { CheckCircle2, CircleSlash, Clock, Loader2, MessageSquarePlus, Pencil, ShieldAlert, Undo2, XCircle } from 'lucide-react';
-import { taskStatusInfo, formatClock, formatMs } from '../../utils/taskLabels';
+import { taskStatusInfo, formatClock, formatMs, imagesLabel } from '../../utils/taskLabels';
 import type { ApprovalItem, EffectItem, StepItem, TimelineItem } from '../../utils/taskTimeline';
 
 interface TaskTimelineProps {
@@ -43,6 +43,7 @@ const Step: React.FC<{ step: StepItem }> = ({ step }) => {
           <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="font-mono text-xs text-fg [overflow-wrap:anywhere]">{step.tool}</span>
             {step.durationMs != null && <span className="text-[11px] text-fg-muted tabular-nums">{formatMs(step.durationMs)}</span>}
+            {step.images != null && <span className="text-[11px] text-fg-muted" data-testid="step-images">{imagesLabel(step.images)}</span>}
             <Time ts={step.ts} />
           </div>
           {detail && <p className="font-mono text-[11px] text-fg-muted [overflow-wrap:anywhere]">{detail}</p>}

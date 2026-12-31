@@ -20,6 +20,11 @@ describe('buildTimeline', () => {
     expect(items[0]).toMatchObject({ kind: 'step', state: 'done', argsPreview: '{"query": "meteo"}', resultPreview: '{"hits": 3}', durationMs: 1200, note: 'Cerco il meteo.' });
   });
 
+  it('il numero di immagini arriva con la fine del passo', () => {
+    const items = buildTimeline([step('start', 1, 'shop_get'), step('end', 1, 'shop_get', { images: 3 }), step('end', 2, 'altro', { images: 0 })], 'completed');
+    expect(items.map((i) => i.kind === 'step' && i.images)).toEqual([3, undefined]);
+  });
+
   it('un passo non riuscito, e uno solo con la fine (passo ripreso dopo un\'approvazione)', () => {
     const items = buildTimeline([step('start', 1, 'a'), ev('step', { phase: 'end', index: 1, tool: 'a', summary: 'a()', ok: false }), step('end', 2, 'b')], 'completed');
     expect(items.map((i) => i.kind === 'step' && i.state)).toEqual(['failed', 'done']);
