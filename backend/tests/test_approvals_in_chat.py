@@ -1,6 +1,7 @@
 """Le richieste di approvazione in chat (docs/security/APPROVALS_UX_CONTRACT.md): una strada sola per deciderle, la risposta
 al posto della richiesta, lo stato che dice il server, la domanda in parole semplici."""
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_reasoning_record import (  # noqa: F401
     _turn,
@@ -13,10 +14,14 @@ from test_reasoning_record import (  # noqa: F401
     tool,
 )
 
+from app.agent import turn_checkpoints
+from app.api import agent_runner
+from app.api.approval_resolution import resolve_request
 from app.api.deps import verify_api_key
 from app.api.main import api
+from app.channels import call_audio
 from app.core.config import settings
-from app.memory import thread_store
+from app.memory import incognito_store, thread_store
 from app.security import approvals
 from app.security.approval_question import question
 
@@ -147,6 +152,69 @@ def test_deciding_after_the_conversation_is_deleted_does_not_bring_it_back(clien
     assert request_id not in left and (other.request_id in left) is (path != "/v1/threads")
     assert in_chat(client, thread_id, request_id, action).status_code == 410
     assert done == [] and thread_id not in client.get("/v1/threads").text
+
+
+@pytest.mark.parametrize("path", ["/v1/threads/{}", "/v1/threads"])
+def test_a_conversation_deleted_while_its_request_is_approved_starts_no_turn(client, asked, monkeypatch, path):
+    """L'eliminazione arriva quando la richiesta è già decisa e il turno non è ancora partito."""
+    thread_id, request_id, done = asked
+    resolve = approvals.resolve_approval
+
+    def resolve_then_delete(*args, **kwargs):
+        decided = resolve(*args, **kwargs)
+        assert client.delete(path.format(thread_id)).status_code == 200
+        return decided
+
+    monkeypatch.setattr(approvals, "resolve_approval", resolve_then_delete)
+    with pytest.raises(HTTPException) as refused:
+        resolve_request(request_id, "approve")
+    assert (refused.value.status_code, refused.value.detail["code"]) == (410, "expired")
+    assert not agent_runner.thread_has_active_turn(thread_id)
+    assert done == [] and thread_id not in client.get("/v1/threads").text
+
+
+@pytest.mark.parametrize("path", ["/v1/threads/{}", "/v1/threads"])
+def test_no_suspended_turn_starts_while_the_conversation_is_being_deleted(client, asked, monkeypatch, path):
+    """Il turno è ancora salvato e l'eliminazione è a metà: la ripresa (da un canale, un altro thread) non passa."""
+    thread_id, request_id, done = asked
+    checkpoint = turn_checkpoints.load(request_id)
+    refused = []
+
+    def resume_meanwhile(*_):
+        try:
+            agent_runner.start_turn_resume(checkpoint, request_id, True)
+        except HTTPException as e:
+            refused.append(e.status_code)
+
+    monkeypatch.setattr(call_audio, "delete_thread", resume_meanwhile)
+    monkeypatch.setattr(call_audio, "wipe", resume_meanwhile)
+    assert client.delete(path.format(thread_id)).status_code == 200
+    assert refused == [410] and done == [] and thread_id not in client.get("/v1/threads").text
+
+
+def test_a_turn_suspended_in_a_discarded_incognito_chat_does_not_start(monkeypatch):
+    incognito_store.add("nascosta", "user", "ferma il 101", tag={})
+    assert incognito_store.save_pending("nascosta", "apr_i", {"kind": "plan", "state": {"meta": {
+        "thread_id": "nascosta", "incognito": True}}})
+    checkpoint = turn_checkpoints.load("apr_i")
+    agent_runner.discard_incognito("nascosta")
+    with pytest.raises(HTTPException) as refused:
+        agent_runner.start_turn_resume(checkpoint, "apr_i", True)
+    assert refused.value.status_code == 410 and not agent_runner.thread_has_active_turn("nascosta")
+
+
+def test_deleting_one_conversation_keeps_the_suspended_turns_of_the_others_and_of_the_runs():
+    turn_checkpoints.save("apr_via", "loop", {"constructor": {"meta": {"thread_id": "via"}}})
+    turn_checkpoints.save("apr_resta", "plan", {"meta": {"thread_id": "resta"}})
+    turn_checkpoints.save("apr_run", "automation_step", {"constructor": {"meta": {}}})
+
+    def left():
+        return [r for r in ("apr_via", "apr_resta", "apr_run") if turn_checkpoints.load(r)]
+
+    approvals.close_for_deleted(["via"])
+    assert left() == ["apr_resta", "apr_run"]
+    approvals.close_for_deleted()
+    assert left() == ["apr_run"]
 
 
 @pytest.mark.parametrize("linked", [None, "chat-9"])

@@ -11,7 +11,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from app.agent import llm_calls
+from app.agent import llm_calls, turn_checkpoints
 from app.agent.stream_session import StreamSession, current_session_var, get_session, remove_session
 from app.api import agent_runner
 from app.core.config import settings
@@ -367,7 +367,8 @@ def test_a_resumed_turn_records_the_wait_for_the_answer(monkeypatch):
 
     monkeypatch.setattr(agent_runner, "resume_checkpoint", resumed)
     monkeypatch.setattr(agent_runner, "respond_node", lambda state: {})
-    agent_runner.start_turn_resume({"kind": "plan", "state": {"meta": {"thread_id": thread, "mode": "act"}}}, "apr_x", True)
+    turn_checkpoints.save("apr_x", "plan", {"meta": {"thread_id": thread, "mode": "act"}})
+    agent_runner.start_turn_resume(turn_checkpoints.load("apr_x"), "apr_x", True)
     assert _turn_row(thread)["first_answer_ms"] is not None
     remove_session(thread)
 

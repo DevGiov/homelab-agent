@@ -93,10 +93,10 @@ describe('schede delle impostazioni', () => {
     expect(tab('Assistente').getAttribute('aria-selected')).toBe('true');
   });
 
-  it('sotto sm è una griglia a 3 colonne, da sm righe da 4: nessuna scheda fuori dalla cornice', () => {
+  it('da sm è una griglia a righe da 4: nessuna scheda fuori dalla cornice', () => {
     render(<SettingsModal onClose={() => {}} />);
     const cls = screen.getByRole('tablist').className.split(/\s+/);
-    expect(cls).toEqual(expect.arrayContaining(['grid', 'grid-cols-3', 'sm:grid-cols-4']));
+    expect(cls).toEqual(expect.arrayContaining(['sm:grid', 'grid-cols-4']));
     for (const t of screen.getAllByRole('tab')) {
       expect(t.className.split(/\s+/)).toContain('min-w-0');
     }
@@ -114,5 +114,28 @@ describe('chiusura delle impostazioni', () => {
     window.removeEventListener('homelab:model-catalog-changed', changed);
     expect(changed).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// Quale dei due si vede lo decide il CSS (sm): jsdom li ha entrambi
+describe('schede delle impostazioni su uno schermo stretto', () => {
+  const list = () => screen.getByRole<HTMLSelectElement>('combobox', { name: 'Sezione delle impostazioni' });
+
+  it('una riga con la scheda aperta apre l\'elenco di tutte, e la griglia si vede solo da sm', () => {
+    render(<SettingsModal onClose={() => {}} initialTab="memory" />);
+    expect(Array.from(list().options, (o) => o.text)).toEqual(NAMES);
+    expect(list().selectedOptions[0].text).toBe('Memoria');
+    expect(list().getAttribute('aria-controls')).toBe(screen.getByRole('tabpanel').id);
+    expect(list().parentElement!.classList.contains('sm:hidden')).toBe(true);
+    expect([...screen.getByRole('tablist').classList]).toEqual(expect.arrayContaining(['hidden', 'sm:grid']));
+  });
+
+  it('scegliere dall\'elenco apre la scheda, e le due restano d\'accordo', () => {
+    render(<SettingsModal onClose={() => {}} />);
+    fireEvent.change(list(), { target: { value: 'security' } });
+    expect(screen.getByText('contenuto sicurezza')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Sicurezza' }).getAttribute('aria-selected')).toBe('true');
+    fireEvent.click(screen.getByRole('tab', { name: 'Canali' }));
+    expect(list().value).toBe('channels');
   });
 });

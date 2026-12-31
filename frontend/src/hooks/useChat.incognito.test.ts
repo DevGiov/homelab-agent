@@ -225,6 +225,21 @@ describe('useChat in incognito: cosa il backend deve tenere', () => {
     expect(streams(requests)[3].body.incognito_keep).toBe(2);
   });
 
+  it('gli invii dello stesso millisecondo non si confondono', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    let posts = 0;
+    const { requests } = mockBackend({
+      'POST /v1/invoke_stream': () => (++posts === 2 ? jsonResponse({ detail: 'rotto' }, 500) : sseResponse([final(`risposta ${posts}`), '[DONE]'])),
+    });
+    const hook = renderChat();
+    await start(hook, requests);
+    await act(() => hook.result.current.handleSendMessage('fallisce', INCOGNITO));
+    await act(() => hook.result.current.handleSendMessage('terza', INCOGNITO));
+    const messages = hook.result.current.currentMessages;
+    expect(new Set(messages.map((m) => m.id)).size).toBe(messages.length);
+    expect(texts(hook)).toEqual(['user: prima', 'assistant: risposta 1', 'user: fallisce', 'assistant: Errore: rotto', 'user: terza', 'assistant: risposta 3']);
+  });
+
   it('una conversazione salvata non manda incognito_keep e non toglie messaggi', async () => {
     const { requests } = ok();
     const hook = renderChat();

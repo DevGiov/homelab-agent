@@ -9,7 +9,7 @@ from test_auto_review import _manager, registry  # noqa: F401
 from test_cloud_provider import INTERNAL_TAG, PRIVATE_TAG, _spend, clean_db, two_providers  # noqa: F401
 from test_turn_queue import _idle, client, graph, thread  # noqa: F401
 
-from app.agent import llm_calls
+from app.agent import llm_calls, turn_checkpoints
 from app.agent.stream_session import StreamSession, current_session_var
 from app.agent.turn_resume import turn_meta
 from app.api import agent_runner
@@ -237,6 +237,7 @@ def test_the_consent_survives_an_approval_in_the_middle_of_the_answer(thread, tu
     monkeypatch.setattr(agent_runner, "resume_checkpoint", resumed)
     monkeypatch.setattr(agent_runner, "respond_node", lambda state: {})
     for saved in (meta, {**meta, "provider_grant": []}):
-        agent_runner.start_turn_resume({"kind": "plan", "state": {"meta": saved}}, "apr_x", True)
+        turn_checkpoints.save("apr_x", "plan", {"meta": saved})
+        agent_runner.start_turn_resume(turn_checkpoints.load("apr_x"), "apr_x", True)
         assert _idle(thread)
     assert (seen[0].provider, seen[0].reasons) == ("bedrock", frozenset({"label", "budget"})) and seen[1] is None

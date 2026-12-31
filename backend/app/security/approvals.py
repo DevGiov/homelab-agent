@@ -581,8 +581,8 @@ def expire_if_past_deadline(request_id: str) -> bool:
 
 
 def close_for_deleted(thread_ids: Optional[Iterable[str]] = None) -> int:
-    """Chiude le richieste in attesa di conversazioni eliminate (tutte, senza `thread_ids`) e butta il loro turno sospeso:
-    deciderle dopo scriverebbe la risposta, e la conversazione tornerebbe. Restano quelle di una run di automazione, anche
+    """Chiude le richieste in attesa di conversazioni eliminate (tutte, senza `thread_ids`) e butta i loro turni sospesi,
+    anche di richieste appena decise: riprenderli scriverebbe la risposta, e la conversazione tornerebbe. Restano quelle di una run di automazione, anche
     collegata a una di queste conversazioni (la run la aspetta), e quelle delle chat in incognito, che non si eliminano qui."""
     from app.agent import turn_checkpoints
     from app.automations.db import runs as runs_db
@@ -603,8 +603,8 @@ def close_for_deleted(thread_ids: Optional[Iterable[str]] = None) -> int:
             if req is not None and req.status == "pending":
                 req.status = "expired"
         _mark_expired([request_id])
-        turn_checkpoints.delete(request_id)
         closed += 1
+    turn_checkpoints.delete_of_threads(wanted)
     return closed
 
 

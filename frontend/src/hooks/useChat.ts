@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
-import { newThreadId } from '../utils/ids';
+import { newMessageId, newThreadId } from '../utils/ids';
 import {
   sendStreamMessage,
   attachToThreadStream,
@@ -596,12 +596,11 @@ export function useChat(
       // ha di meno senza aver perso nulla, e il suo `incognito_lost` non vale
       const overcounted = (next?.keep ?? 0) > incognitoKept(messagesRef.current[threadId] ?? []);
       setQueue(threadId, before.filter((q) => waiting.has(q.queue_id)));
-      const stamp = Date.now();
-      const assistantMsgId = `ast_${stamp}`;
+      const assistantMsgId = newMessageId('ast');
       const timestamp = nowTime();
       updateThread(threadId, (msgs) => [
         ...msgs,
-        ...(next ? [{ id: `user_${stamp}`, sender: 'user' as const, content: next.input, images: next.images, timestamp, incognito: true }] : []),
+        ...(next ? [{ id: newMessageId('user'), sender: 'user' as const, content: next.input, images: next.images, timestamp, incognito: true }] : []),
         { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp },
       ]);
       const update = messageUpdater(threadId, assistantMsgId);
@@ -739,8 +738,8 @@ export function useChat(
 
       const images = options.images?.length ? options.images : undefined;
       const timestamp = nowTime();
-      const userMsgId = `user_${Date.now()}`;
-      const assistantMsgId = `ast_${Date.now()}`;
+      const userMsgId = newMessageId('user');
+      const assistantMsgId = newMessageId('ast');
       updateThread(threadId, (msgs) => [
         ...msgs,
         {
@@ -793,7 +792,7 @@ export function useChat(
         }
         updateThread(threadId, (msgs) => [
           ...msgs.filter((m) => m.id !== assistantMsgId),
-          { id: `err_${Date.now()}`, sender: 'assistant', content: `Errore: ${errMsg}`, timestamp: nowTime(), isError: true },
+          { id: newMessageId('err'), sender: 'assistant', content: `Errore: ${errMsg}`, timestamp: nowTime(), isError: true },
         ]);
       }
       await followQueue(threadId);
@@ -872,7 +871,7 @@ export function useChat(
       // La rigenerazione diventa una nuova versione nel carosello del messaggio
       const versions: MessageVersion[] = [
         ...(astMsg.versions?.length ? astMsg.versions : [extractMessageVersion(astMsg)]),
-        { id: `ast_regen_${Date.now()}`, content: '', reasoning_content: '', timestamp: nowTime(), mode: astMsg.mode },
+        { id: newMessageId('ast_regen'), content: '', reasoning_content: '', timestamp: nowTime(), mode: astMsg.mode },
       ];
       const versionIndex = versions.length - 1;
       const update = messageUpdater(threadId, assistantMsgId);
@@ -993,7 +992,7 @@ export function useChat(
       const { content, mode, provider, model, reasoningEffort } = edit;
       const versions: MessageVersion[] = [
         ...(userMsg.versions?.length ? userMsg.versions : [extractMessageVersion(userMsg)]),
-        { id: `user_edit_${Date.now()}`, content, timestamp, mode, provider, model, reasoningEffort, images: userMsg.images },
+        { id: newMessageId('user_edit'), content, timestamp, mode, provider, model, reasoningEffort, images: userMsg.images },
       ];
       const versionIndex = versions.length - 1;
       const editedMsg: FormattedMessage = { ...userMsg, content, mode, provider, model, reasoningEffort, timestamp, versions, versionIndex };
@@ -1030,7 +1029,7 @@ export function useChat(
 
       // Il turno riprende dopo la decisione: il seguito arriva in streaming in un messaggio nuovo
       if (res?.resumed) {
-        const assistantMsgId = `ast_res_${Date.now()}`;
+        const assistantMsgId = newMessageId('ast_res');
         updateThread(threadId, (msgs) => [
           ...msgs,
           { id: assistantMsgId, sender: 'assistant', content: '', reasoning_content: '', timestamp: nowTime() },
@@ -1066,7 +1065,7 @@ export function useChat(
         updateThread(threadId, (msgs) => [
           ...msgs,
           {
-            id: `ast_res_${Date.now()}`,
+            id: newMessageId('ast_res'),
             sender: 'assistant',
             content: answer,
             timestamp: nowTime(),

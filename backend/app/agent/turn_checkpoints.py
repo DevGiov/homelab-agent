@@ -7,7 +7,7 @@ quando il lavoro riprende; i record mai risolti scadono dopo MAX_AGE_HOURS. Quel
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 from app.agent.stream_session import current_session_var
 from app.memory import chat_modes, incognito_store, thread_store
@@ -72,11 +72,30 @@ def load(request_id: str) -> Optional[Dict[str, Any]]:
     return {"kind": row[0], "state": json.loads(row[1])} if row else None
 
 
-def delete(request_id: str) -> None:
-    incognito_store.delete_pending(request_id)
+def delete(request_id: str) -> bool:
+    """False se non c'era più. Chi riprende un turno lo prende così: una volta sola, e mai quello di una conversazione
+    eliminata nel frattempo."""
+    pending = incognito_store.delete_pending(request_id)
     conn = _conn()
     try:
-        conn.execute("DELETE FROM turn_checkpoints WHERE request_id = ?", (request_id,))
+        deleted = conn.execute("DELETE FROM turn_checkpoints WHERE request_id = ?", (request_id,)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return pending or deleted > 0
+
+
+def delete_of_threads(thread_ids: Optional[Set[str]] = None) -> None:
+    """Butta i turni di chat sospesi di quelle conversazioni (tutte, senza `thread_ids`), anche quelli con la richiesta
+    appena decisa. Restano quelli delle automazioni."""
+    from app.agent.turn_resume import meta_of
+
+    conn = _conn()
+    try:
+        rows = conn.execute("SELECT request_id, kind, state FROM turn_checkpoints WHERE kind IN ('loop', 'plan')").fetchall()
+        gone = [(request_id,) for request_id, kind, state in rows
+                if thread_ids is None or meta_of({"kind": kind, "state": json.loads(state)}).get("thread_id") in thread_ids]
+        conn.executemany("DELETE FROM turn_checkpoints WHERE request_id = ?", gone)
         conn.commit()
     finally:
         conn.close()
