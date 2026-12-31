@@ -17,6 +17,7 @@ from app.llm.providers import LLMUnavailableError
 from app.notes import suggest
 from app.perception import config, episodes, extraction, gate, limits, mail, proposals, rules, sources, store
 from app.perception.contract import LOCAL_ZONE, Observation
+from app.review import service as review
 from app.security.flows import FlowDenied
 
 logger = logging.getLogger("perception")
@@ -197,7 +198,7 @@ def _conversations_first() -> bool:
 
 
 def process_next(now: Optional[datetime] = None) -> bool:
-    """Un passo di lavoro: quello della percezione, o la ricerca tra gli appunti. False se non c'era niente da fare."""
+    """Un passo di lavoro: quello della percezione, la ricerca tra gli appunti o una conversazione della revisione (app.review). False se non c'era niente da fare."""
     now = now or _now()
     with _step_lock:
         if config.enabled():
@@ -211,6 +212,9 @@ def process_next(now: Optional[datetime] = None) -> bool:
             _recent.clear()
         if suggest.due(now) and not _conversations_first():
             suggest.run(now, aborted=_stop.is_set)
+            return True
+        if review.due(now) and not _conversations_first():
+            review.step(now, aborted=_stop.is_set)
             return True
     return False
 

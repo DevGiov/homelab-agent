@@ -45,6 +45,7 @@ from app.perception import store as perception_store
 from app.projects import store as projects_store
 from app.registry import search_quota
 from app.registry.manager import get_registry_manager
+from app.review import store as review_store
 from app.security import audit_log, flows, network, permissions
 from app.tasks import manager as task_manager
 from app.tasks import store as task_store
@@ -122,6 +123,7 @@ def init_storage() -> None:
     notes_store.init_db()
     # perception.db: osservazioni, episodi, proposte
     perception_store.init_db()
+    review_store.init_db()
     # I provider dal .env e dalla configurazione della UI (provider_configs in mcp.db)
     provider_config.load_all()
     logger.info(f"Dati in {settings.data_dir}: directory e schemi pronti")

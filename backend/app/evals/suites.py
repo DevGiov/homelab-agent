@@ -13,6 +13,9 @@ tra gli appunti (app.notes.suggest), con le loro chiamate: vanno sempre al provi
 La suite `mail` misura la posta (app.perception.mail) con gli stessi due passi: ogni email passa dal filtro e, a parte,
 dall'estrazione.
 
+Le suite `review` e `review_group` misurano i due passi della revisione di sé (app.review) su conversazioni e problemi
+inventati, sempre sul provider locale.
+
 Un giudizio restituisce `Outcome`: superato o no, con una riga che spiega l'esito; `skipped` quando il caso
 non è valutabile in questo deploy (per esempio il tool atteso non è nel catalogo).
 """
@@ -332,6 +335,41 @@ def grade_suggest(case: Dict[str, Any], found: List[Any]) -> Outcome:
     problems = [f"sbagliato: {'+'.join(f.note_ids)}{' in ' + f.project_slug if f.project_slug else ''} «{f.title}»"
                 for f in unused] + [f"mancato: {x}" for x in lost]
     return Outcome(not problems, "; ".join(problems) or f"{right} giusti", metrics=metrics)
+
+
+def grade_review(case: Dict[str, Any], found: Optional[List[Any]]) -> Outcome:
+    """`expect`: i difetti veri della conversazione, ognuno con i messaggi (`refs`) in cui si vede e i tipi accettati. Un
+    problema in un altro messaggio, o in una conversazione andata bene, è falso: vale il doppio di uno mancato."""
+    if found is None:
+        return Outcome(False, "nessuna risposta valida", metrics={"wrong": 0.0, "lost": float(len(case["expect"]))})
+    lost, wrong = [], list(found)
+    for expected in case["expect"]:
+        hits = [f for f in found if f.message_id in expected["refs"] and f.kind in expected["kinds"]]
+        wrong = [f for f in wrong if f.message_id not in expected["refs"]]
+        if not hits:
+            lost.append("/".join(expected["refs"]))
+    metrics = {"wrong": float(len(wrong)), "lost": float(len(lost)), "extra": float(max(0, len(found) - len(wrong) - len(case["expect"])))}
+    problems = [f"falso: {f.kind} {f.message_id} «{f.summary}»" for f in wrong] + [f"mancato: {x}" for x in lost]
+    return Outcome(not problems, "; ".join(problems) or "; ".join(f"{f.kind} {f.message_id}: {f.summary}" for f in found) or "niente", metrics=metrics)
+
+
+def grade_review_group(case: Dict[str, Any], found: Optional[List[Any]]) -> Outcome:
+    """`expect`: le proposte giuste, con le prove (`evidence`, P e T, più le eventuali `may`) e, se conta, `kind` e `tool`."""
+    if found is None:
+        return Outcome(False, "nessuna risposta valida", metrics={"wrong": 0.0, "lost": float(len(case["expect"]))})
+    unused, lost = list(found), []
+    refs = {id(f): {f"P{i}" for i in f.problem_ids} | {t["ref"] for t in f.failing} for f in found}
+    for expected in case["expect"]:
+        must = set(expected["evidence"])
+        match = next((f for f in unused if must <= refs[id(f)] <= must | set(expected.get("may", []))
+                      and f.kind == expected.get("kind", f.kind) and f.tool == expected.get("tool", f.tool)), None)
+        if match is None:
+            lost.append("+".join(expected["evidence"]))
+        else:
+            unused.remove(match)
+    said = [f"{f.kind} {f.tool} {'+'.join(sorted(refs[id(f)]))} «{f.title}: {f.details}»" for f in found]
+    problems = [f"sbagliata: {said[found.index(f)]}" for f in unused] + [f"mancata: {x}" for x in lost]
+    return Outcome(not problems, "; ".join(problems or said) or "niente", metrics={"wrong": float(len(unused)), "lost": float(len(lost))})
 
 
 # --- Esecutori: chiamano il modello e passano il risultato al giudizio ---
@@ -750,6 +788,27 @@ def run_suggest(case: Dict[str, Any], model: str) -> Outcome:
     return grade_suggest(case, suggest.group(notes, projects, model=model, role=roles.EVAL))
 
 
+def run_review(case: Dict[str, Any], model: str) -> Outcome:
+    from app.review import find
+
+    messages, count = [], {"user": 0, "assistant": 0}
+    for sender, content, *steps in case["messages"]:
+        count[sender] += 1
+        messages.append({"id": f"{'U' if sender == 'user' else 'A'}{count[sender]}", "sender": sender, "content": content,
+                         "steps": [dict(zip(("tool_name", "args", "result", "error"), step, strict=True)) for step in (steps or [[]])[0]]})
+    return grade_review(case, find.find(messages, model=model, role=roles.EVAL))
+
+
+def run_review_group(case: Dict[str, Any], model: str) -> Outcome:
+    from app.review import group
+
+    problems = [{"id": i, "kind": kind, "summary": summary, "quote": quote, "tools": tools}
+                for i, (kind, summary, quote, tools) in enumerate(case["problems"], start=1)]
+    failing = [{"ref": f"T{i}", **t} for i, t in enumerate(case.get("failing", []), start=1)]
+    before = [{"title": t, "tool": "", "counted": 0} for t in case.get("before", [])]
+    return grade_review_group(case, group.group(problems, failing, before, model=model, role=roles.EVAL))
+
+
 SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "routing": run_routing,
     "tools": run_tools,
@@ -765,4 +824,6 @@ SUITES: Dict[str, Callable[[Dict[str, Any], str], Outcome]] = {
     "extraction": run_extraction,
     "suggest": run_suggest,
     "mail": run_mail,
+    "review": run_review,
+    "review_group": run_review_group,
 }

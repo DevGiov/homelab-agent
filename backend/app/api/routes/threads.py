@@ -22,6 +22,7 @@ from app.channels import call_audio
 from app.core.config import settings
 from app.memory import chat_modes, forget, thread_store
 from app.notes import store as notes_store
+from app.review import store as review_store
 from app.security import approvals
 from app.security.approval_question import question
 from app.tasks import store as task_store
@@ -305,6 +306,7 @@ async def delete_single_thread(thread_id: str):
         notes_store.detach_thread(thread_id, isolated=isolated)
 
         thread_store.delete_thread_messages(thread_id)
+        review_store.forget(thread_id)
 
         return {"status": "deleted", "thread_id": thread_id, "deleted_checkpoints": deleted_rows}
     except Exception as e:
@@ -330,6 +332,7 @@ async def delete_all_threads():
         notes_store.detach_all(isolated)
 
         thread_store.clear_all_thread_messages()
+        review_store.forget()
 
         return {"status": "cleared", "deleted_checkpoints": deleted_rows}
     except Exception as e:
@@ -377,6 +380,8 @@ def set_thread_modes(thread_id: str, req: ModesRequest):
         raise HTTPException(status_code=404, detail={"code": "no_conversation"})
     # Prima la modalità: da qui in poi niente di nuovo entra in memoria, poi si toglie ciò che c'è
     chat_modes.set_modes(thread_id, isolated=req.isolated, clean=req.clean)
+    if req.isolated:
+        review_store.forget(thread_id)
     forgotten = forget.forget(thread_id) if req.forget and req.isolated else 0
     return {**_modes_view(thread_id), "forgotten": forgotten}
 

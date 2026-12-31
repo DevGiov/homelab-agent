@@ -4,7 +4,9 @@ decide. Accettare fa l'azione con le funzioni di sempre; accettare due volte non
 Una proposta di progetto (`type: project`) ha in più, in `proposal_notes`, gli appunti da cui nasce, il progetto a cui si
 aggiungono (vuoto: uno nuovo) e l'etichetta degli appunti, che vale anche per il suo titolo e il suo obiettivo.
 
-Una proposta nata da un'email ha in più, in `proposal_mail`, mittente e oggetto."""
+Una proposta nata da un'email ha in più, in `proposal_mail`, mittente e oggetto.
+
+Una proposta della revisione (`rule`, `fix`: app.review) ha in più le prove e, se è una regola, lo strumento."""
 import json
 import logging
 import secrets
@@ -21,6 +23,7 @@ from app.perception import model as llm
 from app.perception.contract import LOCAL_ZONE, normalize
 from app.perception.extraction import Candidate, normalize_date
 from app.perception.rules import in_hours
+from app.review import store as review_store
 from app.security import flows
 
 logger = logging.getLogger("perception")
@@ -30,6 +33,7 @@ STATUSES = ("pending", "accepted", "dismissed")
 PENDING_DAYS = 30
 # Le proposte in attesa che l'estrazione vede per non ripeterle
 PENDING_IN_PROMPT = 30
+MAX_EVIDENCE_IN_NOTE = 5
 
 _INTRO = {"task": "Ho accettato una cosa da fare proposta da ciò che il mio dispositivo ha colto. Aiutami a portarla avanti.",
           "question": "Ho accettato una domanda rimasta aperta in ciò che il mio dispositivo ha colto. Rispondimi."}
@@ -69,6 +73,8 @@ def _view(conn: sqlite3.Connection, row: sqlite3.Row) -> Dict[str, Any]:
         out["notes"] = [{"id": n["id"], "text": n["text"]} for n in notes_store.get_many(project["note_ids"])
                         if n["status"] == state]
         out["project"] = {"slug": project["slug"], "title": project["title"]} if project["slug"] else None
+    if row["type"] in review_store.TYPES:
+        out.update(review_store.extra(conn, row["id"]))
     mail = conn.execute("SELECT sender, subject FROM proposal_mail WHERE proposal_id = ?", (row["id"],)).fetchone()
     if mail:  # vuoti dopo i giorni di conservazione, con le parole citate
         out["mail"] = {"from": mail["sender"], "subject": mail["subject"]}
@@ -92,9 +98,10 @@ def list_proposals(status: Optional[str] = None, limit: int = 100, offset: int =
 
 
 def pending() -> List[Dict[str, str]]:
-    """Le proposte in attesa che l'estrazione vede: quelle di progetto non nascono da ciò che ascolta."""
+    """Le proposte in attesa che l'estrazione vede: quelle di progetto e della revisione non nascono da ciò che
+    ascolta."""
     with store.connect() as conn:
-        rows = conn.execute("SELECT id, type, title, date FROM proposals WHERE status = 'pending' AND type != 'project'"
+        rows = conn.execute("SELECT id, type, title, date FROM proposals WHERE status = 'pending' AND type NOT IN ('project', 'rule', 'fix')"
                             " ORDER BY created_at DESC, rowid DESC LIMIT ?", (PENDING_IN_PROMPT,)).fetchall()
     return [dict(r) for r in rows]
 
@@ -322,6 +329,24 @@ def _to_note(proposal: Mapping[str, Any]) -> Dict[str, Any]:
     return {"kind": "note", "note_id": note["id"], "created": created}
 
 
+def _to_rule(proposal: Mapping[str, Any]) -> Dict[str, Any]:
+    """Una nota sullo strumento, già approvata: l'utente ha letto e accettato questo testo. Rifatta, ritrova la sua."""
+    from app.memory import procedures
+
+    procedure_id, created = procedures.propose("tool_note", proposal["title"], proposal["details"] or proposal["title"],
+                                               tool_name=proposal.get("tool"), source="review")
+    procedures.approve(procedure_id)
+    return {"kind": "rule", "procedure_id": procedure_id, "created": created}
+
+
+def _to_fix_note(proposal: Mapping[str, Any]) -> Dict[str, Any]:
+    """La correzione da fare, con che cosa era successo: `private`, perché nasce dalle conversazioni."""
+    seen = [f"- {e['summary']}" for e in proposal["evidence"][:MAX_EVIDENCE_IN_NOTE]] + ([f"- {proposal['reason']}"] if proposal["reason"] else [])
+    text = "\n".join([f"Correzione dell'assistente: {proposal['title']}", proposal["details"], *(["Visto:", *seen] if seen else [])])
+    note, created = notes.add(text[:notes.MAX_TEXT], origin="proposal", tag=llm.TAG, name="revisione", proposal_id=proposal["id"])
+    return {"kind": "note", "note_id": note["id"], "created": created}
+
+
 def _to_project(proposal: Mapping[str, Any], project: Mapping[str, Any], allow_exit: bool) -> Dict[str, Any]:
     slug = notes.accept_project(project["note_ids"], slug=project["slug"] or None, title=proposal["title"],
                                 goal=proposal["details"], allow_exit=allow_exit,
@@ -391,6 +416,10 @@ def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None
             result = _to_note(proposal)
         elif proposal["type"] == "project":
             result = _to_project(proposal, project, allow_exit)
+        elif proposal["type"] == "rule":
+            result = _to_rule(proposal)
+        elif proposal["type"] == "fix":
+            result = _to_fix_note(proposal)
         elif proposal["type"] in _INTRO:
             result = _to_conversation(proposal, start)
         else:  # alert: se ne prende atto
