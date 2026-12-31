@@ -327,6 +327,7 @@ export const Chat: React.FC<ChatProps> = ({
     onChoose: call || queuedMessages.length > 0 || unverified ? undefined : choose,
     chosenOptions: chosenOptions(messages),
     chosenAnswers: chosenAnswers(messages),
+    incognito,
   };
 
   return (

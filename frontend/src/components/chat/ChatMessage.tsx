@@ -20,6 +20,7 @@ import { MessageMeta } from './MessageMeta';
 import { PromptEditor } from './PromptEditor';
 import { TaskCard } from './TaskCard';
 import { MessageToolCards } from './ToolCards';
+import { MessageTripCards } from './TripCards';
 import { ThinkingIndicator } from './ThinkingIndicator';
 
 export interface MessageActions {
@@ -44,6 +45,8 @@ export interface MessageActions {
   chosenOptions?: ReadonlyMap<string, string>;
   /** Le risposte a un pulsante, che non si rigenerano. */
   chosenAnswers?: ReadonlySet<string>;
+  /** La conversazione aperta è in incognito: ciò che chiede a un server esterno non parte da solo. */
+  incognito?: boolean;
 }
 
 interface ChatMessageProps {
@@ -200,6 +203,8 @@ export const ChatMessage: React.FC<ChatMessageProps> = ({
               {assistantContent}
               {/* I dati che il turno ha letto (W25): eventi del calendario, stato dei container. Prima dei file: sono la risposta, i file ne sono un prodotto */}
               {!isWaiting && <MessageToolCards trace={msg.execution_trace} />}
+              {/* I viaggi calcolati, con la mappa (TRIP_CARD_CONTRACT.md) */}
+              {!isWaiting && <MessageTripCards trace={msg.execution_trace} incognito={actions.incognito} />}
               {/* I file che il turno ha salvato (W24): una scheda ciascuno, con anteprima e download */}
               {!isWaiting && <MessageArtifacts trace={msg.execution_trace} />}
               <AssistantDetails

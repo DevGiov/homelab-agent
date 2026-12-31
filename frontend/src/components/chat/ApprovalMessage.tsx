@@ -12,6 +12,7 @@ import { AssistantDetails } from './AssistantDetails';
 import type { MessageActions } from './ChatMessage';
 import { MessageMeta } from './MessageMeta';
 import { MessageToolCards } from './ToolCards';
+import { MessageTripCards } from './TripCards';
 
 interface ApprovalMessageProps {
   message: FormattedMessage;
@@ -71,6 +72,7 @@ export const ApprovalMessage: React.FC<ApprovalMessageProps> = ({ message: msg, 
         {/* Ferma su una conferma la conversazione aspetta quella: un pulsante non conferma niente */}
         <MessageUiBlocks blocks={msg.ui_blocks ?? undefined} chosen={actions.chosenOptions} />
         <MessageToolCards trace={beside.execution_trace} />
+        <MessageTripCards trace={beside.execution_trace} incognito={actions.incognito} />
         <MessageArtifacts trace={beside.execution_trace} />
         <AssistantDetails message={beside} isLoading={isLoading} onExecutePlan={actions.onExecutePlan} />
         {meta}
