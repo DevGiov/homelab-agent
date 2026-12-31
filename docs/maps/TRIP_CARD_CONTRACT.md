@@ -29,7 +29,7 @@
 - Senza WebGL, o se lo sfondo non arriva: restano le tappe, senza errori rossi.
 - I nomi dei luoghi vengono da fuori: solo testo, mai HTML.
 - Accessibilità: la scheda è una `section` con il titolo; le tappe sono una lista ordinata; la mappa ha un nome e non cattura il focus della tastiera senza che la si scelga.
-- **CSP** di `nginx`: solo le origini che servono allo sfondo (`https://tiles.openfreemap.org`) e il worker `blob:`/`self`, niente di più largo.
+- **CSP** di `nginx`: solo le origini che servono allo sfondo (`https://tiles.openfreemap.org`) e il worker `blob:`/`self`, niente di più largo. I WebSocket delle chiamate si nominano (`ws://$host:*`, `wss://$host:*`): per alcune versioni di Safari `'self'` non li comprende.
 
 ## 5. Prove
 
