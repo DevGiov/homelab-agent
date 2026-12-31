@@ -1045,7 +1045,8 @@ class OpenAICompatProvider(LLMProvider):
         return {"json": payload, "headers": headers} if headers else {"json": payload}
 
     def _transcribe(self, wav: bytes, model: str, language: Optional[str]) -> str:
-        """`POST /audio/transcriptions` (OpenAI). Il testo non finisce nei log."""
+        """`POST /audio/transcriptions` (OpenAI). Il testo non finisce nei log, nemmeno da un errore: del corpo restano
+        solo le etichette."""
         fields = {"model": model, "temperature": "0", **({"language": language} if language else {})}
         try:
             with httpx.Client(timeout=self.timeout) as client:
@@ -1054,7 +1055,7 @@ class OpenAICompatProvider(LLMProvider):
         except httpx.HTTPError as e:
             raise LLMUnavailableError(f"trascrizione: {type(e).__name__}") from None
         if res.status_code != 200:
-            raise LLMUnavailableError(f"trascrizione: HTTP {res.status_code}: {res.text[:200]}")
+            raise LLMUnavailableError(f"trascrizione: HTTP {res.status_code}{_error_labels(res.text)}")
         try:
             text = res.json()["text"]
         except (ValueError, KeyError, TypeError):
@@ -1072,7 +1073,7 @@ class OpenAICompatProvider(LLMProvider):
         except httpx.HTTPError as e:
             raise LLMUnavailableError(f"sintesi vocale: {type(e).__name__}") from None
         if res.status_code != 200:
-            raise LLMUnavailableError(f"sintesi vocale: HTTP {res.status_code}: {res.text[:200]}")
+            raise LLMUnavailableError(f"sintesi vocale: HTTP {res.status_code}{_error_labels(res.text)}")
         return res.content
 
     def _http_error_reason(self, status: int, body: str) -> str:

@@ -209,6 +209,22 @@ def test_a_bad_answer_is_unavailable(monkeypatch, response):
         p.transcribe(b"RIFF", model="m", tag=PUBLIC_TAG)
 
 
+@pytest.mark.parametrize("call, sentence", [
+    (lambda: voice.transcribe(ogg(), PRIVATE), "Ora non riesco a trascrivere l'audio: scrivimi, oppure riprova tra poco."),
+    (lambda: list(voice.speak("frase zafferano", PRIVATE)), "Ora non riesco a leggere ad alta voce: riprova tra poco."),
+])
+def test_what_the_speech_server_answers_stays_out_of_the_message_and_of_the_log(monkeypatch, caplog, call, sentence):
+    """Il corpo di un errore può ripetere le parole: all'utente una frase, nel log stato e tipo."""
+    body = {"error": {"type": "server_error", "code": 500, "message": "cannot read: frase zafferano"}}
+    p, _ = _provider(monkeypatch, lambda r: httpx.Response(500, json=body))
+    monkeypatch.setattr(voice, "_local_provider", lambda: p)
+    monkeypatch.setattr(settings, "voice_model", "modello-voce")
+    with caplog.at_level("DEBUG"), pytest.raises(voice.VoiceUnavailable) as failed:
+        call()
+    assert str(failed.value) == sentence
+    assert "HTTP 500 (server_error 500)" in caplog.text and "zafferano" not in caplog.text
+
+
 def test_audio_never_goes_to_a_provider_that_cannot_receive_it(monkeypatch):
     p, requests = _provider(monkeypatch, lambda r: httpx.Response(200, json={"text": "x"}), clearance=Label.PUBLIC)
     with pytest.raises(FlowDenied):
