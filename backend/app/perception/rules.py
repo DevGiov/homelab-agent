@@ -56,13 +56,17 @@ def digest(observation: Observation) -> str:
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
-def in_hours(hours: str, at: datetime) -> bool:
-    """Se `at`, ora di Roma, è dentro `HH:MM-HH:MM` (anche a cavallo della mezzanotte). Vuoto: mai."""
+def within(hours: str, clock: str) -> bool:
+    """Se l'ora `HH:MM` è dentro `HH:MM-HH:MM` (anche a cavallo della mezzanotte). Vuoto: mai."""
     if not hours:
         return False
     start, end = hours.split("-")
-    now = at.astimezone(LOCAL_ZONE).strftime("%H:%M")
-    return start <= now < end if start <= end else now >= start or now < end
+    return start <= clock < end if start <= end else clock >= start or clock < end
+
+
+def in_hours(hours: str, at: datetime) -> bool:
+    """`within` con l'ora di Roma di `at`."""
+    return within(hours, at.astimezone(LOCAL_ZONE).strftime("%H:%M"))
 
 
 def _listens(observation: Observation, policy: SourcePolicy) -> bool:

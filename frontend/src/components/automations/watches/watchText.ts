@@ -31,7 +31,14 @@ const OUTCOMES: Record<string, string> = {
   failed: 'non riuscito, riprovo',
   waiting_model: 'ci sono risultati da valutare: aspetto il modello locale',
   capped: 'ci sono novità, ma per oggi ho già scritto abbastanza: arrivano domani',
+  quiet: 'ci sono novità, che aspettano la fine delle ore di silenzio',
 };
+
+/** La riga in cima alla scheda; vuota se gli avvisi scrivono a qualsiasi ora. */
+export function quietText(hours: string): string {
+  const [from, to] = hours.split('-');
+  return to ? `Dalle ${from} alle ${to} non ti scrivo: ciò che trovo arriva alla fine. Le allerte della protezione civile partono subito.` : '';
+}
 
 /** «3 ore fa, niente di nuovo». `null` se non ha ancora controllato. */
 export function lastCheckText({ last_check_at, last_outcome }: Pick<Watch, 'last_check_at' | 'last_outcome'>, now?: Date): string | null {

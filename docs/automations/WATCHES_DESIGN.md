@@ -31,13 +31,14 @@ Anche una ricerca web vuole una condizione a parole: ogni volta trova pagine div
 
 ```
 ogni minuto: c'è una chiamata a voce? → si salta
+  qualcosa aspettava (ore di silenzio, limite del giorno) e adesso può partire? → si manda
   avviso scaduto?            → si chiude, con un messaggio
   strumento ancora valido?   → no: si ferma, con un messaggio
   i dati possono ancora uscire verso quella fonte?  → no: si ferma, con un messaggio
   chiamata → errore? si riprova più tardi, «non controllato»
   codice: che cosa è nuovo, e il numero ci sta?
   modello locale: la condizione a parole, solo su ciò che resta
-  un messaggio solo per tutte le novità
+  un messaggio solo per tutte le novità (nelle ore di silenzio solo le allerte; il resto aspetta)
 ```
 
 Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla adesso» passa dalla stessa strada.
@@ -54,7 +55,8 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 | Risponde a «in buone condizioni»? | Modello locale | sì o no, una voce per chiamata |
 
 * Un annuncio già visto a 250 euro che scende a 190 è una novità: la condizione si ricontrolla a ogni lettura finché non è vera.
-* Una cosa già detta non si ripete mai, neanche se il prezzo risale e riscende.
+* Una cosa già detta non si ripete mai, neanche se il prezzo risale e riscende, e neanche se scende ancora: segnalato a 190, a 150 tace.
+* La stessa frase di uno stato («la pagina è cambiata») che aspetta di partire si dice una volta, con il dato più recente.
 * **Fallisce dalla parte prudente.** Fonte che non risponde, nessuna fonte attiva, bollettino scaduto, elenco che non si legge, più di 5000 voci, un numero che nessuna voce ha, una pagina troppo lunga per la condizione, modello non raggiungibile: «non controllato, riprovo», mai «niente di nuovo» e mai un avviso. Le voci in attesa del modello restano salvate: si giudicano dopo, senza interrogare di nuovo la fonte.
 * **Risposta del modello non valida:** conta solo per quella voce. Dopo tre volte la voce è «non valutabile» e si vede così nella pagina; se cambia, si riprova. Una voce che non riesce passa in fondo alla fila: non ferma le altre.
 * Di una voce il modello legge prima il titolo e i numeri, poi i testi, con i lunghi accorciati. Una pagina lunga si legge a pezzi (fino a 26.500 caratteri).
@@ -71,13 +73,25 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 | Ricerca web | 6 ore | 24 ore |
 
 * Fino al 10% di ritardo a caso su ogni intervallo. Dopo un errore si riprova dopo un'ora, poi due, quattro…, mai prima del minimo della fonte e mai oltre l'intervallo.
-* 5 messaggi al giorno per avviso: il resto aspetta il giorno dopo, in un messaggio solo. Se l'avviso scade o si ferma, ciò che è pronto si manda prima, fuori dal limite.
+* 5 messaggi al giorno per avviso, contati nel giorno in cui partono: il resto aspetta il giorno dopo, in un messaggio solo, senza attendere il controllo successivo. Se l'avviso scade o si ferma, ciò che è pronto si manda prima, fuori dal limite.
 * 8 voci giudicate per controllo; le altre dopo 5 minuti, senza richiamare la fonte.
 * Scadenza: 90 giorni se non si dice altro, al massimo un anno; la dice la risposta e si rinnova dalla pagina. 30 avvisi attivi al massimo.
 * «Controlla adesso»: non prima di 15 minuti dall'ultimo controllo per fonti non ufficiali e ricerca web, 1 minuto per il resto.
 * **Modello:** solo quello già caricato sul server di casa, con la precedenza più bassa (`tasks.gate`). Non se ne carica e non se ne toglie mai uno: se non ce n'è, o se cambia mentre si aspetta, si riprova dopo 5 minuti. Dopo 12 ore di attesa l'utente lo sa, una volta.
 * **Guasti:** un messaggio al terzo controllo fallito di fila, poi più niente finché non torna a funzionare. Uno anche per una fonte che tace da 3 giorni mentre le altre rispondono.
 * **Una chiamata a voce che comincia a metà controllo:** il modello non riceve altre domande, nemmeno tra una voce e l'altra.
+
+### Ore di silenzio
+
+`WATCH_QUIET_HOURS`, di base `00:00-09:00`, ora di casa (quella del processo, `TZ`); anche a cavallo della mezzanotte; vuoto = mai. Stesso formato di quelle della percezione, ma un'impostazione a parte, solo nel `.env`. Un valore che non si legge vale quello di base.
+
+* **Si controlla come sempre, ma non parte niente:** né novità, né guai (fonte che non risponde, modello mancante, fonte che tace), né «ho fermato» e «scaduto».
+* **Alla fine delle ore** ciò che aspetta parte entro un giro dello scheduler, anche se il prossimo controllo è tra un giorno: un messaggio solo con tutte le novità di un avviso, poi gli altri. Ciò che aspetta sta nel database (le voci `fits` e `watch_notices`), quindi un riavvio non lo perde e non lo ripete.
+* **Eccezione: le allerte della protezione civile** (`items.alert_level`) partono subito, a qualunque ora; le altre novità dello stesso avviso aspettano. I terremoti non sono nell'eccezione.
+* **«Controlla adesso» non è di notte:** chi l'ha premuto è sveglio, e riceve anche ciò che aspettava.
+* **Un guaio finito prima della fine** (la fonte è ripartita, il modello è tornato) non si dice più.
+* **In pausa o eliminato dall'utente** nel frattempo: non parte niente. Di un avviso in pausa le novità restano, e partono se lo si riprende; i guai di allora si scartano. Riprendere un avviso fermato o scaduto annulla anche «ho fermato» o «scaduto» non ancora mandato.
+* La pagina dice le ore e, su ogni avviso, se qualcosa le aspetta.
 
 ## 5. Sicurezza
 
@@ -86,6 +100,7 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 * **Il nome dello strumento deve esistere esatto.** Se manca il prefisso del server, l'errore dice quello completo.
 * **Ciò che si approva è ciò che gira.** Strumento e argomenti non si cambiano: si elimina l'avviso e se ne crea un altro. Dalla pagina cambiano solo frequenza, pausa e scadenza.
 * **Uscita di dati.** Per il controllo dei flussi gli argomenti di `watch_create` vanno dove va lo strumento controllato, quindi la scheda di conferma dice anche questo. Con l'avviso si salvano l'etichetta e l'uscita approvata. A ogni giro `can_flow` decide di nuovo: se la fonte non può più ricevere quei dati, l'avviso si ferma; non nascono richieste di approvazione in sottofondo.
+* **Ciò che aspetta non perde l'etichetta.** Il messaggio prende quella dell'ultimo risultato; finché ci sono voci da dire o da giudicare, un risultato meno riservato non la abbassa.
 * **L'etichetta** è quella del turno. Se viene solo dai ricordi richiamati e il modello locale verifica che il testo non li rivela (design della sensibilità, 9.8), vale quella senza ricordi: altrimenti ogni messaggio su Telegram sarebbe trattenuto.
 * **Il messaggio** lo scrive il codice. I testi della fonte sono tra virgolette, senza formattazione, indirizzi, menzioni o caratteri invisibili, accorciati; il link ha per nome il sito a cui porta; l'ultima riga dice che titoli e link vengono dalla fonte. Esce da `hub.notify`, con l'etichetta di argomenti e risultato: oltre il livello del canale arriva solo «Un tuo avviso ha trovato qualcosa di nuovo». Non entra in nessuna conversazione: l'agente non lo legge.
 * **Il giudizio del modello** riceve i risultati come contenuto non attendibile e può solo dire quali voci vanno bene. Ogni voce ha una chiamata sua: un annuncio che gli dà ordini può far segnalare o tacere solo sé stesso.
@@ -118,13 +133,14 @@ Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte
 3. Prima si segna «detto», poi si manda su Telegram: se Telegram non risponde il messaggio resta nell'app e la pagina lo dice. L'alternativa è il rischio di un doppione.
 4. Il ruolo `watch` non si configura: usa sempre il modello caricato.
 5. Un avviso identico a uno attivo non si crea: si risponde che c'è già.
+6. Ore di silenzio dalle 24 alle 9, tranne per le allerte della protezione civile (utente, 31/12/2026).
+7. La conferma alla creazione resta (utente, 31/12/2026).
+8. Un prezzo che scende ancora dopo essere stato segnalato tace (utente, 31/12/2026).
+9. La creazione dalla pagina aspetta di vedere se serve: per ora solo in chat (utente, 31/12/2026).
 
 ## 9. Decisioni aperte, per l'utente
 
-1. **Orari di silenzio.** Oggi un messaggio può arrivare di notte. Consigliato: usare quelli della percezione (22-7), tranne per le allerte.
-2. **Conferma alla creazione.** Consigliato: tenerla. Alternativa: niente scheda quando il turno non ha letto niente da fuori e i dati non sono privati.
-3. **Prezzo che scende ancora.** Un annuncio già segnalato a 190 che passa a 150 oggi tace. Consigliato: lasciare così.
-4. **Creare un avviso dalla pagina.** Oggi si crea solo in chat. Consigliato: aspettare di vedere se serve.
+Nessuna.
 
 ## 10. Prove dal vivo (31/12/2026)
 
@@ -132,4 +148,4 @@ Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte
 * «Avvisami se esce un ThinkPad T480 sotto 200 euro»: al primo tentativo erano novità anche tastiere, docking station e altri modelli, in ordine di prezzo. Ora chi cerca a parole (argomento `query`) fa sempre valutare che la voce sia la cosa cercata, e l'ordine è dal più recente se lo strumento lo ha.
 * «Avvisami se c'è un terremoto sopra 2,9 in Italia»: tolti dalla memoria tre eventi, «Controlla adesso» ha segnalato solo quello giusto (scartati uno in Albania e uno di 2,8).
 * Su Telegram è arrivata la frase generica, perché i risultati di un server non classificato sono privati: in Impostazioni > MCP si può dare una regola anche a un solo strumento.
-* «Quali avvisi ho?» e «Smetti di avvisarmi»: giusti. Non provati: chiamata a voce durante un controllo, un avviso creato da Telegram, più giorni di funzionamento.
+* «Quali avvisi ho?» e «Smetti di avvisarmi»: giusti. Non provati: chiamata a voce durante un controllo, un avviso creato da Telegram, più giorni di funzionamento, le ore di silenzio (aggiunte dopo, coperte solo dai test).

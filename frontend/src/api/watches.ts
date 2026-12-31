@@ -37,7 +37,7 @@ export interface Watch {
   expires_at: string;
   next_check_at: string;
   last_check_at: string | null;
-  /** `created`, `found`, `nothing`, `failed`, `waiting_model`, `capped`, `halted`, `expired`; il backend può aggiungerne. */
+  /** `created`, `found`, `nothing`, `failed`, `waiting_model`, `capped`, `quiet`, `halted`, `expired`; il backend può aggiungerne. */
   last_outcome: string;
   last_detail: string;
   failures: number;
@@ -49,13 +49,15 @@ export interface Watch {
   found: WatchFound[];
   /** Voci di cui il modello non ha saputo dire se soddisfano la condizione. */
   unjudged: WatchFound[];
+  /** L'ora in cui finiscono le ore di silenzio, se qualcosa la aspetta; altrimenti vuota. */
+  held_until: string;
 }
 
 const BASE = '/automations/watches';
 const path = (id: string) => `${BASE}/${encodeURIComponent(id)}`;
 
-/** `running` false: lo scheduler delle automazioni è spento. */
-export function listWatches(): Promise<{ watches: Watch[]; running: boolean }> {
+/** `running` false: lo scheduler delle automazioni è spento. `quiet_hours`: `HH:MM-HH:MM` in cui gli avvisi non scrivono, o vuota. */
+export function listWatches(): Promise<{ watches: Watch[]; running: boolean; quiet_hours: string }> {
   return http.get(BASE);
 }
 

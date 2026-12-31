@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { ExternalLink, Loader2, Pause, Play, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
+import { ExternalLink, Loader2, Moon, Pause, Play, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
 import type { Watch, WatchFound } from '../../../api/watches';
 import { STATUS_FILL } from '../../../theme/statusFill';
 import { relativeTime } from '../../../utils/relativeTime';
@@ -108,6 +108,13 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
                 ? "Telegram non ha risposto: l'ultimo messaggio è solo qui."
                 : `Non riesce a controllare da ${watch.failures} volte. Continuo a provare.`}
           </span>
+        </p>
+      )}
+
+      {watch.held_until && (
+        <p className="text-xs text-fg-muted flex items-start gap-1.5">
+          <Moon size={14} className="shrink-0 mt-px" aria-hidden />
+          <span>C'è qualcosa in attesa: te lo scrivo alle {watch.held_until}.</span>
         </p>
       )}
 

@@ -5,6 +5,8 @@
 - `watch_items`: le voci già viste. `seen` non soddisfa la condizione, `pending` aspetta il giudizio del modello, `fits` è da
   dire, `told` è già detta, `unjudged` il modello non ha saputo valutarla. `baseline`: c'era già alla prima risposta della sua
   fonte. `data`, il testo per il modello, resta solo finché serve. Lo stato di una cosa sola in attesa del modello è la voce `STATE_KEY`.
+- `watch_notices`: i messaggi che non sono novità (un guaio, l'avviso fermato o scaduto) in attesa della fine delle ore di
+  silenzio, uno per tipo. Le novità in attesa sono le voci `fits`.
 
 Gli istanti sono UTC in ISO 8601, sempre con la stessa forma: si confrontano come testo."""
 import json
@@ -38,6 +40,8 @@ _SCHEMA = (
     " currency TEXT NOT NULL DEFAULT '', baseline INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, tried_at TEXT,"
     " first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, told_at TEXT, PRIMARY KEY (watch_id, key))",
     "CREATE INDEX IF NOT EXISTS idx_watch_items_state ON watch_items (watch_id, state)",
+    "CREATE TABLE IF NOT EXISTS watch_notices (watch_id TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE,"
+    " kind TEXT NOT NULL, text TEXT NOT NULL, tag_json TEXT NOT NULL, PRIMARY KEY (watch_id, kind))",
 )
 
 
@@ -91,9 +95,13 @@ def all_watches() -> List[Dict[str, Any]]:
     return [_row(r) for r in rows]
 
 
+def _update(conn: Any, watch_id: str, values: Mapping[str, Any]) -> None:
+    conn.execute(f"UPDATE watches SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), watch_id))
+
+
 def update(watch_id: str, **values: Any) -> None:
     with connect() as conn:
-        conn.execute(f"UPDATE watches SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), watch_id))
+        _update(conn, watch_id, values)
 
 
 def save_sources(watch_id: str, sources: Mapping[str, Any]) -> None:
@@ -193,3 +201,38 @@ def set_state(watch_id: str, keys: List[str], state: str, *, judged: Optional[in
 def delete_item(watch_id: str, key: str) -> None:
     with connect() as conn:
         conn.execute("DELETE FROM watch_items WHERE watch_id = ? AND key = ?", (watch_id, key))
+
+
+# --- Ciò che aspetta --------------------------------------------------------------------------------
+
+def hold(watch_id: str, kind: str, text: str, tag: Mapping[str, Any], **changes: Any) -> None:
+    """Tiene un messaggio per dopo. `changes`: ciò che cambia nell'avviso con lui, nella stessa transazione."""
+    with connect() as conn:
+        if changes:
+            _update(conn, watch_id, changes)
+        conn.execute("INSERT OR REPLACE INTO watch_notices (watch_id, kind, text, tag_json)"
+                     " SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM watches WHERE id = ?)",  # non se è appena stato eliminato
+                     (watch_id, kind, text, json.dumps(tag, ensure_ascii=False), watch_id))
+
+
+def held(watch_id: str) -> List[Dict[str, Any]]:
+    """I messaggi tenuti, nell'ordine in cui sono nati."""
+    with connect() as conn:
+        rows = conn.execute("SELECT kind, text, tag_json FROM watch_notices WHERE watch_id = ? ORDER BY rowid", (watch_id,)).fetchall()
+    return [{"kind": r["kind"], "text": r["text"], "tag": json.loads(r["tag_json"])} for r in rows]
+
+
+def drop_held(watch_id: str, kind: Optional[str] = None) -> bool:
+    """Toglie un messaggio tenuto, o tutti. False se non ce n'era."""
+    where, params = (" AND kind = ?", (kind,)) if kind else ("", ())
+    with connect() as conn:
+        return bool(conn.execute(f"DELETE FROM watch_notices WHERE watch_id = ?{where}", (watch_id, *params)).rowcount)
+
+
+def waiting() -> List[Dict[str, Any]]:
+    """Gli avvisi con qualcosa da dire che non è ancora partito. Uno in pausa non dice niente."""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM watches w WHERE status != ? AND (EXISTS (SELECT 1 FROM watch_notices n WHERE n.watch_id = w.id)"
+            " OR EXISTS (SELECT 1 FROM watch_items i WHERE i.watch_id = w.id AND i.state = ?))", (PAUSED, FITS)).fetchall()
+    return [_row(r) for r in rows]

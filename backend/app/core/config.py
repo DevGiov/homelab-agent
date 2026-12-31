@@ -208,6 +208,10 @@ class Settings(BaseSettings):
     # Ogni quanti minuti si leggono le caselle di posta accese (app.perception.mail), da 5 a 240
     perception_mail_minutes: int = Field(default=15, alias="PERCEPTION_MAIL_MINUTES")
 
+    # --- Avvisi (app.automations.watches, docs/automations/WATCHES_DESIGN.md) ---
+    # Ore di casa (TZ) in cui nessun avviso scrive, `HH:MM-HH:MM` anche a cavallo della mezzanotte; vuoto = mai
+    watch_quiet_hours: str = Field(default="00:00-09:00", alias="WATCH_QUIET_HOURS")
+
     # --- Percorsi derivati da data_dir: non configurabili singolarmente ---
     @property
     def perception_db_path(self) -> str:

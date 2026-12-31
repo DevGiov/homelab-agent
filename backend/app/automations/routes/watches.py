@@ -5,7 +5,7 @@ from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
-from app.automations.watches import service, store
+from app.automations.watches import quiet, service, store
 
 router = APIRouter(prefix="/v1/automations/watches")
 
@@ -27,8 +27,9 @@ def _call(fn: Any, *args: Any) -> Any:
 
 @router.get("")
 def get_watches() -> Dict[str, Any]:
-    """`running` False: lo scheduler delle automazioni è spento, e nessun avviso controlla."""
-    return {"watches": [service.view(w) for w in store.all_watches()], "running": service.running()}
+    """`running` False: lo scheduler delle automazioni è spento, e nessun avviso controlla. `quiet_hours`: `HH:MM-HH:MM` in cui
+    non scrivono, o vuoto."""
+    return {"watches": [service.view(w) for w in store.all_watches()], "running": service.running(), "quiet_hours": quiet.hours()}
 
 
 @router.get("/unread")

@@ -1,7 +1,7 @@
 """Gli avvisi: crearli, controllarli, fermarli (docs/automations/WATCHES_DESIGN.md).
 
 Un controllo alla volta in tutto il processo (`LOCK`): lo scheduler delle automazioni chiama `tick` ogni minuto, «Controlla
-adesso» passa dalla stessa strada. Nei log vanno l'id dell'avviso e l'esito, mai argomenti, risultati o titoli."""
+adesso» passa dalla stessa strada. Nelle ore di silenzio (`quiet`) si controlla lo stesso, ma partono solo le allerte. Nei log vanno l'id dell'avviso e l'esito, mai argomenti, risultati o titoli."""
 import logging
 import random
 import threading
@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from app.automations.watches import judge, notice, sources, store
+from app.automations.watches import judge, notice, quiet, sources, store
 from app.automations.watches.items import (
     EMPTY,
     LIST,
@@ -26,7 +26,7 @@ from app.automations.watches.items import (
 from app.core.local_time import local_date
 from app.llm import providers
 from app.security import approvals, flows
-from app.security.flows import Tag
+from app.security.flows import Label, Tag
 
 logger = logging.getLogger("watches")
 
@@ -229,6 +229,14 @@ def _label(watch: Mapping[str, Any], result: Any) -> str:
     return flows.result_tag(watch["tool"], watch["args"], result).label.key
 
 
+def _found_label(watch: Mapping[str, Any], result: Any) -> str:
+    """L'etichetta dell'ultimo risultato. Finché aspettano voci di risultati precedenti non scende: partiranno con questa."""
+    label = _label(watch, result)
+    if store.items(watch["id"], store.FITS, 1) or store.items(watch["id"], store.PENDING, 1):
+        label = max(Label.parse(label, Label.PRIVATE), Label.parse(watch["found_label"], Label.PRIVATE)).key
+    return label
+
+
 def _later(now: datetime, minutes: float) -> datetime:
     return now + timedelta(minutes=minutes * (1 + random.uniform(0, JITTER)))
 
@@ -341,9 +349,12 @@ def _state_becomes(watch: Dict[str, Any], fits: bool, why: str, now: datetime, v
 
 def _tell_state(watch: Mapping[str, Any], why: str, now: datetime, value: Optional[float] = None) -> None:
     page = watch["tool"] == sources.PAGE
-    title = why or ("la pagina è cambiata" if page and not rule_text(watch) else rule_text(watch))
+    title = (why or ("la pagina è cambiata" if page and not rule_text(watch) else rule_text(watch)))[:300]
+    for waiting in store.items(watch["id"], store.FITS):  # la stessa frase che aspetta si dice una volta, con il dato di adesso
+        if waiting["title"] == title:
+            store.delete_item(watch["id"], waiting["key"])
     store.save_items(watch["id"], [{
-        "key": f"{store.STATE_KEY}:{now.isoformat()}", "state": store.FITS, "title": title[:300],
+        "key": f"{store.STATE_KEY}:{now.isoformat()}", "state": store.FITS, "title": title,
         "url": str(watch["args"].get("url") or "") if page else "", "judged": 1, "value": value}], now)
 
 
@@ -372,8 +383,10 @@ def _settle_pending(watch: Dict[str, Any], now: datetime, seconds: float) -> boo
     waiting = bool(store.items(watch["id"], store.PENDING, 1))
     since = (watch["waiting_since"] or store.stamp(now)) if blocked else None
     store.update(watch["id"], next_judge_at=store.stamp(now + JUDGE_RETRY) if waiting else None, waiting_since=since)
-    if since and now - datetime.fromisoformat(since) >= MODEL_WAIT and not watch["trouble_told"]:
-        _trouble(watch, notice.no_model(watch, int(MODEL_WAIT.total_seconds() // 3600)))
+    if not since:
+        _over(watch, "no_model")
+    elif now - datetime.fromisoformat(since) >= MODEL_WAIT and not watch["trouble_told"]:
+        _trouble(watch, "no_model", notice.no_model(watch, int(MODEL_WAIT.total_seconds() // 3600)), now)
     return not waiting
 
 
@@ -403,34 +416,83 @@ def _found_tag(watch: Mapping[str, Any]) -> Tag:
     return flows.join(_own_tag(watch), flows.tag_of(label, f"tool:{watch['tool']}", untrusted=True))
 
 
-def _trouble(watch: Dict[str, Any], text: str) -> None:
+def _night(watch: Mapping[str, Any], now: datetime) -> bool:
+    """Ore di silenzio; non per chi ha premuto «Controlla adesso», che è sveglio."""
+    return not watch.get("by_hand") and quiet.covers(now)
+
+
+def _say(watch: Mapping[str, Any], kind: str, text: str, tag: Tag, now: datetime, **changes: Any) -> None:
+    """Un messaggio che non è una novità: subito, o alla fine delle ore di silenzio. `changes`: ciò che cambia nell'avviso
+    con lui."""
+    if _night(watch, now):
+        store.hold(watch["id"], kind, text, tag.to_dict(), **changes)
+        return
+    if changes:
+        store.update(watch["id"], **changes)
+    _notify(watch, text, tag, notice.WITHHELD_TROUBLE)
+
+
+def _trouble(watch: Dict[str, Any], kind: str, text: str, now: datetime) -> None:
     watch["trouble_told"] = 1
-    store.update(watch["id"], trouble_told=1)
-    _notify(watch, text, _own_tag(watch), notice.WITHHELD_TROUBLE)
+    _say(watch, kind, text, _own_tag(watch), now, trouble_told=1)
+
+
+def _over(watch: Dict[str, Any], kind: str) -> None:
+    """Un guaio finito prima che lo si potesse dire: non si dice, e il prossimo si può dire."""
+    if store.drop_held(watch["id"], kind):
+        watch["trouble_told"] = 0
+        store.update(watch["id"], trouble_told=0)
+
+
+def _spent(watch: Mapping[str, Any], now: datetime) -> int:
+    """Quanti messaggi di novità sono partiti oggi."""
+    return watch["notices"] if watch["notices_day"] == local_date(now) else 0
 
 
 def _deliver(watch: Dict[str, Any], now: datetime, *, last: bool = False) -> int:
     """Un messaggio per tutto ciò che c'è da dire, entro il limite del giorno; `last`: l'avviso si chiude, e il limite non vale.
-    Si segna «detto» prima di mandarlo."""
+    Nelle ore di silenzio partono solo le allerte. Si segna «detto» prima di mandarlo."""
     ready = store.items(watch["id"], store.FITS)
+    if _night(watch, now):
+        ready = [i for i in ready if alert_level(i["key"])]
     current = store.get(watch["id"])
-    if not ready or current is None or current["status"] != store.ACTIVE:
+    if not ready or current is None or current["status"] == store.PAUSED:
         return 0
-    today = local_date(now)
-    sent = current["notices"] if current["notices_day"] == today else 0
+    sent = _spent(current, now)
     if sent >= NOTICES_PER_DAY and not last:
         return 0
     store.set_state(watch["id"], [i["key"] for i in ready], store.TOLD, told_at=store.stamp(now))
-    store.update(watch["id"], notices_day=today, notices=sent + 1)
+    store.update(watch["id"], notices_day=local_date(now), notices=sent + 1)
     _notify(current, notice.found(watch, ready), _found_tag(watch), notice.WITHHELD)
     return len(ready)
 
 
-def _halt(watch: Dict[str, Any], reason: str, now: datetime) -> None:
+def _release(now: datetime) -> None:
+    """Ciò che aspettava la fine del silenzio, o il giorno dopo per il limite dei messaggi: parte adesso, se si può."""
+    for watch in store.waiting():
+        try:
+            closed = watch["status"] in (store.HALTED, store.EXPIRED)
+            if _deliver(watch, now, last=closed) and watch["last_outcome"] in ("capped", "quiet"):
+                store.update(watch["id"], last_outcome="found")
+            if _night(watch, now):
+                continue
+            for message in store.held(watch["id"]):
+                if store.drop_held(watch["id"], message["kind"]):  # tolto prima di mandarlo: mai due volte
+                    _notify(watch, message["text"], Tag.from_dict(message["tag"]), notice.WITHHELD_TROUBLE)
+        except Exception as e:
+            logger.error(f"Avviso {watch['id']}: messaggi in attesa non mandati ({type(e).__name__})")
+
+
+def _close(watch: Dict[str, Any], text: str, now: datetime, status: str, **changes: Any) -> None:
+    """L'avviso si chiude: prima ciò che è pronto, fuori dal limite, poi perché. I guai di prima non contano più."""
     _deliver(watch, now, last=True)
+    store.drop_held(watch["id"])
+    _say(watch, status, text, _own_tag(watch), now, status=status, last_outcome=status, **changes)
+
+
+def _halt(watch: Dict[str, Any], reason: str, now: datetime) -> None:
     logger.info(f"Avviso {watch['id']} fermato")
-    store.update(watch["id"], status=store.HALTED, reason=reason, last_outcome="halted", last_detail="")
-    _notify(watch, notice.halted(watch, reason), _own_tag(watch), notice.WITHHELD_TROUBLE)
+    _close(watch, notice.halted(watch, reason), now, store.HALTED, reason=reason, last_detail="")
 
 
 def _failed(watch: Dict[str, Any], detail: str, now: datetime) -> None:
@@ -440,7 +502,7 @@ def _failed(watch: Dict[str, Any], detail: str, now: datetime) -> None:
     store.update(watch["id"], failures=failures, last_outcome="failed", last_detail=notice.clean(detail, 200),
                  next_check_at=store.stamp(_later(now, wait)))
     if failures >= FAILURES_TO_TELL and not watch["trouble_told"]:
-        _trouble(watch, notice.failing(watch, failures))
+        _trouble(watch, "failing", notice.failing(watch, failures), now)
 
 
 def _check(watch: Dict[str, Any], now: datetime, seconds: float = judge.WAIT_SECONDS) -> None:
@@ -459,7 +521,7 @@ def _check(watch: Dict[str, Any], now: datetime, seconds: float = judge.WAIT_SEC
         with providers.use_provider(providers.fallback_provider_name()):
             result = _call(watch, watch["what"])
         reading = read(result)
-        store.update(watch["id"], found_label=_label(watch, result))
+        store.update(watch["id"], found_label=_found_label(watch, result))
     except Exception as e:
         logger.warning(f"Avviso {watch['id']}: controllo non riuscito ({type(e).__name__})")
         reading = Reading(error="lo strumento non ha risposto")
@@ -476,14 +538,17 @@ def _check(watch: Dict[str, Any], now: datetime, seconds: float = judge.WAIT_SEC
     if reading.error:
         return _failed(watch, reading.error, now)
 
+    _over(watch, "failing")
     if watch["shape"] == STATE:
         _absorb_state(watch, reading, now)
     else:
         table, first, lost = _heard(watch["sources"], reading, now)
         _absorb_list(watch, reading, now, first)
         store.save_sources(watch["id"], table)
+        for name in reading.answered:
+            store.drop_held(watch["id"], f"silent:{name}")  # ha risposto prima che si dicesse che taceva
         for name in lost:
-            _notify(watch, notice.silent_source(watch, name, SILENT_SOURCE.days), _found_tag(watch), notice.WITHHELD_TROUBLE)
+            _say(watch, f"silent:{name}", notice.silent_source(watch, name, SILENT_SOURCE.days), _found_tag(watch), now)
         if first and not reading.detail:
             reading = replace(reading, detail=f"prima risposta di {', '.join(first)}: ciò che c'era conta come già visto")
     kind = sources.kind_of(watch["tool"], reading if reading.items else None) if watch["kind"] != "unofficial" else watch["kind"]
@@ -498,8 +563,13 @@ def _conclude(watch: Dict[str, Any], now: datetime, seconds: float) -> None:
     judged = _settle_pending(watch, now, seconds)
     if judged and watch["trouble_told"]:
         store.update(watch["id"], trouble_told=0)
-    told = _deliver(watch, now)
-    outcome = "found" if told else "capped" if store.items(watch["id"], store.FITS, 1) else "nothing" if judged else "waiting_model"
+    if _deliver(watch, now):
+        outcome = "found"
+    elif store.items(watch["id"], store.FITS, 1):
+        capped = _spent(store.get(watch["id"]) or watch, now) >= NOTICES_PER_DAY
+        outcome = "quiet" if _night(watch, now) and not capped else "capped"
+    else:
+        outcome = "nothing" if judged else "waiting_model"
     store.update(watch["id"], last_outcome=outcome)
     logger.info(f"Avviso {watch['id']}: {outcome}")
 
@@ -507,9 +577,7 @@ def _conclude(watch: Dict[str, Any], now: datetime, seconds: float) -> None:
 def _step(now: datetime) -> bool:
     """Una cosa da fare. False se non c'era niente."""
     if watch := store.next_expired(now):
-        _deliver(watch, now, last=True)
-        store.update(watch["id"], status=store.EXPIRED, last_outcome="expired")
-        _notify(watch, notice.expired(watch), _own_tag(watch), notice.WITHHELD_TROUBLE)
+        _close(watch, notice.expired(watch), now, store.EXPIRED)
         return True
     if watch := store.next_due(now):
         _guarded(_check, watch, now, judge.WAIT_SECONDS)
@@ -527,15 +595,18 @@ def _guarded(work: Any, watch: Dict[str, Any], now: datetime, seconds: float) ->
     except Exception as e:
         logger.error(f"Avviso {watch['id']}: errore imprevisto ({type(e).__name__})")
         store.update(watch["id"], next_judge_at=None)
-        _failed(store.get(watch["id"]) or watch, "errore imprevisto", now)
+        _failed({**watch, **(store.get(watch["id"]) or {})}, "errore imprevisto", now)
 
 
 def tick(now: Optional[datetime] = None) -> int:
-    """Il giro dello scheduler: gli avvisi da controllare, uno dopo l'altro. Niente durante una chiamata a voce."""
+    """Il giro dello scheduler: ciò che aspettava di partire, poi gli avvisi da controllare, uno dopo l'altro. Niente
+    durante una chiamata a voce."""
     if not LOCK.acquire(blocking=False):
         return 0
     try:
         done = 0
+        if not judge.in_call():
+            _release(now or _now())
         while done < CHECKS_PER_TICK and not judge.in_call() and _step(now or _now()):
             done += 1
         return done
@@ -566,7 +637,7 @@ def check_now(watch_id: str) -> Dict[str, Any]:
     if not LOCK.acquire(blocking=False):
         raise WatchError("Sto già controllando un avviso: riprova tra poco.", "busy", 409)
     try:
-        _guarded(_check, watch, now, BY_HAND_JUDGE_SECONDS)
+        _guarded(_check, {**watch, "by_hand": True}, now, BY_HAND_JUDGE_SECONDS)
     finally:
         LOCK.release()
     return existing(watch_id)
@@ -576,6 +647,7 @@ def pause(watch_id: str) -> Dict[str, Any]:
     watch = existing(watch_id)
     if watch["status"] == store.ACTIVE:
         store.update(watch_id, status=store.PAUSED)
+        store.drop_held(watch_id)
     return existing(watch_id)
 
 
@@ -598,6 +670,7 @@ def resume(watch_id: str) -> Dict[str, Any]:
         renew(watch_id)
     # Non subito: la fonte può essere stata letta un minuto fa
     soonest = datetime.fromisoformat(watch["last_check_at"] or watch["created_at"]) + timedelta(minutes=watch["every_minutes"])
+    store.drop_held(watch_id)  # «fermato» o «scaduto» detto adesso non sarebbe più vero
     store.update(watch_id, status=store.ACTIVE, reason="", server_key=server_key, failures=0, trouble_told=0,
                  next_check_at=store.stamp(max(soonest, now)))
     return existing(watch_id)
@@ -645,6 +718,13 @@ def found_items(watch: Mapping[str, Any], limit: Optional[int] = None) -> List[D
     return [_shown(watch, i) for i in store.items(watch["id"], store.TOLD, limit)]
 
 
+def _held_until(watch: Mapping[str, Any]) -> str:
+    """La fine delle ore di silenzio, se sono in corso e qualcosa la aspetta."""
+    if watch["status"] == store.PAUSED or not quiet.covers(_now()):
+        return ""
+    return quiet.end() if store.items(watch["id"], store.FITS, 1) or store.held(watch["id"]) else ""
+
+
 def view(watch: Mapping[str, Any]) -> Dict[str, Any]:
     """Un avviso per la pagina."""
     keys = ("id", "tool", "args", "status", "every_minutes", "created_at", "expires_at", "next_check_at", "last_check_at",
@@ -652,5 +732,5 @@ def view(watch: Mapping[str, Any]) -> Dict[str, Any]:
     return {**{k: watch[k] for k in keys}, "what": notice.clean(watch["what"], 160), "rule": rule_text(watch),
             "field": notice.field_name(watch["field"]), "reason": watch["reason"], "last_detail": watch["last_detail"],
             "min_minutes": sources.KINDS[watch["kind"]].least, "undelivered": bool(watch["undelivered"]),
-            "waiting": len(store.items(watch["id"], store.PENDING)), "found": found_items(watch),
+            "waiting": len(store.items(watch["id"], store.PENDING)), "found": found_items(watch), "held_until": _held_until(watch),
             "unjudged": [_shown(watch, i) for i in store.items(watch["id"], store.UNJUDGED, SHOWN)]}

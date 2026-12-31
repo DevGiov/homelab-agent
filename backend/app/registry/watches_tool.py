@@ -213,7 +213,7 @@ def _visible() -> List[Dict[str, Any]]:
 
 
 OUTCOMES = {"created": "appena creato", "found": "ha trovato qualcosa", "nothing": "niente di nuovo", "failed": "non riuscito, si riprova",
-            "waiting_model": "risultati da valutare: aspetta il modello locale", "capped": "novità in attesa: limite di messaggi del giorno",
+            "waiting_model": "risultati da valutare: aspetta il modello locale", "capped": "novità in attesa: limite di messaggi del giorno", "quiet": "novità in attesa: ore di silenzio",
             "halted": "fermato", "expired": "scaduto"}
 STATUSES = {store.ACTIVE: "attivo", store.PAUSED: "in pausa", store.HALTED: "fermato", store.EXPIRED: "scaduto"}
 

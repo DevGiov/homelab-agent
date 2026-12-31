@@ -5,6 +5,7 @@ import pytest
 
 from app.automations.watches import judge, service, sources, store
 from app.channels import hub as hub_module
+from app.core.config import settings
 from app.mcp import store as mcp_store
 from app.registry.base import BaseToolRegistry
 from app.registry.manager import get_registry_manager
@@ -103,6 +104,7 @@ def world(monkeypatch):
     monkeypatch.setattr(judge, "judge", w.model)
     monkeypatch.setattr(judge, "in_call", lambda: w.in_call)
     monkeypatch.setattr(service, "_now", lambda: w.now)
+    monkeypatch.setattr(settings, "watch_quiet_hours", "")  # le ore di silenzio hanno le loro prove (test_watch_quiet)
     with store.connect() as conn:
         conn.execute("DELETE FROM watches")
     yield w

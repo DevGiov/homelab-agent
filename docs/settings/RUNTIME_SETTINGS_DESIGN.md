@@ -39,6 +39,7 @@ Decisione del maintainer del 27/11/2026:
 | Task in background: `TASKS_DELEGATION_WEB`, `TASKS_DELEGATION_TELEGRAM`, `TASKS_DELEGATION_OTHER` (`auto`, `auto`, `always`; ognuno `auto` / `always` / `never`), `TASKS_CLOUD_PARALLEL` | UI, subito (vale dal turno successivo) | T1 ([T1_CONTRACT.md](../tasks/T1_CONTRACT.md)), W16 ([10-USAGE](../status/10-USAGE-2026-12-14.md#iss-62)) |
 | Agenti esterni: `EXECUTORS_ENABLED`, `EXECUTORS_RUNNER_URL`, `EXECUTORS_RUNNER_TOKEN` (credenziale); e, solo dalla UI, `disabled_clis` (CLI spente), `approved_repos` (repository il cui ramo si pubblica da solo) e i quattro limiti (sezione `executors`, scheda "Task"). L'elenco delle CLI è nella configurazione del runner | UI, subito | [T7_1 3](../tasks/T7_1_CONTRACT.md#3-il-backend) |
 | Percezione: `PERCEPTION_ENABLED` (spenta), `PERCEPTION_RETENTION_DAYS`, `PERCEPTION_ALERTS_PER_DAY`, `PERCEPTION_QUIET_HOURS`, `PERCEPTION_MAIL_MINUTES` (sezione `perception`) | UI, subito | [PERCEPTION_DESIGN 12](../perception/PERCEPTION_DESIGN.md#12-impostazioni) |
+| Avvisi: `WATCH_QUIET_HOURS` (`00:00-09:00`; vuoto = scrivono a qualsiasi ora) | Solo `.env` per ora: la pagina degli avvisi le dice, non le cambia | [WATCHES_DESIGN 4](../automations/WATCHES_DESIGN.md#ore-di-silenzio) |
 
 Una variabile nuova si classifica qui quando si aggiunge (anche "solo `.env`", con il motivo).
 

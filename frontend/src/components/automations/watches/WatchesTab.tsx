@@ -7,7 +7,7 @@ import { notifyWatchesChanged } from '../../../hooks/useUnreadWatches';
 import { formatApiError } from '../../../utils/error';
 import { touchButtonClass } from '../../settings/touchStyles';
 import { WatchCard, type WatchActions } from './WatchCard';
-import { everyText } from './watchText';
+import { everyText, quietText } from './watchText';
 
 export const WATCHES_REFRESH_MS = 30_000;
 
@@ -31,6 +31,7 @@ const checkedText = (watch: Watch) =>
 export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
   const [watches, setWatches] = useState<Watch[] | null>(null);
   const [running, setRunning] = useState(true);
+  const [quietHours, setQuietHours] = useState('');
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   // Restano segnati finché la scheda è aperta, anche se per il server si sono già visti
@@ -43,6 +44,7 @@ export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
       if (!mounted.current) return;
       setWatches(res.watches);
       setRunning(res.running);
+      setQuietHours(res.quiet_hours);
       setFailed(false);
       const unread = res.watches.filter((w) => w.unread > 0).map((w) => w.id);
       if (unread.length === 0 || document.visibilityState === 'hidden') return;
@@ -114,8 +116,10 @@ export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
     );
   }
 
+  const quiet = quietText(quietHours);
   return (
     <div className="stack-y-4">
+      {quiet && <p className="text-xs text-fg-muted leading-relaxed">{quiet}</p>}
       {!running && watches.length > 0 && (
         <p role="status" className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs text-amber-300 flex items-start gap-2">
           <TriangleAlert size={14} className="shrink-0 mt-px" aria-hidden />

@@ -32,6 +32,7 @@ const watch = (changes: Partial<Watch> = {}): Watch => ({
   waiting: 0,
   found: [],
   unjudged: [],
+  held_until: '',
   ...changes,
 });
 
@@ -39,10 +40,10 @@ const found = (n: number, changes = {}) => ({
   title: `Portatile ${n}`, url: `https://shop.example.org/${n}`, site: 'shop.example.org', value: 150, currency: '€', other_currency: false, told_at: '2027-01-09T12:00:00+00:00', at_creation: false, ...changes,
 });
 
-function setup(watches: Watch[], { running = true, routes = {} } = {}) {
+function setup(watches: Watch[], { running = true, quiet = '', routes = {} } = {}) {
   const list = { watches };
   const backend = mockBackend({
-    [`GET ${BASE}`]: () => jsonResponse({ watches: list.watches, running }),
+    [`GET ${BASE}`]: () => jsonResponse({ watches: list.watches, running, quiet_hours: quiet }),
     [`POST ${BASE}/seen`]: () => new Response(null, { status: 204 }),
     [`DELETE ${BASE}/wch_1`]: () => new Response(null, { status: 204 }),
     [`PATCH ${BASE}/wch_1`]: (req) => jsonResponse({ ...list.watches[0], ...req.body }),
@@ -172,8 +173,23 @@ describe('WatchesTab', () => {
     expect(await screen.findByText('Non riesco a leggere gli avvisi.')).toBeTruthy();
   });
 
+  it('dice le ore di silenzio e che cosa le aspetta', async () => {
+    setup([watch({ held_until: '09:00', last_outcome: 'quiet' })], { quiet: '00:00-09:00' });
+    const c = await card();
+    expect(screen.getByText(/^Dalle 00:00 alle 09:00 non ti scrivo/).textContent).toContain('allerte della protezione civile');
+    expect(c.getByText("C'è qualcosa in attesa: te lo scrivo alle 09:00.")).toBeTruthy();
+    expect(c.getByText(/aspettano la fine delle ore di silenzio/)).toBeTruthy();
+  });
+
+  it('senza ore di silenzio e senza niente in attesa non ne parla', async () => {
+    setup([watch()]);
+    await card();
+    expect(screen.queryByText(/non ti scrivo/)).toBeNull();
+    expect(screen.queryByText(/in attesa/)).toBeNull();
+  });
+
   it('il link di un messaggio apre la scheda nella pagina Automazioni', async () => {
-    mockBackend({ [`GET ${BASE}`]: () => jsonResponse({ watches: [watch()], running: true }) }, [[/automations/, () => jsonResponse([])]]);
+    mockBackend({ [`GET ${BASE}`]: () => jsonResponse({ watches: [watch()], running: true, quiet_hours: '' }) }, [[/automations/, () => jsonResponse([])]]);
     const cleared = vi.fn();
     render(<AutomationsView openWatches unreadWatches={3} onClearInitialRoute={cleared} />);
     await card();
