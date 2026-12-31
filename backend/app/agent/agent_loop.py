@@ -1332,7 +1332,8 @@ class AgentLoop:
             # Il modello che ha scelto la chiamata deve sapere perché gli argomenti non sono i suoi
             header += " [arguments rewritten without the private data of this turn: the destination cannot receive them]"
         observation = self._observe(header, tool_name, res, arguments, call_tag)
-        logger.info(f"Step {step_id}: Risultato tool '{tool_name}' ({len(observation)} caratteri): {observation[:200]}...")
+        # Non il testo: un risultato può essere una email, un viaggio o un evento. È nel registro delle azioni
+        logger.info(f"Step {step_id}: Risultato tool '{tool_name}' ({len(observation)} caratteri)")
         entry = {"step_id": step_id, "tool_name": tool_name, "args": arguments, "result": res,
                  "reasoning": reasoning, "cached": cached, "error": res.get("error") if isinstance(res, dict) else None}
         if original is not None:

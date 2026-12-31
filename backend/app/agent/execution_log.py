@@ -154,7 +154,7 @@ def execute_rollback_for_step(log: ExecutionLog, tools_catalog: list[dict], exec
 
     for call, event_id in compensations:
         rollback_tool, rollback_args = call["tool"], call["args"]
-        logger.info(f"Rollback step {step_id}: `{rollback_tool}` con args {rollback_args}")
+        logger.info(f"Rollback step {step_id}: `{rollback_tool}`")
         try:
             rollback_result = execute(rollback_tool, rollback_args)
         except Exception as e:
@@ -390,7 +390,7 @@ class _PlanRun:
         step_id, desc, tool_name = step.get("id", 1), step.get("description", ""), log_entry.tool_name
         log_entry.result = result
         log_entry.timestamp_end = datetime.now(UTC)
-        logger.info(f"Step {step_id} completato: {blocks.for_model(result)}")
+        logger.info(f"Step {step_id} completato: {len(str(blocks.for_model(result)))} caratteri")
 
         if isinstance(result, dict) and "error" in result:
             self.has_error = True

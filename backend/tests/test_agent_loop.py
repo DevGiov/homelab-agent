@@ -93,6 +93,14 @@ def test_read_only_results_are_cached_within_the_turn(manager):
     assert res["execution_trace"][0]["cached"] is False
 
 
+def test_the_log_says_which_tool_and_how_much_not_what_it_answered(manager, caplog):
+    manager.execute_tool.return_value = {"evento": "visita dal dottor Finto"}
+    select = _selections(ToolSelection(tool_needed=True, tool_name="list_containers"), _done())
+    with caplog.at_level("DEBUG"):
+        run_agent_loop("che impegni ho", "act", call_llm_fn=_llm(), call_llm_structured_fn=select)
+    assert "Risultato tool 'list_containers'" in caplog.text and "dottor Finto" not in caplog.text
+
+
 def test_step_limit_ends_with_final_synthesis(manager):
     manager.execute_tool.side_effect = lambda name, args, *a, **kw: {"vmid": args["vmid"], "status": "running"}
     # ask consente 5 chiamate: una diversa per passo, mai una risposta finale
