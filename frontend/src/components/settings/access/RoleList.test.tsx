@@ -34,8 +34,15 @@ function setup({ roles = [ADMIN, GUEST, family()], tools = TOOLS, post, put, rem
   const backend = mockBackend({
     'GET /v1/auth/users': () => jsonResponse({ users: [] }),
     'GET /v1/roles': () => jsonResponse({ roles: data.roles, tools }),
-    'POST /v1/roles': post ?? (() => jsonResponse({ role: {} }, 201)),
-    'PUT /v1/roles/r_ab12': put ?? (() => jsonResponse({ role: {} })),
+    // Come il backend: il ruolo salvato torna nella risposta ed è già nell'elenco riletto
+    'POST /v1/roles':
+      post ??
+      ((_req, init) => {
+        const role = { ...JSON.parse(String(init?.body)), id: 'r_new', builtin: false, users: 0 };
+        data.roles = [...data.roles, role];
+        return jsonResponse({ role }, 201);
+      }),
+    'PUT /v1/roles/r_ab12': put ?? (() => jsonResponse({ role: family() })),
     'DELETE /v1/roles/r_ab12':
       remove ??
       (() => {
@@ -96,11 +103,85 @@ describe('elenco dei ruoli', () => {
     expect(sent('DELETE')).toHaveLength(1);
   });
 
-  it('uno già eliminato altrove si dice in parole e sparisce', async () => {
-    const { notify } = setup({ remove: failure(404, { code: 'not_found' }) });
-    await press('Elimina il ruolo Famiglia');
+  const remove = async (title = 'Famiglia') => {
+    await press(`Elimina il ruolo ${title}`);
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Elimina' }));
-    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', "Quel ruolo non c'era già più."));
+  };
+  /** Le righe dell'elenco dei ruoli, nell'ordine in cui si vedono: l'id del ruolo, o il testo di una riga senza scheda. */
+  const rows = () =>
+    Array.from(screen.getByRole('region', { name: 'Ruoli' }).querySelectorAll(':scope > ul > li'), (li) => li.getAttribute('data-testid') ?? li.textContent);
+
+  it('dell\'eliminazione si dice dov\'era il ruolo', async () => {
+    const roles = [ADMIN, GUEST, family(), family({ id: 'r_cd34', label: 'Amici' })];
+    const data = { roles };
+    setup({
+      roles,
+      remove: () => {
+        data.roles.splice(2, 1);
+        return new Response(null, { status: 204 });
+      },
+    });
+    await remove();
+    expect((await screen.findByRole('status')).textContent).toBe('Ruolo «Famiglia» eliminato.');
+    expect(rows()).toEqual(['role-admin', 'role-guest', 'Ruolo «Famiglia» eliminato.', 'role-r_cd34']);
+  });
+
+  it('dell\'ultimo ruolo eliminato la riga resta in fondo, e si toglie aprendo l\'editor', async () => {
+    setup();
+    await remove();
+    await screen.findByRole('status');
+    expect(rows()).toEqual(['role-admin', 'role-guest', 'Ruolo «Famiglia» eliminato.']);
+    fireEvent.click(button('Nuovo ruolo'));
+    fireEvent.click(button('Annulla'));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('uno già eliminato altrove si dice in parole al suo posto, e la scheda sparisce', async () => {
+    const roles = [ADMIN, GUEST, family()];
+    setup({
+      roles,
+      remove: () => {
+        roles.pop();
+        return jsonResponse({ detail: { code: 'not_found' } }, 404);
+      },
+    });
+    await remove();
+    expect((await screen.findByRole('alert')).textContent).toBe("Il ruolo «Famiglia» non c'era già più.");
+    expect(rows()).toEqual(['role-admin', 'role-guest', "Il ruolo «Famiglia» non c'era già più."]);
+  });
+
+  it('un\'eliminazione rifiutata per altro dice il perché accanto al ruolo', async () => {
+    setup({ remove: failure(500, { code: 'boom', message: 'Disco pieno.' }) });
+    await remove();
+    const error = await within(screen.getByTestId('role-r_ab12')).findByRole('alert');
+    expect(error.textContent).toBe('Il ruolo «Famiglia» non è stato eliminato: Disco pieno.');
+  });
+
+  it('il ruolo modificato dice di essere salvato nella sua scheda', async () => {
+    setup();
+    await press('Modifica il ruolo Famiglia');
+    save();
+    const done = await within(await screen.findByTestId('role-r_ab12')).findByRole('status');
+    expect(done.textContent).toBe('Ruolo «Famiglia» salvato.');
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+  });
+
+  it('il ruolo nuovo dice di essere salvato nella sua scheda, e la riga si porta in vista', async () => {
+    const seen: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) {
+      seen.push(this.textContent ?? '');
+    };
+    try {
+      setup();
+      await press('Nuovo ruolo');
+      fireEvent.change(name(), { target: { value: 'Amici' } });
+      save();
+      const done = await within(await screen.findByTestId('role-r_new')).findByRole('status');
+      expect(done.textContent).toBe('Ruolo «Amici» salvato.');
+      expect(seen).toEqual(['Ruolo «Amici» salvato.']);
+    } finally {
+      delete (Element.prototype as Partial<Element>).scrollIntoView;
+    }
   });
 
   it('un ruolo in uso resta, e il perché sta accanto a lui', async () => {
@@ -114,7 +195,7 @@ describe('elenco dei ruoli', () => {
 
 describe('editor di un ruolo', () => {
   it('un ruolo nuovo parte dai limiti dell\'ospite, senza strumenti, e manda solo i campi del contratto', async () => {
-    const { sent, notify } = setup();
+    const { sent } = setup();
     await press('Nuovo ruolo');
     expect(document.activeElement).toBe(name());
     expect(screen.getByText('Non si salvano')).toBeTruthy();
@@ -126,7 +207,7 @@ describe('editor di un ruolo', () => {
     pick('Stato della casa', 'Libero');
     pick('Stato della casa', 'No');
     save();
-    await waitFor(() => expect(notify).toHaveBeenCalledWith('success', 'Ruolo salvato.'));
+    expect((await screen.findByRole('status')).textContent).toBe('Ruolo «Amici» salvato.');
     expect(sent('POST')[0].body).toEqual({ label: 'Amici', tools: { web_search: 'free', casa__accendi: 'ask' }, fixed: {}, ...limits, keep_days: 7 });
     expect(screen.queryByRole('form', { name: 'Nuovo ruolo' })).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(button('Nuovo ruolo')));
@@ -253,6 +334,14 @@ describe('editor di un ruolo', () => {
     await press('Modifica il ruolo Famiglia');
     save();
     expect((await screen.findByRole('alert')).textContent).toBe("Questo ruolo non c'è più: annulla e ricomincia.");
+  });
+
+  it('un salvataggio non riuscito per altro lo dice vicino ai pulsanti', async () => {
+    setup({ put: failure(500, { message: 'Disco pieno.' }) });
+    await press('Modifica il ruolo Famiglia');
+    save();
+    expect((await screen.findByRole('alert')).textContent).toBe('Il ruolo non è stato salvato: Disco pieno.');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   const many = [...TOOLS, ...Array.from({ length: 9 }, (_, i) => tool(`casa__altro_${i}`, `Altro ${i}`))];

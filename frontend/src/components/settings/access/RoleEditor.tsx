@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { createRole, ROLE_LABEL_MAX, ROLE_LIMITS, updateRole, type RoleDraft, type RoleTool, type ToolAccess } from '../../../api/roles';
+import { createRole, ROLE_LABEL_MAX, ROLE_LIMITS, updateRole, type Role, type RoleDraft, type RoleTool, type ToolAccess } from '../../../api/roles';
 import { ApiError, errorCode } from '../../../api/http';
 import { formatApiError } from '../../../utils/error';
 import { touchButtonClass, touchFieldClass, touchPrimaryClass } from '../touchStyles';
@@ -66,7 +66,7 @@ interface RoleEditorProps {
   roleId: string | null;
   initial: RoleDraft;
   tools: RoleTool[];
-  onSaved: () => Promise<void>;
+  onSaved: (saved: Role) => Promise<void>;
   onCancel: () => void;
 }
 
@@ -131,8 +131,8 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
     };
     setBusy(true);
     try {
-      await (roleId ? updateRole(roleId, draft) : createRole(draft));
-      await onSaved();
+      const { role } = await (roleId ? updateRole(roleId, draft) : createRole(draft));
+      await onSaved(role);
     } catch (err) {
       const tool = refusedTool(err);
       if (errorCode(err) === 'exists') setProblem({ at: 'label', message: "C'è già un ruolo con questo nome." });
@@ -141,7 +141,7 @@ export const RoleEditor: React.FC<RoleEditorProps> = ({ roleId, initial, tools, 
       } else if (errorCode(err) === 'bad_fixed' && typeof tool === 'string') {
         setProblem({ at: `tool:${tool}`, message: formatApiError(err) });
       } else if (errorCode(err) === 'not_found') setProblem({ at: 'form', message: "Questo ruolo non c'è più: annulla e ricomincia." });
-      else setProblem({ at: 'form', message: formatApiError(err) });
+      else setProblem({ at: 'form', message: `Il ruolo non è stato salvato: ${formatApiError(err)}` });
       setBusy(false);
     }
   };

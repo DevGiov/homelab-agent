@@ -25,7 +25,7 @@ export const UsersSection: React.FC<{ notify: Notify }> = ({ notify }) => {
   return (
     <>
       <UserList users={users} roles={data?.roles ?? []} notify={notify} reload={reload} />
-      <RoleList data={data} notify={notify} reload={reload} />
+      <RoleList data={data} reload={reload} />
     </>
   );
 };
