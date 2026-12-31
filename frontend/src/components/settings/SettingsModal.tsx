@@ -1,6 +1,6 @@
 import React, { useId, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { AudioLines, Bot, Boxes, Brain, Cpu, Ear, House, ListChecks, Lock, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
+import { AudioLines, Bot, Boxes, Brain, ChevronDown, Cpu, Ear, House, ListChecks, Lock, Palette, Smile, Search, Send, Server, Settings as SettingsIcon, Shield, Speaker, X, type LucideIcon } from 'lucide-react';
 import { AccessTab } from './access/AccessTab';
 import { AgentTab } from './agent/AgentTab';
 import { AppearanceTab } from './AppearanceTab';
@@ -61,6 +61,7 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
     { id: 'voice', label: 'Voce e modelli', icon: AudioLines, iconColor: 'text-emerald-400' },
   ];
 
+  const { icon: ActiveIcon, iconColor: activeColor } = tabs.find((t) => t.id === activeTab)!;
   const tabId = (id: SettingsTab) => `${baseId}-tab-${id}`;
   const panelId = `${baseId}-panel`;
 
@@ -94,8 +95,24 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
           </button>
         </div>
 
-        {/* Sotto sm una griglia a 3 colonne (icona sopra, etichetta sotto): stanno anche a 320 px senza scorrere; da sm righe da 5 */}
-        <div role="tablist" aria-label="Sezioni delle impostazioni" onKeyDown={onTabKeyDown} className="grid grid-cols-3 gap-1 sm:grid-cols-4 bg-panel/80 rounded-xl p-1 border border-border shrink-0">
+        {/* Sotto sm le schede in griglia prendevano mezzo schermo: una riga con quella aperta, e l'elenco è quello del telefono */}
+        <div className="relative shrink-0 sm:hidden">
+          <ActiveIcon size={15} aria-hidden="true" className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${activeColor ?? 'text-fg-muted'}`} />
+          <select
+            aria-label="Sezione delle impostazioni"
+            aria-controls={panelId}
+            value={activeTab}
+            onChange={(e) => setActiveTab(e.target.value as SettingsTab)}
+            className="w-full min-h-11 appearance-none bg-input-bg border border-input-border rounded-xl pl-9 pr-9 text-sm font-semibold text-fg cursor-pointer focus:border-accent"
+          >
+            {tabs.map(({ id, label }) => (
+              <option key={id} value={id}>{label}</option>
+            ))}
+          </select>
+          <ChevronDown size={15} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-fg-muted" />
+        </div>
+
+        <div role="tablist" aria-label="Sezioni delle impostazioni" onKeyDown={onTabKeyDown} className="hidden sm:grid grid-cols-4 gap-1 bg-panel/80 rounded-xl p-1 border border-border shrink-0">
           {tabs.map(({ id, label, icon: Icon, iconColor }, i) => {
             const isActive = activeTab === id;
             return (
@@ -111,7 +128,7 @@ export const SettingsModal: React.FC<{ onClose: () => void; initialTab?: Setting
                 aria-controls={panelId}
                 tabIndex={isActive ? 0 : -1}
                 onClick={() => setActiveTab(id)}
-                className={`min-w-0 flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 px-1 sm:px-2 py-1.5 rounded-lg text-[11px] sm:text-xs leading-tight font-semibold transition cursor-pointer ${
+                className={`min-w-0 flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg text-xs leading-tight font-semibold transition cursor-pointer ${
                   isActive ? 'bg-accent text-accent-contrast shadow-xs shadow-accent/25' : 'text-fg-muted hover:text-fg'
                 }`}
               >
