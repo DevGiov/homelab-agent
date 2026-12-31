@@ -1,6 +1,6 @@
 # Avvisi: «avvisami quando…»
 
-Stato: 31/12/2026, costruiti nel codice, non ancora provati dal vivo con il modello vero. Chiudono la fase A4 di Horizon e la fase 7 di Scout. Codice: `backend/app/automations/watches/`, tool in `backend/app/registry/watches_tool.py`, pagina in `frontend/src/components/automations/watches/`.
+Stato: 31/12/2026, in uso, provati dal vivo con il modello vero (sezione 10). Chiudono la fase A4 di Horizon e la fase 7 di Scout. Codice: `backend/app/automations/watches/`, tool in `backend/app/registry/watches_tool.py`, pagina in `frontend/src/components/automations/watches/`.
 
 ## 1. Che cos'è un avviso
 
@@ -125,3 +125,11 @@ Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte
 2. **Conferma alla creazione.** Consigliato: tenerla. Alternativa: niente scheda quando il turno non ha letto niente da fuori e i dati non sono privati.
 3. **Prezzo che scende ancora.** Un annuncio già segnalato a 190 che passa a 150 oggi tace. Consigliato: lasciare così.
 4. **Creare un avviso dalla pagina.** Oggi si crea solo in chat. Consigliato: aspettare di vedere se serve.
+
+## 10. Prove dal vivo (31/12/2026)
+
+* Scelta degli strumenti: 48 casi su 48; tipo di richiesta 23 su 23. Giudizio delle condizioni: 10 casi inventati su 10, compreso un annuncio che dà ordini al modello, e 12 titoli su 12 per «ThinkPad T480».
+* «Avvisami se esce un ThinkPad T480 sotto 200 euro»: al primo tentativo erano novità anche tastiere, docking station e altri modelli, in ordine di prezzo. Ora chi cerca a parole (argomento `query`) fa sempre valutare che la voce sia la cosa cercata, e l'ordine è dal più recente se lo strumento lo ha.
+* «Avvisami se c'è un terremoto sopra 2,9 in Italia»: tolti dalla memoria tre eventi, «Controlla adesso» ha segnalato solo quello giusto (scartati uno in Albania e uno di 2,8).
+* Su Telegram è arrivata la frase generica, perché i risultati di un server non classificato sono privati: in Impostazioni > MCP si può dare una regola anche a un solo strumento.
+* «Quali avvisi ho?» e «Smetti di avvisarmi»: giusti. Non provati: chiamata a voce durante un controllo, un avviso creato da Telegram, più giorni di funzionamento.
