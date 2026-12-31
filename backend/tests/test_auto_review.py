@@ -189,6 +189,8 @@ def _auto_rows(thread):
     ("sc-downloader__download_film", {}, TOOL, {}, "light_write"),
     ("creative-suite__session_launch", {}, TOOL, {}, "light_write"),
     ("minecraft-bot__bot_move_to", {}, TOOL, {}, "light_write"),
+    ("horizon__trip_plan", {}, TOOL, {}, "light_write"),
+    ("horizon__trip_share", {}, TOOL, {}, "unknown"),
     ("sc-downloader__cancel_download", {}, TOOL, {}, "destructive"),
     ("sc-downloader__unfollow_series", {}, TOOL, {}, "destructive"),
     ("stop_container", {}, TOOL, {}, "destructive"),

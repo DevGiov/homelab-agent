@@ -94,6 +94,8 @@ NAMESPACE_TOOLS: Dict[str, Dict[str, str]] = {
         "approve_request", "check_series_now", "download_anime_episode", "download_episode", "download_film",
         "download_season", "follow_series", "retry_download", "submit_request")},
     "creative-suite": {t: "light_write" for t in ("session_launch", "app_command", "app_control")},
+    # Un viaggio calcolato e salvato tra i propri: niente esce verso altri, e si toglie dalla sua pagina
+    "horizon": {t: "light_write" for t in ("trip_plan", "trip_update")},
     "minecraft-bot": {t: "light_write" for t in (
         "bot_chat", "bot_connect", "bot_disconnect", "bot_look_around", "bot_mine_block", "bot_move_to",
         "bot_navigate_to_player", "bot_place_block")},
