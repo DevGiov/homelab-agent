@@ -72,6 +72,12 @@ def _tool_line(step: Mapping[str, Any]) -> str:
     return f"  [strumento {step['tool_name']} {_short(args, ARGS_CHARS)} -> {'ERRORE ' if error else ''}{_short(result, RESULT_CHARS)}]"
 
 
+def shown_text(message: Mapping[str, Any]) -> str:
+    """Un messaggio come lo legge il modello, con i suoi strumenti: una frase citata deve stare qui."""
+    tools = [_tool_line(s) for s in message.get("steps") or [] if s.get("tool_name")]
+    return "\n".join([_short(message["content"], USER_CHARS if message["sender"] == "user" else ANSWER_CHARS), *tools])
+
+
 def transcript(messages: Sequence[Mapping[str, Any]]) -> Tuple[str, Dict[str, Tuple[str, str]]]:
     """La conversazione da leggere e, per ogni codice, (id del messaggio, testo mostrato). `messages`: `id`, `sender`,
     `content` e, per l'assistente, `steps` (i passi con gli strumenti) e `is_error`."""
@@ -83,9 +89,9 @@ def transcript(messages: Sequence[Mapping[str, Any]]) -> Tuple[str, Dict[str, Tu
         letter = "U" if user else "A"
         count[letter] += 1
         ref = f"{letter}{count[letter]}"
-        tools = [_tool_line(s) for s in message.get("steps") or [] if s.get("tool_name")]
-        body = _short(message["content"], USER_CHARS if user else ANSWER_CHARS)
-        shown[ref] = (message["id"], "\n".join([body, *tools]))
+        text = shown_text(message)
+        body, *tools = text.split("\n")
+        shown[ref] = (message["id"], text)
         who = "utente" if user else "assistente (errore)" if message.get("is_error") else "assistente"
         blocks.append("\n".join([*tools, f"{ref} {who}: {body}"]))
     size, first = 0, len(blocks)
@@ -99,16 +105,20 @@ def _plain(text: str) -> str:
     return " ".join(text.split()).strip(" \"'«»“”").casefold()
 
 
+def quoted(quote: str, text: str) -> bool:
+    return len(_plain(quote)) >= MIN_QUOTE and _plain(quote) in _plain(text)
+
+
 def validate(answer: Review, shown: Mapping[str, Tuple[str, str]]) -> List[Found]:
     """I problemi con la prova: il messaggio esiste e contiene la frase citata."""
     kept: List[Found] = []
     seen = set()
     for problem in answer.problems:
         message_id, text = shown.get(problem.ref.strip().upper(), ("", ""))
-        quote, summary = _plain(problem.quote), " ".join(problem.summary.split())[:MAX_SUMMARY]
-        if len(quote) < MIN_QUOTE or quote not in _plain(text) or not summary or (message_id, problem.kind) in seen:
+        summary = " ".join(problem.summary.split())[:MAX_SUMMARY]
+        if not quoted(problem.quote, text) or not summary or message_id in seen:
             continue
-        seen.add((message_id, problem.kind))
+        seen.add(message_id)
         kept.append(Found(problem.kind, message_id, " ".join(problem.quote.split()), summary))
     return kept[:MAX_PROBLEMS]
 

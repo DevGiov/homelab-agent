@@ -82,6 +82,9 @@ def set_modes(thread_id: str, *, isolated: Optional[bool] = None, clean: Optiona
     """Salva le modalità indicate (None lascia quella che c'è) e restituisce quelle della conversazione."""
     if isolated is not None or clean is not None:
         thread_store.set_thread_modes(thread_id, isolated=isolated, clean=clean)
+        if isolated:  # la revisione di sé non ne tiene niente (docs/review/REVIEW_DESIGN.md, 1)
+            from app.review import store as review_store
+            review_store.forget(thread_id)
     return of_thread(thread_id)
 
 

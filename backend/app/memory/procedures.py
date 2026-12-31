@@ -163,7 +163,7 @@ def propose(kind: str, title: str, content: str, *, tool_name: Optional[str] = N
         _confirm(duplicate, thread_id)
         return duplicate, False
     procedure_id = _insert(kind, title, content, tool_name, "proposed", source, thread_id)
-    logger.info(f"Procedura proposta #{procedure_id} ({kind}, fonte {source}): {title}")
+    logger.info(f"Procedura proposta #{procedure_id} ({kind}, fonte {source})")  # il titolo nasce dalle conversazioni
     return procedure_id, True
 
 
@@ -202,6 +202,18 @@ def create(kind: str, title: str, content: str, *, tool_name: Optional[str] = No
         raise ValueError("Una nota su un tool deve indicare il tool.")
     procedure_id = _insert(kind, title, content, tool_name, "proposed", "user", None)
     return approve(procedure_id)
+
+
+def accept_note(title: str, content: str, tool_name: str, source: str) -> Tuple[int, bool]:
+    """Una nota su un tool che l'utente ha appena letto e accettato: approvata proprio con quel testo. (id, False) solo se c'è già
+    identica: una soltanto simile può dire il contrario (`DUPLICATE_SCORE` non distingue «chiedi» da «non chiedere»)."""
+    title, content, tool_name = _clean(title, content, tool_name)
+    if not tool_name:
+        raise ValueError("Una nota su un tool deve indicare il tool.")
+    same = next((p for p in list_procedures(kind="tool_note") if (p["title"], p["content"], p["tool_name"]) == (title, content, tool_name)), None)
+    procedure_id = same["id"] if same else _insert("tool_note", title, content, tool_name, "proposed", source, None)
+    approve(procedure_id)
+    return procedure_id, same is None
 
 
 def _set_memory(procedure_id: int, memory_id: Optional[int]) -> None:

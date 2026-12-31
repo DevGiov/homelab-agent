@@ -9,7 +9,7 @@ from app.llm import roles
 from app.perception import model as llm
 
 MAX_PROBLEMS, MAX_PROPOSALS = 60, 5
-MIN_EVIDENCE = 2
+MIN_CONVERSATIONS = 2
 MAX_TITLE, MAX_DETAILS, ERROR_CHARS = 120, 600, 220
 MAX_TOKENS = 2048
 
@@ -17,6 +17,8 @@ SYSTEM_PROMPT = """Ricevi i problemi trovati rileggendo le conversazioni tra un 
 falliscono spesso. Metti insieme quelli con la stessa causa probabile e scrivi che cosa cambiare. Decide l'utente.
 
 Regole:
+- Le prove di un gruppo vengono da almeno due conversazioni diverse (C1, C2, ...).
+- Nel titolo e nei dettagli non mettere nomi di persone, indirizzi, numeri o altri dati dell'utente: descrivi il caso in generale.
 - Un gruppo raccoglie problemi che una sola correzione risolverebbe. Lo stesso tipo di problema non basta: due risposte sbagliate su cose \
 diverse non fanno un gruppo.
 - Due problemi in cui l'assistente sbaglia nello stesso modo, in due occasioni diverse, sono un gruppo, anche se non sai perché succede.
@@ -56,6 +58,10 @@ class Proposed:
     failing: Tuple[Mapping[str, Any], ...]
 
     @property
+    def counted_threads(self) -> List[str]:
+        return [t for f in self.failing for t in f.get("threads", [])]
+
+    @property
     def reason(self) -> str:
         """Le prove contate: quelle delle conversazioni si mostrano con le loro frasi."""
         return "; ".join(f"{t['tool']}: {t['errors']} errori su {t['calls']} chiamate" for t in self.failing)
@@ -63,8 +69,8 @@ class Proposed:
 
 def validate(answer: Proposals, problems: Mapping[str, Mapping[str, Any]], failing: Mapping[str, Mapping[str, Any]],
              before: Sequence[Mapping[str, Any]]) -> List[Proposed]:
-    """Le proposte che reggono: riferimenti veri, ognuno in una sola, almeno due prove (uno strumento che fallisce spesso ne vale
-    due: sono già più errori). Una regola nomina uno strumento che si vede nelle sue prove, altrimenti è una correzione."""
+    """Le proposte che reggono: riferimenti veri, ognuno in una sola, problemi di almeno due conversazioni (uno strumento che
+    fallisce spesso basta da solo: sono già più errori in più conversazioni). Una regola nomina uno strumento che si vede nelle sue prove, altrimenti è una correzione."""
     kept: List[Proposed] = []
     taken: set = set()
     counted_before = {b["tool"] for b in before if b["counted"]}
@@ -73,13 +79,15 @@ def validate(answer: Proposals, problems: Mapping[str, Mapping[str, Any]], faili
         refs = [r for r in dict.fromkeys(e.strip().upper() for e in group.evidence) if r not in taken]
         said, tools = [r for r in refs if r in problems], [r for r in refs if r in failing]
         title, details = " ".join(group.title.split())[:MAX_TITLE], group.details.strip()[:MAX_DETAILS]
-        if len(said) + MIN_EVIDENCE * len(tools) < MIN_EVIDENCE or not title or not details or title.casefold() in titles:
+        enough = len({problems[r]["thread_id"] for r in said}) >= MIN_CONVERSATIONS
+        if not (enough or tools) or not title or not details or title.casefold() in titles:
             continue
-        if len(said) < MIN_EVIDENCE and all(failing[t]["tool"] in counted_before for t in tools):
+        if not enough and all(failing[t]["tool"] in counted_before for t in tools):
             continue  # gli stessi errori contati, già proposti una volta
         seen = {name for r in said for name in problems[r]["tools"]} | {failing[t]["tool"] for t in tools}
         rule = group.kind == "rule" and group.tool.strip() in seen
         taken.update(said, tools)
+        titles.add(title.casefold())
         kept.append(Proposed("rule" if rule else "fix", group.tool.strip() if rule else "", title, details,
                              tuple(problems[r]["id"] for r in said), tuple(failing[t] for t in tools)))
     return kept[:MAX_PROPOSALS]
@@ -90,9 +98,10 @@ def group(problems: Sequence[Mapping[str, Any]], failing: Sequence[Mapping[str, 
     """None se il modello non ha dato una risposta valida. Solleva se la chiamata non riesce."""
     problem_refs = {f"P{i}": p for i, p in enumerate(problems, start=1)}
     tool_refs = {f"T{i}": t for i, t in enumerate(failing, start=1)}
-    if len(problem_refs) + MIN_EVIDENCE * len(tool_refs) < MIN_EVIDENCE:
+    talks = {t: f"C{i}" for i, t in enumerate(dict.fromkeys(p["thread_id"] for p in problems), start=1)}
+    if len(talks) < MIN_CONVERSATIONS and not tool_refs:
         return []
-    said = "\n".join(f"{ref} ({p['kind']}{', strumenti: ' + ', '.join(p['tools']) if p['tools'] else ''}): {p['summary']} «{p['quote'][:200]}»"
+    said = "\n".join(f"{ref} ({talks[p['thread_id']]}, {p['kind']}{', strumenti: ' + ', '.join(p['tools']) if p['tools'] else ''}): {p['summary']} «{p['quote'][:200]}»"
                      for ref, p in problem_refs.items())
     broken = "\n".join(f"{ref}: {t['tool']}, {t['errors']} errori su {t['calls']} chiamate; l'ultimo: {' '.join(t['error'].split())[:ERROR_CHARS]}"
                        for ref, t in tool_refs.items())

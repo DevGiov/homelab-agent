@@ -66,6 +66,17 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS counts (day TEXT NOT NULL, name TEXT NOT NULL, value INTEGER NOT NULL,"
     " PRIMARY KEY (day, name))",
     "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+    # La revisione di sé (app.review.store): i problemi trovati nelle conversazioni
+    "CREATE TABLE IF NOT EXISTS review_problems (id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id TEXT NOT NULL,"
+    " message_id TEXT NOT NULL, kind TEXT NOT NULL, quote TEXT NOT NULL, summary TEXT NOT NULL, tools_json TEXT NOT NULL,"
+    " found_at TEXT NOT NULL, proposal_id TEXT)",
+    "CREATE INDEX IF NOT EXISTS idx_review_problems_thread ON review_problems (thread_id)",
+    # Fin dove si è letta ogni conversazione: quanti messaggi, e com'era (`mark` cambia anche se un messaggio si riscrive)
+    "CREATE TABLE IF NOT EXISTS review_read (thread_id TEXT PRIMARY KEY, messages INTEGER NOT NULL, mark TEXT NOT NULL)",
+    # Ciò che una proposta ha in più: `threads_json` sono tutte le conversazioni da cui nasce il suo testo, `counted` dice che
+    # si regge su errori contati. Resta anche quando la proposta scade, per non rifarla
+    "CREATE TABLE IF NOT EXISTS review_proposals (proposal_id TEXT PRIMARY KEY, type TEXT NOT NULL, title TEXT NOT NULL,"
+    " tool TEXT NOT NULL, counted INTEGER NOT NULL, threads_json TEXT NOT NULL, created_at TEXT NOT NULL)",
 )
 
 

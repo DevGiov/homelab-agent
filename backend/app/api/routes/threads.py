@@ -380,8 +380,6 @@ def set_thread_modes(thread_id: str, req: ModesRequest):
         raise HTTPException(status_code=404, detail={"code": "no_conversation"})
     # Prima la modalità: da qui in poi niente di nuovo entra in memoria, poi si toglie ciò che c'è
     chat_modes.set_modes(thread_id, isolated=req.isolated, clean=req.clean)
-    if req.isolated:
-        review_store.forget(thread_id)
     forgotten = forget.forget(thread_id) if req.forget and req.isolated else 0
     return {**_modes_view(thread_id), "forgotten": forgotten}
 

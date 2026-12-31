@@ -802,7 +802,7 @@ def run_review(case: Dict[str, Any], model: str) -> Outcome:
 def run_review_group(case: Dict[str, Any], model: str) -> Outcome:
     from app.review import group
 
-    problems = [{"id": i, "kind": kind, "summary": summary, "quote": quote, "tools": tools}
+    problems = [{"id": i, "thread_id": f"t{i}", "kind": kind, "summary": summary, "quote": quote, "tools": tools}
                 for i, (kind, summary, quote, tools) in enumerate(case["problems"], start=1)]
     failing = [{"ref": f"T{i}", **t} for i, t in enumerate(case.get("failing", []), start=1)]
     before = [{"title": t, "tool": "", "counted": 0} for t in case.get("before", [])]

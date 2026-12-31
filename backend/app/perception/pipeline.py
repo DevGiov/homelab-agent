@@ -18,6 +18,7 @@ from app.notes import suggest
 from app.perception import config, episodes, extraction, gate, limits, mail, proposals, rules, sources, store
 from app.perception.contract import LOCAL_ZONE, Observation
 from app.review import service as review
+from app.review import store as review_store
 from app.security.flows import FlowDenied
 
 logger = logging.getLogger("perception")
@@ -255,6 +256,7 @@ def purge(now: Optional[datetime] = None) -> None:
         conn.execute("DELETE FROM seen WHERE received_at < ?", (cutoff,))
         conn.execute("DELETE FROM episodes WHERE last_added_at < ?", (cutoff,))
         store.count(conn, "expired", expired)
+    review_store.purge(now)
 
 
 # --- Lavoratore --------------------------------------------------------------------------------------

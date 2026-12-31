@@ -329,13 +329,19 @@ def _to_note(proposal: Mapping[str, Any]) -> Dict[str, Any]:
     return {"kind": "note", "note_id": note["id"], "created": created}
 
 
-def _to_rule(proposal: Mapping[str, Any]) -> Dict[str, Any]:
-    """Una nota sullo strumento, già approvata: l'utente ha letto e accettato questo testo. Rifatta, ritrova la sua."""
+def _to_rule(proposal: Mapping[str, Any], allow_exit: bool) -> Dict[str, Any]:
+    """Una nota sullo strumento, già approvata: proprio il testo che l'utente ha letto e accettato, mai uno simile. Rifatta,
+    ritrova la sua. La nota va a ogni modello che usa lo strumento, anche in cloud: un testo più che `internal` si conferma."""
+    from app.api import agent_runner
     from app.memory import procedures
 
-    procedure_id, created = procedures.propose("tool_note", proposal["title"], proposal["details"] or proposal["title"],
-                                               tool_name=proposal.get("tool"), source="review")
-    procedures.approve(procedure_id)
+    text = f"{proposal['title']}\n{proposal['details']}"
+    label = agent_runner._input_tag("", text, None, None, False).label
+    if label > flows.Label.INTERNAL and (label == flows.Label.SECRET or not allow_exit):
+        raise ProposalError(409, "flow_denied", "La regola sembra contenere dati personali, e la leggono tutti i modelli che usano"
+                            " lo strumento, anche quelli in cloud. Puoi toglierli con «Modifica».",
+                            label=label.key, can_override=label != flows.Label.SECRET)
+    procedure_id, created = procedures.accept_note(proposal["title"], proposal["details"] or proposal["title"], proposal["tool"], "review")
     return {"kind": "rule", "procedure_id": procedure_id, "created": created}
 
 
@@ -382,12 +388,14 @@ def _edited(conn: sqlite3.Connection, row: sqlite3.Row, edits: Mapping[str, Opti
 def _release(proposal_id: str) -> None:
     with store.connect() as conn:
         conn.execute("UPDATE proposals SET status = 'pending' WHERE id = ? AND status = 'accepting'", (proposal_id,))
+    review_store.recheck()
 
 
 def recover() -> None:
     """Un'accettazione interrotta da un riavvio torna in attesa (l'evento, il fatto e la conversazione non si doppiano)."""
     with store.connect() as conn:
         conn.execute("UPDATE proposals SET status = 'pending' WHERE status = 'accepting'")
+    review_store.recheck()
 
 
 def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None,
@@ -417,7 +425,7 @@ def accept(proposal_id: str, edits: Optional[Mapping[str, Optional[str]]] = None
         elif proposal["type"] == "project":
             result = _to_project(proposal, project, allow_exit)
         elif proposal["type"] == "rule":
-            result = _to_rule(proposal)
+            result = _to_rule(proposal, allow_exit)
         elif proposal["type"] == "fix":
             result = _to_fix_note(proposal)
         elif proposal["type"] in _INTRO:
