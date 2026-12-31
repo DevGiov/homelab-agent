@@ -23,6 +23,8 @@ Non è un'automazione con un passo solo: non ha step, modello scelto, modalità 
 * **elenco** (annunci, voli, articoli, terremoti, allerte): è nuovo ciò che non si era mai visto;
 * **stato** (un sensore, una pagina, una previsione): conta il passaggio da «no» a «sì». Finché resta «sì» non si ripete; se torna «no» e poi «sì» è un fatto nuovo. Senza condizione si accetta solo per una pagina web («avvisami quando cambia»): una previsione cambia a ogni lettura.
 
+Anche una ricerca web vuole una condizione a parole: ogni volta trova pagine diverse, e da sole non sono una novità.
+
 ## 2. Il ciclo di un controllo
 
 ```

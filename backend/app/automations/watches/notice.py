@@ -10,6 +10,9 @@ WITHHELD = "Un tuo avviso ha trovato qualcosa di nuovo."
 WITHHELD_TROUBLE = "Un tuo avviso ha un problema."
 FOOTER = "I testi e i link vengono dalle fonti, non da me."
 
+FIELD_NAMES = {"price": "prezzo", "price_total": "prezzo totale", "price_night": "prezzo a notte", "magnitude": "magnitudo",
+               "level": "livello", "rating": "voto", "temperature": "temperatura", "state": "valore"}
+
 _URL = re.compile(r"\b(?:https?://|www\.)\S+", re.IGNORECASE)
 _MARKS = str.maketrans({**dict.fromkeys("*~`\\", None), **dict.fromkeys("_|[]<>«»", " ")})
 # Un canale trasforma da sé in link «sito.it», «@nome», «/comando», «#tag»: uno spazio invisibile lo impedisce
@@ -50,12 +53,17 @@ def link(url: str) -> str:
     return f"[{site}]({quote(url, safe=':/?#@!$&*+,;=%~')})" if site else ""
 
 
+def field_name(field: str) -> str:
+    """Il campo di un numero, in italiano se è uno di quelli soliti."""
+    return FIELD_NAMES.get(field.lower()) or clean(field, 60)
+
+
 def number(value: Any) -> str:
     return f"{value:g}".replace(".", ",") if isinstance(value, (int, float)) else ""
 
 
 def line(item: Mapping[str, Any], field: str) -> str:
-    amount = f"{plain(field, 30)} {number(item['value'])}" if item.get("value") is not None else ""
+    amount = f"{plain(field_name(field), 30)} {number(item['value'])}" if item.get("value") is not None else ""
     where = link(item["url"]) or plain(item["source"], 60)
     return " · ".join(filter(None, (f"«{plain(item['title'])}»", amount, where)))
 

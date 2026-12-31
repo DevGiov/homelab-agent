@@ -64,7 +64,7 @@ def test_found_counts_value_and_footer():
     watch = {"what": "ThinkPad", "field": "price"}
     one = found(watch, [_item(value=199.5)])
     assert "una novità." in one
-    assert "price 199,5" in one
+    assert "prezzo 199,5" in one
     assert FOOTER in one
 
     six = found(watch, [_item(i, url=f"https://example.org/{i}") for i in range(MAX_SHOWN + 1)])

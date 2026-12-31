@@ -134,7 +134,7 @@ export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
           </p>
         </div>
       ) : (
-        <ul className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <ul className="grid grid-cols-1 lg:grid-cols-2 items-start gap-4">
           {watches.map((watch) => (
             <WatchCard key={watch.id} watch={watch} isNew={fresh.has(watch.id)} busy={busy === watch.id} actions={actions} />
           ))}

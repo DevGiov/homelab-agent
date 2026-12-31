@@ -104,7 +104,9 @@ class WebSearchRegistry(BaseToolRegistry):
             sources_json = json.dumps(sources, ensure_ascii=False)
             result_text += f"\n\n<!-- SOURCES:{sources_json} -->"
 
-        return {"query": query, "result": result_text}
+        # Nessun risultato perché i motori non hanno risposto: non è «non esiste»
+        failed = not sources and bool(search_res.get("error") or search_res.get("degraded"))
+        return {"query": query, "result": result_text, **({"degraded": True} if failed else {})}
 
     def _http_get(self, args: Dict[str, Any]) -> Any:
         url = str(args.get("url", "")).strip()

@@ -10,6 +10,7 @@ from app.agent import mode_policy, role_config, tool_catalog, tool_groups, turn_
 from app.api.main import api
 from app.automations import scheduler as scheduler_module
 from app.automations.watches import judge, service, sources, store
+from app.channels import hub as hub_module
 from app.core.config import settings
 from app.llm import providers
 from app.llm import roles as llm_roles
@@ -22,6 +23,7 @@ from app.security.flows import Label
 from app.security.provenance import Provenance
 from app.tasks import gate
 from app.users import grants, roles
+from tests.test_trip_share import bot  # noqa: F401
 from tests.test_watches import SHOP, WORLD, ad, forecast, shop, world  # noqa: F401
 
 ARGS = {"what": "Portatile sotto 200 euro", "tool": SHOP, "arguments": {"query": "portatile"}, "field": "price", "below": 200}
@@ -53,7 +55,7 @@ def test_a_person_confirms_the_exact_call(world, monkeypatch, security):  # noqa
     asked = run("watch_create", ARGS, security=security)
     request = approvals.get_approval_request(asked["request_id"])
     assert request.status == "pending" and world.servers.calls == [] and store.all_watches() == []
-    for part in (SHOP, '{"query": "portatile"}', "price sotto 200", "per 90 giorni"):
+    for part in (SHOP, '{"query": "portatile"}', "prezzo sotto 200", "per 90 giorni"):
         assert part in request.command_preview
 
 
@@ -178,6 +180,23 @@ def test_a_page_approved_here_can_be_read_again(world, monkeypatch):  # noqa: F8
     assert len(read) == 3 and len(approvals.get_pending_approvals()) == before
 
 
+def test_on_telegram_a_private_find_is_only_announced(world, bot, monkeypatch):  # noqa: F811
+    """La strada vera fino alla Bot API: il testo se il canale può riceverlo, altrimenti la frase fissa. Il pulsante porta agli
+    avvisi."""
+    hub = hub_module._hub
+    monkeypatch.setattr(hub_module, "get_hub", lambda: hub)
+    monkeypatch.setattr(hub, "_web_ui", lambda: "https://agent.example.org")
+    made()
+    made({**ARGS, "arguments": {"query": "b"}}, tag=PRIVATE)
+    world.later(shop(ad(1, 100, "<b>ottimo</b> [qui](https://evil.example)")))
+    first, second = [str(m) for m in bot.of("sendMessage")]
+    if "Portatile" not in first:
+        first, second = second, first
+    assert 'href="https://shop.example.org/1"' in first and "evil.example" not in first and "<b>" not in first
+    assert "Un tuo avviso ha trovato qualcosa di nuovo" in second and "Portatile" not in second and "shop.example" not in second
+    assert all("https://agent.example.org/automazioni?scheda=avvisi" in m for m in (first, second))
+
+
 # --- Elenco e stop ----------------------------------------------------------------------------------
 
 def test_list_and_stop(world):  # noqa: F811
@@ -300,7 +319,7 @@ def test_the_routes(world):  # noqa: F811
     world.later(shop(ad(2, 90)))
     body = client.get(base).json()
     [seen] = body["watches"]
-    assert body["running"] is False and (seen["rule"], seen["min_minutes"], seen["unread"]) == ("price sotto 200", 180, 1)
+    assert body["running"] is False and (seen["rule"], seen["min_minutes"], seen["unread"]) == ("prezzo sotto 200", 180, 1)
     assert [(f["title"], f["site"], f["at_creation"]) for f in seen["found"]] == [
         ("Portatile 2", "shop.example.org", False), ("Portatile 1", "shop.example.org", True)]
     assert "tag" not in seen and "exit_capability" not in seen

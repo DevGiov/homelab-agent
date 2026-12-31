@@ -69,7 +69,7 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
 
       <dl className="text-xs text-fg-muted leading-relaxed grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 [overflow-wrap:anywhere]">
         <dt>Avviso se</dt>
-        <dd className="text-fg">{watch.rule || 'compare o cambia qualcosa'}</dd>
+        <dd className="text-fg">{watch.rule || "c'è qualcosa di nuovo"}</dd>
         <dt>Ultimo controllo</dt>
         <dd className="text-fg">
           {last ?? 'non ancora'}
@@ -127,7 +127,7 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
       )}
 
       <details className="text-xs text-fg-muted">
-        <summary className="cursor-pointer min-h-8 flex items-center">Come cerca</summary>
+        <summary className="cursor-pointer py-2 w-fit">Come cerca</summary>
         <pre className="mt-1 p-2 rounded-lg bg-bg/50 border border-border whitespace-pre-wrap [overflow-wrap:anywhere] font-mono">
           {watch.tool}
           {'\n'}
@@ -151,7 +151,7 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
           value={watch.every_minutes}
           disabled={busy}
           onChange={(e) => actions.setEvery(watch, Number(e.target.value))}
-          className={`${touchFieldClass} w-auto`}
+          className={`${touchFieldClass} flex-1 basis-32`}
         >
           {everyChoices(watch).map((minutes) => (
             <option key={minutes} value={minutes}>
@@ -165,7 +165,7 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
           onClick={() => actions.remove(watch)}
           aria-label={`Elimina l'avviso ${watch.what}`}
           title="Elimina"
-          className={`${touchButtonClass} ml-auto min-w-10`}
+          className={`${touchButtonClass} min-w-10`}
         >
           <Trash2 size={14} aria-hidden />
         </button>

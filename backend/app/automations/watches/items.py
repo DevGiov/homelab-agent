@@ -261,6 +261,8 @@ def read(result: Any) -> Reading:
         if result.get("note") or not content.strip():
             return Reading(error="la risposta non ha un testo leggibile")
         return Reading(STATE, state={"content": " ".join(content.split())})
+    if result.get("degraded"):
+        return Reading(error="i motori di ricerca non hanno risposto")
     found, detail = _found(result), _warning(result)
     if found is None:
         state = {k: v for k, v in result.items() if k not in _VOLATILE}

@@ -131,7 +131,7 @@ def test_many_new_things_make_one_message(world):
 def test_a_price_that_drops_is_new_but_only_the_first_time(world):
     world.servers.answer = shop(ad(1, 250))
     world.new(below=200)
-    assert "price 190" in world.later(shop(ad(1, 190)))[0]
+    assert "prezzo 190" in world.later(shop(ad(1, 190)))[0]
     assert world.later(shop(ad(1, 250))) == []
     assert world.later(shop(ad(1, 150))) == []
 
@@ -173,6 +173,13 @@ def test_an_alert_is_told_when_it_comes_and_when_it_gets_worse(world):
     assert "livello 2" in world.later(alerts(2), hours=5)[0]
     assert world.later(alerts(1), hours=5) == [] and world.later(alerts(2), hours=5) == []
     assert len(world.later(alerts(1, day="2027-01-12"), hours=5)) == 1
+
+
+def test_an_alert_that_gets_milder_is_not_new(world):
+    world.servers.answer = alerts(0)
+    world.new(tool=WORLD)
+    assert len(world.later(alerts(2), hours=5)) == 1
+    assert world.later(alerts(1), hours=5) == []
 
 
 # --- La condizione a parole -------------------------------------------------------------------------
@@ -225,6 +232,13 @@ def test_a_state_is_told_when_it_becomes_true(world):
     assert world.later(forecast("neve alle 10")) == []
     assert world.later(forecast("sole")) == []
     assert len(world.later(forecast("neve alle 7"))) == 1
+
+
+def test_what_changes_at_every_reading_is_not_a_change(world):
+    world.servers.answer, world.model.fits = forecast("sole"), lambda text: False
+    world.new(tool=WORLD, condition="prevista neve")
+    world.later({**forecast("sole"), "notes": ["altro"], "search": "altro"})
+    assert len(world.model.calls) == 1
 
 
 def test_a_state_not_judged_at_creation_is_judged_later(world):
@@ -287,6 +301,16 @@ def test_an_unexpected_error_does_not_stop_the_other_watches(world, monkeypatch)
                         lambda w, *a: (_ for _ in ()).throw(KeyError("x")) if w["id"] == first["id"] else real(w, *a))
     assert len(world.later(shop(ad(1, 100)))) == 1
     assert (store.get(first["id"])["last_outcome"], store.get(second["id"])["last_outcome"]) == ("failed", "found")
+
+
+def test_an_unexpected_error_in_a_judgement_is_not_repeated_every_minute(world):
+    world.new(condition="in buone condizioni", every_minutes=60 * 24 * 7)
+    world.model.failure = judge.NotJudged(True)
+    world.later(shop(ad(1, 100)), days=8)
+    world.model.failure, before = KeyError("x"), len(world.model.calls)
+    for _ in range(5):
+        world.later(minutes=6)
+    assert len(world.model.calls) == before + 1
 
 
 # --- Che cosa lo ferma ------------------------------------------------------------------------------
@@ -536,8 +560,39 @@ def test_wrong_arguments_are_refused_before_calling(world, args):
 
 @pytest.mark.parametrize("args", [{"url": "https://example.org", "headers": {"Authorization": "x"}}, {"url": "file:///etc/passwd"}])
 def test_a_page_is_only_an_address(world, args):
-    with pytest.raises(service.WatchError):
+    with pytest.raises(service.WatchError) as refused:
         world.new(tool="http_get", args=args)
+    assert refused.value.code == "invalid", "prima di chiamare"
+
+
+def test_a_web_search_wants_a_condition_and_is_not_empty_when_the_engines_are_down(world, monkeypatch):
+    from app.registry import web_search
+
+    found = {"sources": [{"title": "Uscito", "url": "https://example.org/a"}], "summary_text": "testo"}
+    monkeypatch.setattr(web_search, "execute_search", lambda query, count=8: found)
+    with pytest.raises(service.WatchError) as refused:
+        world.new(tool="web_search", args={"query": "uscita"})
+    assert refused.value.code == "condition_needed"
+    watch = world.new(tool="web_search", args={"query": "uscita"}, condition="annuncia l'uscita")
+    assert watch["every_minutes"] == 1440 and service.found_items(watch)[0]["title"] == "Uscito"
+    found.update(sources=[], degraded=True)
+    assert world.later(days=2) == [] and store.get(watch["id"])["last_outcome"] == "failed"
+    found.update(degraded=False)
+    world.later(days=2)
+    assert store.get(watch["id"])["last_outcome"] == "nothing"
+
+
+def test_a_permission_that_is_missing_is_not_asked_from_here(world, monkeypatch):
+    from app.security import network
+
+    def moved(url, **kwargs):
+        raise approvals.ApprovalRequired(network.capability_for("altrove.example.org"), "rimanda a un altro sito", url)
+
+    monkeypatch.setattr(network, "fetch", moved)
+    before = len(approvals.get_pending_approvals())
+    with pytest.raises(service.WatchError) as refused:
+        world.new(tool="http_get", args={"url": "https://example.org/a"})
+    assert "un permesso" in refused.value.message and len(approvals.get_pending_approvals()) == before
 
 
 # --- Messaggi ---------------------------------------------------------------------------------------

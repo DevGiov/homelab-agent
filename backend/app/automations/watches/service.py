@@ -84,7 +84,7 @@ def every_text(minutes: int) -> str:
 
 def rule_text(watch: Mapping[str, Any]) -> str:
     """La condizione in parole; vuota se conta ogni novità."""
-    number = (f"{notice.clean(watch['field'], 60)} {'sotto' if watch['op'] == BELOW else 'sopra'} {notice.number(watch['value'])}"
+    number = (f"{notice.field_name(watch['field'])} {'sotto' if watch['op'] == BELOW else 'sopra'} {notice.number(watch['value'])}"
               if watch["op"] else "")
     return "; ".join(filter(None, (number, notice.clean(watch["condition"], 300))))
 
@@ -105,6 +105,9 @@ def precheck(order: Order) -> str:
         server_key = sources.check(order.tool, order.args)
     except sources.SourceProblem as e:
         raise WatchError(f"L'avviso non si può creare: {e.reason}") from None
+    if order.tool == sources.SEARCH and not order.condition:
+        raise WatchError("Una ricerca web trova sempre pagine diverse: di' in `condition` che cosa deve dire una pagina per essere la "
+                         "novità che l'utente aspetta.", "condition_needed")
     if not _same(order) and sum(w["status"] == store.ACTIVE for w in store.all_watches()) >= MAX_ACTIVE:
         raise WatchError(f"Ci sono già {MAX_ACTIVE} avvisi attivi: prima bisogna fermarne uno.", "too_many", 409)
     return server_key
@@ -564,6 +567,6 @@ def view(watch: Mapping[str, Any]) -> Dict[str, Any]:
     keys = ("id", "tool", "args", "status", "every_minutes", "created_at", "expires_at", "next_check_at", "last_check_at",
             "last_outcome", "failures", "unread")
     return {**{k: watch[k] for k in keys}, "what": notice.clean(watch["what"], 160), "rule": rule_text(watch),
-            "field": notice.clean(watch["field"], 60), "reason": watch["reason"], "last_detail": watch["last_detail"],
+            "field": notice.field_name(watch["field"]), "reason": watch["reason"], "last_detail": watch["last_detail"],
             "min_minutes": sources.KINDS[watch["kind"]].least, "undelivered": bool(watch["undelivered"]),
             "waiting": len(store.items(watch["id"], store.PENDING)), "found": found_items(watch)}
