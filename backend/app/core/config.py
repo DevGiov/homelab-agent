@@ -150,6 +150,10 @@ class Settings(BaseSettings):
     # .env o nelle impostazioni; vuota = Brave non si usa. Interruttore, budget e limiti stanno nella sezione
     brave_search_api_key: str = Field(default="", alias="BRAVE_SEARCH_API_KEY", repr=False)
 
+    # --- Mappe (app.trips, docs/maps/TRIP_CARD_CONTRACT.md) ---
+    # Indirizzo di Horizon, da cui si legge il viaggio della scheda nella chat. Vuoto = niente mappa: resta il testo
+    horizon_url: str = Field(default="", alias="HORIZON_URL")
+
     # --- Firecracker ---
     # Vuoto = sandbox non configurata (il codice chiede l'approvazione invece di eseguire)
     firecracker_api_url: str = Field(default="", alias="FIRECRACKER_API_URL")

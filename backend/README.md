@@ -225,6 +225,7 @@ Il frontend nginx espone la porta 80 e inoltra `/v1/` al backend (nome servizio 
 | GET | `/v1/audit` | Audit log tool call |
 | GET | `/v1/approvals` | Approvazioni pending |
 | POST | `/v1/approvals/{id}/approve\|deny` | Risolvi approvazione |
+| GET | `/v1/trips/{id}` | Il viaggio di Horizon (`HORIZON_URL`) per la scheda nella chat, riletto ogni volta: [contratto](../docs/maps/TRIP_CARD_CONTRACT.md) |
 | GET/POST | `/v1/kb/documents` | Lista/upload documenti KB |
 | DELETE | `/v1/kb/documents/{filename}` | Elimina documento |
 | GET | `/v1/kb/search` | Ricerca semantica KB |

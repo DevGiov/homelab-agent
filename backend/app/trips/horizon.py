@@ -1,0 +1,179 @@
+"""Un viaggio di Horizon, il servizio delle mappe (docs/maps/TRIP_CARD_CONTRACT.md): si legge com'è adesso e se ne passano
+solo i campi della scheda. Il viaggio dice dove va una persona: né il contenuto né l'indirizzo, che è la sua chiave,
+finiscono nei log."""
+import asyncio
+import json
+import logging
+import time
+from typing import Annotated, Any, List, Optional, Tuple
+
+import httpx
+from pydantic import BaseModel, Field, HttpUrl, TypeAdapter
+
+from app.core.config import settings
+
+logger = logging.getLogger("trips")
+
+# Il tempo per tutta la lettura, non per ogni pacchetto: una risposta a gocce non la allunga
+TIMEOUT_SECONDS = 10.0
+MAX_BYTES = 3 * 1024 * 1024
+STYLE_KEPT_SECONDS = 3600.0
+
+_TRIPS = "/api/v1/trips/"
+
+
+class NotConfigured(Exception):
+    """`HORIZON_URL` è vuoto."""
+
+
+class NotFound(Exception):
+    """Horizon non ha quel viaggio."""
+
+
+class Unavailable(Exception):
+    """Horizon è spento o la sua risposta non vale."""
+
+
+Lon = Annotated[float, Field(ge=-180, le=180)]
+Lat = Annotated[float, Field(ge=-90, le=90)]
+Amount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class TripStop(BaseModel):
+    name: str
+    detail: str = ""
+    lon: Lon
+    lat: Lat
+    minutes: int = 0
+    unsure: str = ""
+    seconds: Optional[Amount] = None
+    meters: Optional[Amount] = None
+    arrive: Optional[str] = None
+    leave: Optional[str] = None
+    line: Optional[List[Tuple[Lon, Lat]]] = None
+
+
+class Trip(BaseModel):
+    """Ciò che riceve la scheda: ogni altro campo di Horizon resta qui."""
+
+    id: str
+    title: str
+    seconds: Amount
+    stopped_seconds: Amount
+    meters: Amount
+    reordered: bool
+    late: bool
+    attribution: str
+    mode: str
+    map_style: str
+    stops: List[TripStop]
+
+
+class _Place(BaseModel):
+    name: str
+    detail: str = ""
+    lon: Lon
+    lat: Lat
+
+
+class _Stop(BaseModel):
+    place: _Place
+    minutes: int = 0
+    unsure: str = ""
+    seconds: Optional[Amount] = None
+    meters: Optional[Amount] = None
+    arrive: Optional[str] = None
+    leave: Optional[str] = None
+    line: Optional[List[Tuple[Lon, Lat]]] = None
+
+
+class _Options(BaseModel):
+    mode: str
+
+
+class _Asked(BaseModel):
+    options: _Options
+
+
+class _Answer(BaseModel):
+    title: str
+    asked: _Asked
+    seconds: Amount
+    stopped_seconds: Amount
+    meters: Amount
+    reordered: bool
+    late: bool
+    attribution: str
+    stops: List[_Stop] = Field(min_length=1)
+
+
+class _Settings(BaseModel):
+    map_style: str
+
+
+class _NoTripRequests(logging.Filter):
+    """httpx scrive ogni richiesta con il suo indirizzo, e quello di un viaggio basta ad aprirlo."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return _TRIPS not in record.getMessage()
+
+
+logging.getLogger("httpx").addFilter(_NoTripRequests())
+
+# (indirizzo di Horizon, stile della mappa, fino a quando vale)
+_style: Optional[Tuple[str, str, float]] = None
+_now = time.monotonic
+
+
+def forget_style() -> None:
+    global _style
+    _style = None
+
+
+async def _get(client: httpx.AsyncClient, url: str) -> Any:
+    """Il JSON di `url`: solo un 200, senza seguire rinvii, e non oltre `MAX_BYTES`."""
+    async with client.stream("GET", url, headers={"Accept": "application/json", "Accept-Encoding": "identity"}) as res:
+        if res.status_code == 404:
+            raise NotFound
+        if res.status_code != 200:
+            raise Unavailable
+        body = bytearray()
+        async for chunk in res.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_BYTES:
+                raise Unavailable
+    return json.loads(bytes(body))
+
+
+async def _map_style(client: httpx.AsyncClient, base: str) -> str:
+    """Lo stile della mappa di sfondo, tenuto in memoria un'ora. Un errore non si tiene."""
+    global _style
+    if _style and _style[0] == base and _now() < _style[2]:
+        return _style[1]
+    try:
+        answer = _Settings.model_validate(await _get(client, f"{base}/api/v1/settings"))
+    except NotFound:
+        # Manca la pagina delle impostazioni, non il viaggio
+        raise Unavailable from None
+    TypeAdapter(HttpUrl).validate_python(answer.map_style)
+    _style = (base, answer.map_style, _now() + STYLE_KEPT_SECONDS)
+    return answer.map_style
+
+
+async def read_trip(trip_id: str) -> Trip:
+    """Il viaggio com'è adesso. `trip_id` è già controllato da chi chiama."""
+    base = settings.horizon_url.strip().rstrip("/")
+    if not base:
+        raise NotConfigured
+    try:
+        async with asyncio.timeout(TIMEOUT_SECONDS):
+            async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=TIMEOUT_SECONDS) as client:
+                answer = _Answer.model_validate(await _get(client, f"{base}{_TRIPS}{trip_id}"))
+                style = await _map_style(client, base)
+    except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError, Unavailable) as e:
+        # Solo il genere di errore: il messaggio di una risposta non valida ne ripete il contenuto
+        logger.warning(f"Horizon non ha risposto come atteso ({type(e).__name__}).")
+        raise Unavailable from None
+    stops = [TripStop(**stop.model_dump(exclude={"place"}), **stop.place.model_dump()) for stop in answer.stops]
+    return Trip(id=trip_id, mode=answer.asked.options.mode, map_style=style, stops=stops,
+                **answer.model_dump(exclude={"asked", "stops"}))
