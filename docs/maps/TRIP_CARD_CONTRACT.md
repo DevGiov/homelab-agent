@@ -23,7 +23,7 @@
 
 ## 4. Scheda
 
-- Titolo, durata, distanza e modo; sotto, le tappe con gli orari (compatte: da 5 in su si aprono con «Mostra tutte le tappe»); l'avviso di una tappa incerta; «Tempi senza il traffico»; il link «Apri in Horizon», che è `map_url` del risultato dello strumento, solo se è `http` o `https`.
+- Titolo, durata, distanza e modo; sotto, le tappe con gli orari (compatte: da 5 in su si aprono con «Mostra tutte le tappe»); l'avviso di una tappa incerta; «Tempi senza il traffico» con i crediti delle strade, che così restano anche senza mappa; il link «Apri in Horizon», che è `map_url` del risultato dello strumento, solo se è `http` o `https`.
 - La mappa (MapLibre GL, caricato solo quando serve, in un pezzo a parte) con percorso a colori per tratto e segnaposti A, 1, 2, … B. Alta 240 px, larga quanto il messaggio, attribuzione visibile. Trascinare con un dito scorre la chat: per muovere la mappa servono due dita (`cooperativeGestures`), con i testi in italiano.
 - La mappa di sfondo si chiede a un server esterno, che vede la zona. In **incognito** non parte da sola: «Mostra la mappa» con una riga che lo dice.
 - Senza WebGL, o se lo sfondo non arriva: restano le tappe, senza errori rossi.

@@ -26,9 +26,6 @@ const LOCALE = {
 
 const PIN = 'flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[11px] font-bold text-white shadow-md';
 
-/** MapLibre scrive l'attribuzione come HTML, e questa arriva da fuori. */
-const asText = (value: string) => value.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-
 interface TripMapProps {
   trip: Trip;
   /** Il browser non disegna (niente WebGL) o lo sfondo non arriva. */
@@ -44,7 +41,8 @@ const TripMap: React.FC<TripMapProps> = ({ trip, onFail }) => {
       bounds.extend([s.lon, s.lat]);
       s.line?.forEach((point) => bounds.extend(point));
     });
-    const fit = { padding: 32, maxZoom: 15 };
+    // In basso ci sono i crediti dello sfondo, anche su due righe: non devono coprire l'arrivo
+    const fit = { padding: { top: 32, left: 32, right: 32, bottom: 60 }, maxZoom: 15 };
     let map: MapLibre;
     try {
       map = new MapLibre({
@@ -55,7 +53,8 @@ const TripMap: React.FC<TripMapProps> = ({ trip, onFail }) => {
         // Con un dito si scorre la chat
         cooperativeGestures: true,
         locale: LOCALE,
-        attributionControl: { compact: false, customAttribution: asText(trip.attribution) },
+        // I crediti dello sfondo; quelli del viaggio sono nella scheda, e restano anche senza mappa
+        attributionControl: { compact: false },
         // Senza bussola non si torna al nord: la mappa non si ruota
         dragRotate: false,
         pitchWithRotate: false,

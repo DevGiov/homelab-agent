@@ -119,6 +119,7 @@ const TripCard: React.FC<{ reference: TripRef; incognito?: boolean }> = ({ refer
           {trip.reordered && <p className="text-xs text-fg-muted">Le tappe sono nell&apos;ordine più veloce.</p>}
           <Stops stops={trip.stops} />
           <p className="mt-1.5 text-xs text-fg-muted">Tempi senza il traffico.</p>
+          {trip.attribution && <p className="text-xs text-fg-muted">Strade: {trip.attribution}</p>}
           {trip.map_style && <MapArea trip={trip} incognito={incognito} />}
         </>
       )}

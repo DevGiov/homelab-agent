@@ -74,7 +74,8 @@ describe('la scheda di un viaggio', () => {
     expect(map.options.locale['Map.Title']).toBe('Mappa del viaggio');
     expect(map.rotation).toBe(false);
     // Attribuzione sempre aperta, e solo testo
-    expect(map.options.attributionControl).toEqual({ compact: false, customAttribution: '© &#60;img src=x onerror=alert(1)&#62;' });
+    expect(map.options.attributionControl).toEqual({ compact: false });
+    expect(screen.getByText('Strade: © <img src=x onerror=alert(1)>')).toBeTruthy();
     expect(map.options.container.className).toContain('h-60 w-full');
     expect(screen.getByRole('group', { name: 'Mappa: Borgofinto → Valcerta' })).toBeTruthy();
     expect(map.options.bounds.points).toContainEqual([11.4, 45]);
