@@ -5,3 +5,7 @@ export function randomHex(bytes: number): string {
 
 /** L'id di una conversazione nuova. Il solo millisecondo non basta: due aperte nello stesso istante sarebbero la stessa. */
 export const newThreadId = (): string => `thread_${Date.now()}_${randomHex(6)}`;
+
+/** L'id di un messaggio creato dalla pagina. Come per le conversazioni: due dello stesso millisecondo si confonderebbero, e
+ * togliere o aggiornare l'uno toccherebbe anche l'altro. */
+export const newMessageId = (prefix: string): string => `${prefix}_${Date.now()}_${randomHex(4)}`;
