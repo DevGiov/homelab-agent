@@ -34,3 +34,14 @@
 ## 5. Prove
 
 Ogni «solo», «mai» e «non» ha un test. Backend: `tests/test_trips.py`. Frontend: scheda con e senza mappa, viaggio cambiato, eliminato, servizio non configurato o spento, incognito, link non valido, doppioni.
+
+## 6. Come è stato costruito (31/12/2026)
+
+Sul ramo `x1-card`. Provato con il frontend compilato, servito con la CSP di `nginx.conf`, il backend vero e un Horizon finto, in Chromium senza finestra; non ancora provato dal vivo, con lo sfondo vero o su un telefono.
+
+- **Server**: [`app/trips/horizon.py`](../../backend/app/trips/horizon.py) e la route [`trips.py`](../../backend/app/api/routes/trips.py). I 10 secondi valgono per tutta la lettura, viaggio e stile insieme. I 3 MB si contano sui byte ricevuti. Anche uno stile che non è un indirizzo `http` o `https`, o delle impostazioni che mancano, sono 502 (mai «eliminato»). Un filtro toglie dal log di `httpx` le richieste di un viaggio, il cui indirizzo basta ad aprirlo; il log degli accessi del backend registra ancora `/v1/trips/<id>`.
+- **Frontend**: [`TripCards.tsx`](../../frontend/src/components/chat/TripCards.tsx) (quali viaggi), [`TripCard.tsx`](../../frontend/src/components/chat/TripCard.tsx) (la scheda), [`TripMap.tsx`](../../frontend/src/components/chat/TripMap.tsx) (la mappa). Scheda e mappa sono pezzi a parte: il caricamento iniziale cresce di circa 1,7 kB (0,9 kB compressi), la mappa pesa circa 1 MB più 0,5 MB di worker e si scarica solo quando serve.
+- **Il viaggio com'è adesso**: ogni scheda che compare lo rilegge, e ciò che arriva aggiorna tutte le schede dello stesso viaggio nella pagina. Un'eliminazione fatta in Horizon si vede alla rilettura successiva.
+- **Senza indirizzo o senza Horizon**: la scheda ha il titolo letto dal turno e il link; con Horizon spento aggiunge che il viaggio non si può leggere.
+- **Scelte dove il contratto taceva**: chiusa (da 5 tappe), la scheda mostra partenza, arrivo e le tappe da controllare. Mostra anche l'avviso di arrivo in ritardo, l'ordine cambiato, la sosta e il tratto dal punto precedente (con più di due tappe). La mappa non si ruota. Lo sfondo che non arriva entro 15 secondi lascia le tappe.
+- **CSP**: `connect-src 'self' https://tiles.openfreemap.org` e `worker-src 'self' blob:`, anche sui file di `/assets/` perché un worker segue la CSP del proprio file. Prima la pagina non limitava le connessioni: ora un'installazione compilata con un `VITE_API_BASE` su un'altra origine non funzionerebbe senza aggiungerla.
