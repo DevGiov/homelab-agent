@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from typing import Annotated, Any, List, Optional, Tuple
+from typing import Annotated, Any, Dict, List, Optional, Tuple
 
 import httpx
 from pydantic import BaseModel, Field, HttpUrl, TypeAdapter
@@ -24,26 +24,31 @@ _TRIPS = "/api/v1/trips/"
 TRIP_ID = re.compile(r"[0-9a-f]{16}")
 # Il tool che dà un viaggio: il nome del server MCP non è fisso, conta ciò che segue (la stessa regola della scheda)
 TRIP_TOOL = re.compile(r"__trip_(plan|update|get)$")
+# (id del viaggio, server MCP che lo ha dato)
+Planned = Tuple[str, str]
 
 
-def trips_in(steps: Any) -> List[str]:
-    """Gli id dei viaggi calcolati, cambiati o riletti in questi passi, dal più vecchio: gli stessi che fanno nascere la scheda."""
-    found: List[str] = []
+def trips_in(steps: Any) -> List[Planned]:
+    """I viaggi calcolati, cambiati o riletti in questi passi, dal più vecchio: gli stessi che fanno nascere la scheda."""
+    found: Dict[str, str] = {}
     for step in steps if isinstance(steps, list) else []:
-        if not isinstance(step, dict) or not TRIP_TOOL.search(str(step.get("tool_name") or "")):
+        tool = TRIP_TOOL.search(str(step.get("tool_name") or "")) if isinstance(step, dict) else None
+        if not tool:
             continue
         result = step.get("result", step.get("output"))
         trip_id = result.get("trip_id") if isinstance(result, dict) and not result.get("error") else None
         if isinstance(trip_id, str) and TRIP_ID.fullmatch(trip_id):
-            found = [t for t in found if t != trip_id] + [trip_id]
-    return found
+            found.pop(trip_id, None)
+            found[trip_id] = tool.string[:tool.start()]
+    return list(found.items())
 
 
-def with_trip_note(text: str, trip_ids: List[str]) -> str:
+def with_trip_note(text: str, trips: List[Planned]) -> str:
     """Come l'agente rilegge una risposta con un viaggio: i risultati degli strumenti restano nel loro turno, e senza l'id un
     cambio diventa un viaggio nuovo."""
-    return "\n".join([text, *(f"[Viaggio di questa risposta: trip_id {t}. Per cambiarlo aggiorna questo, non farne uno nuovo.]"
-                              for t in trip_ids)])
+    return "\n".join([text, *(f"[Viaggio di questa risposta: trip_id {trip_id}. Per cambiarlo, anche solo l'ora, usa "
+                              f"{server}__trip_update con questo id: un viaggio nuovo lascerebbe il vecchio in calendario.]"
+                              for trip_id, server in trips)])
 
 
 class TripError(Exception):

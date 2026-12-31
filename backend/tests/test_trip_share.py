@@ -376,14 +376,14 @@ def test_a_later_turn_rereads_which_trip_an_answer_was_about():
     said(thread, step("horizon__trip_update", OTHER), {"step_id": 2, "tool_name": "calendar_delete_event", "args": {},
         "approval_required": True, "request_id": "apr_1", "question": "Elimino l'evento?"})
     first, second, third = (m["content"] for m in thread_store.get_history(thread) if m["role"] == "assistant")
-    assert f"trip_id {TRIP_ID}" in first and OTHER not in first
+    assert f"trip_id {TRIP_ID}" in first and "horizon__trip_update" in first and OTHER not in first
     assert "trip_id" not in second
     assert "Elimino l'evento?" in third and f"trip_id {OTHER}" in third
 
 
 def test_an_incognito_chat_rereads_it_too():
     thread = f"t-trip-{uuid.uuid4().hex[:8]}"
-    incognito_store.add(thread, "assistant", "Tre ore.", tag={"label": "private"}, trips=[TRIP_ID])
+    incognito_store.add(thread, "assistant", "Tre ore.", tag={"label": "private"}, trips=[(TRIP_ID, "mappe")])
     incognito_store.add(thread, "assistant", "Prego.", tag={"label": "private"}, trips=[])
     assert [f"trip_id {TRIP_ID}" in m["content"] for m in incognito_store.history(thread)] == [True, False]
     incognito_store.delete(thread)

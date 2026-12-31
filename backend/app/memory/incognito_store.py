@@ -74,7 +74,7 @@ def _chat(thread_id: str) -> Optional[_Chat]:
 
 def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: Optional[str] = None,
         tool_used: Optional[str] = None, chosen: bool = False, ui_blocks: Optional[List[Dict[str, Any]]] = None,
-        awaiting: bool = False, trips: Optional[List[str]] = None) -> None:
+        awaiting: bool = False, trips: Optional[List[horizon.Planned]] = None) -> None:
     """Un messaggio in fondo alla conversazione (che nasce con il primo). `tag`: l'etichetta decisa dal server.
     Si tiene anche se vuoto, perché il client conta i messaggi (`truncate`); la cronologia lo salta."""
     with _lock:

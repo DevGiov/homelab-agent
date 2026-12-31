@@ -367,8 +367,12 @@ class ToolRegistryManager:
                     self._record_effects(tool_name, args, result, before, call_tag)
                 return result
 
-        return {"error": f"Tool '{tool_name}' non trovato o non consentito nei registry: {allowed_registries}",
-                "tool_not_found": True}
+        error = f"Tool '{tool_name}' non trovato o non consentito nei registry: {allowed_registries}"
+        # Il modello scrive a volte un tool MCP senza il server: gli si dice il nome, non si esegue al suo posto
+        meant = [t["name"] for t in self.get_tools_for_mode(allowed_registries) if t["name"].endswith(f"__{tool_name}")]
+        if len(meant) == 1:
+            error += f". Il nome completo è '{meant[0]}': richiamalo con quello"
+        return {"error": error, "tool_not_found": True}
 
     # --- Modalità auto (W15) ------------------------------------------------------------------------
 

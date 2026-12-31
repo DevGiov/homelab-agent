@@ -96,3 +96,14 @@ class TestModesAndRegistries(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_a_tool_written_without_its_server_is_told_its_name(monkeypatch):
+    """Si suggerisce soltanto, e solo quando non c'è dubbio: niente parte con un nome che nessuno ha chiamato."""
+    manager = get_registry_manager()
+    names = ["mappe__trip_update", "uno__search", "due__search"]
+    monkeypatch.setattr(manager, "get_tools_for_mode", lambda allowed: [{"name": n} for n in names])
+    told = manager.execute_tool("trip_update", {}, ["mcp"])
+    assert told["tool_not_found"] and "'mappe__trip_update'" in told["error"]
+    assert "nome completo" not in manager.execute_tool("search", {}, ["mcp"])["error"]
+    assert "nome completo" not in manager.execute_tool("update", {}, ["mcp"])["error"]
