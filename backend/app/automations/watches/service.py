@@ -5,9 +5,10 @@ adesso» passa dalla stessa strada. Nei log vanno l'id dell'avviso e l'esito, ma
 import logging
 import random
 import threading
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from app.automations.watches import judge, notice, sources, store
 from app.automations.watches.items import (
@@ -17,6 +18,7 @@ from app.automations.watches.items import (
     Item,
     Reading,
     alert_level,
+    is_price,
     number_of,
     numeric_fields,
     read,
@@ -42,6 +44,11 @@ CREATION_WAIT_SECONDS = 60.0
 CREATION_JUDGE_SECONDS = 30.0
 BY_HAND_JUDGE_SECONDS = 20.0
 CHECKS_PER_TICK = 10
+JUDGED_PER_CHECK = 8
+INVALID_ANSWERS = 3
+SILENT_SOURCE = timedelta(days=3)
+SHOWN = 10
+TOO_LONG = "la pagina è troppo lunga per valutarla con una condizione a parole"
 PHONE = "telegram"
 
 BELOW, ABOVE = "below", "above"
@@ -49,11 +56,11 @@ LOCK = threading.Lock()
 
 
 class WatchError(Exception):
-    """Un rifiuto, con un codice e lo stato HTTP per la pagina."""
+    """Un rifiuto, con un codice e lo stato HTTP per la pagina. `untrusted`: il messaggio cita la fonte."""
 
-    def __init__(self, message: str, code: str = "invalid", status: int = 422):
+    def __init__(self, message: str, code: str = "invalid", status: int = 422, *, untrusted: bool = False):
         super().__init__(message)
-        self.message, self.code, self.status = message, code, status
+        self.message, self.code, self.status, self.untrusted = message, code, status, untrusted
 
 
 @dataclass(frozen=True)
@@ -65,6 +72,7 @@ class Order:
     field: str = ""
     op: str = ""
     value: Optional[float] = None
+    currency: str = "EUR"
     condition: str = ""
     every_minutes: Optional[int] = None
     days: int = DAYS
@@ -85,16 +93,16 @@ def every_text(minutes: int) -> str:
 def rule_text(watch: Mapping[str, Any]) -> str:
     """La condizione in parole; vuota se conta ogni novità."""
     number = (f"{notice.field_name(watch['field'])} {'sotto' if watch['op'] == BELOW else 'sopra'} {notice.number(watch['value'])}"
-              if watch["op"] else "")
+              f"{' ' + notice.money(watch['currency']) if is_price(watch['field']) else ''}" if watch["op"] else "")
     return "; ".join(filter(None, (number, notice.clean(watch["condition"], 300))))
 
 
 # --- Creazione --------------------------------------------------------------------------------------
 
 def _same(order: Order) -> Optional[Dict[str, Any]]:
-    wanted = (order.tool, dict(order.args), order.field, order.op, order.value, order.condition)
+    wanted = (order.tool, dict(order.args), order.field, order.op, order.value, order.currency, order.condition)
     return next((w for w in store.all_watches() if w["status"] == store.ACTIVE
-                 and (w["tool"], w["args"], w["field"], w["op"], w["value"], w["condition"]) == wanted), None)
+                 and (w["tool"], w["args"], w["field"], w["op"], w["value"], w["currency"], w["condition"]) == wanted), None)
 
 
 def precheck(order: Order) -> str:
@@ -130,19 +138,24 @@ def create(order: Order, tag: Tag, *, exit_capability: Optional[str] = None,
     finally:
         LOCK.release()
     reading = read(result)
+    if reading.error and reading.silent:  # fonti che adesso non rispondono: la loro prima risposta varrà come questa prova
+        reading = replace(reading, error="")
     if reading.error:
-        raise WatchError(f"L'avviso non è stato creato, perché la prova non è riuscita: {notice.clean(reading.error, 200)}", "trial_failed")
+        raise WatchError(f"L'avviso non è stato creato, perché la prova non è riuscita: {notice.clean(reading.error, 200)}",
+                         "trial_failed", untrusted=True)
     if reading.shape == STATE and not (order.op or order.condition or order.tool == sources.PAGE):
         raise WatchError("Questo risultato non è un elenco di cose nuove: serve una condizione, in `condition` o con un numero.",
                          "condition_needed")
+    if _too_long(order.condition, reading):
+        raise WatchError(f"L'avviso non è stato creato: {TOO_LONG}.", "too_long")
     if order.op:
-        _require_number(reading, order.field)
+        _require_number(order, reading)
     kind = sources.kind_of(order.tool, reading)
     limits = sources.KINDS[kind]
     every = min(max(order.every_minutes or limits.usual, limits.least), MAX_EVERY_MINUTES)
     row = {**draft, "what": order.what, "server_key": server_key, "kind": kind,
            "shape": STATE if reading.shape == STATE else LIST, "field": order.field, "op": order.op, "value": order.value,
-           "condition": order.condition, "thread_id": thread_id, "every_minutes": every, "status": store.ACTIVE,
+           "currency": order.currency, "sources": _heard({}, reading, now)[0], "condition": order.condition, "thread_id": thread_id, "every_minutes": every, "status": store.ACTIVE,
            "created_at": store.stamp(now), "expires_at": store.stamp(now + timedelta(days=min(max(order.days, 1), MAX_DAYS))),
            "next_check_at": store.stamp(_later(now, every)), "last_check_at": store.stamp(now), "last_outcome": "created",
            "last_detail": notice.clean(reading.detail, 200), "found_label": _label(draft, result)}
@@ -151,29 +164,42 @@ def create(order: Order, tag: Tag, *, exit_capability: Optional[str] = None,
     watch_id = store.insert(row)
     watch = store.get(watch_id)
     if reading.shape != STATE:
-        at = store.stamp(now)
-        store.save_items(watch_id, [_item_row(watch, i, store.SEEN if _number_fits(watch, i.data) is False else store.TOLD, at)
-                                    for i in reading.items], now)
+        store.save_items(watch_id, [_already_there(watch, i, now) for i in reading.items], now)
     logger.info(f"Avviso {watch_id} creato ({order.tool}, ogni {every} minuti)")
     return watch, reading
 
 
-def _require_number(reading: Reading, name: str) -> None:
-    data = [i.data for i in reading.items] if reading.shape != STATE else [reading.state]
-    if data and not any(number_of(d, name) is not None for d in data):
-        known = ", ".join(f"`{f}`" for f in numeric_fields(reading)) or "nessuno"
-        raise WatchError(f"Nei risultati non c'è un numero nel campo `{notice.clean(name, 40)}`. Campi con un numero: {known}.",
-                         "unknown_field")
+def _too_long(condition: str, reading: Reading) -> bool:
+    return bool(condition) and reading.shape == STATE and len(reading.state_text) > judge.MAX_CHARS
+
+
+def _value(watch: Mapping[str, Any], data: Any) -> Optional[float]:
+    """Il numero della condizione. Uno della casa lo scrive un programma: «21.375» lì non è ambiguo."""
+    return number_of(data, watch["field"], measure=watch["tool"] == sources.HOME)
+
+
+def _unreadable(watch: Mapping[str, Any], reading: Reading) -> bool:
+    """La condizione ha un numero e in tutta la risposta non se ne legge uno: non è «niente di nuovo»."""
+    data = [reading.state] if reading.shape == STATE else [i.data for i in reading.items]
+    return bool(watch["op"] and data) and all(_value(watch, d) is None for d in data)
+
+
+def _require_number(order: Order, reading: Reading) -> None:
+    if _unreadable({"op": order.op, "field": order.field, "tool": order.tool}, reading):
+        known = ", ".join(f"`{notice.clean(f, 40)}`" for f in numeric_fields(reading)) or "nessuno"
+        raise WatchError(f"Nei risultati non c'è un numero nel campo `{notice.clean(order.field, 40)}`. Campi con un numero: {known}.",
+                         "unknown_field", untrusted=True)
 
 
 def _state_now(order: Order, reading: Reading) -> Optional[int]:
     """Se lo stato di adesso soddisfa già la condizione; None se non si sa ancora."""
-    if order.op and not _compare(number_of(reading.state, order.field), order.op, order.value):
+    value = _value({"field": order.field, "tool": order.tool}, reading.state) if order.op else None
+    if order.op and not _compare(value, order.op, order.value):
         return 0
     if not order.condition:
         return int(bool(order.op))
     try:
-        return int(bool(judge.judge(order.what, order.condition, [reading.state_text], seconds=CREATION_JUDGE_SECONDS)[0]))
+        return int(bool(judge.judge(order.what, order.condition, reading.state_text, seconds=CREATION_JUDGE_SECONDS)[0]))
     except judge.NotJudged:
         return None
 
@@ -211,15 +237,40 @@ def _compare(number: Optional[float], op: str, value: Optional[float]) -> bool:
     return number is not None and value is not None and (number < value if op == BELOW else number > value)
 
 
-def _number_fits(watch: Mapping[str, Any], data: Any) -> Optional[bool]:
-    """None se la condizione non ha un numero."""
-    return _compare(number_of(data, watch["field"]), watch["op"], watch["value"]) if watch["op"] else None
+def _number_fits(watch: Mapping[str, Any], item: Item) -> Optional[bool]:
+    """None se la condizione non ha un numero. Un prezzo in un'altra valuta non si confronta: passa, e il messaggio lo dice."""
+    if not watch["op"]:
+        return None
+    value = _value(watch, item.data)
+    return True if value is not None and notice.foreign(watch, item.currency) else _compare(value, watch["op"], watch["value"])
 
 
-def _item_row(watch: Mapping[str, Any], item: Item, state: str, told_at: Optional[str] = None, judged: int = 0) -> Dict[str, Any]:
-    return {"key": item.key, "state": state, "title": item.title, "url": item.url, "source": item.source, "data": item.text,
-            "fingerprint": item.fingerprint, "judged": judged, "told_at": told_at if state == store.TOLD else None,
-            "value": number_of(item.data, watch["field"]) if watch["op"] else None}
+def _item_row(watch: Mapping[str, Any], item: Item, state: str, **more: Any) -> Dict[str, Any]:
+    return {"key": item.key, "state": state, "title": item.title, "url": item.url, "source": item.source,
+            "data": item.text if state == store.PENDING else "", "fingerprint": item.fingerprint, "currency": item.currency,
+            "value": _value(watch, item.data) if watch["op"] else None, **more}
+
+
+def _already_there(watch: Mapping[str, Any], item: Item, now: datetime) -> Dict[str, Any]:
+    """Una voce della prima risposta di una fonte: non è una novità."""
+    fits = _number_fits(watch, item) is not False
+    return _item_row(watch, item, store.TOLD if fits else store.SEEN, baseline=1, told_at=store.stamp(now) if fits else None)
+
+
+def _heard(known: Mapping[str, Any], reading: Reading, now: datetime) -> Tuple[Dict[str, Any], List[str], List[str]]:
+    """Le fonti di una ricerca dopo questa risposta: (com'è ognuna, chi risponde per la prima volta, chi tace da troppo mentre
+    le altre rispondono). Di ognuna: se ha mai risposto, quando l'ultima volta (o da quando la si aspetta), se si è già detto."""
+    table = {name: dict(row) for name, row in known.items()}
+    first = [name for name in reading.answered if not table.get(name, {}).get("answered")]
+    for name in reading.answered:
+        table[name] = {"answered": True, "at": store.stamp(now), "told": False}
+    for name in reading.silent:
+        table.setdefault(name, {"answered": False, "at": store.stamp(now), "told": False})
+    lost = [name for name, row in table.items() if name not in reading.answered and not row["told"]
+            and now - datetime.fromisoformat(row["at"]) >= SILENT_SOURCE]
+    for name in lost:
+        table[name]["told"] = True
+    return table, first, lost
 
 
 def _is_lesser_alert(item: Item, known: Mapping[str, Any]) -> bool:
@@ -231,25 +282,31 @@ def _is_lesser_alert(item: Item, known: Mapping[str, Any]) -> bool:
     return any(o and o[0] == alert[0] and o[1] >= alert[1] for o in others)
 
 
-def _absorb_list(watch: Dict[str, Any], reading: Reading, now: datetime) -> None:
+def _absorb_list(watch: Dict[str, Any], reading: Reading, now: datetime, first: Sequence[str] = ()) -> None:
+    """`first`: le fonti alla loro prima risposta."""
     known = {r["key"]: r for r in store.items(watch["id"])}
     too_old = datetime.fromisoformat(watch["created_at"]) - OLD
     rows = []
     for item in reading.items:
         before = known.get(item.key)
         if before and before["state"] in (store.TOLD, store.FITS):
-            rows.append({**before})  # si è visto anche adesso; ciò che si è detto resta com'era
+            rows.append(before)  # si è visto anche adesso; ciò che si è detto resta com'era
             continue
-        number = _number_fits(watch, item.data)
+        if item.source in first:
+            known[item.key] = _already_there(watch, item, now)
+            rows.append(known[item.key])
+            continue
+        number, same = _number_fits(watch, item), bool(before) and before["fingerprint"] == item.fingerprint
         if number is False or (number is None and item.at and item.at < too_old) or _is_lesser_alert(item, known):
-            state, judged = store.SEEN, 0
+            state = store.SEEN
         elif not watch["condition"]:
-            state, judged = store.FITS, 0
-        elif before and before["judged"] and before["fingerprint"] == item.fingerprint:
-            state, judged = store.SEEN, 1
+            state = store.FITS
+        elif before and same and (before["judged"] or before["state"] in (store.PENDING, store.UNJUDGED)):
+            rows.append(before)  # già giudicata, in attesa, o che non si è saputa valutare
+            continue
         else:
-            state, judged = store.PENDING, 0
-        known[item.key] = _item_row(watch, item, state, judged=judged)
+            state = store.PENDING
+        known[item.key] = _item_row(watch, item, state)
         rows.append(known[item.key])
     store.save_items(watch["id"], rows, now)
 
@@ -257,7 +314,7 @@ def _absorb_list(watch: Dict[str, Any], reading: Reading, now: datetime) -> None
 def _absorb_state(watch: Dict[str, Any], reading: Reading, now: datetime) -> None:
     fresh = {"state_print": reading.state_print}
     if watch["op"]:
-        value = number_of(reading.state, watch["field"])
+        value = _value(watch, reading.state)
         if not _compare(value, watch["op"], watch["value"]) or not watch["condition"]:
             _state_becomes(watch, _compare(value, watch["op"], watch["value"]), "", now, value)
             store.delete_item(watch["id"], store.STATE_KEY)
@@ -268,9 +325,8 @@ def _absorb_state(watch: Dict[str, Any], reading: Reading, now: datetime) -> Non
         if changed:
             _tell_state(watch, "", now)
     elif changed or watch["state_fits"] is None:
-        row = {"key": store.STATE_KEY, "state": store.PENDING, "title": "", "url": "", "source": "", "data": reading.state_text,
-               "fingerprint": reading.state_print, "judged": 0, "told_at": None,
-               "value": number_of(reading.state, watch["field"]) if watch["op"] else None}
+        row = {"key": store.STATE_KEY, "state": store.PENDING, "title": "la risposta di adesso", "data": reading.state_text,
+               "fingerprint": reading.state_print, "value": _value(watch, reading.state) if watch["op"] else None}
         store.save_items(watch["id"], [row], now)
     store.update(watch["id"], **fresh)
 
@@ -288,33 +344,37 @@ def _tell_state(watch: Mapping[str, Any], why: str, now: datetime, value: Option
     title = why or ("la pagina è cambiata" if page and not rule_text(watch) else rule_text(watch))
     store.save_items(watch["id"], [{
         "key": f"{store.STATE_KEY}:{now.isoformat()}", "state": store.FITS, "title": title[:300],
-        "url": str(watch["args"].get("url") or "") if page else "", "source": "", "data": "", "fingerprint": "", "judged": 1,
-        "value": value, "told_at": None}], now)
+        "url": str(watch["args"].get("url") or "") if page else "", "judged": 1, "value": value}], now)
 
 
 def _settle_pending(watch: Dict[str, Any], now: datetime, seconds: float) -> bool:
-    """Il giudizio del modello su ciò che aspetta. False se ne resta: si riprova tra poco, senza richiamare la fonte."""
-    waiting = store.items(watch["id"], store.PENDING)
-    try:
-        for start in range(0, len(waiting), judge.BATCH):
-            batch = waiting[start:start + judge.BATCH]
-            fits, why = judge.judge(watch["what"], watch["condition"], [i["data"] for i in batch], seconds=seconds)
-            if batch[0]["key"] == store.STATE_KEY:
-                store.delete_item(watch["id"], store.STATE_KEY)
-                _state_becomes(watch, bool(fits), why, now, batch[0]["value"])
-                continue
-            good = {batch[n]["key"] for n in fits}
-            store.set_state(watch["id"], list(good), store.FITS, judged=1)
-            store.set_state(watch["id"], [i["key"] for i in batch if i["key"] not in good], store.SEEN, judged=1)
-    except judge.NotJudged:
-        since = watch["waiting_since"] or store.stamp(now)
-        store.update(watch["id"], next_judge_at=store.stamp(now + JUDGE_RETRY), waiting_since=since)
-        if now - datetime.fromisoformat(since) >= MODEL_WAIT and not watch["trouble_told"]:
-            _trouble(watch, notice.no_model(watch, int(MODEL_WAIT.total_seconds() // 3600)))
-        return False
-    if watch["next_judge_at"] or watch["waiting_since"]:
-        store.update(watch["id"], next_judge_at=None, waiting_since=None)
-    return True
+    """Il giudizio del modello su ciò che aspetta, una voce per volta e al più `JUDGED_PER_CHECK`, in `seconds` in tutto. False
+    se ne resta: si riprova tra poco, senza richiamare la fonte. Una risposta non valida conta solo per la sua voce."""
+    ends, blocked = time.monotonic() + seconds, False
+    for item in store.items(watch["id"], store.PENDING, JUDGED_PER_CHECK):
+        left = ends - time.monotonic()
+        if left <= 0:
+            break
+        try:
+            fits, why = judge.judge(watch["what"], watch["condition"], item["data"], seconds=left)
+        except judge.NotJudged as e:
+            attempts = item["attempts"] + (not e.waiting)
+            store.tried(watch["id"], item["key"], now, attempts, store.UNJUDGED if attempts >= INVALID_ANSWERS else store.PENDING)
+            if e.waiting:
+                blocked = True
+                break
+            continue
+        if item["key"] == store.STATE_KEY:
+            store.delete_item(watch["id"], store.STATE_KEY)
+            _state_becomes(watch, fits, why, now, item["value"])
+        else:
+            store.set_state(watch["id"], [item["key"]], store.FITS if fits else store.SEEN, judged=1)
+    waiting = bool(store.items(watch["id"], store.PENDING, 1))
+    since = (watch["waiting_since"] or store.stamp(now)) if blocked else None
+    store.update(watch["id"], next_judge_at=store.stamp(now + JUDGE_RETRY) if waiting else None, waiting_since=since)
+    if since and now - datetime.fromisoformat(since) >= MODEL_WAIT and not watch["trouble_told"]:
+        _trouble(watch, notice.no_model(watch, int(MODEL_WAIT.total_seconds() // 3600)))
+    return not waiting
 
 
 def _notify(watch: Mapping[str, Any], text: str, tag: Tag, withheld: str) -> None:
@@ -337,30 +397,37 @@ def _own_tag(watch: Mapping[str, Any]) -> Tag:
     return Tag.from_dict(watch["tag"])
 
 
+def _found_tag(watch: Mapping[str, Any]) -> Tag:
+    """L'etichetta di un messaggio che cita la fonte: gli argomenti e l'ultimo risultato."""
+    label = (store.get(watch["id"]) or watch)["found_label"]
+    return flows.join(_own_tag(watch), flows.tag_of(label, f"tool:{watch['tool']}", untrusted=True))
+
+
 def _trouble(watch: Dict[str, Any], text: str) -> None:
     watch["trouble_told"] = 1
     store.update(watch["id"], trouble_told=1)
     _notify(watch, text, _own_tag(watch), notice.WITHHELD_TROUBLE)
 
 
-def _deliver(watch: Dict[str, Any], now: datetime) -> int:
-    """Un messaggio per tutto ciò che c'è da dire, entro il limite del giorno. Si segna «detto» prima di mandarlo."""
+def _deliver(watch: Dict[str, Any], now: datetime, *, last: bool = False) -> int:
+    """Un messaggio per tutto ciò che c'è da dire, entro il limite del giorno; `last`: l'avviso si chiude, e il limite non vale.
+    Si segna «detto» prima di mandarlo."""
     ready = store.items(watch["id"], store.FITS)
     current = store.get(watch["id"])
     if not ready or current is None or current["status"] != store.ACTIVE:
         return 0
     today = local_date(now)
     sent = current["notices"] if current["notices_day"] == today else 0
-    if sent >= NOTICES_PER_DAY:
+    if sent >= NOTICES_PER_DAY and not last:
         return 0
     store.set_state(watch["id"], [i["key"] for i in ready], store.TOLD, told_at=store.stamp(now))
     store.update(watch["id"], notices_day=today, notices=sent + 1)
-    tag = flows.join(_own_tag(watch), flows.tag_of(current["found_label"], f"tool:{watch['tool']}", untrusted=True))
-    _notify(current, notice.found(watch, ready), tag, notice.WITHHELD)
+    _notify(current, notice.found(watch, ready), _found_tag(watch), notice.WITHHELD)
     return len(ready)
 
 
-def _halt(watch: Dict[str, Any], reason: str) -> None:
+def _halt(watch: Dict[str, Any], reason: str, now: datetime) -> None:
+    _deliver(watch, now, last=True)
     logger.info(f"Avviso {watch['id']} fermato")
     store.update(watch["id"], status=store.HALTED, reason=reason, last_outcome="halted", last_detail="")
     _notify(watch, notice.halted(watch, reason), _own_tag(watch), notice.WITHHELD_TROUBLE)
@@ -382,12 +449,12 @@ def _check(watch: Dict[str, Any], now: datetime, seconds: float = judge.WAIT_SEC
     try:
         server_key = sources.check(watch["tool"], watch["args"])
     except sources.SourceProblem as e:
-        return _failed(watch, "lo strumento adesso non c'è", now) if e.gone else _halt(watch, e.reason)
+        return _failed(watch, "lo strumento adesso non c'è", now) if e.gone else _halt(watch, e.reason, now)
     if server_key != watch["server_key"]:
-        return _halt(watch, "dietro lo strumento adesso c'è un altro servizio")
+        return _halt(watch, "dietro lo strumento adesso c'è un altro servizio", now)
     needed = sources.exit_needed(watch["tool"], watch["args"], _own_tag(watch))
     if needed and needed != watch["exit_capability"]:
-        return _halt(watch, "la fonte non può più ricevere i dati di questa ricerca")
+        return _halt(watch, "la fonte non può più ricevere i dati di questa ricerca", now)
     try:  # il risultato lo legge solo il modello di casa, anche se il predefinito è un altro
         with providers.use_provider(providers.fallback_provider_name()):
             result = _call(watch, watch["what"])
@@ -400,16 +467,25 @@ def _check(watch: Dict[str, Any], now: datetime, seconds: float = judge.WAIT_SEC
         return None  # eliminato durante la lettura
     if not reading.error and reading.shape != EMPTY and reading.shape != watch["shape"]:
         reading = Reading(error="la fonte risponde in una forma diversa da prima")
-    if not reading.error and watch["shape"] == STATE and (reading.shape == EMPTY or (
-            watch["op"] and number_of(reading.state, watch["field"]) is None)):
+    if not reading.error and watch["shape"] == STATE and reading.shape == EMPTY:
         reading = Reading(error="nella risposta manca il dato da controllare")
+    if not reading.error and _unreadable(watch, reading):
+        reading = Reading(error=f"nella risposta non si legge il numero da controllare ({notice.field_name(watch['field'])})")
+    if not reading.error and _too_long(watch["condition"], reading):
+        reading = Reading(error=TOO_LONG)
     if reading.error:
         return _failed(watch, reading.error, now)
 
     if watch["shape"] == STATE:
         _absorb_state(watch, reading, now)
     else:
-        _absorb_list(watch, reading, now)
+        table, first, lost = _heard(watch["sources"], reading, now)
+        _absorb_list(watch, reading, now, first)
+        store.save_sources(watch["id"], table)
+        for name in lost:
+            _notify(watch, notice.silent_source(watch, name, SILENT_SOURCE.days), _found_tag(watch), notice.WITHHELD_TROUBLE)
+        if first and not reading.detail:
+            reading = replace(reading, detail=f"prima risposta di {', '.join(first)}: ciò che c'era conta come già visto")
     kind = sources.kind_of(watch["tool"], reading if reading.items else None) if watch["kind"] != "unofficial" else watch["kind"]
     every = max((store.get(watch["id"]) or watch)["every_minutes"], sources.KINDS[kind].least)
     store.update(watch["id"], failures=0, kind=kind, every_minutes=every, next_check_at=store.stamp(_later(now, every)),
@@ -431,6 +507,7 @@ def _conclude(watch: Dict[str, Any], now: datetime, seconds: float) -> None:
 def _step(now: datetime) -> bool:
     """Una cosa da fare. False se non c'era niente."""
     if watch := store.next_expired(now):
+        _deliver(watch, now, last=True)
         store.update(watch["id"], status=store.EXPIRED, last_outcome="expired")
         _notify(watch, notice.expired(watch), _own_tag(watch), notice.WITHHELD_TROUBLE)
         return True
@@ -554,12 +631,18 @@ def running() -> bool:
     return get_scheduler().is_running
 
 
-def found_items(watch: Mapping[str, Any], limit: int = 10) -> List[Dict[str, Any]]:
-    """Le voci già dette, dalla più recente. `at_creation`: c'erano già quando l'avviso è nato."""
-    return [{"title": notice.clean(i["title"], 200), "url": i["url"] if notice.host(i["url"]) else "",
-             "site": notice.host(i["url"]) or notice.clean(i["source"], 60), "value": i["value"], "told_at": i["told_at"],
-             "at_creation": i["told_at"] == watch["created_at"]}
-            for i in store.items(watch["id"], store.TOLD, limit)]
+def _shown(watch: Mapping[str, Any], item: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"title": notice.clean(item["title"], 200), "url": item["url"] if notice.host(item["url"]) else "",
+            "site": notice.host(item["url"]) or notice.clean(item["source"], 60), "value": item["value"],
+            "currency": notice.money(item["currency"]), "other_currency": notice.foreign(watch, item["currency"]),
+            "told_at": item["told_at"], "at_creation": bool(item["baseline"])}
+
+
+def found_items(watch: Mapping[str, Any], limit: Optional[int] = None) -> List[Dict[str, Any]]:
+    """Le voci già dette, dalla più recente: almeno tutte quelle dell'ultimo messaggio. `at_creation`: c'erano già alla prima
+    risposta della loro fonte."""
+    limit = limit or max(SHOWN, store.last_told(watch["id"]))
+    return [_shown(watch, i) for i in store.items(watch["id"], store.TOLD, limit)]
 
 
 def view(watch: Mapping[str, Any]) -> Dict[str, Any]:
@@ -569,4 +652,5 @@ def view(watch: Mapping[str, Any]) -> Dict[str, Any]:
     return {**{k: watch[k] for k in keys}, "what": notice.clean(watch["what"], 160), "rule": rule_text(watch),
             "field": notice.field_name(watch["field"]), "reason": watch["reason"], "last_detail": watch["last_detail"],
             "min_minutes": sources.KINDS[watch["kind"]].least, "undelivered": bool(watch["undelivered"]),
-            "waiting": len(store.items(watch["id"], store.PENDING)), "found": found_items(watch)}
+            "waiting": len(store.items(watch["id"], store.PENDING)), "found": found_items(watch),
+            "unjudged": [_shown(watch, i) for i in store.items(watch["id"], store.UNJUDGED, SHOWN)]}

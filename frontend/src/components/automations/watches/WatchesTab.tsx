@@ -23,7 +23,9 @@ const checkedText = (watch: Watch) =>
       ? 'Il controllo non è riuscito: riproverò.'
       : watch.last_outcome === 'waiting_model'
         ? 'Ci sono risultati da valutare: aspetto il modello locale.'
-        : 'Controllato.';
+        : watch.status === 'halted'
+          ? `L'avviso si è fermato: ${watch.reason}.`
+          : 'Controllato.';
 
 /** Gli avvisi: che cosa si tiene d'occhio, ogni quanto, che cosa si è trovato. Aprirla vuol dire averli visti. */
 export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
@@ -67,7 +69,8 @@ export const WatchesTab: React.FC<WatchesTabProps> = ({ notify, confirm }) => {
     try {
       const updated = await work();
       setWatches((all) => all && all.map((w) => (w.id === updated.id ? updated : w)));
-      notify(updated.last_outcome === 'failed' && done === checkedText ? 'error' : 'success', done(updated));
+      const bad = done === checkedText && (updated.last_outcome === 'failed' || updated.status === 'halted');
+      notify(bad ? 'error' : 'success', done(updated));
       void load();
     } catch (err) {
       notify('error', formatApiError(err, "L'avviso non è cambiato."));

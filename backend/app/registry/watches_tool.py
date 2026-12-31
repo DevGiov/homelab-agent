@@ -7,7 +7,7 @@ import json
 from typing import Any, Dict, List, Mapping, Optional
 
 from app.automations.watches import notice, service, sources, store
-from app.automations.watches.items import STATE, Reading, parse_number
+from app.automations.watches.items import STATE, Reading, currency_code, parse_number
 from app.core.local_time import local_date, local_iso
 from app.memory import chat_modes
 from app.registry.base import BaseToolRegistry
@@ -45,6 +45,7 @@ class WatchesRegistry(BaseToolRegistry):
                                                            "esempio «price». Con `below` o `above`."},
                 "below": {"type": "number", "description": "Avvisa se `field` è sotto questo numero."},
                 "above": {"type": "number", "description": "Avvisa se `field` è sopra questo numero."},
+                "currency": {"type": "string", "description": "La valuta del limite, solo se l'utente ne dice una che non è l'euro: «USD»."},
                 "condition": {"type": "string", "description": "Solo se serve altro che la ricerca e il numero non dicono, in parole: "
                                                                "«in buone condizioni». Necessaria per uno stato o una previsione: "
                                                                "«prevista neve». Vuota: conta ogni novità."},
@@ -98,7 +99,7 @@ class WatchesRegistry(BaseToolRegistry):
 
 
 def _error(problem: service.WatchError) -> Dict[str, Any]:
-    return {"error": problem.message, "code": problem.code}
+    return {"error": problem.message, "code": problem.code, **({"untrusted": True} if problem.untrusted else {})}
 
 
 # --- Creazione --------------------------------------------------------------------------------------
@@ -123,9 +124,12 @@ def order_of(args: Mapping[str, Any]) -> service.Order:
     value = parse_number(limits[op]) if op else None
     if op and value is None:
         raise service.WatchError(f"`{op}` deve essere un numero.")
+    currency = currency_code(args.get("currency") or "EUR")
+    if not currency:
+        raise service.WatchError("`currency` è un codice di tre lettere, come USD; lasciala vuota per l'euro.")
     days = parse_number(args.get("days"))
     return service.Order(what=notice.clean(args.get("what"), 160), tool=str(args.get("tool") or "").strip(), args=watched,
-                         field=name[:60], op=op, value=value, condition=" ".join(str(args.get("condition") or "").split())[:300],
+                         field=name[:60], op=op, value=value, currency=currency, condition=" ".join(str(args.get("condition") or "").split())[:300],
                          every_minutes=_hours(args.get("every_hours")), days=int(days) if days and days >= 1 else service.DAYS)
 
 
@@ -160,13 +164,25 @@ def _create(args: Dict[str, Any]) -> Dict[str, Any]:
         out["message"] = f"C'è già un avviso uguale: controlla {out['every']}, fino al {until}."
     else:
         found = _now_found(watch, reading)
-        label = flows.join(label, Tag(Label.parse(watch["found_label"], Label.PRIVATE), bool(reading.items or reading.state)))
-        out.update(found, message=f"Avviso creato: controlla {out['every']}, fino al {until}. {found.pop('told')}")
+        label = flows.join(label, Tag(Label.parse(watch["found_label"], Label.PRIVATE),
+                                      bool(reading.items or reading.state or reading.silent)))
+        out.update(found, message=f"Avviso creato: controlla {out['every']}, fino al {until}. {found.pop('told')}{_not_yet(order, reading)}")
         if order.every_minutes and watch["every_minutes"] > order.every_minutes:
             out["message"] += " Più spesso di così questa fonte non si può controllare."
     if not service.running():
         out["message"] += " Attenzione: lo scheduler delle automazioni è spento, quindi per ora non controlla. Si accende dalle impostazioni."
     return {**out, "sensitivity": label.label.key, "untrusted": label.untrusted}
+
+
+def _not_yet(order: service.Order, reading: Reading) -> str:
+    """Ciò che la prova non ha potuto dire."""
+    said = ""
+    if reading.silent:
+        names = ", ".join(notice.clean(n, 40) for n in reading.silent)
+        said += f" Adesso non ha risposto: {names}. Ciò che c'è alla sua prima risposta conterà come già visto."
+    if order.op and reading.shape != STATE and not reading.items:
+        said += f" Non ho potuto verificare il campo «{notice.field_name(order.field)}», perché adesso non ci sono risultati."
+    return said
 
 
 def _now_found(watch: Mapping[str, Any], reading: Reading) -> Dict[str, Any]:
@@ -176,7 +192,7 @@ def _now_found(watch: Mapping[str, Any], reading: Reading) -> Dict[str, Any]:
             return {"told": "Avvisa quando la pagina cambia."}
         now = {1: "è già vera", 0: "non è vera"}.get(fits, "non si è ancora potuta valutare")
         return {"told": f"Adesso la condizione {now}. Avvisa quando diventa vera."}
-    present = [notice.clean(i["title"]) for i in store.items(watch["id"], store.TOLD)]
+    present = [notice.clean(i["title"]) for i in store.items(watch["id"], store.TOLD)][::-1]
     if not present:
         return {"told": "Adesso non c'è niente che vada bene. Avvisa quando compare."}
     count = "ce n'è già uno" if len(present) == 1 else f"ce ne sono già {len(present)}"
@@ -249,7 +265,8 @@ def approval_preview(args: Mapping[str, Any]) -> str:
         return json.dumps(dict(args), ensure_ascii=False, default=str)[:1500]
     kind = sources.KINDS[sources.kind_of(order.tool)]
     every = service.every_text(max(order.every_minutes or kind.usual, kind.least))
-    rule = service.rule_text({"op": order.op, "field": order.field, "value": order.value, "condition": order.condition})
+    rule = service.rule_text({"op": order.op, "field": order.field, "value": order.value, "currency": order.currency,
+                              "condition": order.condition})
     return "\n".join([
         f"Strumento: {order.tool}",
         f"Argomenti: {json.dumps(order.args, ensure_ascii=False)}",

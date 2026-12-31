@@ -3,7 +3,8 @@
 - `watches`: la chiamata approvata (strumento, argomenti, etichetta, uscita), `found_label` dell'ultimo risultato, la condizione, il ritmo e l'ultimo esito.
   `status`: `active`, `paused` (dall'utente), `halted` (dal codice, con il motivo), `expired`.
 - `watch_items`: le voci già viste. `seen` non soddisfa la condizione, `pending` aspetta il giudizio del modello, `fits` è da
-  dire, `told` è già detta. Lo stato di una cosa sola in attesa del modello è la voce `STATE_KEY`.
+  dire, `told` è già detta, `unjudged` il modello non ha saputo valutarla. `baseline`: c'era già alla prima risposta della sua
+  fonte. `data`, il testo per il modello, resta solo finché serve. Lo stato di una cosa sola in attesa del modello è la voce `STATE_KEY`.
 
 Gli istanti sono UTC in ISO 8601, sempre con la stessa forma: si confrontano come testo."""
 import json
@@ -15,14 +16,15 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional
 from app.automations.db.connection import get_db_connection
 
 ACTIVE, PAUSED, HALTED, EXPIRED = "active", "paused", "halted", "expired"
-SEEN, PENDING, FITS, TOLD = "seen", "pending", "fits", "told"
+SEEN, PENDING, FITS, TOLD, UNJUDGED = "seen", "pending", "fits", "told", "unjudged"
 STATE_KEY = "stato"
 FORGET_AFTER = timedelta(days=60)
 
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS watches (id TEXT PRIMARY KEY, what TEXT NOT NULL, tool TEXT NOT NULL,"
     " args_json TEXT NOT NULL, server_key TEXT NOT NULL, kind TEXT NOT NULL, shape TEXT NOT NULL,"
-    " field TEXT NOT NULL DEFAULT '', op TEXT NOT NULL DEFAULT '', value REAL, condition TEXT NOT NULL DEFAULT '',"
+    " field TEXT NOT NULL DEFAULT '', op TEXT NOT NULL DEFAULT '', value REAL,"
+    " currency TEXT NOT NULL DEFAULT 'EUR', sources_json TEXT NOT NULL DEFAULT '{}', condition TEXT NOT NULL DEFAULT '',"
     " tag_json TEXT NOT NULL, found_label TEXT NOT NULL DEFAULT 'private', exit_capability TEXT, net_capability TEXT, thread_id TEXT,"
     " every_minutes INTEGER NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',"
     " created_at TEXT NOT NULL, expires_at TEXT NOT NULL, next_check_at TEXT NOT NULL, next_judge_at TEXT,"
@@ -33,6 +35,7 @@ _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS watch_items (watch_id TEXT NOT NULL REFERENCES watches(id) ON DELETE CASCADE,"
     " key TEXT NOT NULL, state TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL, source TEXT NOT NULL,"
     " data TEXT NOT NULL, fingerprint TEXT NOT NULL, judged INTEGER NOT NULL DEFAULT 0, value REAL,"
+    " currency TEXT NOT NULL DEFAULT '', baseline INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0, tried_at TEXT,"
     " first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, told_at TEXT, PRIMARY KEY (watch_id, key))",
     "CREATE INDEX IF NOT EXISTS idx_watch_items_state ON watch_items (watch_id, state)",
 )
@@ -61,6 +64,7 @@ def init_db() -> None:
 def _row(row: Any) -> Dict[str, Any]:
     out = dict(row)
     out["args"], out["tag"] = json.loads(out.pop("args_json")), json.loads(out.pop("tag_json"))
+    out["sources"] = json.loads(out.pop("sources_json"))
     return out
 
 
@@ -68,6 +72,7 @@ def insert(values: Mapping[str, Any]) -> str:
     row = {"id": f"wch_{secrets.token_hex(5)}", **values}
     row["args_json"] = json.dumps(row.pop("args"), ensure_ascii=False, sort_keys=True)
     row["tag_json"] = json.dumps(row.pop("tag"), ensure_ascii=False)
+    row["sources_json"] = json.dumps(row.pop("sources", {}), ensure_ascii=False)
     with connect() as conn:
         conn.execute(f"INSERT INTO watches ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
     return row["id"]
@@ -89,6 +94,10 @@ def all_watches() -> List[Dict[str, Any]]:
 def update(watch_id: str, **values: Any) -> None:
     with connect() as conn:
         conn.execute(f"UPDATE watches SET {', '.join(f'{k} = ?' for k in values)} WHERE id = ?", (*values.values(), watch_id))
+
+
+def save_sources(watch_id: str, sources: Mapping[str, Any]) -> None:
+    update(watch_id, sources_json=json.dumps(sources, ensure_ascii=False))
 
 
 def delete(watch_id: str) -> bool:
@@ -132,8 +141,10 @@ def mark_read() -> None:
 # --- Voci -------------------------------------------------------------------------------------------
 
 def items(watch_id: str, state: Optional[str] = None, limit: int = -1) -> List[Dict[str, Any]]:
-    """Dalla più vecchia; le voci dette dalla più recente."""
-    order = "told_at DESC, rowid DESC" if state == TOLD else "first_seen, rowid"
+    """Dalla più vecchia; quelle da giudicare da chi aspetta da più tempo, senza che una fermi le altre; quelle dette dalla
+    più recente, e in fondo quelle che c'erano già."""
+    order = {TOLD: "baseline, told_at DESC, rowid DESC", PENDING: "COALESCE(tried_at, ''), first_seen, rowid"}.get(
+        state or "", "first_seen, rowid")
     where, params = (" AND state = ?", (state,)) if state else ("", ())
     with connect() as conn:
         rows = conn.execute(f"SELECT * FROM watch_items WHERE watch_id = ?{where} ORDER BY {order} LIMIT ?",
@@ -141,22 +152,36 @@ def items(watch_id: str, state: Optional[str] = None, limit: int = -1) -> List[D
     return [dict(r) for r in rows]
 
 
+_ITEM = {"key": "", "state": SEEN, "title": "", "url": "", "source": "", "data": "", "fingerprint": "", "judged": 0, "value": None,
+         "currency": "", "baseline": 0, "attempts": 0, "tried_at": None, "told_at": None}
+
+
 def save_items(watch_id: str, rows: List[Mapping[str, Any]], now: datetime) -> None:
-    """Ogni riga ha `key`, `state`, `title`, `url`, `source`, `data`, `fingerprint`, `judged`, `value`, `told_at`. Poi si
-    dimentica ciò che la fonte non mostra più da `FORGET_AFTER`."""
-    at = stamp(now)
+    """Le righe con i campi di `_ITEM`; ciò che manca vale il predefinito. Poi si dimentica ciò che la fonte non mostra più da
+    `FORGET_AFTER`."""
+    at, names = stamp(now), list(_ITEM)
+    changes = ", ".join(f"{n} = excluded.{n}" for n in [*names[1:], "last_seen"])
     with connect() as conn:
-        for r in rows:
-            conn.execute(
-                "INSERT INTO watch_items (watch_id, key, state, title, url, source, data, fingerprint, judged, value, first_seen,"
-                " last_seen, told_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (watch_id, key) DO UPDATE SET"
-                " state = excluded.state, title = excluded.title, url = excluded.url, source = excluded.source, data = excluded.data,"
-                " fingerprint = excluded.fingerprint, judged = excluded.judged, value = excluded.value, last_seen = excluded.last_seen,"
-                " told_at = excluded.told_at",
-                (watch_id, r["key"], r["state"], r["title"], r["url"], r["source"], r["data"], r["fingerprint"], r["judged"],
-                 r["value"], at, at, r["told_at"]))
-        conn.execute("DELETE FROM watch_items WHERE watch_id = ? AND last_seen < ? AND state IN ('seen', 'told')",
+        conn.executemany(
+            f"INSERT INTO watch_items (watch_id, {', '.join(names)}, first_seen, last_seen) VALUES (?, {', '.join('?' * len(names))}, ?, ?)"
+            f" ON CONFLICT (watch_id, key) DO UPDATE SET {changes}",
+            [(watch_id, *(r.get(n, default) for n, default in _ITEM.items()), at, at) for r in rows])
+        conn.execute("DELETE FROM watch_items WHERE watch_id = ? AND last_seen < ? AND state IN ('seen', 'told', 'unjudged')",
                      (watch_id, stamp(now - FORGET_AFTER)))
+
+
+def last_told(watch_id: str) -> int:
+    """Quante voci aveva l'ultimo messaggio."""
+    with connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM watch_items WHERE watch_id = ? AND baseline = 0 AND told_at ="
+                            " (SELECT MAX(told_at) FROM watch_items WHERE watch_id = ? AND baseline = 0)", (watch_id, watch_id)).fetchone()[0]
+
+
+def tried(watch_id: str, key: str, now: datetime, attempts: int, state: str) -> None:
+    """Un giudizio che non è riuscito: la voce passa in fondo alla fila."""
+    with connect() as conn:
+        conn.execute("UPDATE watch_items SET tried_at = ?, attempts = ?, state = ? WHERE watch_id = ? AND key = ?",
+                     (now.isoformat(), attempts, state, watch_id, key))
 
 
 def set_state(watch_id: str, keys: List[str], state: str, *, judged: Optional[int] = None, told_at: Optional[str] = None) -> None:

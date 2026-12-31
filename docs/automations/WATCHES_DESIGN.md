@@ -18,9 +18,11 @@ Non è un'automazione con un passo solo: non ha step, modello scelto, modalità 
 
 **Creazione.** La chiamata si esegue subito, una volta. L'utente vede che cosa trova adesso e quello conta come già visto. Se la prova fallisce, l'avviso non nasce.
 
+**Fonti che non rispondono (Scout).** Se alla prova una fonte è giù, l'avviso nasce lo stesso e la risposta lo dice. Di ogni fonte si ricorda se ha mai risposto: la sua prima risposta conta come già vista, anche se era spenta e si accende mesi dopo. Il prezzo è che una novità vera in quella prima risposta non si segnala; si vede nella pagina, con «c'era già».
+
 **Due forme di risultato**, riconosciute alla creazione:
 
-* **elenco** (annunci, voli, articoli, terremoti, allerte): è nuovo ciò che non si era mai visto;
+* **elenco** (annunci, voli, articoli, terremoti, allerte, le voci di un feed RSS o Atom letto con `http_get`): è nuovo ciò che non si era mai visto;
 * **stato** (un sensore, una pagina, una previsione): conta il passaggio da «no» a «sì». Finché resta «sì» non si ripete; se torna «no» e poi «sì» è un fatto nuovo. Senza condizione si accetta solo per una pagina web («avvisami quando cambia»): una previsione cambia a ogni lettura.
 
 Anche una ricerca web vuole una condizione a parole: ogni volta trova pagine diverse, e da sole non sono una novità.
@@ -44,15 +46,18 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 
 | Domanda | Chi | Come |
 | :--- | :--- | :--- |
-| È la stessa cosa di prima? | Codice | `source`+`id` (Scout); la lista `ids` accanto alle righe (Horizon); poi l'indirizzo; altrimenti un'impronta del contenuto senza i numeri |
-| Il prezzo è sotto 200? | Codice | campo, sopra/sotto, valore. Un numero scritto in modo ambiguo non è un numero |
+| È la stessa cosa di prima? | Codice | `source`+`id` (Scout); il solo `id` (Horizon, un feed); poi l'indirizzo; altrimenti un'impronta dei testi, senza numeri, date di pubblicazione e ore di lettura |
+| Il prezzo è sotto 200? | Codice | campo, sopra/sotto, valore. «1.299» è ambiguo e non si legge; una misura di casa la scrive un programma, e lì il punto è il decimale |
+| È nella stessa valuta? | Codice | il limite è in euro se l'utente non dice altro. Un prezzo in un'altra valuta non si confronta: si segnala, e il messaggio dice che il limite non è verificato |
 | È vecchio? | Codice | senza un numero nella condizione, ciò che ha una data di oltre 7 giorni prima dell'avviso è solo salito nell'elenco |
-| È un'allerta? | Codice | l'id di un'allerta porta il livello: 0 non è un'allerta; una che peggiora è nuova, una che si riduce no |
-| Risponde a «in buone condizioni»? | Modello locale | risponde con i numeri delle voci che vanno bene |
+| È un'allerta? | Codice | livello 0 non è un'allerta; una che peggiora è nuova, una che si riduce no; un livello non trasmesso non è né un'allerta né «nessuna allerta» |
+| Risponde a «in buone condizioni»? | Modello locale | sì o no, una voce per chiamata |
 
 * Un annuncio già visto a 250 euro che scende a 190 è una novità: la condizione si ricontrolla a ogni lettura finché non è vera.
 * Una cosa già detta non si ripete mai, neanche se il prezzo risale e riscende.
-* **Fallisce dalla parte prudente.** Fonte che non risponde, nessuna fonte attiva, modello non raggiungibile o risposta non valida: «non controllato, riprovo», mai «niente di nuovo» e mai un avviso. Le voci in attesa del modello restano salvate: si giudicano dopo, senza interrogare di nuovo la fonte.
+* **Fallisce dalla parte prudente.** Fonte che non risponde, nessuna fonte attiva, bollettino scaduto, elenco che non si legge, più di 5000 voci, un numero che nessuna voce ha, una pagina troppo lunga per la condizione, modello non raggiungibile: «non controllato, riprovo», mai «niente di nuovo» e mai un avviso. Le voci in attesa del modello restano salvate: si giudicano dopo, senza interrogare di nuovo la fonte.
+* **Risposta del modello non valida:** conta solo per quella voce. Dopo tre volte la voce è «non valutabile» e si vede così nella pagina; se cambia, si riprova. Una voce che non riesce passa in fondo alla fila: non ferma le altre.
+* Di una voce il modello legge prima il titolo e i numeri, poi i testi, con i lunghi accorciati. Una pagina lunga si legge a pezzi (fino a 26.500 caratteri).
 * Ciò che si è già visto si dimentica dopo 60 giorni che la fonte non lo mostra più.
 
 ## 4. Limiti
@@ -66,11 +71,13 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 | Ricerca web | 6 ore | 24 ore |
 
 * Fino al 10% di ritardo a caso su ogni intervallo. Dopo un errore si riprova dopo un'ora, poi due, quattro…, mai prima del minimo della fonte e mai oltre l'intervallo.
-* 5 messaggi al giorno per avviso: il resto aspetta il giorno dopo, in un messaggio solo.
+* 5 messaggi al giorno per avviso: il resto aspetta il giorno dopo, in un messaggio solo. Se l'avviso scade o si ferma, ciò che è pronto si manda prima, fuori dal limite.
+* 8 voci giudicate per controllo; le altre dopo 5 minuti, senza richiamare la fonte.
 * Scadenza: 90 giorni se non si dice altro, al massimo un anno; la dice la risposta e si rinnova dalla pagina. 30 avvisi attivi al massimo.
 * «Controlla adesso»: non prima di 15 minuti dall'ultimo controllo per fonti non ufficiali e ricerca web, 1 minuto per il resto.
 * **Modello:** solo quello già caricato sul server di casa, con la precedenza più bassa (`tasks.gate`). Non se ne carica e non se ne toglie mai uno: se non ce n'è, o se cambia mentre si aspetta, si riprova dopo 5 minuti. Dopo 12 ore di attesa l'utente lo sa, una volta.
-* **Guasti:** un messaggio al terzo controllo fallito di fila, poi più niente finché non torna a funzionare.
+* **Guasti:** un messaggio al terzo controllo fallito di fila, poi più niente finché non torna a funzionare. Uno anche per una fonte che tace da 3 giorni mentre le altre rispondono.
+* **Una chiamata a voce che comincia a metà controllo:** il modello non riceve altre domande, nemmeno tra una voce e l'altra.
 
 ## 5. Sicurezza
 
@@ -81,7 +88,8 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 * **Uscita di dati.** Per il controllo dei flussi gli argomenti di `watch_create` vanno dove va lo strumento controllato, quindi la scheda di conferma dice anche questo. Con l'avviso si salvano l'etichetta e l'uscita approvata. A ogni giro `can_flow` decide di nuovo: se la fonte non può più ricevere quei dati, l'avviso si ferma; non nascono richieste di approvazione in sottofondo.
 * **L'etichetta** è quella del turno. Se viene solo dai ricordi richiamati e il modello locale verifica che il testo non li rivela (design della sensibilità, 9.8), vale quella senza ricordi: altrimenti ogni messaggio su Telegram sarebbe trattenuto.
 * **Il messaggio** lo scrive il codice. I testi della fonte sono tra virgolette, senza formattazione, indirizzi, menzioni o caratteri invisibili, accorciati; il link ha per nome il sito a cui porta; l'ultima riga dice che titoli e link vengono dalla fonte. Esce da `hub.notify`, con l'etichetta di argomenti e risultato: oltre il livello del canale arriva solo «Un tuo avviso ha trovato qualcosa di nuovo». Non entra in nessuna conversazione: l'agente non lo legge.
-* **Il giudizio del modello** riceve i risultati come contenuto non attendibile e può solo dire quali voci vanno bene. Un annuncio che gli dà ordini può al massimo far segnalare sé stesso.
+* **Il giudizio del modello** riceve i risultati come contenuto non attendibile e può solo dire quali voci vanno bene. Ogni voce ha una chiamata sua: un annuncio che gli dà ordini può far segnalare o tacere solo sé stesso.
+* **Un errore di `watch_create` che cita la fonte** (la prova non riuscita, i nomi dei campi) è contenuto non attendibile come un risultato.
 * **Solo l'amministratore.** Le route rifiutano gli ospiti, e nessun ruolo può avere questi strumenti (`grants.nature`).
 * **Log:** nome dello strumento ed esito, mai argomenti o risultati. L'audit registra ogni controllo come le altre chiamate (modalità `watch`).
 
@@ -97,11 +105,11 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 
 | Strumento | Argomenti |
 | :--- | :--- |
-| `watch_create` | `what`, `tool`, `arguments`; facoltativi: `field` con `below` o `above`, `condition`, `every_hours`, `days` |
+| `watch_create` | `what`, `tool`, `arguments`; facoltativi: `field` con `below` o `above`, `currency`, `condition`, `every_hours`, `days` |
 | `watch_list` | nessuno |
 | `watch_stop` | `watch_id`, facoltativo se l'avviso attivo è uno solo |
 
-Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte (`watch_delete` e `watch_resume`, interni). Se `field` non esiste nei risultati di prova, l'errore elenca i campi numerici che ci sono.
+Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte (`watch_delete` e `watch_resume`, interni). Se `field` non esiste nei risultati di prova, l'errore elenca i campi numerici che ci sono. Se alla prova non c'è nessun risultato il campo non si può verificare, e la risposta lo dice.
 
 ## 8. Decisioni prese
 

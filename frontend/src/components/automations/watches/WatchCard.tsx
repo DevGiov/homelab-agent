@@ -28,7 +28,8 @@ const Found: React.FC<{ item: WatchFound; field: string }> = ({ item, field }) =
   <li className="text-xs leading-relaxed [overflow-wrap:anywhere]">
     <span className="text-fg">«{item.title}»</span>
     <span className="text-fg-muted">
-      {item.value !== null && ` · ${field} ${item.value.toLocaleString('it-IT')}`}
+      {item.value !== null && ` · ${[field, item.value.toLocaleString('it-IT'), item.currency].filter(Boolean).join(' ')}`}
+      {item.other_currency && ' (altra valuta, limite non verificato)'}
       {item.url ? (
         <>
           {' · '}
@@ -40,7 +41,7 @@ const Found: React.FC<{ item: WatchFound; field: string }> = ({ item, field }) =
       ) : (
         item.site && ` · ${item.site}`
       )}
-      {` · ${item.at_creation ? "c'era già" : relativeTime(item.told_at)}`}
+      {item.told_at && ` · ${item.at_creation ? "c'era già" : relativeTime(item.told_at)}`}
     </span>
   </li>
 );
@@ -73,7 +74,7 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
         <dt>Ultimo controllo</dt>
         <dd className="text-fg">
           {last ?? 'non ancora'}
-          {watch.last_detail && <span className="text-fg-muted"> (la fonte dice: «{watch.last_detail}»)</span>}
+          {watch.last_detail && <span className="text-fg-muted"> (nota: «{watch.last_detail}»)</span>}
         </dd>
         {active && (
           <>
@@ -123,6 +124,17 @@ export const WatchCard: React.FC<WatchCardProps> = ({ watch, isNew, busy, action
               {allShown ? 'Mostra meno' : `Mostra altri ${more}`}
             </button>
           )}
+        </div>
+      )}
+
+      {watch.unjudged.length > 0 && (
+        <div className="stack-y-1">
+          <h5 className="text-xs font-semibold text-fg-muted">Non valutabili: guardale tu</h5>
+          <ul className="stack-y-1">
+            {watch.unjudged.map((item, n) => (
+              <Found key={`${item.title}-${n}`} item={item} field={watch.field} />
+            ))}
+          </ul>
         </div>
       )}
 

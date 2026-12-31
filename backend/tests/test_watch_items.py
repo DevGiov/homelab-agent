@@ -2,10 +2,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from app.automations.watches import items
 from app.automations.watches.items import (
     EMPTY,
     LIST,
-    MAX_ITEMS,
     STATE,
     alert_level,
     number_of,
@@ -88,39 +88,113 @@ def test_read_scout_empty_and_errors():
     assert avviso.error and "nessuna fonte attiva" in avviso.error
 
 
-def test_read_horizon_alerts_and_earthquakes():
-    allerte = read({
-        "place": "X",
-        "alerts": ["Allerta arancione", "Nessuna allerta"],
-        "ids": ["allerta:Lucc-01:2026-12-31:2", "allerta:Lucc-01:2027-01-01:0"],
-        "notes": ["n1"],
-        "source": "Y",
-    })
-    assert allerte.shape == LIST
-    assert len(allerte.items) == 1
-    assert allerte.items[0].key == "allerta:Lucc-01:2026-12-31:2"
-    assert allerte.items[0].data["level"] == 2
+def _alert(level, zone="Lucc-01", day="2026-12-31"):
+    return {"id": f"allerta:{zone}:{day}:{level}", "level": level, "text": f"Zona {zone}: livello {level}"}
 
-    vuoto = read({"alerts": [], "ids": []})
-    assert vuoto.shape == EMPTY
-    assert not vuoto.error
 
-    q1 = read({
-        "search": "a",
-        "earthquakes": ["2026-12-31 10:00 · magnitudo 3,1 · Lucca"],
-        "ids": ["ingv:123"],
-        "notes": ["x"],
-    })
-    q2 = read({
-        "search": "b",
-        "earthquakes": ["2026-12-31 10:00 · magnitudo 3,1 · Lucca"],
-        "ids": ["ingv:123"],
-        "notes": ["y"],
-    })
-    assert q1.items[0].key == "ingv:123"
-    assert q1.items[0].at == datetime(2026, 12, 31, 10, 0, tzinfo=timezone.utc)
-    assert [i.key for i in q1.items] == [i.key for i in q2.items]
-    assert [i.fingerprint for i in q1.items] == [i.fingerprint for i in q2.items]
+def test_the_alerts_of_horizon():
+    found = read({"alerts": [_alert(2), _alert(0, day="2027-01-01")], "bulletin": "b", "notes": [], "source": "Protezione civile"})
+    [item] = found.items
+    assert (found.shape, item.key, item.source, item.data["level"]) == (LIST, "allerta:Lucc-01:2026-12-31:2", "Protezione civile", 2)
+    for calm in ({"alerts": []}, {"alerts": [_alert(0)], "notes": ["Per domani non è ancora uscito."]}):
+        assert (read(calm).shape, read(calm).error) == (EMPTY, "")
+    assert "non è ancora uscito" in read({"alerts": [_alert(0)], "notes": ["Per domani non è ancora uscito."]}).detail
+
+
+def test_a_stale_bulletin_and_a_missing_level_are_not_no_alert():
+    assert read({"alerts": [], "stale": True, "notes": ["non vale più"]}).error == "non vale più"
+    assert read({"alerts": [_alert(3)], "stale": True}).error
+    assert "non è stato trasmesso" in read({"alerts": [_alert(None), _alert(0)]}).error
+    mixed = read({"alerts": [_alert(None), _alert(2, "B")]})
+    assert [i.key for i in mixed.items] == ["allerta:B:2026-12-31:2"] and "non è stato trasmesso" in mixed.detail
+
+
+def test_the_earthquakes_of_horizon():
+    quake = {"id": "ingv:123", "magnitude": 3.4, "text": "2026-12-31 10:00 · Lucca · profondità 8 km"}
+    one = read({"search": "ultime 24 ore", "earthquakes": [quake], "found": 1, "notes": ["a"], "source": "INGV"})
+    two = read({"search": "altro", "earthquakes": [quake], "found": 9, "notes": ["b"], "source": "INGV"})
+    [item] = one.items
+    assert (item.key, item.fingerprint) == (two.items[0].key, two.items[0].fingerprint) and item.key == "ingv:123"
+    assert number_of(item.data, "magnitude") == 3.4 and item.at == datetime(2026, 12, 31, 10, tzinfo=timezone.utc)
+    assert item.title.startswith("2026-12-31 10:00")
+    assert (read({"earthquakes": [], "notes": ["Nessuno"]}).shape, read({"earthquakes": []}).error) == (EMPTY, "")
+
+
+def test_a_small_decimal_is_a_number_and_a_house_measure_has_no_thousands():
+    assert [parse_number(t) for t in ("0.345", "0,125", "-0.125", "1.299", "21.375")] == [0.345, 0.125, -0.125, None, None]
+    assert [number_of({"state": t}, "state", measure=True) for t in ("21.375 °C", "0.345", "231.125", "1.299 kWh", "spento")] == [
+        21.375, 0.345, 231.125, 1.299, None]
+
+
+def test_dates_do_not_make_a_new_thing():
+    def key(**more):
+        return read({"items": [{"name": "A", "note": "x", **more}]}).items[0]
+
+    same = [key(), key(updated_at="1"), key(last_seen="2"), key(published="2027-01-01"), key(price=3)]
+    assert len({i.key for i in same}) == 1 and len({i.fingerprint for i in same[:3]}) == 1
+    assert key(note="y").key != key().key and key(depart_at="2027-01-01").key != key().key
+
+
+def test_every_item_is_kept_and_too_many_are_an_error():
+    def rows(count):
+        return {"items": [{"id": n, "name": "x"} for n in range(count)]}
+
+    assert len(read(rows(150)).items) == 150
+    assert "troppe voci" in read(rows(items.MAX_ITEMS + 1)).error
+
+
+def test_the_model_reads_title_and_numbers_first():
+    text = read({"results": [{"id": "1", "description": "x " * 3000, "price": 100, "title": "TITOLO"}],
+                 "total_per_source": {"a": 1}}).items[0].text
+    assert text.startswith("title: TITOLO\nid: 1\nprice: 100\n") and "…" in text and len(text) <= items.ITEM_CHARS
+
+
+def test_the_last_marker_of_a_web_search_counts():
+    def search(text):
+        return read({"query": "q", "result": text})
+
+    real = '<!-- SOURCES:[{"title": "t", "url": "https://a.example.org/"}] -->'
+    assert search(f"pagina con <!-- SOURCES:[] --> dentro\n\n{real}").items[0].url == "https://a.example.org/"
+    assert search("testo <!-- SOURCES:[ rotto").error and search(real.replace("}]", "")).error
+
+
+def test_who_answered_and_who_did_not():
+    found = read({"results": [{"source": "vinted", "id": 1}], "total_per_source": {"vinted": 1, "ebay": 0},
+                  "errors_per_source": {"subito": {"state": "error", "detail": "tempo scaduto"}}})
+    assert (found.answered, found.silent) == (("vinted", "ebay"), {"subito": "tempo scaduto"})
+    both = read({"results": [{"source": "vinted", "id": 1}], "total_per_source": {"vinted": 1, "subito": 0},
+                 "errors_per_source": {"subito": {"detail": "a metà"}}})
+    assert both.answered == ("vinted",), "chi ha dato un errore non ha risposto"
+    nobody = read({"errors_per_source": {"subito": {"detail": "x"}}})
+    assert nobody.error and nobody.silent == {"subito": "x"} and not nobody.answered
+
+
+RSS = """<?xml version="1.0"?><rss version="2.0"><channel><title>Canale</title><lastBuildDate>Mon, 11 Jan 2027 10:00:00 GMT</lastBuildDate>
+<item><title><![CDATA[Uno & <b>due</b>]]></title><link>https://example.org/1</link><guid isPermaLink="false">g1</guid>
+<pubDate>Sun, 10 Jan 2027 08:00:00 +0100</pubDate><description>&lt;p&gt;Testo&lt;/p&gt;</description></item>
+<item><title>Senza guid</title><link>https://example.org/2</link></item></channel></rss>"""
+ATOM = """<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><updated>2027-01-11T10:00:00Z</updated>
+<entry><id>tag:1</id><title type="html">Voce</title><link rel="self" href="https://example.org/api"/>
+<link href='https://example.org/v?a=1&amp;b=2'/><published>2027-01-09T10:00:00Z</published></entry></feed>"""
+
+
+def test_a_feed_is_a_list_of_its_entries():
+    def feed(text):
+        return read({"status": 200, "url": "https://example.org/feed", "content": text})
+
+    first, second = feed(RSS).items
+    assert (first.key, first.title, first.url, first.data["summary"]) == ("g1", "Uno & due", "https://example.org/1", "Testo")
+    assert first.at == datetime(2027, 1, 10, 7, tzinfo=timezone.utc) and second.key == "url:https://example.org/2"
+    [entry] = feed(ATOM).items
+    assert (entry.key, entry.url, entry.at) == ("tag:1", "https://example.org/v?a=1&b=2", datetime(2027, 1, 9, 10, tzinfo=timezone.utc))
+    assert feed("<rss><channel></channel></rss>").shape == EMPTY
+    assert feed("una pagina che parla di <item> e <rss>").shape == STATE
+
+
+def test_a_currency_is_known_by_code_or_sign():
+    assert [items.currency_code(c) for c in ("eur", "€", "euro", "$", "GBP", "", None, "boh?")] == [
+        "EUR", "EUR", "EUR", "USD", "GBP", "", "", ""]
+
 
 
 def test_read_web_search():
@@ -150,15 +224,12 @@ def test_items_without_id_or_url_keys_and_edge_cases():
 
     geo = read({"features": [{"id": "f1", "geometry": {"type": "Point"}, "properties": {"title": "P", "val": 1}}]})
     assert geo.shape == LIST
-    assert geo.items[0].key == ":f1"
+    assert geo.items[0].key == "f1"
     assert "geometry" not in geo.items[0].data
 
     dups = read({"items": [{"id": "1", "title": "A"}, {"id": "1", "title": "B"}, {"id": "2", "title": "C"}]})
-    assert [i.key for i in dups.items] == [":1", ":2"]
+    assert [i.key for i in dups.items] == ["1", "2"]
     assert dups.items[0].title == "A"
-
-    many = read({"items": [{"id": str(n), "title": f"T{n}"} for n in range(MAX_ITEMS + 20)]})
-    assert len(many.items) == MAX_ITEMS
 
     assert read({"withheld": True}).error
     assert read({"error": "boom"}).error

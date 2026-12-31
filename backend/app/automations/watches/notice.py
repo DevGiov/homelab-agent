@@ -4,6 +4,8 @@ import unicodedata
 from typing import Any, List, Mapping, Sequence
 from urllib.parse import quote, urlsplit
 
+from app.automations.watches.items import is_price
+
 MAX_SHOWN = 5
 TITLE_CHARS = 120
 WITHHELD = "Un tuo avviso ha trovato qualcosa di nuovo."
@@ -42,7 +44,8 @@ def host(url: str) -> str:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or parts.username is not None or len(url) > 600:
             return ""
-        return (parts.hostname or "").encode("idna").decode("ascii")
+        name = (parts.hostname or "").encode("idna").decode("ascii")
+        return name if re.fullmatch(r"[a-z0-9._-]+", name) else ""
     except (ValueError, UnicodeError):
         return ""
 
@@ -62,15 +65,28 @@ def number(value: Any) -> str:
     return f"{value:g}".replace(".", ",") if isinstance(value, (int, float)) else ""
 
 
-def line(item: Mapping[str, Any], field: str) -> str:
-    amount = f"{plain(field_name(field), 30)} {number(item['value'])}" if item.get("value") is not None else ""
-    where = link(item["url"]) or plain(item["source"], 60)
+def money(currency: str) -> str:
+    return {"EUR": "€", "USD": "$", "GBP": "£"}.get(currency, currency)
+
+
+def foreign(watch: Mapping[str, Any], currency: str) -> bool:
+    """Il prezzo è in un'altra valuta: il limite non si può confrontare, e lo si dice."""
+    return bool(watch.get("op") and currency and is_price(watch["field"]) and currency != watch["currency"])
+
+
+def line(watch: Mapping[str, Any], item: Mapping[str, Any]) -> str:
+    amount, currency = "", item.get("currency") or ""
+    if item.get("value") is not None:
+        amount = f"{plain(field_name(watch['field']), 30)} {number(item['value'])}{' ' + money(currency) if currency else ''}"
+        amount += " (in altra valuta: il limite non è verificato)" if foreign(watch, currency) else ""
+    # Senza un indirizzo né una fonte, almeno il servizio che ha risposto
+    where = link(item["url"]) or plain(item["source"] or str(watch.get("tool") or "").partition("__")[0], 60)
     return " · ".join(filter(None, (f"«{plain(item['title'])}»", amount, where)))
 
 
 def found(watch: Mapping[str, Any], items: Sequence[Mapping[str, Any]]) -> str:
     head = f"Avviso {name(watch)}: " + ("una novità." if len(items) == 1 else f"{len(items)} novità.")
-    lines: List[str] = [f"- {line(i, watch['field'])}" for i in items[:MAX_SHOWN]]
+    lines: List[str] = [f"- {line(watch, i)}" for i in items[:MAX_SHOWN]]
     more = len(items) - MAX_SHOWN
     if more > 0:
         lines.append(f"- e {'un’altra' if more == 1 else f'altre {more}'} nell'app")
@@ -88,7 +104,12 @@ def failing(watch: Mapping[str, Any], times: int) -> str:
 
 def no_model(watch: Mapping[str, Any], hours: int) -> str:
     return (f"L'avviso {name(watch)} ha risultati nuovi che da {hours} ore non riesco a valutare: il modello locale non è "
-            "disponibile o non dà una risposta valida. Continuo a provare.")
+            "disponibile. Continuo a provare.")
+
+
+def silent_source(watch: Mapping[str, Any], source: str, days: int) -> str:
+    return (f"Nell'avviso {name(watch)} la fonte «{plain(source, 40)}» non risponde da {days} giorni; le altre sì, e continuo con "
+            "quelle.")
 
 
 def expired(watch: Mapping[str, Any]) -> str:

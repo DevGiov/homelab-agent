@@ -43,6 +43,8 @@ def test_plain_breaks_autolinks(raw, expected):
     ("https://user@example.org/a", ""),
     ("javascript:alert(1)", ""),
     ("ftp://example.org/a", ""),
+    ("https://example.org*evil/a", ""),
+    ("https://evil.example\\.example.org/", ""),
     ("https://пример.рф/test", "xn--e1afmkfd.xn--p1ai"),
 ])
 def test_host(url, expected_host):
@@ -61,7 +63,7 @@ def _item(n=1, title="Oggetto", url="https://example.org/1", value=None, source=
 
 
 def test_found_counts_value_and_footer():
-    watch = {"what": "ThinkPad", "field": "price"}
+    watch = {"what": "ThinkPad", "field": "price", "op": "below", "currency": "EUR", "tool": "scout__shop_search"}
     one = found(watch, [_item(value=199.5)])
     assert "una novità." in one
     assert "prezzo 199,5" in one
@@ -77,7 +79,7 @@ def test_found_counts_value_and_footer():
 
 
 def test_found_hostile_title_and_watch_name_to_telegram_html():
-    watch = {"what": "Controllo sito.it @io", "field": ""}
+    watch = {"what": "Controllo sito.it @io", "field": "", "op": "", "currency": "EUR", "tool": "scout__shop_search"}
     item = _item(title="[clicca](https://evil.example) @tutti", url="https://good.example/item")
     msg = found(watch, [item])
     assert "sito.\u200bit" in msg

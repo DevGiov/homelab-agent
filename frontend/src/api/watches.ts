@@ -9,8 +9,13 @@ export interface WatchFound {
   url: string;
   site: string;
   value: number | null;
-  told_at: string;
-  /** C'era già quando l'avviso è nato. */
+  /** «€», «USD»; vuota se la fonte non la dice. */
+  currency: string;
+  /** Il prezzo è in una valuta diversa da quella del limite, che quindi non è verificato. */
+  other_currency: boolean;
+  /** `null` per una voce che non si è saputa valutare. */
+  told_at: string | null;
+  /** C'era già alla prima risposta della sua fonte. */
   at_creation: boolean;
 }
 
@@ -42,6 +47,8 @@ export interface Watch {
   /** Voci trovate che aspettano il giudizio del modello. */
   waiting: number;
   found: WatchFound[];
+  /** Voci di cui il modello non ha saputo dire se soddisfano la condizione. */
+  unjudged: WatchFound[];
 }
 
 const BASE = '/automations/watches';

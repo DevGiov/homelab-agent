@@ -58,16 +58,16 @@ class Hub:
 
 
 class Model:
-    """Il modello che giudica: `fits` dice quali testi vanno bene."""
+    """Il modello che giudica una voce: `fits` dice se il testo va bene."""
 
     def __init__(self):
         self.fits, self.calls, self.failure = (lambda text: True), [], None
 
-    def __call__(self, what, condition, texts, *, seconds):
-        self.calls.append((condition, list(texts)))
+    def __call__(self, what, condition, text, *, seconds):
+        self.calls.append(text)
         if self.failure:
             raise self.failure
-        good = [n for n, t in enumerate(texts) if self.fits(t)]
+        good = self.fits(text)
         return good, "nevica" if good else ""
 
 
@@ -161,8 +161,8 @@ def test_an_old_ad_that_fits_the_price_is_told(world):
 
 
 def alerts(*levels, day="2027-01-11", **more):
-    return {"alerts": [f"Zona, domani: livello {n}" for n in levels], "ids": [f"allerta:Zona-1:{day}:{n}" for n in levels],
-            "notes": ["cambia sempre"], "source": "Protezione civile", **more}
+    return {"alerts": [{"id": f"allerta:Zona-1:{day}:{n}", "level": n, "text": f"Zona, domani: livello {n}"} for n in levels],
+            "bulletin": "del mattino", "notes": ["cambia sempre"], "source": "Protezione civile", **more}
 
 
 def test_an_alert_is_told_when_it_comes_and_when_it_gets_worse(world):
@@ -190,11 +190,11 @@ def test_the_model_judges_only_what_the_code_leaves(world):
     world.model.fits = lambda text: "ottimo" in text
     texts = world.later(shop(ad(1, 100), ad(2, 100, "ottimo"), ad(3, 100, "rotto"), ad(4, 900, "ottimo")))
     assert len(texts) == 1 and "ottimo" in texts[0] and "rotto" not in texts[0]
-    assert [len(t) for _, t in world.model.calls] == [2]
+    assert len(world.model.calls) == 2
     world.later()
-    assert len(world.model.calls) == 1, "una voce già giudicata non si rigiudica"
+    assert len(world.model.calls) == 2, "una voce già giudicata non si rigiudica"
     world.later(shop(ad(3, 90, "rotto")))
-    assert len(world.model.calls) == 2, "una voce cambiata sì"
+    assert len(world.model.calls) == 3, "una voce cambiata sì"
 
 
 def test_without_a_model_it_is_not_checked_and_nothing_is_lost(world):
@@ -311,6 +311,220 @@ def test_an_unexpected_error_in_a_judgement_is_not_repeated_every_minute(world):
     for _ in range(5):
         world.later(minutes=6)
     assert len(world.model.calls) == before + 1
+
+
+# --- Silenzi che sembravano «niente di nuovo» --------------------------------------------------------
+
+def quakes(*magnitudes, field="magnitude", first=1):
+    return {"search": "cambia", "notes": [], "source": "INGV", "earthquakes": [
+        {"id": f"ingv:{n}", field: m, "text": f"2027-01-11 10:00 · evento {n}"} for n, m in enumerate(magnitudes, first)]}
+
+
+def test_a_quake_over_a_magnitude(world):
+    world.servers.answer = quakes()
+    world.new(tool=WORLD, field="magnitude", op="above", value=4)
+    [text] = world.later(quakes(3.4, 5.1), hours=5)
+    assert "evento 2" in text and "magnitudo 5,1" in text and "evento 1" not in text and "INGV" in text
+
+
+def test_a_number_that_nothing_has_is_a_failure(world):
+    world.servers.answer = quakes()
+    watch = world.new(tool=WORLD, field="magnitudo", op="above", value=4)
+    assert world.later(quakes(5.1), hours=5) == []
+    row = store.get(watch["id"])
+    assert row["last_outcome"] == "failed" and "non si legge il numero" in row["last_detail"]
+    assert store.items(watch["id"]) == [], "non conta come visto: si dice quando il numero torna"
+    store.update(watch["id"], field="magnitude")
+    assert len(world.later(quakes(5.1), hours=5)) == 1
+
+
+def test_one_item_without_a_number_does_not_stop_the_others(world):
+    world.new(below=200)
+    assert len(world.later(shop(ad(1, None), ad(2, 100)))) == 1
+
+
+def both(vinted=(), subito=(), down=None):
+    answer = {"results": [*vinted, *subito], "total_per_source": {"vinted": len(vinted)}}
+    if down:
+        return {**answer, "errors_per_source": {down: {"state": "error", "detail": "tempo scaduto"}}}
+    return {**answer, "total_per_source": {"vinted": len(vinted), "subito": len(subito)}}
+
+
+def subito(own, price=100):
+    return ad(f"s{own}", price, f"Subito {own}", source="subito")
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["down", "off"])
+def test_the_first_answer_of_a_source_is_already_seen(world, named):
+    """Giù alla creazione, o spenta e quindi non nominata."""
+    world.servers.answer = both([ad(1, 100)], down="subito") if named else shop(ad(1, 100))
+    watch = world.new(below=200)
+    assert world.later(both([ad(1, 100)], [subito(1), subito(2, 900)])) == []
+    row = store.get(watch["id"])
+    assert "prima risposta di subito" in row["last_detail"] and row["last_outcome"] == "nothing"
+    assert [(f["title"], f["at_creation"]) for f in service.found_items(row)] == [("Subito 1", True), ("Portatile 1", True)]
+    [text] = world.later(both([ad(1, 100)], [subito(1), subito(2, 150), subito(3)]))
+    assert "Subito 2" in text and "Subito 3" in text and "Subito 1" not in text
+
+
+def test_what_was_already_there_never_hides_what_was_found(world):
+    world.servers.answer = both([], down="subito")
+    watch = world.new(below=200)
+    world.later(both([ad(1, 100)], down="subito"))
+    world.later(both([ad(1, 100)], [subito(n) for n in range(service.SHOWN + 5)]))
+    found = service.found_items(store.get(watch["id"]))
+    assert found[0]["title"] == "Portatile 1" and not found[0]["at_creation"] and len(found) == service.SHOWN
+
+
+def test_a_source_that_answered_with_nothing_has_answered(world):
+    world.servers.answer = both([ad(1, 100)], [])
+    world.new(below=200)
+    assert len(world.later(both([], [subito(1)]))) == 1
+
+
+def test_a_source_that_misses_a_turn_keeps_its_place(world):
+    world.servers.answer = both([ad(1, 100)], [subito(1)])
+    world.new(below=200)
+    assert world.later(both([ad(1, 100)], down="subito")) == []
+    [text] = world.later(both([ad(1, 100)], [subito(1), subito(2)]))
+    assert "Subito 2" in text and "Subito 1" not in text
+
+
+def test_all_the_sources_down_at_creation(world):
+    world.servers.answer = {"errors_per_source": {"vinted": {"state": "suspended", "detail": "rifiutato"}}}
+    watch = world.new(below=200)
+    assert (watch["shape"], watch["kind"]) == ("list", "unofficial")
+    assert world.later(shop(ad(1, 100))) == []
+    assert len(world.later(shop(ad(1, 100), ad(2, 100)))) == 1
+
+
+def test_a_source_silent_for_days_is_said_once(world):
+    world.servers.answer = both([], [])
+    world.new(below=200)
+    texts = [t for _ in range(6) for t in world.later(both([], down="subito"))]
+    assert len(texts) == 1 and "«subito» non risponde da 3 giorni" in texts[0]
+    world.later(both([], []))
+    assert len([t for _ in range(4) for t in world.later(both([], down="subito"))]) == 1
+    assert [t for _ in range(4) for t in world.later({"errors_per_source": {"subito": {}, "vinted": {}}})] and (
+        "non riesce a controllare" in world.hub.sent[-1]["text"]), "se tacciono tutte è un guasto, non una fonte"
+
+
+def test_more_than_a_hundred_things(world):
+    def rows(numbers):
+        return {"items": [{"id": n, "name": f"Voce {n}"} for n in numbers]}
+
+    world.servers.answer = rows(range(150))
+    world.new(tool=WORLD)
+    assert world.later(rows(range(20, 150))) == []
+    assert "Voce 999" in world.later(rows([*range(150), 999]))[0]
+
+
+def test_the_page_shows_all_of_the_last_message(world):
+    world.servers.answer = shop(ad(100, 100))
+    watch = world.new(below=200)
+    world.later(shop(*[ad(n, 100) for n in range(20)]))
+    found = service.view(store.get(watch["id"]))["found"]
+    assert {f["title"] for f in found} == {f"Portatile {n}" for n in range(20)}
+
+
+@pytest.mark.parametrize("end", ["expired", "halted"])
+def test_what_is_ready_is_told_before_closing(world, monkeypatch, end):
+    monkeypatch.setattr(service, "NOTICES_PER_DAY", 1)
+    watch = world.new(days=1)
+    store.update(watch["id"], next_check_at=store.stamp(world.now))
+    assert len(world.later(shop(ad(1, 100)), hours=1)) == 1
+    store.update(watch["id"], next_check_at=store.stamp(world.now))
+    assert world.later(shop(ad(1, 100), ad(2, 100)), hours=1) == [] and store.items(watch["id"], store.FITS)
+    if end == "halted":
+        store.update(watch["id"], next_check_at=store.stamp(world.now))
+        monkeypatch.setattr(policy, "declared_read_only", lambda name: False)
+    texts = world.later(hours=1) if end == "halted" else world.later(hours=23)
+    assert len(texts) == 2 and "Portatile 2" in texts[0] and ("Ho fermato" if end == "halted" else "è scaduto") in texts[1]
+
+
+# --- Una voce per volta -----------------------------------------------------------------------------
+
+def test_one_item_does_not_decide_for_the_others(world):
+    watch = world.new(below=200, condition="in buone condizioni")
+
+    def fits(text):
+        if "VELENO" in text:
+            raise judge.NotJudged(False)
+        return True
+
+    world.model.fits = fits
+    [text] = world.later(shop(ad(1, 100, "VELENO"), ad(2, 100), ad(3, 100)))
+    assert "Portatile 2" in text and "Portatile 3" in text and "VELENO" not in text
+    for _ in range(6):
+        assert world.later(minutes=6) == []
+    assert sum("VELENO" in t for t in world.model.calls) == service.INVALID_ANSWERS
+    view = service.view(store.get(watch["id"]))
+    assert [i["title"] for i in view["unjudged"]] == ["VELENO"] and view["waiting"] == 0
+    world.later()
+    assert sum("VELENO" in t for t in world.model.calls) == service.INVALID_ANSWERS, "uguale, non si riprova"
+    world.later(shop(ad(1, 90, "VELENO")))
+    assert sum("VELENO" in t for t in world.model.calls) == service.INVALID_ANSWERS + 1, "cambiata, sì"
+
+
+def test_a_call_that_always_fails_on_one_item_lets_the_others_pass(world):
+    world.new(below=200, condition="in buone condizioni")
+
+    def fits(text):
+        if "VELENO" in text:
+            raise judge.NotJudged(True)
+        return True
+
+    world.model.fits = fits
+    assert world.later(shop(ad(1, 100, "VELENO"), ad(2, 100))) == []
+    assert "Portatile 2" in world.later(minutes=6)[0]
+
+
+def test_the_judgements_of_a_check_have_a_limit(world):
+    world.new(below=200, condition="in buone condizioni")
+    world.later(shop(*[ad(n, 100) for n in range(service.JUDGED_PER_CHECK + 3)]))
+    assert len(world.model.calls) == service.JUDGED_PER_CHECK
+    calls = len(world.servers.calls)
+    assert "3 novità" in world.later(minutes=6)[0] and len(world.servers.calls) == calls
+
+
+# --- Valute e misure --------------------------------------------------------------------------------
+
+def test_a_price_in_another_currency_is_said_and_not_compared(world):
+    world.new(below=200)
+    [text] = world.later(shop(ad(1, 150, currency="EUR"), ad(2, 900, currency="GBP"), ad(3, 900, currency="EUR"), ad(4, 150)))
+    lines = {n: next((x for x in text.splitlines() if f"Portatile {n}" in x), "") for n in range(1, 5)}
+    assert "prezzo 150 €" in lines[1] and "altra valuta" not in lines[1] + lines[4]
+    assert "prezzo 900 £ (in altra valuta" in lines[2] and not lines[3] and lines[4]
+
+
+def test_the_limit_may_be_in_another_currency(world):
+    watch = world.new(below=200, currency="USD")
+    assert service.rule_text(watch) == "prezzo sotto 200 $"
+    [text] = world.later(shop(ad(1, 150, currency="USD"), ad(2, 900, currency="USD")))
+    assert "Portatile 1" in text and "Portatile 2" not in text and "altra valuta" not in text
+
+
+def test_the_currency_counts_only_for_a_price(world):
+    world.new(field="rating", op="above", value=4)
+    assert world.later(shop(ad(1, 1, rating=3, currency="GBP"))) == []
+
+
+def test_a_measure_of_the_house(world, monkeypatch):
+    reading = {"id": "c:1", "name": "Consumo", "state": "0.345 kWh", "data_label": "internal"}
+
+    class House(BaseToolRegistry):
+        name = "things_read"
+
+        def get_tools(self):
+            return [{"name": "things_read", "description": "", "parameters": {"type": "object", "properties": {"id": {"type": "string"}}}}]
+
+        def execute_tool(self, tool_name, args):
+            return reading
+
+    monkeypatch.setitem(get_registry_manager()._registries, "things_read", House())
+    world.new(tool="things_read", args={"id": "c:1"}, field="state", op="above", value=20)
+    reading = {**reading, "state": "21.375 kWh"}
+    assert "valore 21,375" in world.later()[0]
 
 
 # --- Che cosa lo ferma ------------------------------------------------------------------------------
@@ -523,7 +737,7 @@ def test_what_the_source_forgets_is_forgotten(world):
 
 # --- Creazione --------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("answer", [{"error": "giù"}, {}, {"errors_per_source": {"vinted": {"detail": "spenta"}}}])
+@pytest.mark.parametrize("answer", [{"error": "giù"}, {}, {"warnings": ["nessuna fonte attiva"]}])
 def test_a_trial_that_fails_makes_no_watch(world, answer):
     world.servers.answer = answer
     with pytest.raises(service.WatchError) as refused:
@@ -563,6 +777,44 @@ def test_a_page_is_only_an_address(world, args):
     with pytest.raises(service.WatchError) as refused:
         world.new(tool="http_get", args=args)
     assert refused.value.code == "invalid", "prima di chiamare"
+
+
+def test_a_page_too_long_to_judge_is_said(world, monkeypatch):
+    from app.security import network
+
+    class Page:
+        status, headers, final_url, body = 200, {"content-type": "text/plain"}, "https://example.org/a", b"breve"
+
+    monkeypatch.setattr(network, "require_approval_unless_listed", lambda *a, **k: None)
+    monkeypatch.setattr(network, "fetch", lambda url, **k: Page)
+    world.model.fits = lambda text: False
+    order = {"tool": "http_get", "args": {"url": "https://example.org/a"}, "condition": "iscrizioni aperte"}
+    watch = world.new(**order)
+    Page.body = b"parola " * 5000
+    assert world.later() == [] and "troppo lunga" in store.get(watch["id"])["last_detail"]
+    assert store.get(watch["id"])["last_outcome"] == "failed"
+    service.delete(watch["id"])
+    with pytest.raises(service.WatchError) as refused:
+        world.new(**order)
+    assert refused.value.code == "too_long"
+
+
+def test_a_feed_tells_its_new_entries_without_a_condition(world, monkeypatch):
+    from app.security import network
+
+    def feed(*numbers, built="a"):
+        return f"<rss><channel><lastBuildDate>{built}</lastBuildDate>{''.join(f'<item><guid>{n}</guid><title>Voce {n}</title></item>' for n in numbers)}</channel></rss>".encode()
+
+    class Page:
+        status, headers, final_url, body = 200, {"content-type": "application/rss+xml"}, "https://example.org/f", feed(1)
+
+    monkeypatch.setattr(network, "require_approval_unless_listed", lambda *a, **k: None)
+    monkeypatch.setattr(network, "fetch", lambda url, **k: Page)
+    world.new(tool="http_get", args={"url": "https://example.org/f"})
+    Page.body = feed(1, built="b")
+    assert world.later() == []
+    Page.body = feed(2, 1)
+    assert "Voce 2" in world.later()[0]
 
 
 def test_a_web_search_wants_a_condition_and_is_not_empty_when_the_engines_are_down(world, monkeypatch):

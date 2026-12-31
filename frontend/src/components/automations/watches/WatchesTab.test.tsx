@@ -31,11 +31,12 @@ const watch = (changes: Partial<Watch> = {}): Watch => ({
   undelivered: false,
   waiting: 0,
   found: [],
+  unjudged: [],
   ...changes,
 });
 
 const found = (n: number, changes = {}) => ({
-  title: `Portatile ${n}`, url: `https://shop.example.org/${n}`, site: 'shop.example.org', value: 150, told_at: '2027-01-09T12:00:00+00:00', at_creation: false, ...changes,
+  title: `Portatile ${n}`, url: `https://shop.example.org/${n}`, site: 'shop.example.org', value: 150, currency: '€', other_currency: false, told_at: '2027-01-09T12:00:00+00:00', at_creation: false, ...changes,
 });
 
 function setup(watches: Watch[], { running = true, routes = {} } = {}) {
@@ -70,7 +71,7 @@ describe('WatchesTab', () => {
     setup([watch({ found: [found(2), found(1, { at_creation: true, url: '', site: 'vinted' })], last_detail: 'una fonte non risponde' })]);
     const c = await card();
     expect(c.getByText('price sotto 200')).toBeTruthy();
-    expect(c.getByText(/^3 ore fa, niente di nuovo/).textContent).toContain('la fonte dice: «una fonte non risponde»');
+    expect(c.getByText(/^3 ore fa, niente di nuovo/).textContent).toContain('nota: «una fonte non risponde»');
     expect(c.getByText('tra 5 ore')).toBeTruthy();
     expect(c.getByText('1 aprile 2027')).toBeTruthy();
     const link = c.getByRole('link', { name: 'shop.example.org' });
@@ -102,6 +103,22 @@ describe('WatchesTab', () => {
     });
     fireEvent.click((await card()).getByRole('button', { name: 'Controlla adesso' }));
     await waitFor(() => expect(notify).toHaveBeenCalledWith('error', 'Controllato da poco: riprova tra 5 minuti.'));
+  });
+
+  it('un controllo che ferma l’avviso non sembra un successo', async () => {
+    const halted = watch({ status: 'halted', last_outcome: 'halted', reason: 'lo strumento è bloccato nelle impostazioni' });
+    const { notify } = setup([watch()], { routes: { [`POST ${BASE}/wch_1/check`]: () => jsonResponse(halted) } });
+    fireEvent.click((await card()).getByRole('button', { name: 'Controlla adesso' }));
+    await waitFor(() => expect(notify).toHaveBeenCalledWith('error', "L'avviso si è fermato: lo strumento è bloccato nelle impostazioni."));
+  });
+
+  it('mostra la valuta, i prezzi non confrontabili e ciò che non si è saputo valutare', async () => {
+    const other = found(1, { currency: '£', other_currency: true });
+    setup([watch({ found: [found(2), other], unjudged: [found(3, { title: 'Annuncio strano', told_at: null })] })]);
+    const c = await card();
+    expect(c.getByText(/altra valuta/).textContent).toContain('price 150 £ (altra valuta, limite non verificato)');
+    expect(c.getByText('Non valutabili: guardale tu')).toBeTruthy();
+    expect(c.getByText('«Annuncio strano»')).toBeTruthy();
   });
 
   it('un controllo non riuscito non sembra un successo', async () => {
