@@ -8,7 +8,8 @@ const directives = Object.fromEntries(csp.split(';').map((d) => d.trim().split(/
 it('la pagina si collega solo all’app e al server dello sfondo, con worker solo suoi', () => {
   expect(directives).toEqual({
     'img-src': ["'self'", 'data:', 'blob:'],
-    'connect-src': ["'self'", 'https://tiles.openfreemap.org'],
+    // Le chiamate: per alcune versioni di Safari 'self' non comprende i WebSocket
+    'connect-src': ["'self'", 'ws://$host:*', 'wss://$host:*', 'https://tiles.openfreemap.org'],
     'worker-src': ["'self'", 'blob:'],
     'frame-ancestors': ["'self'"],
   });
