@@ -144,6 +144,14 @@ class _Pending:
     expires: float
 
 
+class NotDelivered(Exception):
+    """Un messaggio scelto dall'utente che non è partito. `code`: `not_connected`, `no_chat`, `not_allowed`, `not_sent`."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
 class ChannelHub:
     def __init__(self) -> None:
         self._channels: Dict[str, Channel] = {}
@@ -484,6 +492,32 @@ class ChannelHub:
         if task_id:
             messages.remember(channel.id, chat_id, ids, task_id)
         return True
+
+    def send_chosen(self, channel_id: str, text: str, label: Label, actions: List[Action], *, what: str,
+                    recorded: bool = False) -> None:
+        """Un messaggio che una persona ha scelto di mandare nella chat dell'utente del canale, e che vale per quella volta:
+        come "Mostra qui", fino al livello che si può confermare e mai un segreto. Chi chiama garantisce la scelta: per ciò
+        che l'agente manda da sé c'è `notify`. `recorded`: l'uscita è già nell'audit (l'approvazione di un tool). Solleva
+        `NotDelivered`."""
+        channel = self._channels.get(channel_id)
+        if channel is None:
+            raise NotDelivered("not_connected")
+        chat_id = channel.owner_chat()
+        if not chat_id:
+            raise NotDelivered("no_chat")
+        if not self._confirmable(channel, label):
+            raise NotDelivered("not_allowed")
+        if not recorded:
+            self._record(channel, None, label, APPROVED, text, what=what)
+        caps = channel.capabilities
+        chunks = [render.literal(part, caps) for part in render.split_markdown(text, caps.max_message_length)]
+        try:
+            self._deliver(channel, chat_id, OutgoingMessage(chunks, actions, stacked=True))
+        except Exception as e:
+            logger.warning(f"Messaggio sul canale '{channel.id}' non consegnato: {type(e).__name__}")
+            # Un bot non può scrivere per primo a chi non lo ha mai aperto, o lo ha bloccato
+            unknown = getattr(e, "code", None) == 403 or "chat not found" in str(e).lower()
+            raise NotDelivered("no_chat" if unknown else "not_sent") from None
 
     # --- approvazioni (C2) ------------------------------------------------------------------------
 

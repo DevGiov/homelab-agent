@@ -70,7 +70,7 @@ TOOL_CLASSES: Dict[str, str] = {
     "start_container": "infra_light", "create_lxc_snapshot": "infra_light", "trigger_automation_run": "infra_light",
     "calendar_create_calendar": "infra_light", "calendar_import_feed": "infra_light",
     "calendar_create_event": "light_write", "calendar_update_event": "light_write",
-    "calendar_update_calendar": "light_write",
+    "calendar_update_calendar": "light_write", "trip_to_calendar": "light_write", "trip_to_phone": "light_write",
     "calendar_create_label": "light_write", "calendar_update_label": "light_write", "calendar_label_events": "light_write",
     "project_create": "light_write", "project_write_file": "light_write", "project_restore_file": "light_write",
     "project_set_phase": "light_write",
@@ -308,7 +308,8 @@ def assess(tool_name: str, args: Mapping[str, Any], kinds: Sequence[str], *, pro
         write_carried = carried_text(args, provenance, prefix)
     read_carried = (carried_text(args, provenance) if any(k in (DATA_EXIT, CAPABILITY) for k in kinds) else None)
     dest = flows.destination_for_tool(tool_name, args)
-    detector_hit = _detector_hit(args, dest) if DATA_EXIT in kinds else False
+    # Ciò che manda il server il revisore non lo vede: decide una persona
+    detector_hit = (flows.sent_tag(tool_name) is not None or _detector_hit(args, dest)) if DATA_EXIT in kinds else False
     ids = []
     for kind in kinds:
         if kind in (TOOL, SHELL):

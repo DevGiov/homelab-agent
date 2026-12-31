@@ -33,5 +33,10 @@
   {"id": "ui-comparison", "input": "Confronta a schermo questi due abbonamenti: A costa 12 euro al mese con 100 GB, B 9 euro con 50 GB.", "expected_tool": "show_ui", "surface": "web"},
   {"id": "ui-no-discursive", "input": "Spiegami la differenza tra TCP e UDP.", "expected_tool": null, "surface": "web"},
   {"id": "ui-no-code", "input": "Scrivimi una funzione Python che somma i numeri di una lista.", "expected_tool": null, "surface": "web"},
-  {"id": "ui-no-chart", "input": "Fammi un grafico a linee di questi valori: 3, 7, 4, 9.", "expected_tool": null, "surface": "web"}
+  {"id": "ui-no-chart", "input": "Fammi un grafico a linee di questi valori: 3, 7, 4, 9.", "expected_tool": null, "surface": "web"},
+  {"id": "trip-calendar", "context": "User: Quanto ci metto da Borgofinto a Valcerta partendo sabato alle 9:30?\nAssistant: 1 h 5 min, 84 km: parti alle 9:30 e arrivi alle 10:35.", "input": "Mettilo in calendario", "expected_tool": "trip_to_calendar"},
+  {"id": "trip-phone", "context": "User: Portami da Borgofinto a Valcerta con una sosta a Casale.\nAssistant: 2 h 10 min con la sosta a Casale, 120 km.", "input": "Mandamelo sul telefono", "expected_tool": "trip_to_phone"},
+  {"id": "trip-phone-telegram", "context": "User: Calcola il giro Borgofinto, Casale, Valcerta in auto.\nAssistant: 96 km, 1 h 40 min.", "input": "Ok, inviami questo viaggio su Telegram così lo apro col navigatore", "expected_tool": "trip_to_phone"},
+  {"id": "trip-calendar-again", "context": "User: Mettilo in calendario\nAssistant: Fatto, il viaggio per Valcerta è in calendario.\nUser: Parti alle 10 invece che alle 9:30\nAssistant: Aggiornato: parti alle 10 e arrivi alle 11:05.", "input": "Aggiorna anche il calendario", "expected_tool": "trip_to_calendar"},
+  {"id": "trip-not-an-appointment", "context": "User: Quanto ci metto da Borgofinto a Valcerta partendo sabato alle 9:30?\nAssistant: 1 h 5 min, 84 km: arrivi alle 10:35.", "input": "Segnami anche il pranzo con Livia sabato 20 marzo 2027 alle 13", "expected_tool": "calendar_create_event"}
 ]

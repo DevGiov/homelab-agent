@@ -12,6 +12,7 @@ from app.agent import guest_gate
 from app.api import agent_runner
 from app.core.config import settings
 from app.memory import incognito_store, profile
+from app.registry.base import BaseToolRegistry
 from app.registry.manager import get_registry_manager
 from app.security import approvals, audit_log, flows, policy
 from app.security.flows import Label
@@ -37,7 +38,7 @@ SPEC = {"tools": {"web_search": "free", STATE: "free", GIVE: "ask"}, "turns_per_
         "max_input_chars": 1000, "max_answer_tokens": 1024, "keep_days": 30}
 
 
-class Servers:
+class Servers(BaseToolRegistry):
     """I server MCP: ciò che chiamano resta in `calls`."""
     name = "mcp"
 

@@ -1,10 +1,12 @@
-// La scheda di un viaggio calcolato con Horizon (docs/maps/TRIP_CARD_CONTRACT.md): qui si vede, in Horizon si modifica.
+// La scheda di un viaggio calcolato con Horizon (docs/maps/TRIP_CARD_CONTRACT.md): qui si vede e si manda altrove (TripActions),
+// in Horizon si modifica.
 // Nomi e indirizzi arrivano da fuori: sempre testo. Si carica con la prima risposta che ha un viaggio (TripCards).
 import React, { Suspense, lazy, useCallback, useEffect, useId, useState } from 'react';
 import { ExternalLink, Map as MapIcon, Route } from 'lucide-react';
 import type { Trip, TripStop } from '../../api/trips';
 import { useTrip } from '../../hooks/useTrip';
 import { clockOf, stopLabel, TRIP_MODES, tripDistance, tripDuration, type TripRef } from '../../utils/tripCards';
+import { TRIP_ACTION, TripActions } from './TripActions';
 
 /** Da tante tappe in su l'elenco parte chiuso. */
 const FOLD_FROM = 5;
@@ -16,8 +18,6 @@ const MissingMap: React.FC<{ trip: Trip; onFail: () => void }> = ({ onFail }) =>
 };
 
 const TripMap = lazy(() => import('./TripMap').catch(() => ({ default: MissingMap })));
-
-const action = 'inline-flex items-center gap-1.5 min-h-10 px-3 rounded-lg border border-border bg-panel text-xs font-medium text-fg hover:border-accent transition cursor-pointer';
 
 const Stop: React.FC<{ stop: TripStop; index: number; count: number; afterShown: boolean }> = ({ stop, index, count, afterShown }) => {
   const between = index > 0 && index < count - 1;
@@ -79,7 +79,7 @@ const MapArea: React.FC<{ trip: Trip; incognito: boolean }> = ({ trip, incognito
     return (
       <div className="mt-2">
         <p className="mb-1.5 text-xs text-fg-muted">In incognito la mappa non parte da sola: lo sfondo arriva da un server esterno, che vede la zona del viaggio.</p>
-        <button type="button" onClick={() => setAsked(true)} className={action}>
+        <button type="button" onClick={() => setAsked(true)} className={TRIP_ACTION}>
           <MapIcon size={14} aria-hidden="true" /> Mostra la mappa
         </button>
       </div>
@@ -128,10 +128,15 @@ const TripCard: React.FC<{ reference: TripRef; incognito?: boolean }> = ({ refer
           {trip.map_style && <MapArea trip={trip} incognito={incognito} />}
         </>
       )}
-      {state.kind !== 'gone' && reference.mapUrl && (
-        <a href={reference.mapUrl} target="_blank" rel="noopener noreferrer" className={`mt-2 ${action}`}>
-          <ExternalLink size={14} aria-hidden="true" /> Apri in Horizon
-        </a>
+      {state.kind !== 'gone' && (trip || reference.mapUrl) && (
+        <div className="mt-2 flex flex-wrap gap-2">
+          {trip && <TripActions trip={trip} />}
+          {reference.mapUrl && (
+            <a href={reference.mapUrl} target="_blank" rel="noopener noreferrer" className={TRIP_ACTION}>
+              <ExternalLink size={14} aria-hidden="true" /> Apri in Horizon
+            </a>
+          )}
+        </div>
       )}
     </section>
   );

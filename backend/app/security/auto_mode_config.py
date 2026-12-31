@@ -48,7 +48,8 @@ CLASSES = (
                 "destinazione, dopo la verifica dei ricordi (W12).", "auto"),
     ActionClass("data_exit_detected", "Uscita di dati personali",
                 "Come l'uscita di dati, ma i rilevatori trovano negli argomenti un dato personale (IBAN, credenziali, "
-                "codice fiscale, carta, telefono, email, nomi di persone).", "ask", locked=True),
+                "codice fiscale, carta, telefono, email, nomi di persone), o ciò che esce non sta negli argomenti (un viaggio "
+                "mandato sul telefono).", "ask", locked=True),
     ActionClass("shell_read", "Comandi di sola lettura",
                 "Comandi shell che leggono soltanto (ls, df, journalctl, systemctl status...).", "auto"),
     ActionClass("light_write", "Modifiche leggere",

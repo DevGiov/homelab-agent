@@ -31,6 +31,11 @@ class BaseToolRegistry(ABC):
         """
         pass
 
+    def cannot_run(self, tool_name: str, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Il risultato al posto della chiamata, se adesso non potrebbe fare niente: si guarda prima di chiedere una
+        conferma, che sarebbe inutile."""
+        return None
+
     def internal_tools(self) -> List[Dict[str, Any]]:
         """Tool che il modello non vede: li esegue solo chi annulla (`execute_tool(..., compensation=True)`)."""
         return []

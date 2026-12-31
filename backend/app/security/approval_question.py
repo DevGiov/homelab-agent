@@ -108,6 +108,8 @@ QUESTIONS: Dict[str, Callable[[Mapping[str, Any]], str]] = {
     "calendar_update_event": _simple("Modifico", "l'evento", "summary", "title"),
     "calendar_delete_event": _simple("Elimino", "l'evento dal calendario", "summary", "title"),
     "calendar_delete_calendar": _simple("Elimino", "un calendario con i suoi eventi", "name"),
+    "trip_to_calendar": lambda a: "Metto il viaggio in calendario?",
+    "trip_to_phone": lambda a: "Mando il viaggio sul telefono, su Telegram?",
     "background_task_note": lambda a: "Aggiungo una nota al lavoro in background?",
     "background_task_stop": lambda a: "Annullo il lavoro in background?",
     "start_external_task": _simple("Affido", "il lavoro a un agente di programmazione", "executor", "cli"),

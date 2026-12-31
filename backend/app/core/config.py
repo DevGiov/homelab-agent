@@ -153,6 +153,8 @@ class Settings(BaseSettings):
     # --- Mappe (app.trips, docs/maps/TRIP_CARD_CONTRACT.md) ---
     # Indirizzo di Horizon, da cui si legge il viaggio della scheda nella chat. Vuoto = niente mappa: resta il testo
     horizon_url: str = Field(default="", alias="HORIZON_URL")
+    # L'indirizzo con cui la sua pagina si apre da un browser, per i link nel calendario e sul telefono. Vuoto = lo stesso
+    horizon_public_url: str = Field(default="", alias="HORIZON_PUBLIC_URL")
 
     # --- Firecracker ---
     # Vuoto = sandbox non configurata (il codice chiede l'approvazione invece di eseguire)

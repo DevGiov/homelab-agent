@@ -60,7 +60,8 @@ describe('la scheda di un viaggio', () => {
     expect(link()!.getAttribute('target')).toBe('_blank');
     expect(link()!.getAttribute('rel')).toBe('noopener noreferrer');
     expect(link()!.className).toContain('min-h-10');
-    expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([`GET /v1/trips/${TRIP_ID}`]);
+    // L'id sta nel corpo: gli indirizzi finiscono nei log
+    expect(requests.map((r) => [r.method, r.path, r.body])).toEqual([['POST', '/v1/trips/read', { trip_id: TRIP_ID }]]);
   });
 
   it('le soste trovate da Horizon, con l\'orario, e dove non ne ha trovate', async () => {
@@ -230,7 +231,7 @@ describe('la scheda di un viaggio', () => {
     render(<MessageTripCards trace={[...ids.map((id) => tripStep(id)), tripStep(ids[3], {}, 'horizon__trip_update')]} />);
     await waitFor(() => expect(screen.getAllByTestId('trip-card')).toHaveLength(3));
     await settle();
-    expect(requests.map((r) => r.path)).toEqual(ids.slice(1).map((id) => `/v1/trips/${id}`));
+    expect(requests.map((r) => r.body.trip_id)).toEqual(ids.slice(1));
   });
 
   it('in incognito la mappa non parte da sola: la si chiede', async () => {

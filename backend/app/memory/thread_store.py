@@ -860,9 +860,8 @@ def title_is_provisional(thread_id: str) -> bool:
         m["content"].endswith(INTERRUPTED_NOTE) for m in messages if m["role"] == "assistant")
 
 
-def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
-    """I tool chiamati nelle ultime `messages` risposte dell'assistente del thread (dalla traccia di esecuzione), dal più
-    vecchio, senza doppioni. Il turno successivo li tiene tra i tool inviati al modello (W14)."""
+def recent_steps(thread_id: Optional[str], messages: int = 40) -> List[Dict[str, Any]]:
+    """I passi delle ultime `messages` risposte dell'assistente del thread (dalla traccia di esecuzione), dal più vecchio."""
     if not thread_id:
         return []
     conn = _get_conn()
@@ -874,17 +873,21 @@ def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
         """, (thread_id, messages)).fetchall()
     finally:
         conn.close()
-    names: List[str] = []
+    steps: List[Dict[str, Any]] = []
     for (trace_json,) in reversed(rows):
         try:
             trace = json.loads(trace_json) if trace_json else None
         except ValueError:
             continue
-        for entry in trace if isinstance(trace, list) else []:
-            name = entry.get("tool_name") if isinstance(entry, dict) else None
-            if isinstance(name, str) and name and name not in names:
-                names.append(name)
-    return names
+        steps += [entry for entry in trace if isinstance(entry, dict)] if isinstance(trace, list) else []
+    return steps
+
+
+def recent_tool_names(thread_id: str, messages: int = 6) -> List[str]:
+    """I tool chiamati nelle ultime `messages` risposte dell'assistente del thread, dal più vecchio, senza doppioni. Il turno
+    successivo li tiene tra i tool inviati al modello (W14)."""
+    names = [step.get("tool_name") for step in recent_steps(thread_id, messages)]
+    return list(dict.fromkeys(name for name in names if isinstance(name, str) and name))
 
 
 def _saved_tag(label: Optional[str], detail_json: Optional[str], versions_json: Optional[str]) -> Optional[Dict[str, Any]]:

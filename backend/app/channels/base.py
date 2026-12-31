@@ -65,11 +65,12 @@ class InboundMessage:
 @dataclass(frozen=True)
 class Action:
     """Un'azione che il canale offre sotto un messaggio: `reveal` (mostra qui, con `token`), `callback` (un pulsante con
-    i dati `token`, che il canale restituisce a `ChannelHub.callback`) o `open` (apri nell'app, con il `link` del
-    messaggio). Il token è opaco: il canale lo restituisce al hub (`reveal`, `callback`) quando l'utente sceglie."""
+    i dati `token`, che il canale restituisce a `ChannelHub.callback`), `open` (apri nell'app, con il `link` del
+    messaggio) o `link` (apri `url`). Il token è opaco: il canale lo restituisce al hub (`reveal`, `callback`) quando l'utente sceglie."""
     kind: str
     label: str
     token: Optional[str] = None
+    url: Optional[str] = None
 
 
 @dataclass

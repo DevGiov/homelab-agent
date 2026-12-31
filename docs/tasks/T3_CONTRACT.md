@@ -18,6 +18,7 @@
 | `calendar_create_event`, lotto | Un `calendar_delete_event` per ogni evento **creato**. Gli eventi riconosciuti come duplicati (`duplicate: true`) esistevano già e non si toccano |
 | `calendar_update_event` | `calendar_update_event` con i campi di prima: titolo, inizio, fine, luogo, descrizione, categoria, stato |
 | `calendar_delete_event` | Ricreare l'evento di prima con lo stesso uid. Tool interno `calendar_restore_event`, non esposto al modello: lo usa solo il ritorno indietro |
+| `trip_to_calendar` | `calendar_delete_event` se l'evento è nuovo, `calendar_update_event` con i campi di prima se c'era già |
 | Tool di sola lettura | Nessun effetto |
 | Tool che modificano senza dichiarazione (MCP non dichiarati, codice, ...) | Effetto con `reversible: false` e la nota "da annullare a mano" |
 

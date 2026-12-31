@@ -88,6 +88,8 @@ VIEW_TOOLS = {
     "calendar_create_event", "calendar_update_event", "calendar_check_availability",
     # Etichette (W20): come create/update dell'evento (si annullano), tranne l'eliminazione, che chiede conferma
     "calendar_list_labels", "calendar_create_label", "calendar_update_label", "calendar_label_events",
+    # Un viaggio in calendario: come create/update dell'evento
+    "trip_to_calendar",
 
     # Progetti (T4A_CONTRACT, punto 5)
     "project_list", "project_read",
@@ -128,6 +130,7 @@ TOOL_CATEGORIES = {
     "calendar_delete_label": "calendar.destructive",
     "calendar_create_calendar": "calendar.write", "calendar_update_calendar": "calendar.write",
     "calendar_delete_calendar": "calendar.destructive", "calendar_import_feed": "calendar.write",
+    "trip_to_calendar": "calendar.write", "trip_to_phone": "channels.send",
     "start_external_task": "executors.exec",
     "project_list": "projects.read", "project_read": "projects.read",
     "project_create": "projects.write", "project_write_file": "projects.write", "project_restore_file": "projects.write",
@@ -397,6 +400,13 @@ def external_job_reason(args: Dict[str, Any]) -> str:
     return f"Affida un lavoro a un agente esterno ({cli} su {args.get('repo')}{start}): lavora su un ramo suo, {cost}"
 
 
+def _server_preview(tool_name: str) -> Optional[str]:
+    """Che cosa uscirebbe con un tool il cui contenuto lo mette il server: gli argomenti non lo dicono."""
+    from app.security import flows  # flows importa la policy: qui al momento dell'uso
+
+    return flows.PHONE_PREVIEW if flows.sent_tag(tool_name) else None
+
+
 def enforce_guardrails(
     tool_name: str,
     args: Dict[str, Any],
@@ -505,7 +515,8 @@ def enforce_guardrails(
         carried = carried_text(args, provenance, prefix or "")
         if not permitted or carried is not None:
             reason = ISOLATED_REASON + carried_note(carried, permitted)
-            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task)
+            req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
+                                          command_preview=_server_preview(tool_name))
             return approval_response(req, f"Il tool '{tool_name}' richiede conferma. {ISOLATED_REASON}",
                                      security_mode=sec_mode, command_prefix=prefix)
 
@@ -531,7 +542,7 @@ def enforce_guardrails(
         reason = f"Modalità Massima Sicurezza (Safest): conferma esplicita richiesta per '{tool_name}'"
         reason += carried_note(carried, permitted)
         req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
-                                     reviewing=reviewing)
+                                     command_preview=_server_preview(tool_name), reviewing=reviewing)
         return approval_response(req, f"Modalità Safest attiva: il tool '{tool_name}' richiede la tua autorizzazione esplicita.",
                                  security_mode="safest")
 
@@ -603,7 +614,9 @@ def enforce_guardrails(
         logger.info(f"Guardrail [NORMAL]: tool '{tool_name}' pre-approvato via Permission Engine per thread='{thread_id}'")
         return None
 
-    if clean_name == "background_task_stop":
+    if tool_name == "trip_to_phone":
+        reason = "Manda un viaggio sul telefono, su Telegram"
+    elif clean_name == "background_task_stop":
         reason = f"Annulla il lavoro in background {task_name(args)}: non riparte, e quello che ha già fatto resta"
     elif clean_name == "background_task_note":
         reason = f"Aggiunge una nota al lavoro in background {task_name(args)}"
@@ -636,6 +649,6 @@ def enforce_guardrails(
     reason += carried_note(carried, permitted)
 
     req = create_approval_request(tool_name, args, thread_id=thread_id, mode=mode, risk_reason=reason, task=task,
-                                     reviewing=reviewing)
+                                     command_preview=_server_preview(tool_name), reviewing=reviewing)
     return approval_response(req, f"Il tool '{tool_name}' richiede conferma esplicita per ragioni di sicurezza ({reason}).",
                              security_mode="normal")

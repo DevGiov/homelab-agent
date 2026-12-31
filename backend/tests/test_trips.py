@@ -102,7 +102,7 @@ def client():
 
 
 def get(client, trip_id=TRIP_ID, **kwargs):
-    return client.get(f"/v1/trips/{trip_id}", **kwargs)
+    return client.post("/v1/trips/read", json={"trip_id": trip_id}, **kwargs)
 
 
 def refused(res, status, code):
@@ -148,11 +148,10 @@ def test_without_an_address_nothing_is_asked(fake, client, monkeypatch, value):
 
 
 @pytest.mark.parametrize("trip_id", ["0123456789ABCDEF", "0123456789abcde", "0123456789abcdef0", "0123456789abcdeg",
-                                     "..%2F..%2Fsettings", "0123456789abcdef%0A", "0123456789abcdef%3Fx%3D1"])
+                                     "../../settings", "0123456789abcdef\n", "0123456789abcdef?x=1", "", None])
 def test_an_id_that_is_not_an_id_never_reaches_horizon(fake, client, trip_id):
-    res = get(client, trip_id)
-    # Una barra cambia il percorso: non è più questa route (404)
-    assert res.status_code == (404 if "%2F" in trip_id else 422), res.text
+    for action in ("read", "calendar", "phone"):
+        assert client.post(f"/v1/trips/{action}", json={"trip_id": trip_id}).status_code == 422
     assert fake.requests == []
 
 

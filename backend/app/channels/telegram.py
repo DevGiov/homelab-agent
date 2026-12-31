@@ -84,6 +84,7 @@ STALE_TEXT = ("Questo messaggio è arrivato {minutes} minuti fa, mentre il servi
 
 _START = re.compile(r"^/(start|help)(?:@\w+)?(?:\s.*)?$", re.DOTALL)
 _TOKEN_SHAPE = re.compile(r"\d{3,}:[A-Za-z0-9_-]{20,}")
+_URL = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
 REDACTED = "<token>"
 
 
@@ -255,7 +256,9 @@ def _api_call(client: httpx.Client, token: str, method: str, params: Dict[str, A
         body = body if isinstance(body, dict) else {}
         code = body.get("error_code") or response.status_code
         retry_after = (body.get("parameters") or {}).get("retry_after")
-        raise TelegramError(redact(f"{method}: {code} {body.get('description', '')}".strip(), token),
+        # Telegram ripete l'indirizzo di un pulsante che non accetta: quello di un viaggio basta ad aprirlo
+        description = _URL.sub("<indirizzo>", str(body.get("description") or ""))
+        raise TelegramError(redact(f"{method}: {code} {description}".strip(), token),
                             code=code, retry_after=retry_after)
     return body.get("result")
 
@@ -420,13 +423,12 @@ class TelegramChannel(Channel):
                 raise
             # HTML rifiutato o pulsante con un URL che Telegram non accetta: si manda testo semplice, il link in chiaro
             logger.warning(f"sendMessage rifiutato ({e}): lo mando come testo semplice")
-        plain = render.html_to_text(text)
         callbacks = [[b for b in row if "url" not in b] for row in (markup or {}).get("inline_keyboard", [])]
         callbacks = [row for row in callbacks if row]
-        had_url = any("url" in b for row in (markup or {}).get("inline_keyboard", []) for b in row)
-        if had_url and link:
-            plain = f"{plain}\n{link}"
-        fallback: Dict[str, Any] = {"chat_id": _chat(chat_id), "text": plain[:MAX_MESSAGE_LENGTH],
+        urls = [b for row in (markup or {}).get("inline_keyboard", []) for b in row if "url" in b]
+        links = "".join(f"\n{link}" if b["url"] == link else f"\n{b['text']}: {b['url']}" for b in urls)
+        plain = render.html_to_text(text)[:MAX_MESSAGE_LENGTH - len(links)] + links
+        fallback: Dict[str, Any] = {"chat_id": _chat(chat_id), "text": plain,
                                     "link_preview_options": {"is_disabled": True}}
         if callbacks:
             fallback["reply_markup"] = {"inline_keyboard": callbacks}
@@ -443,6 +445,8 @@ class TelegramChannel(Channel):
                     logger.warning("Pulsante tolto: i suoi dati superano i 64 byte di Telegram")
             elif action.kind == "open" and message.link:
                 row.append({"text": action.label, "url": message.link})
+            elif action.kind == "link" and action.url:
+                row.append({"text": action.label, "url": action.url})
         if not row:
             return None
         return {"inline_keyboard": [[button] for button in row] if message.stacked else [row]}

@@ -1,9 +1,10 @@
 """Un viaggio di Horizon, il servizio delle mappe (docs/maps/TRIP_CARD_CONTRACT.md): si legge com'è adesso e se ne passano
-solo i campi della scheda. Il viaggio dice dove va una persona: né il contenuto né l'indirizzo, che è la sua chiave,
+solo i campi della scheda (e di ciò che la scheda manda altrove, `app.trips.share`). Il viaggio dice dove va una persona: né il contenuto né l'indirizzo, che è la sua chiave,
 finiscono nei log."""
 import asyncio
 import json
 import logging
+import re
 import time
 from typing import Annotated, Any, List, Optional, Tuple
 
@@ -20,17 +21,33 @@ MAX_BYTES = 3 * 1024 * 1024
 STYLE_KEPT_SECONDS = 3600.0
 
 _TRIPS = "/api/v1/trips/"
+TRIP_ID = re.compile(r"[0-9a-f]{16}")
+# Il tool che dà un viaggio: il nome del server MCP non è fisso, conta ciò che segue (la stessa regola della scheda)
+TRIP_TOOL = re.compile(r"__trip_(plan|update|get)$")
 
 
-class NotConfigured(Exception):
+class TripError(Exception):
+    """Perché una cosa chiesta su un viaggio non si fa: lo stato HTTP, il codice per la scheda e la frase per chi legge."""
+
+    status, code, message = 502, "unavailable", "Il servizio delle mappe non risponde."
+
+    def __init__(self) -> None:
+        super().__init__(self.code)
+
+
+class NotConfigured(TripError):
     """`HORIZON_URL` è vuoto."""
 
+    status, code, message = 404, "not_configured", "Il servizio delle mappe non è configurato."
 
-class NotFound(Exception):
+
+class NotFound(TripError):
     """Horizon non ha quel viaggio."""
 
+    status, code, message = 404, "not_found", "Questo viaggio non c'è più."
 
-class Unavailable(Exception):
+
+class Unavailable(TripError):
     """Horizon è spento o la sua risposta non vale."""
 
 
@@ -166,8 +183,23 @@ async def _map_style(client: httpx.AsyncClient, base: str) -> str:
     return answer.map_style
 
 
-async def read_trip(trip_id: str) -> Trip:
-    """Il viaggio com'è adesso. `trip_id` è già controllato da chi chiama."""
+def configured() -> bool:
+    return bool(settings.horizon_url.strip())
+
+
+def page(trip_id: str) -> str:
+    """La pagina del viaggio in Horizon, per chi la apre dal calendario o dal telefono; vuota se l'indirizzo non è di una pagina."""
+    base = (settings.horizon_public_url.strip() or settings.horizon_url.strip()).rstrip("/")
+    try:
+        TypeAdapter(HttpUrl).validate_python(base)
+    except ValueError:
+        return ""
+    return f"{base}/t/{trip_id}"
+
+
+async def read_trip(trip_id: str, with_map: bool = True) -> Trip:
+    """Il viaggio com'è adesso. `trip_id` è già controllato da chi chiama. `with_map`: anche lo stile della mappa, che serve
+    solo alla scheda."""
     base = settings.horizon_url.strip().rstrip("/")
     if not base:
         raise NotConfigured
@@ -175,7 +207,7 @@ async def read_trip(trip_id: str) -> Trip:
         async with asyncio.timeout(TIMEOUT_SECONDS):
             async with httpx.AsyncClient(follow_redirects=False, trust_env=False, timeout=TIMEOUT_SECONDS) as client:
                 answer = _Answer.model_validate(await _get(client, f"{base}{_TRIPS}{trip_id}"))
-                style = await _map_style(client, base)
+                style = await _map_style(client, base) if with_map else ""
     except (TimeoutError, httpx.HTTPError, httpx.InvalidURL, ValueError, RecursionError, Unavailable) as e:
         # Solo il genere di errore: il messaggio di una risposta non valida ne ripete il contenuto
         logger.warning(f"Horizon non ha risposto come atteso ({type(e).__name__}).")

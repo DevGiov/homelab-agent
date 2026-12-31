@@ -248,10 +248,11 @@ class TestAgentLoopWithMocks(unittest.TestCase):
         from app.security import approvals
         approvals._APPROVALS.clear()
 
+        from app.registry.base import BaseToolRegistry
         from app.registry.manager import get_registry_manager
         mgr = get_registry_manager()
 
-        class FakeMCPRegistry:
+        class FakeMCPRegistry(BaseToolRegistry):
             name = "mcp"
             def get_tools(self):
                 return [{"name": "stop_container", "description": "fake", "parameters": {"type": "object", "properties": {}}}]

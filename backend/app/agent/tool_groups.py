@@ -2,13 +2,14 @@
 
 Il primo passo di un turno costava ~9K token di prompt, di cui la metà erano le definizioni dei 29 tool. Ogni tool
 appartiene a un **gruppo**: un registry (`web`, `code`, `memory`, `vision`, `email`, `automations`, `calendar`,
-`executors`, `projects`, `tasks`, `things`, `notes`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
+`executors`, `projects`, `tasks`, `things`, `notes`, `trips`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
 descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal catalogo.
 
 **Chi sceglie.** Il router, nella chiamata che fa già a ogni turno, restituisce i nomi dei gruppi utili alla richiesta
 (`RouteDecision.tool_groups`); nessuna lista di parole chiave. `narrowed_names` ne fa l'elenco dei tool da inviare:
 
-- i tool dei gruppi scelti (con il server MCP di Home Assistant anche `things`: quel server mostra solo una parte della casa);
+- i tool dei gruppi scelti (con il server MCP di Home Assistant anche `things`: quel server mostra solo una parte della casa;
+  con quello delle mappe, o dopo un viaggio calcolato da poco, anche `trips`: «mettilo in calendario» nomina il calendario);
 - il nucleo (`CORE_TOOLS`): la lettura della memoria e la scrittura di un appunto, sempre disponibili (senza `note_add` una
   richiesta di annotare diventa una ricerca in memoria, e l'appunto va perso);
 - i tool usati nei passi recenti del thread (`recent_tools`) e quelli nominati nella richiesta (confronto esatto di
@@ -64,11 +65,13 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, sensors, doorbell, phone, systems): the complete list, their state and its history (consumption, room temperatures over past days), actions on them. Not the weather or forecasts: those are on the web",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
+    "trips": "a trip already computed with the maps: put it in the calendar, send it to the user's phone (Telegram)",
     "ui": "draw on the user's screen data to look at (consumption, weather, state), a short comparison or options to tap",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }
 # Due registry che per il modello sono lo stesso gruppo (il primo è la parte di sola lettura del secondo)
 THINGS_GROUP = "things"
+TRIPS_GROUP = "trips"
 REGISTRY_GROUP = {"projects_read": "projects", "tasks_read": TASKS_GROUP, "things_read": THINGS_GROUP}
 
 
@@ -205,6 +208,9 @@ def narrowed_names(available: Sequence[Dict[str, Any]], groups: Optional[Sequenc
     wanted = set(groups)
     if _shows_part_of_the_things(mapping, wanted):
         wanted.add(THINGS_GROUP)
+    if any("__trip_" in n or mapping.get(n) == TRIPS_GROUP for n in recent_tools) or any(
+            "__trip_" in n and group in wanted for n, group in mapping.items()):
+        wanted.add(TRIPS_GROUP)
     keep = {n for n in names if mapping.get(n) is None or mapping[n] in wanted}
     keep |= {n for n in CORE_TOOLS if n in names}
     keep |= {n for n in recent_tools if n in names}

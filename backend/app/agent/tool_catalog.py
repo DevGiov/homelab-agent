@@ -171,6 +171,23 @@ def _deleted_event(args: Dict[str, Any], result: Any, before: Any) -> List[Call]
     return [{"tool": CALENDAR_RESTORE, "args": {"event": before}}]
 
 
+def _trip_event_before(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    from app.registry import trips_tool  # il registry importa questo modulo
+    from app.trips import share
+
+    trip_id = trips_tool.trip_of(args or {})
+    return calendar_db.get_event(share.event_uid(trip_id)) if trip_id else None
+
+
+def _trip_event(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`trip_to_calendar`: l'evento creato si elimina, quello aggiornato torna com'era."""
+    if not isinstance(result, dict) or not result.get("uid"):
+        raise ValueError("risultato senza l'uid dell'evento")
+    if result.get("status") == "created":
+        return [{"tool": "calendar_delete_event", "args": {"event_id": result["uid"]}}]
+    return _updated_event({}, result, before)
+
+
 # Etichette (W20). Il nome di prima di un'etichetta si legge prima di eseguire; un'etichetta si trova per nome
 
 def _label_named(args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -281,6 +298,8 @@ REVERSALS: Dict[str, Reversal] = {
     "calendar_create_event": Reversal(True, _created_events),
     "calendar_update_event": Reversal(True, _updated_event, _event_before),
     "calendar_delete_event": Reversal(True, _deleted_event, _event_before),
+    "trip_to_calendar": Reversal(True, _trip_event, _trip_event_before),
+    "trip_to_phone": Reversal(False),
     "calendar_create_label": Reversal(True, _created_label),
     "calendar_update_label": Reversal(True, _updated_label, _label_before),
     "calendar_delete_label": Reversal(True, _deleted_label, _label_before),

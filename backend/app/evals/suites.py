@@ -398,7 +398,9 @@ def run_tools(case: Dict[str, Any], model: str) -> Outcome:
     # `surface`: il caso gira come un turno della Web UI, con `show_ui` nel catalogo (app.ui.surfaces)
     token = surfaces.surface_var.set(case.get("surface"))
     try:
-        loop = AgentLoop(case["input"], "act", None, fns["call_llm_fn"], fns["call_llm_structured_fn"], None, None, None, "normal")
+        # `context`: i messaggi prima della richiesta, come li legge un turno vero
+        context = f"### Messaggi recenti:\n{case['context']}" if case.get("context") else None
+        loop = AgentLoop(case["input"], "act", context, fns["call_llm_fn"], fns["call_llm_structured_fn"], None, None, None, "normal")
         selection = loop.first_selection()
     finally:
         surfaces.surface_var.reset(token)

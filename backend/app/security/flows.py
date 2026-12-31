@@ -232,6 +232,14 @@ def projects_destination() -> Destination:
     return Destination("projects:files", "projects", PROJECTS_CLEARANCE)
 
 
+def phone_destination() -> Destination:
+    """La chat di Telegram dell'utente, con il livello del canale; il più stretto se il canale non c'è."""
+    from app.channels.hub import get_hub  # il hub importa questo modulo
+
+    channel = get_hub().get("telegram")
+    return channel.destination() if channel else channel_destination("telegram", Label.PUBLIC)
+
+
 SEARCH_DESTINATION = Destination("search:web", "search", Label.PUBLIC)
 SANDBOX_DESTINATION = Destination("sandbox:code", "sandbox", Label.PRIVATE)  # microVM Firecracker: rete da verificare
 
@@ -244,11 +252,13 @@ class ToolFlow:
 
     `exit`: None se gli argomenti restano nel processo (memoria, database locali), altrimenti il tipo di destinazione;
     "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`, "executor" dall'argomento `cli`,
-    "projects" è sempre la cartella dei progetti."""
+    "projects" è sempre la cartella dei progetti, "phone" la chat di Telegram dell'utente. `sends`: ciò che esce lo mette il
+    server e non sta negli argomenti; la sua etichetta si unisce a quella della chiamata."""
     result: Label
     untrusted: bool = False
     exit: Optional[str] = None
     note: str = ""
+    sends: Optional[Tag] = None
 
 
 _TOOL_FLOWS: Dict[str, ToolFlow] = {
@@ -287,6 +297,9 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     "calendar_create_calendar": ToolFlow(Label.PRIVATE),
     "calendar_update_calendar": ToolFlow(Label.PRIVATE),
     "calendar_delete_calendar": ToolFlow(Label.PRIVATE),
+    # I viaggi: gli argomenti sono l'id. Nel risultato non ci sono i nomi dei luoghi, che scrivono altri
+    "trip_to_calendar": ToolFlow(Label.PRIVATE),
+    "trip_to_phone": ToolFlow(Label.PUBLIC, exit="phone", sends=tag_of(Label.PRIVATE, "viaggio")),
     # Automazioni e artefatti: stato del sistema
     "list_automation_templates": ToolFlow(Label.PUBLIC),
     "list_automations": ToolFlow(Label.INTERNAL),
@@ -329,6 +342,12 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
 # classificazione del server.
 _PRIVATE_OUTPUT_TOOLS = {"exec_lxc_command", "exec_host_command", "get_lxc_service_logs", "get_task_log",
                          "run_agy_bootstrap", "run_host_agy"}
+
+
+def sent_tag(tool_name: str) -> Optional[Tag]:
+    """L'etichetta di ciò che il server manda fuori al posto degli argomenti; None per gli altri tool."""
+    flow = _TOOL_FLOWS.get(tool_name)
+    return flow.sends if flow else None
 
 
 def _clean(tool_name: str) -> Tuple[str, Optional[str]]:
@@ -466,6 +485,8 @@ def destination_for_tool(tool_name: str, args: Mapping[str, Any],
             return executor_destination(str(args.get("cli") or "?"))
         if flow.exit == "projects":
             return projects_destination()
+        if flow.exit == "phone":
+            return phone_destination()
         if flow.exit == "url":
             url = _url_arg(args)
             return _url_destination(url) if url else None
@@ -637,7 +658,7 @@ def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
 # `search_conversations` vengono da un indice che non conserva né l'etichetta né il segno dei messaggi; i task portano testo
 # di altre conversazioni
 _UNVERIFIABLE_RESULTS = _PRIVATE_OUTPUT_TOOLS | {"knowledge_search", "search_conversations", "background_tasks",
-                                                 "background_task_note", "background_task_stop"}
+                                                 "background_task_note", "background_task_stop", "trip_to_calendar"}
 # Il calendario mescola calendari e feed di terzi (nomi, descrizioni): nessun suo risultato si verifica
 _UNVERIFIABLE_PREFIXES = ("calendar_",)
 
@@ -717,6 +738,9 @@ def is_flow_capability(capability: Optional[str]) -> bool:
     return bool(capability) and str(capability).startswith(FLOW_CAPABILITY_PREFIX)
 
 
+PHONE_PREVIEW = "Il viaggio, nella chat di Telegram: titolo, tappe con orari e coordinate, link per aprirlo"
+
+
 def outgoing_preview(tool_name: str, args: Mapping[str, Any], dest: Destination) -> str:
     """Il testo che uscirebbe, come lo vede l'utente nella richiesta di approvazione."""
     if dest.kind == "search":
@@ -724,6 +748,9 @@ def outgoing_preview(tool_name: str, args: Mapping[str, Any], dest: Destination)
     if dest.kind == "http":
         from app.security.network import request_preview
         return request_preview(_url_arg(args) or "", args.get("headers") if isinstance(args.get("headers"), dict) else None)
+    if dest.kind == "channel":
+        # Non il testo: la richiesta arriva anche su quel canale e al revisore, che non leggono ciò che viene da fuori
+        return PHONE_PREVIEW
     text = json.dumps(dict(args), ensure_ascii=False, default=str, indent=1)
     return text if len(text) <= 1500 else text[:1500] + "\n…"
 

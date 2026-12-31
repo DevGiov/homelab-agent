@@ -37,5 +37,18 @@ export interface Trip {
   stops: TripStop[];
 }
 
+// L'id apre il viaggio a chi lo conosce: va nel corpo, perché gli indirizzi finiscono nei log
+
 /** 404 `not_configured` o `not_found`, 502 `unavailable`. */
-export const getTrip = (tripId: string): Promise<Trip> => http.get<Trip>(`/trips/${encodeURIComponent(tripId)}`);
+export const getTrip = (tripId: string): Promise<Trip> => http.post<Trip>('/trips/read', { trip_id: tripId });
+
+export interface TripEvent {
+  status: 'created' | 'updated';
+  uid: string;
+}
+
+/** Un evento per viaggio: la seconda volta si aggiorna. 409 `no_departure`, 502 `calendar_failed`. */
+export const tripToCalendar = (tripId: string): Promise<TripEvent> => http.post<TripEvent>('/trips/calendar', { trip_id: tripId });
+
+/** Un messaggio nella chat di Telegram. 409 `not_connected`, `no_chat` o `not_allowed`, 502 `not_sent`. */
+export const tripToPhone = (tripId: string): Promise<void> => http.post('/trips/phone', { trip_id: tripId });

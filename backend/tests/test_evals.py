@@ -515,3 +515,13 @@ def test_flows_sandbox_leaves_no_approval_or_audit_behind():
     assert outcome.passed and outcome.metrics["exit_prompts"] == 1.0
     assert set(approvals._APPROVALS) == before_approvals
     assert len(audit_log.get_recent(limit=1000)) == before_audit
+
+
+def test_a_tool_case_may_start_from_a_conversation(monkeypatch):
+    from app.agent.agent_loop import AgentLoop
+
+    seen = []
+    monkeypatch.setattr(AgentLoop, "first_selection", lambda self: seen.append(self.memory_context))
+    for context in ("User: ciao\nAssistant: eccomi", None):
+        suites.run_tools({"input": "x", "expected_tool": None, "context": context}, "m")
+    assert seen == ["### Messaggi recenti:\nUser: ciao\nAssistant: eccomi", None]

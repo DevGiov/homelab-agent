@@ -22,6 +22,7 @@ from app.registry.notes_tool import NotesRegistry
 from app.registry.projects_tool import ProjectsReadRegistry, ProjectsRegistry
 from app.registry.tasks_tool import TasksReadRegistry, TasksRegistry
 from app.registry.things import ThingsReadRegistry, ThingsRegistry
+from app.registry.trips_tool import TripsRegistry
 from app.registry.ui_tool import UiRegistry
 from app.registry.vision import VisionRegistry
 from app.registry.web_search import WebSearchRegistry
@@ -80,6 +81,7 @@ class ToolRegistryManager:
         self.register_registry(ThingsRegistry())
         self.register_registry(ThingsReadRegistry())
         self.register_registry(NotesRegistry())
+        self.register_registry(TripsRegistry())
         self.register_registry(UiRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
@@ -239,6 +241,12 @@ class ToolRegistryManager:
                                             result={"blocked": refused}, is_error=True, duration_ms=0,
                                             automation_id=automation_id, run_id=run_id, step_run_id=step_run_id)
                     return {"error": refused, "blocked_by_guardrail": True}
+                useless = reg.cannot_run(tool_name, args)
+                if useless is not None:
+                    audit_log.log_tool_call(tool_name, args, thread_id=thread_id, mode=mode, registry=reg_name, result=useless,
+                                            is_error=True, duration_ms=0, automation_id=automation_id, run_id=run_id,
+                                            step_run_id=step_run_id)
+                    return useless
                 # Un segreto non esce con nessun "Sì": per chi chiede sempre conferma non si apre una scheda inutile
                 if tool_name in approvals.ALWAYS_ASK:
                     flow = self._flow_decide(tool_name, args, tag, thread_id=thread_id, task=task,
@@ -528,9 +536,11 @@ class ToolRegistryManager:
         se il modello locale dice che gli argomenti non li rivelano (design 9.8), e in un turno non attendibile solo se
         gli argomenti non portano testo esterno (`memory_disclosure.untrusted_text_absent`). Dal 7/12/2026 (W12, design
         9.9) la verifica vale per ogni parte riservata di cui si conosce il testo, e solo per i tool di sola lettura."""
-        if tag is None:
+        # Ciò che manda il server (un viaggio) conta anche se la chiamata non dice che cosa la ha scritta
+        sent = flows.sent_tag(tool_name)
+        if tag is None and sent is None:
             return None
-        tag = flows.join(tag)
+        tag = flows.join(tag, sent)
         dest = flows.destination_for_tool(tool_name, args)
         if dest is None:
             return None
