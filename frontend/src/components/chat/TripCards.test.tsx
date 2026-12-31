@@ -63,6 +63,17 @@ describe('la scheda di un viaggio', () => {
     expect(requests.map((r) => `${r.method} ${r.path}`)).toEqual([`GET /v1/trips/${TRIP_ID}`]);
   });
 
+  it('le soste trovate da Horizon, con l\'orario, e dove non ne ha trovate', async () => {
+    const stops = [stop('A-ville'), stop('Area Finta', { minutes: 15, rest: true, hours: 'aperto' }), stop('Tappa', { minutes: 30, hours: 'mai' }), stop('Casale')];
+    backend(() => jsonResponse(trip({ stops, break_notes: ['Non ho trovato dove fermarsi dopo circa 2 h di guida.'] })));
+    render(<MessageTripCards trace={[tripStep()]} />);
+    await screen.findByText('Non ho trovato dove fermarsi dopo circa 2 h di guida.');
+    const text = screen.getAllByRole('listitem').map((s) => s.textContent);
+    expect(text[1]).toContain('sosta trovata da Horizon, 15 min · aperto');
+    expect(text[2]).toContain('sosta di 30 min');
+    expect(text[2]).not.toContain('mai');
+  });
+
   it('la mappa: stile del backend, due dita per muoverla con i testi in italiano, percorso a colori e segnaposti', async () => {
     const stops = [stop('A-ville'), stop('Borgo', { lon: 11.2, seconds: 60, meters: 900, line: [[11, 45], [11.2, 45]] }), stop('Casale', { lon: 11.4, seconds: 60, meters: 900, line: [[11.2, 45], [11.4, 45]] })];
     backend(() => jsonResponse(trip({ stops, attribution: '© <img src=x onerror=alert(1)>' })));

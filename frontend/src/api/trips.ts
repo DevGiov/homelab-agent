@@ -9,6 +9,9 @@ export interface TripStop {
   minutes: number;
   /** Perché potrebbe non essere il luogo inteso; vuoto se non ci sono dubbi. */
   unsure: string;
+  /** Una sosta trovata da Horizon, non una tappa chiesta; con `hours`, se a quell'ora è aperta. */
+  rest?: boolean;
+  hours?: string;
   /** Dal punto precedente: secondi, metri e linea. Assenti sulla partenza. */
   seconds?: number;
   meters?: number;
@@ -27,6 +30,8 @@ export interface Trip {
   reordered: boolean;
   late: boolean;
   attribution: string;
+  /** Dove non ha trovato una sosta. */
+  break_notes?: string[];
   mode: string;
   map_style: string;
   stops: TripStop[];

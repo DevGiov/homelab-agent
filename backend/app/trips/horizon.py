@@ -46,6 +46,8 @@ class TripStop(BaseModel):
     lat: Lat
     minutes: int = 0
     unsure: str = ""
+    rest: Optional[bool] = None
+    hours: Optional[str] = None
     seconds: Optional[Amount] = None
     meters: Optional[Amount] = None
     arrive: Optional[str] = None
@@ -64,6 +66,7 @@ class Trip(BaseModel):
     reordered: bool
     late: bool
     attribution: str
+    break_notes: Optional[List[str]] = None
     mode: str
     map_style: str
     stops: List[TripStop]
@@ -80,6 +83,8 @@ class _Stop(BaseModel):
     place: _Place
     minutes: int = 0
     unsure: str = ""
+    rest: Optional[bool] = None
+    hours: Optional[str] = None
     seconds: Optional[Amount] = None
     meters: Optional[Amount] = None
     arrive: Optional[str] = None
@@ -104,6 +109,7 @@ class _Answer(BaseModel):
     reordered: bool
     late: bool
     attribution: str
+    break_notes: Optional[List[str]] = None
     stops: List[_Stop] = Field(min_length=1)
 
 

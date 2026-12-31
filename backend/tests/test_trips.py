@@ -126,6 +126,16 @@ def test_only_the_fields_of_the_card_pass(fake, client):
     assert fake.requests == [TRIP_PATH, "/api/v1/settings"]
 
 
+def test_the_breaks_pass(fake, client):
+    """Le soste trovate da Horizon, con l'orario, e dove non ne ha trovate."""
+    rest = {**STOPS[1], "minutes": 15, "unsure": "", "rest": True, "hours": "aperto", "leave": "2027-03-20T10:50+01:00"}
+    body = {**ANSWER, "stops": [STOPS[0], rest, STOPS[1]], "break_notes": ["Non ho trovato dove fermarsi."]}
+    fake.routes[TRIP_PATH] = reply(body=body)
+    trip = get(client).json()
+    assert trip["break_notes"] == ["Non ho trovato dove fermarsi."]
+    assert [(s.get("rest"), s.get("hours")) for s in trip["stops"]] == [(None, None), (True, "aperto"), (None, None)]
+
+
 def test_horizon_is_off_by_default():
     assert Settings.model_fields["horizon_url"].default == ""
 

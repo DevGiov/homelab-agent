@@ -19,7 +19,7 @@
 
 ## 3. Forma
 
-`{id, title, seconds, stopped_seconds, meters, reordered, late, attribution, mode, map_style, stops: [{name, detail, lon, lat, minutes, unsure, seconds?, meters?, arrive?, leave?, line?}]}`. `line`: `[[lon, lat], ...]` dal punto precedente. `map_style` è l'indirizzo dello stile della mappa, da `GET {HORIZON_URL}/api/v1/settings` (si tiene in memoria un'ora). Horizon risponde con `stops: [{place: {name, detail, lon, lat, ...}, minutes, unsure, seconds, meters, line, arrive, leave}]` e `asked.options.mode`.
+`{id, title, seconds, stopped_seconds, meters, reordered, late, attribution, mode, map_style, break_notes?, stops: [{name, detail, lon, lat, minutes, unsure, rest?, hours?, seconds?, meters?, arrive?, leave?, line?}]}`. `rest`: una sosta trovata da Horizon, con `hours` se è aperta quando ci si arriva; `break_notes`: dove non ne ha trovate. `line`: `[[lon, lat], ...]` dal punto precedente. `map_style` è l'indirizzo dello stile della mappa, da `GET {HORIZON_URL}/api/v1/settings` (si tiene in memoria un'ora). Horizon risponde con `stops: [{place: {name, detail, lon, lat, ...}, minutes, unsure, seconds, meters, line, arrive, leave}]` e `asked.options.mode`.
 
 ## 4. Scheda
 

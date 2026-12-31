@@ -35,7 +35,11 @@ const Stop: React.FC<{ stop: TripStop; index: number; count: number; afterShown:
         {leg && <div className="text-xs text-fg-muted tabular-nums">{leg}</div>}
         <div className="text-xs font-medium text-fg">{stop.name}</div>
         {stop.detail && <div className="text-xs text-fg-muted">{stop.detail}</div>}
-        {between && stop.minutes > 0 && <div className="text-xs text-fg-muted">sosta di {tripDuration(stop.minutes * 60)}</div>}
+        {between && stop.minutes > 0 && (
+          <div className="text-xs text-fg-muted">
+            {[`${stop.rest ? 'sosta trovata da Horizon, ' : 'sosta di '}${tripDuration(stop.minutes * 60)}`, stop.rest && stop.hours].filter(Boolean).join(' · ')}
+          </div>
+        )}
         {times && <div className="text-xs text-fg tabular-nums">{times}</div>}
         {stop.unsure && <p className="text-xs text-amber-300">Controlla che sia il posto giusto: {stop.unsure}.</p>}
       </div>
@@ -117,6 +121,7 @@ const TripCard: React.FC<{ reference: TripRef; incognito?: boolean }> = ({ refer
           <p className="mt-1 text-sm font-semibold text-fg tabular-nums">{total}</p>
           {trip.late && <p className="text-xs text-amber-300">Partendo a quell&apos;ora arrivi dopo l&apos;orario che hai chiesto.</p>}
           {trip.reordered && <p className="text-xs text-fg-muted">Le tappe sono nell&apos;ordine più veloce.</p>}
+          {trip.break_notes?.map((note) => <p key={note} className="text-xs text-amber-300">{note}</p>)}
           <Stops stops={trip.stops} />
           <p className="mt-1.5 text-xs text-fg-muted">Tempi senza il traffico.</p>
           {trip.attribution && <p className="text-xs text-fg-muted">Strade: {trip.attribution}</p>}
