@@ -734,6 +734,7 @@ def test_a_turn_paused_for_an_approval_counts_as_two_messages(monkeypatch):
         seen.append(chat_modes.incognito_turn())
         return {"final_response": "fatto", "mode": "act", "tag": flows.PUBLIC_TAG.to_dict()}
 
+    incognito_store.save_pending(tid, "req", {})
     with patch.object(agent_runner, "meta_of", lambda c: meta), patch.object(agent_runner, "resume_checkpoint", resume):
         agent_runner.start_turn_resume({}, "req", True)
         assert _idle(tid)

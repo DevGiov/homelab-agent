@@ -285,58 +285,58 @@ def _delete_checkpoints(cursor: sqlite3.Cursor, thread_ids: List[str]) -> int:
 
 @router.delete("/v1/threads/{thread_id}", dependencies=[Depends(verify_api_key)])
 async def delete_single_thread(thread_id: str):
-    agent_runner.forget_thread(thread_id)
-    _cancel_tasks(thread_id)
-    # Anche i thread dei suoi task (`task:<id>`): la loro storia non ha più una conversazione a cui tornare
-    task_threads = [f"{TASK_KEY_PREFIX}{t['task_id']}" for t in task_store.list_tasks("all", thread_id)]
-    try:
-        # Prima di tutto: se l'audio non si cancella la conversazione resta, e si può riprovare
-        call_audio.delete_thread(thread_id)
-        approvals.close_for_deleted([thread_id, *task_threads])
-        conn = sqlite3.connect(settings.checkpoint_db_path)
-        cursor = conn.cursor()
-        deleted_rows = _delete_checkpoints(cursor, [thread_id])
-        _delete_checkpoints(cursor, task_threads)
-        isolated = chat_modes.of_thread(thread_id).isolated
-        cursor.execute("DELETE FROM thread_metadata WHERE thread_id = ?", (thread_id,))
-        conn.commit()
-        conn.close()
-        if isolated:
-            _keep_isolated([thread_id])
-        notes_store.detach_thread(thread_id, isolated=isolated)
+    with agent_runner.deleting(thread_id):
+        _cancel_tasks(thread_id)
+        # Anche i thread dei suoi task (`task:<id>`): la loro storia non ha più una conversazione a cui tornare
+        task_threads = [f"{TASK_KEY_PREFIX}{t['task_id']}" for t in task_store.list_tasks("all", thread_id)]
+        try:
+            # Prima di tutto: se l'audio non si cancella la conversazione resta, e si può riprovare
+            call_audio.delete_thread(thread_id)
+            approvals.close_for_deleted([thread_id, *task_threads])
+            conn = sqlite3.connect(settings.checkpoint_db_path)
+            cursor = conn.cursor()
+            deleted_rows = _delete_checkpoints(cursor, [thread_id])
+            _delete_checkpoints(cursor, task_threads)
+            isolated = chat_modes.of_thread(thread_id).isolated
+            cursor.execute("DELETE FROM thread_metadata WHERE thread_id = ?", (thread_id,))
+            conn.commit()
+            conn.close()
+            if isolated:
+                _keep_isolated([thread_id])
+            notes_store.detach_thread(thread_id, isolated=isolated)
 
-        thread_store.delete_thread_messages(thread_id)
-        review_store.forget(thread_id)
+            thread_store.delete_thread_messages(thread_id)
+            review_store.forget(thread_id)
 
-        return {"status": "deleted", "thread_id": thread_id, "deleted_checkpoints": deleted_rows}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to delete thread '{thread_id}': {str(e)}") from e
+            return {"status": "deleted", "thread_id": thread_id, "deleted_checkpoints": deleted_rows}
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to delete thread '{thread_id}': {str(e)}") from e
 
 @router.delete("/v1/threads", dependencies=[Depends(verify_api_key)])
 async def delete_all_threads():
-    agent_runner.forget_thread()
-    _cancel_tasks(None)
-    try:
-        call_audio.wipe()
-        approvals.close_for_deleted()
-        conn = sqlite3.connect(settings.checkpoint_db_path)
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM checkpoints")
-        deleted_rows = cursor.rowcount
-        cursor.execute("DELETE FROM writes")
-        isolated = chat_modes.isolated_threads()
-        cursor.execute("DELETE FROM thread_metadata")
-        conn.commit()
-        conn.close()
-        _keep_isolated(isolated)
-        notes_store.detach_all(isolated)
+    with agent_runner.deleting():
+        _cancel_tasks(None)
+        try:
+            call_audio.wipe()
+            approvals.close_for_deleted()
+            conn = sqlite3.connect(settings.checkpoint_db_path)
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM checkpoints")
+            deleted_rows = cursor.rowcount
+            cursor.execute("DELETE FROM writes")
+            isolated = chat_modes.isolated_threads()
+            cursor.execute("DELETE FROM thread_metadata")
+            conn.commit()
+            conn.close()
+            _keep_isolated(isolated)
+            notes_store.detach_all(isolated)
 
-        thread_store.clear_all_thread_messages()
-        review_store.forget()
+            thread_store.clear_all_thread_messages()
+            review_store.forget()
 
-        return {"status": "cleared", "deleted_checkpoints": deleted_rows}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Failed to clear threads: {str(e)}") from e
+            return {"status": "cleared", "deleted_checkpoints": deleted_rows}
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Failed to clear threads: {str(e)}") from e
 
 
 class SensitivityLevelRequest(BaseModel):

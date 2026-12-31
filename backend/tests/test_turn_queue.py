@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-from app.agent import llm_calls, mode_router
+from app.agent import llm_calls, mode_router, turn_checkpoints
 from app.agent.nodes.retrieve_memory import recent_turns_node
 from app.agent.stream_session import get_session, remove_session
 from app.api import agent_runner
@@ -537,7 +537,9 @@ def test_a_resumed_turn_hands_over_to_the_queue_when_it_ends(graph, thread):
         return {"final_response": "Turno ripreso.", "execution_trace": []}
 
     with patch.object(agent_runner, "resume_checkpoint", blocking_resume):
-        agent_runner.start_turn_resume(checkpoint, f"apr_{uuid.uuid4().hex[:8]}", True)
+        request_id = f"apr_{uuid.uuid4().hex[:8]}"
+        turn_checkpoints.save(request_id, "loop", checkpoint["state"])
+        agent_runner.start_turn_resume(checkpoint, request_id, True)
         assert entered.wait(5)
         assert agent_runner.thread_has_active_turn(thread)
         inbox = get_session(thread).subscribe()

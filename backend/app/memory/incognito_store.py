@@ -171,10 +171,9 @@ def load_pending(request_id: str) -> Optional[Dict[str, Any]]:
         return next((chat.pending[request_id] for chat in _chats.values() if request_id in chat.pending), None)
 
 
-def delete_pending(request_id: str) -> None:
+def delete_pending(request_id: str) -> bool:
     with _lock:
-        for chat in _chats.values():
-            chat.pending.pop(request_id, None)
+        return any([chat.pending.pop(request_id, None) is not None for chat in _chats.values()])
 
 
 def delete(thread_id: str) -> None:

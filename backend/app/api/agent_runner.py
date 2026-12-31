@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -250,6 +251,8 @@ _locks_guard = threading.Lock()
 _thread_locks: Dict[str, threading.RLock] = {}
 _running: Dict[str, StreamSession] = {}  # il turno in corso di ogni thread, fino alla chiusura (anche dopo uno stop)
 _queues: Dict[str, List[QueuedTurn]] = {}
+_deletion_lock = threading.Lock()
+_deleting: List[Optional[str]] = []  # le conversazioni che si stanno eliminando (None: tutte)
 
 
 def _thread_lock(thread_id: str) -> threading.RLock:
@@ -350,6 +353,20 @@ def withdraw(submission: Submission) -> None:
         stop_turn(session.thread_id)
 
 
+@contextmanager
+def deleting(thread_id: Optional[str] = None):
+    """Racchiude l'eliminazione di una conversazione (o di tutte, senza `thread_id`): il turno in corso si ferma
+    (`forget_thread`) e finché dura non ne riparte uno sospeso. Dopo, il sospeso non c'è più (`close_for_deleted`)."""
+    with _deletion_lock:
+        _deleting.append(thread_id)
+    try:
+        forget_thread(thread_id)
+        yield
+    finally:
+        with _deletion_lock:
+            _deleting.remove(thread_id)
+
+
 def forget_thread(thread_id: Optional[str] = None) -> None:
     """La conversazione (o tutte, senza `thread_id`) sta per essere eliminata: via i messaggi in coda, e il turno in corso si
     ferma senza più scrivere niente. Senza, la sua risposta la farebbe ricomparire."""
@@ -428,10 +445,13 @@ def start_turn_resume(checkpoint: dict, request_id: str, approved: bool) -> str:
     # Un turno salvato prima dei provider per richiesta non ha il suo: vale il predefinito
     provider = meta.get("provider") or providers.default_provider_name()
     incognito, security_mode = meta.get("incognito", False), meta.get("security_mode", "auto")
-    with _thread_lock(thread_id):
+    # `_deletion_lock`: chi passa il controllo è già tra i turni in corso quando un'eliminazione va a fermarli
+    with _thread_lock(thread_id), _deletion_lock:
         if _turn_in_progress(thread_id):
             raise HTTPException(status_code=409, detail="La chat ha un altro turno in corso: fermalo o aspetta che finisca.")
-        turn_checkpoints.delete(request_id)
+        if thread_id in _deleting or None in _deleting or not turn_checkpoints.delete(request_id):
+            raise HTTPException(status_code=410, detail={
+                "code": "expired", "message": "La conversazione è stata eliminata: l'azione non è stata eseguita."})
         # La risposta prende il posto della richiesta, se nel frattempo l'utente non ha scritto altro
         replaces = None if incognito else thread_store.last_request_message(thread_id, request_id)
         sess = create_session(thread_id, task=meta.get("task", ""), mode=mode)
