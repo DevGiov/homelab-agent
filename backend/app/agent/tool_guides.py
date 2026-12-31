@@ -10,7 +10,8 @@ from typing import Any, Collection, Dict, Iterable, Optional
 from app.agent import tool_groups
 
 AUTOMATIONS_GUIDE = """AUTOMATIONS ('Automazioni' in the UI) are built into this assistant: durable step workflows, cron schedules, approval \
-gates and sandboxed code. They are not third-party software (Home Assistant, ActiveCampaign): do not search the web about them.
+gates and sandboxed code. To be told when something appears or changes («avvisami se...») use `watch_create`, not an automation. \
+They are not third-party software (Home Assistant, ActiveCampaign): do not search the web about them.
 - `list_automation_templates` shows the ready templates, `list_automations` the existing automations.
 - Create with `create_automation_from_template` or `create_custom_automation`.
 - To modify or fix an existing one use `update_automation` (`automation_id` and `updates`), in place. Do NOT create a duplicate `_v2` \

@@ -24,6 +24,7 @@ GATE = "gate"
 EXTRACT = "extract"
 SUGGEST = "suggest"
 REPAIR = "repair"
+WATCH = "watch"
 
 # Ruolo -> cosa fa la chiamata
 ROLE_DESCRIPTIONS: Dict[str, str] = {
@@ -46,6 +47,7 @@ ROLE_DESCRIPTIONS: Dict[str, str] = {
     EXTRACT: "Estrazione della percezione: le proposte da un episodio ascoltato (solo locale)",
     SUGGEST: "Ricerca dei progetti tra gli appunti: quali stanno insieme (solo locale)",
     REPAIR: "Correzione delle frasi di una risposta con caratteri di un'altra scrittura",
+    WATCH: "Avvisi: se una voce trovata soddisfa la condizione a parole (solo locale, solo il modello già caricato)",
 }
 
 VALID_ROLES = frozenset(ROLE_DESCRIPTIONS)

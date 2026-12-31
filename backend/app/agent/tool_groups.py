@@ -2,7 +2,7 @@
 
 Il primo passo di un turno costava ~9K token di prompt, di cui la metà erano le definizioni dei 29 tool. Ogni tool
 appartiene a un **gruppo**: un registry (`web`, `code`, `memory`, `vision`, `email`, `automations`, `calendar`,
-`executors`, `projects`, `tasks`, `things`, `notes`, `trips`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
+`executors`, `projects`, `tasks`, `things`, `notes`, `trips`, `watches`) oppure, per i tool MCP, un server (`mcp:<server>`, dal prefisso `<server>__` del nome). La
 descrizione di un gruppo è una riga, con i nomi dei suoi tool, costruita dal catalogo.
 
 **Chi sceglie.** Il router, nella chiamata che fa già a ogni turno, restituisce i nomi dei gruppi utili alla richiesta
@@ -59,13 +59,16 @@ REGISTRY_DESCRIPTIONS: Dict[str, str] = {
     "memory": "search long-term memory, past conversations and the knowledge base; propose procedures",
     "vision": "look at an image",
     "email": "read unread email, create drafts, save briefings",
-    "automations": "create, inspect, update and run recurring automations",
+    "automations": "create, inspect, update and run recurring automations: fixed times, several steps",
     "calendar": "calendar events, calendars and reminders at a day or time: list, create, update, delete, check availability",
     "executors": "hand a coding task to an external executor",
     "projects": "the user's projects: list, read and write files, phases and plans",
     "things": "real-world things the user connected (house, devices, sensors, doorbell, phone, systems): the complete list, their state and its history (consumption, room temperatures over past days), actions on them. Not the weather or forecasts of the world outside",
     "notes": "the user's notes: write down what they want to keep or remember to do, with no day or time; list them",
     "trips": "a trip already computed with the maps: put it in the calendar, send it to the user's phone (Telegram)",
+    "watches": "alerts: keep an eye on something and tell the user when it appears or changes («avvisami se», «dimmi quando esce», "
+               "«fammi sapere se scende sotto»); list the alerts, stop one. For a new alert choose also the group that can look the "
+               "thing up now (a search, a server, the web, things)",
     "ui": "draw on the user's screen data to look at (consumption, weather, state), a short comparison or options to tap",
     TASKS_GROUP: "the assistant's own background jobs, in any conversation: how far along they are, results, add a note, stop",
 }

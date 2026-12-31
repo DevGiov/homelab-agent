@@ -14,6 +14,7 @@ from app.agent import memory_consolidation
 from app.agent.graph import get_checkpointer
 from app.automations.db.schema import init_automations_db
 from app.automations.scheduler import get_scheduler
+from app.automations.watches import store as watches_store
 from app.calendar.db import init_calendar_db
 from app.channels import call_audio
 from app.channels import hub as channel_hub
@@ -113,6 +114,7 @@ def init_storage() -> None:
     facts.init_facts_db()
     hybrid_search.init_search_indexes()
     init_automations_db()
+    watches_store.init_db()
     init_calendar_db()
     init_metrics_db()
     # tasks.db: task in background e i loro eventi, progetti e appunti

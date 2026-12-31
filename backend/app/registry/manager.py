@@ -25,6 +25,7 @@ from app.registry.things import ThingsReadRegistry, ThingsRegistry
 from app.registry.trips_tool import TripsRegistry
 from app.registry.ui_tool import UiRegistry
 from app.registry.vision import VisionRegistry
+from app.registry.watches_tool import WatchesRegistry
 from app.registry.web_search import WebSearchRegistry
 from app.security import (
     approvals,
@@ -39,6 +40,7 @@ from app.security import (
     policy,
 )
 from app.security.auto_mode_config import config as auto_mode_config
+from app.security.provenance import Caller, caller_var
 from app.tasks import gate
 from app.tasks import store as task_store
 from app.ui import surfaces
@@ -82,6 +84,7 @@ class ToolRegistryManager:
         self.register_registry(ThingsReadRegistry())
         self.register_registry(NotesRegistry())
         self.register_registry(TripsRegistry())
+        self.register_registry(WatchesRegistry())
         self.register_registry(UiRegistry())
 
     def register_registry(self, registry: BaseToolRegistry):
@@ -325,6 +328,7 @@ class ToolRegistryManager:
                 call_tag = flows.join(tag) if tag is not None else flows.PUBLIC_TAG
                 records = not compensation and self._records_effects(tool_name, args)
                 before = tool_catalog.snapshot(tool_name, args) if records else None
+                caller = caller_var.set(Caller(provenance, task, tag is not None))
                 try:
                     result = self._run(reg, tool_name, args, approved_capability, scope_hosts, call_tag, thread_id)
                 except approvals.ApprovalRequired as needed:
@@ -353,6 +357,8 @@ class ToolRegistryManager:
                         return guard
                 except Exception as e:
                     result = {"error": str(e)}
+                finally:
+                    caller_var.reset(caller)
 
                 duration_ms = int(time.monotonic() * 1000 - start_ms)
                 is_error = isinstance(result, dict) and bool(result.get("error"))

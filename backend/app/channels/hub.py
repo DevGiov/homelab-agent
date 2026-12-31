@@ -452,11 +452,12 @@ class ChannelHub:
 
     def notify(self, channel_id: str, chat_id: Optional[str], text: str, tag: Any, *, thread_id: Optional[str] = None,
                task_id: Optional[str] = None, run_id: Optional[str] = None, withheld: str = TASK_DONE_NOTICE,
-               request: Optional[str] = None) -> bool:
+               request: Optional[str] = None, link: Optional[str] = None) -> bool:
         """L'agente scrive per primo: l'esito di un task nato da questa chat (T1_CONTRACT, punto 7) o di una run (C3),
         con il controllo della risposta di un turno. Se il livello del canale non lo permette arriva solo `withheld`, con
         il link. `chat_id` None: la chat dell'utente del canale (`Channel.owner_chat`). `thread_id`: la conversazione del
-        task (senza, quella attuale della chat); `run_id`: una run, con il link alle run al posto della conversazione.
+        task (senza, quella attuale della chat); `run_id`: una run, con il link alle run al posto della conversazione, o a
+        `link` (un avviso: `watches_link`).
         `task_id`: i messaggi mandati sono del task (rispondere a loro è una nota). `request`: la richiesta del task, per
         la verifica del testo (design 9.9). Un testo vuoto non porta nulla fuori: arriva `withheld`, registrato come
         consentito. False se il canale o la chat non ci sono."""
@@ -468,9 +469,9 @@ class ChannelHub:
         if not chat_id:
             logger.info(f"Notifica per il canale '{channel_id}' senza una chat a cui mandarla: l'esito resta nell'app")
             return False
-        link, actions = None, []
+        actions = []
         if run_id:
-            link = self.runs_link()
+            link = link or self.runs_link()
             actions = [Action("open", "Apri nell'app")] if link else []
         elif thread_id is None:
             thread_id = threads.current_thread(channel_id, chat_id)
@@ -768,6 +769,11 @@ class ChannelHub:
         """Le run delle automazioni nella Web UI."""
         base = self._web_ui()
         return f"{base}/automazioni" if base else None
+
+    def watches_link(self) -> Optional[str]:
+        """Gli avvisi nella Web UI."""
+        base = self._web_ui()
+        return f"{base}/automazioni?scheda=avvisi" if base else None
 
     def _web_ui(self) -> str:
         return (runtime_settings.get("channels", "web_ui_url") or "").strip().rstrip("/")

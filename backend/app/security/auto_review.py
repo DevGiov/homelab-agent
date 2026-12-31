@@ -78,7 +78,7 @@ TOOL_CLASSES: Dict[str, str] = {
     # Una definizione decide modalità di sicurezza, tool e trigger di tutte le esecuzioni future: mai approvata dal
     # revisore (revisione indipendente di W15, B2)
     "create_automation_from_template": "automation_change", "create_custom_automation": "automation_change",
-    "update_automation": "automation_change",
+    "update_automation": "automation_change", "watch_create": "automation_change", "watch_stop": "light_write",
     "python_interpreter": "light_write", "things_act": "thing_action",
     "stop_container": "destructive", "rollback_lxc_snapshot": "destructive", "release_ip": "destructive",
     "delete_pihole_dns_record": "destructive", "delete_npm_proxy_host": "destructive",

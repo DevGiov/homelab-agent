@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, Inbox, Key, Layers, Plus, Sparkles, Workflow, Zap, type LucideIcon } from 'lucide-react';
+import { BellRing, FileText, Inbox, Key, Layers, Plus, Sparkles, Workflow, Zap, type LucideIcon } from 'lucide-react';
 import { getAutomationRunDetails, triggerAutomationRun, type AutomationRunDetails } from '../../api/automationRuns';
 import { deleteAutomation, getAutomation, toggleAutomationEnabled, type AutomationSummary } from '../../api/automations';
 import { POLL_INTERVAL_MS, useAutomationsData } from '../../hooks/useAutomationsData';
@@ -23,14 +23,19 @@ import { RunsTab } from './RunsTab';
 import { TemplatesTab } from './TemplatesTab';
 import { TriggerEditorModal } from './triggers/TriggerEditorModal';
 import { UserRequests } from './UserRequests';
+import { WatchesTab } from './watches/WatchesTab';
 
-type Tab = 'automations' | 'artifacts' | 'runs' | 'approvals' | 'templates' | 'integrations';
+type Tab = 'automations' | 'watches' | 'artifacts' | 'runs' | 'approvals' | 'templates' | 'integrations';
 
 interface AutomationsViewProps {
   /** Un artefatto da aprire subito nell'archivio (il link "Apri in Artefatti" della chat). */
   initialArtifactId?: string | null;
-  /** L'artefatto è stato preso in carico: la URL torna a quella della vista. */
-  onClearInitialArtifact?: () => void;
+  /** Il link di un avviso: si apre la sua scheda. */
+  openWatches?: boolean;
+  /** Messaggi degli avvisi non ancora visti. */
+  unreadWatches?: number;
+  /** L'artefatto o la scheda del link è stato preso in carico: la URL torna a quella della vista. */
+  onClearInitialRoute?: () => void;
   onOpenMobileSidebar?: () => void;
   /** "Apri la chat" di una richiesta di approvazione. */
   onOpenConversation?: (threadId: string) => void;
@@ -40,7 +45,9 @@ interface AutomationsViewProps {
 
 export const AutomationsView: React.FC<AutomationsViewProps> = ({
   initialArtifactId = null,
-  onClearInitialArtifact,
+  openWatches = false,
+  unreadWatches = 0,
+  onClearInitialRoute,
   onOpenMobileSidebar,
   onOpenConversation,
   onApprovalResolved,
@@ -53,7 +60,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
   const { confirm, dialog } = useConfirm();
   const runActions = useRunActions(notify, data.reload, data.setRuns, confirm);
 
-  const [activeTab, setActiveTab] = useState<Tab>(initialArtifactId ? 'artifacts' : 'automations');
+  const [activeTab, setActiveTab] = useState<Tab>(initialArtifactId ? 'artifacts' : openWatches ? 'watches' : 'automations');
   const [artifactToOpen, setArtifactToOpen] = useState<string | null>(initialArtifactId);
   const [inspectedRun, setInspectedRun] = useState<AutomationRunDetails | null>(null);
   const [paramsTarget, setParamsTarget] = useState<{ automation: AutomationSummary; mode: 'edit' | 'run' } | null>(null);
@@ -78,8 +85,14 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
     if (!initialArtifactId) return;
     setArtifactToOpen(initialArtifactId);
     setActiveTab('artifacts');
-    onClearInitialArtifact?.();
-  }, [initialArtifactId, onClearInitialArtifact]);
+    onClearInitialRoute?.();
+  }, [initialArtifactId, onClearInitialRoute]);
+
+  useEffect(() => {
+    if (!openWatches) return;
+    setActiveTab('watches');
+    onClearInitialRoute?.();
+  }, [openWatches, onClearInitialRoute]);
 
   const automationActions: AutomationActions = {
     run: async (id, dryRun) => {
@@ -126,6 +139,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
 
   const tabs: Array<{ id: Tab; icon: LucideIcon; label: string; badge?: number }> = [
     { id: 'automations', icon: Layers, label: `Automazioni (${data.automations.length})` },
+    { id: 'watches', icon: BellRing, label: 'Avvisi', badge: unreadWatches },
     { id: 'artifacts', icon: FileText, label: 'Artefatti & Report' },
     { id: 'runs', icon: Zap, label: `Storico Run (${data.runs.length})` },
     { id: 'approvals', icon: Inbox, label: 'Approvazioni in attesa', badge: waiting },
@@ -215,6 +229,8 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               )}
             </div>
           )}
+
+          {activeTab === 'watches' && <WatchesTab notify={notify} confirm={confirm} />}
 
           {activeTab === 'runs' && (
             <RunsTab runs={data.runs} runActions={runActions} onInspect={inspectRun} onOpenArtifacts={() => openArtifacts(null)} />

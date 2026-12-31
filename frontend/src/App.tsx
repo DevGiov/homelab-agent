@@ -9,6 +9,7 @@ import { navigate, useRoute } from './hooks/useRoute';
 import { documentTitle, formatRoute, HOME, viewRoute, type AppView, type Route } from './utils/route';
 import { useDiagnosticsPanel } from './hooks/useDiagnosticsPanel';
 import { usePendingProposals } from './hooks/usePendingProposals';
+import { useUnreadWatches } from './hooks/useUnreadWatches';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { AssistantNameContext, useAssistantName, useLoadAssistantName } from './hooks/useAssistantName';
 import { useModalFocus } from './hooks/useModalFocus';
@@ -47,6 +48,7 @@ function MainLayout() {
   const route = useRoute();
   const currentView = route.view;
   const pendingProposals = usePendingProposals();
+  const unreadWatches = useUnreadWatches();
   const {
     threads,
     isLoadingThreads,
@@ -254,6 +256,7 @@ function MainLayout() {
           onCloseMobile={() => setIsMobileSidebarOpen(false)}
           currentView={currentView === 'task' ? 'chat' : currentView}
           pendingProposals={pendingProposals}
+          unreadWatches={unreadWatches}
           viewHref={(v) => formatRoute(routeForView(v))}
           onViewChange={(v) => {
             navigate(routeForView(v));
@@ -321,7 +324,9 @@ function MainLayout() {
           <LazyBoundary title="Errore nella vista automazioni">
             <AutomationsView
               initialArtifactId={route.view === 'automations' ? route.artifactId ?? null : null}
-              onClearInitialArtifact={() => navigate(viewRoute('automations'), { replace: true })}
+              openWatches={route.view === 'automations' && route.tab === 'watches'}
+              unreadWatches={unreadWatches}
+              onClearInitialRoute={() => navigate(viewRoute('automations'), { replace: true })}
               onOpenMobileSidebar={() => setIsMobileSidebarOpen(true)}
               onOpenConversation={(threadId) => {
                 // Quella già aperta non si ricarica da sola tornandoci

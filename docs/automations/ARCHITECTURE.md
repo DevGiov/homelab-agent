@@ -6,6 +6,8 @@
 
 ---
 
+> Gli avvisi («avvisami quando…») non sono workflow: hanno un documento loro, [WATCHES_DESIGN.md](WATCHES_DESIGN.md).
+
 ## 1. Visione e Obiettivi
 
 La piattaforma `homelab-agent` è nata come assistente conversazionale reattivo (*utente $\rightarrow$ chat $\rightarrow$ agent $\rightarrow$ tool $\rightarrow$ risposta*). L'area **Automations & Loops** estende la piattaforma con un motore di esecuzione autonomo, deterministico e guidato da policy:

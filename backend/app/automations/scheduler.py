@@ -16,9 +16,13 @@ from app.automations.db import definitions as definitions_db
 from app.automations.db import runs as runs_db
 from app.automations.models import AutomationDefinition, TriggerType
 from app.automations.runner import AutomationRunner
+from app.automations.watches import service as watches
 from app.core.config import settings
 
 logger = logging.getLogger("automations.scheduler")
+
+WATCHES_JOB = "watches"
+WATCHES_EVERY_SECONDS = 60
 
 
 class AutomationScheduler:
@@ -62,6 +66,7 @@ class AutomationScheduler:
             logger.info("APScheduler avviato con successo.")
             self.sync_triggers()
             self._schedule_retention_cleanup()
+            self._schedule_watches()
         except Exception as e:
             logger.error(f"Errore durante l'avvio dello scheduler: {e}", exc_info=True)
             self._is_running = False
@@ -177,6 +182,17 @@ class AutomationScheduler:
         except Exception as e:
             logger.error(f"Errore pianificazione retention cleanup: {e}")
 
+    def _schedule_watches(self):
+        """Ogni minuto il giro degli avvisi (app.automations.watches): uno solo alla volta."""
+        self.scheduler.add_job(func=self._execute_watches, trigger="interval", seconds=WATCHES_EVERY_SECONDS, id=WATCHES_JOB,
+                               name="Avvisi", replace_existing=True, max_instances=1, coalesce=True)
+
+    async def _execute_watches(self):
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, watches.tick)
+        except Exception as e:
+            logger.error(f"Giro degli avvisi non riuscito: {type(e).__name__}")
+
     async def _execute_retention_cleanup(self):
         """Esegue il prune delle run scadute in background in base alla retention configurata."""
         logger.info("Avvio procedura periodica di auto-retention cleanup per le run...")
@@ -212,7 +228,7 @@ class AutomationScheduler:
         """Restituisce l'elenco dei job attualmente pianificati nello scheduler."""
         jobs = []
         for job in self.scheduler.get_jobs():
-            if not include_internal and job.id == "auto_retention_cleanup":
+            if not include_internal and job.id in ("auto_retention_cleanup", WATCHES_JOB):
                 continue
             next_run = job.next_run_time.isoformat() if job.next_run_time else None
             jobs.append({

@@ -7,6 +7,7 @@ describe('formatRoute e parseRoute', () => {
     [{ view: 'chat', threadId: 'thread_1731580000000' }, '/c/thread_1731580000000'],
     [{ view: 'automations' }, '/automazioni'],
     [{ view: 'automations', artifactId: 'art_0123456789' }, '/automazioni?artefatto=art_0123456789'],
+    [{ view: 'automations', tab: 'watches' }, '/automazioni?scheda=avvisi'],
     [{ view: 'calendar', eventUid: null }, '/calendario'],
     [{ view: 'calendar', eventUid: 'evt-42@esempio.invalid' }, '/calendario?evento=evt-42%40esempio.invalid'],
     [{ view: 'projects', slug: null }, '/progetti'],

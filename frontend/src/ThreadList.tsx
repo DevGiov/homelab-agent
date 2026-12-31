@@ -61,6 +61,8 @@ interface ThreadListProps {
   viewHref?: (view: AppView) => string;
   /** Proposte in attesa di una decisione, per il numero sulla loro voce. */
   pendingProposals?: number;
+  /** Messaggi degli avvisi non ancora visti, per il numero su Automazioni. */
+  unreadWatches?: number;
 }
 
 export const ThreadList: React.FC<ThreadListProps> = ({
@@ -78,8 +80,13 @@ export const ThreadList: React.FC<ThreadListProps> = ({
   onViewChange,
   viewHref = (view) => formatRoute(viewRoute(view)),
   pendingProposals = 0,
+  unreadWatches = 0,
 }) => {
   const appName = useAssistantName();
+  const counts: Partial<Record<AppView, { value: number; what: string }>> = {
+    proposals: { value: pendingProposals, what: 'in attesa' },
+    automations: { value: unreadWatches, what: 'avvisi nuovi' },
+  };
   const [searchTerm, setSearchTerm] = useState('');
   const [showConfirmClearAll, setShowConfirmClearAll] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -177,10 +184,10 @@ export const ThreadList: React.FC<ThreadListProps> = ({
             >
               <Icon size={13} />
               <span className="truncate">{VIEW_LABELS[id]}</span>
-              {id === 'proposals' && pendingProposals > 0 && (
+              {(counts[id]?.value ?? 0) > 0 && (
                 <span className={`absolute -top-1 right-0 px-1.5 rounded-full text-[11px] leading-4 tabular-nums ${STATUS_FILL.danger}`}>
-                  {pendingProposals > 99 ? '99+' : pendingProposals}
-                  <span className="sr-only"> in attesa</span>
+                  {counts[id]!.value > 99 ? '99+' : counts[id]!.value}
+                  <span className="sr-only"> {counts[id]!.what}</span>
                 </span>
               )}
             </a>

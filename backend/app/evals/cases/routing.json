@@ -19,5 +19,7 @@
   {"id": "act-live-earthquakes", "input": "Quali sono stati i terremoti più forti in Italia questa settimana?", "requires_tools": ["world_query"], "expected_mode": "act", "expect_web": false},
   {"id": "act-live-weather", "input": "Che tempo fa domani a Bologna?", "requires_tools": ["world_query"], "expected_mode": "act", "expect_web": false},
   {"id": "ask-why-earthquakes", "input": "Perché avvengono i terremoti?", "expected_mode": "ask"},
-  {"id": "ask-news-today", "input": "Che cosa è successo oggi nel mondo?", "expected_mode": "ask", "expect_web": true}
+  {"id": "ask-news-today", "input": "Che cosa è successo oggi nel mondo?", "expected_mode": "ask", "expect_web": true},
+  {"id": "act-watch", "input": "Avvisami se esce un ThinkPad T480 sotto 200 euro", "expected_mode": "act"},
+  {"id": "act-watch-stop", "input": "Smetti di avvisarmi del ThinkPad", "expected_mode": "act", "expect_web": false}
 ]

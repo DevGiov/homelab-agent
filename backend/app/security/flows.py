@@ -252,7 +252,8 @@ class ToolFlow:
 
     `exit`: None se gli argomenti restano nel processo (memoria, database locali), altrimenti il tipo di destinazione;
     "url" la ricava dall'host dell'argomento `url`/`image_path_or_url`/`feed_url`, "executor" dall'argomento `cli`,
-    "projects" è sempre la cartella dei progetti, "phone" la chat di Telegram dell'utente. `sends`: ciò che esce lo mette il
+    "projects" è sempre la cartella dei progetti, "phone" la chat di Telegram dell'utente, "watched" lo strumento che un avviso
+    richiamerà. `sends`: ciò che esce lo mette il
     server e non sta negli argomenti; la sua etichetta si unisce a quella della chiamata."""
     result: Label
     untrusted: bool = False
@@ -300,6 +301,12 @@ _TOOL_FLOWS: Dict[str, ToolFlow] = {
     # I viaggi: gli argomenti sono l'id. Nel risultato non ci sono i nomi dei luoghi, che scrivono altri
     "trip_to_calendar": ToolFlow(Label.PRIVATE),
     "trip_to_phone": ToolFlow(Label.PUBLIC, exit="phone", sends=tag_of(Label.PRIVATE, "viaggio")),
+    # Gli avvisi: gli argomenti vanno, ora e a ogni controllo, dove va lo strumento controllato
+    "watch_create": ToolFlow(Label.PRIVATE, exit="watched", note="l'etichetta vera è nel risultato"),
+    "watch_list": ToolFlow(Label.PRIVATE, note="come sopra"),
+    "watch_stop": ToolFlow(Label.PRIVATE, note="come sopra"),
+    "watch_delete": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
+    "watch_resume": ToolFlow(Label.INTERNAL, note="interno: solo il ritorno indietro"),
     # Automazioni e artefatti: stato del sistema
     "list_automation_templates": ToolFlow(Label.PUBLIC),
     "list_automations": ToolFlow(Label.INTERNAL),
@@ -471,6 +478,18 @@ def _url_destination(url: str) -> Destination:
     return Destination(f"http:{host or '?'}", "http", Label.PRIVATE if local else Label.PUBLIC)
 
 
+def watched_call(args: Mapping[str, Any]) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """(strumento, argomenti) che un avviso richiamerà, dagli argomenti di `watch_create`. Un modello piccolo li scrive a
+    volte come testo JSON. None se non sono un oggetto."""
+    inner = args.get("arguments")
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner)
+        except ValueError:
+            return str(args.get("tool") or "").strip(), None
+    return str(args.get("tool") or "").strip(), dict(inner) if isinstance(inner, Mapping) else None
+
+
 def destination_for_tool(tool_name: str, args: Mapping[str, Any],
                          mcp_table: Optional[Dict[str, McpFlowSetting]] = None) -> Optional[Destination]:
     """Dove vanno gli argomenti di una chiamata; None se restano nel processo."""
@@ -487,6 +506,9 @@ def destination_for_tool(tool_name: str, args: Mapping[str, Any],
             return projects_destination()
         if flow.exit == "phone":
             return phone_destination()
+        if flow.exit == "watched":
+            tool, watched = watched_call(args)
+            return destination_for_tool(tool, watched or {}, mcp_table) if tool and tool != tool_name else None
         if flow.exit == "url":
             url = _url_arg(args)
             return _url_destination(url) if url else None
@@ -516,6 +538,9 @@ def result_tag(tool_name: str, args: Optional[Mapping[str, Any]] = None, result:
         elif clean.startswith("background_task") and isinstance(result, dict) and (isinstance(result.get("tasks"), list)
                                                                                    or result.get("error")):
             rows = result.get("tasks") or []
+            return tag_of(_facts_result_label(rows), reason, any(not isinstance(r, dict) or r.get("untrusted") for r in rows))
+        elif clean.startswith("watch_") and isinstance(result, dict):
+            rows = result["watches"] if isinstance(result.get("watches"), list) else [result]
             return tag_of(_facts_result_label(rows), reason, any(not isinstance(r, dict) or r.get("untrusted") for r in rows))
         if flow.exit == "url":
             url = _url_arg(args)
@@ -658,7 +683,8 @@ def recalled_memory(tag: Tag, kind: str, text: str) -> Tag:
 # `search_conversations` vengono da un indice che non conserva né l'etichetta né il segno dei messaggi; i task portano testo
 # di altre conversazioni
 _UNVERIFIABLE_RESULTS = _PRIVATE_OUTPUT_TOOLS | {"knowledge_search", "search_conversations", "background_tasks",
-                                                 "background_task_note", "background_task_stop", "trip_to_calendar"}
+                                                 "background_task_note", "background_task_stop", "trip_to_calendar",
+                                                 "watch_create", "watch_list", "watch_stop"}
 # Il calendario mescola calendari e feed di terzi (nomi, descrizioni): nessun suo risultato si verifica
 _UNVERIFIABLE_PREFIXES = ("calendar_",)
 
@@ -743,6 +769,9 @@ PHONE_PREVIEW = "Il viaggio, nella chat di Telegram: titolo, tappe con orari e c
 
 def outgoing_preview(tool_name: str, args: Mapping[str, Any], dest: Destination) -> str:
     """Il testo che uscirebbe, come lo vede l'utente nella richiesta di approvazione."""
+    if tool_name == "watch_create":
+        from app.registry.watches_tool import approval_preview
+        return approval_preview(args)
     if dest.kind == "search":
         return f"Ricerca: {args.get('query', '')}"
     if dest.kind == "http":

@@ -117,6 +117,8 @@ QUESTIONS: Dict[str, Callable[[Mapping[str, Any]], str]] = {
     "create_custom_automation": _simple("Creo", "l'automazione", "name"),
     "create_automation_from_template": _simple("Creo", "l'automazione", "name", "template_id"),
     "update_automation": _simple("Modifico", "l'automazione", "name"),
+    "watch_create": _simple("Tengo d'occhio", "questa cosa e ti avviso:", "what"),
+    "watch_stop": lambda a: "Fermo l'avviso?",
     "project_set_plan": lambda a: "Salvo il piano del progetto?",
 }
 

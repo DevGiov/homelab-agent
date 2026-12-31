@@ -11,8 +11,9 @@ export type Route =
   | { view: 'projects'; slug: string | null; tab?: 'notes' }
   /** La pagina di un task in background (W17): `taskId` è sempre presente. */
   | { view: 'task'; taskId: string }
-  /** `artifactId`: l'artefatto aperto nell'archivio da un link (la scheda di una chat, W24). */
-  | { view: 'automations'; artifactId?: string }
+  /** `artifactId`: l'artefatto aperto nell'archivio da un link (la scheda di una chat, W24). `tab`: la scheda «Avvisi», aperta
+   *  dal link di un messaggio. */
+  | { view: 'automations'; artifactId?: string; tab?: 'watches' }
   | { view: 'proposals' | 'memory' | 'metrics' };
 
 /** Come si chiama l'assistente quando l'utente non gli ha dato un nome. */
@@ -49,6 +50,7 @@ const ARTIFACT_PARAM = 'artefatto';
 // Una query e non un percorso: `/progetti/appunti` è il progetto che si chiama così
 const TAB_PARAM = 'scheda';
 const NOTES_TAB = 'appunti';
+const WATCHES_TAB = 'avvisi';
 
 /** La scheda «Appunti» della pagina Progetti. */
 export const NOTES_ROUTE: Route = { view: 'projects', slug: null, tab: 'notes' };
@@ -103,8 +105,10 @@ export function parseRoute(url: string): Route {
     if (view === 'calendar') return { view, eventUid: new URLSearchParams(query).get(EVENT_PARAM) || null };
     if (view === 'projects') return new URLSearchParams(query).get(TAB_PARAM) === NOTES_TAB ? NOTES_ROUTE : { view, slug: null };
     if (view === 'automations') {
-      const artifactId = new URLSearchParams(query).get(ARTIFACT_PARAM);
-      return artifactId ? { view, artifactId } : { view };
+      const params = new URLSearchParams(query);
+      const artifactId = params.get(ARTIFACT_PARAM);
+      if (artifactId) return { view, artifactId };
+      return params.get(TAB_PARAM) === WATCHES_TAB ? { view, tab: 'watches' } : { view };
     }
     if (view) return { view };
   }
@@ -126,9 +130,8 @@ export function formatRoute(route: Route): string {
     case 'task':
       return `/${TASK_SEGMENT}/${encodeURIComponent(route.taskId)}`;
     case 'automations':
-      return route.artifactId
-        ? `/${VIEW_SLUGS.automations}?${new URLSearchParams({ [ARTIFACT_PARAM]: route.artifactId })}`
-        : `/${VIEW_SLUGS.automations}`;
+      if (route.artifactId) return `/${VIEW_SLUGS.automations}?${new URLSearchParams({ [ARTIFACT_PARAM]: route.artifactId })}`;
+      return route.tab === 'watches' ? `/${VIEW_SLUGS.automations}?${TAB_PARAM}=${WATCHES_TAB}` : `/${VIEW_SLUGS.automations}`;
     default:
       return `/${VIEW_SLUGS[route.view]}`;
   }

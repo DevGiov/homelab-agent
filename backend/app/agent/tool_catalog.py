@@ -286,6 +286,19 @@ def _set_plan(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
     return [{"tool": PROJECT_RESTORE_PLAN, "args": {"slug": args.get("slug"), "items": before}}]
 
 
+def _created_watch(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    """`watch_create`: l'avviso nuovo si elimina; uno che c'era già non è un effetto."""
+    if not isinstance(result, dict) or not result.get("watch_id"):
+        raise ValueError("risultato senza l'id dell'avviso")
+    return [{"tool": "watch_delete", "args": {"watch_id": result["watch_id"]}}] if result.get("status") == "created" else []
+
+
+def _stopped_watch(args: Dict[str, Any], result: Any, before: Any) -> List[Call]:
+    if not isinstance(result, dict) or not result.get("watch_id"):
+        raise ValueError("risultato senza l'id dell'avviso")
+    return [{"tool": "watch_resume", "args": {"watch_id": result["watch_id"]}}]
+
+
 REVERSALS: Dict[str, Reversal] = {
     # Proxmox (MetaMCP): il nome senza il prefisso del server vale anche con il prefisso
     "allocate_ip": Reversal(True, _template("proxmox-mcp__release_ip", {"ip": "{{ip}}"})),
@@ -300,6 +313,9 @@ REVERSALS: Dict[str, Reversal] = {
     "calendar_delete_event": Reversal(True, _deleted_event, _event_before),
     "trip_to_calendar": Reversal(True, _trip_event, _trip_event_before),
     "trip_to_phone": Reversal(False),
+    # Avvisi
+    "watch_create": Reversal(True, _created_watch),
+    "watch_stop": Reversal(True, _stopped_watch),
     "calendar_create_label": Reversal(True, _created_label),
     "calendar_update_label": Reversal(True, _updated_label, _label_before),
     "calendar_delete_label": Reversal(True, _deleted_label, _label_before),

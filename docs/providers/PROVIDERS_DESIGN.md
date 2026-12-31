@@ -103,6 +103,7 @@ Variabili di `backend/.env` (i nomi veri, anche in `.env.example`):
 | `title` | Titolo della conversazione | Il primo messaggio |
 | `hearing` | Controllo di ciò che il riconoscitore vocale ha scritto ([VOICE_DESIGN 5.2](../channels/VOICE_DESIGN.md#52-il-controllo)) | Le parole sentite e gli ultimi messaggi |
 | `repair` | Correzione delle frasi di una risposta scritta con caratteri di un'altra scrittura (CJK, kana, hangul, cirillico) entrati per errore in un testo latino | La richiesta e le sole frasi da correggere |
+| `watch` | Un avviso: se una voce trovata soddisfa la condizione a parole. Solo sul provider locale e solo con il modello già caricato ([WATCHES_DESIGN](../automations/WATCHES_DESIGN.md)) | Che cosa vuole sapere l'utente, la condizione e le voci |
 | `vision` | Descrizione di un'immagine | Immagini |
 | `rollback` | Piano di rollback | I passi eseguiti |
 | `eval` | Giudizio nelle valutazioni | Casi di prova |

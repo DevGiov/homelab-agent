@@ -72,10 +72,12 @@ def guarded(text: str) -> str:
 
 
 def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str] = None, max_tokens: int,
-        max_retries: int = 1, aborted: Callable[[], bool] = lambda: False) -> Optional[Any]:
+        max_retries: int = 1, aborted: Callable[[], bool] = lambda: False, safety: str = SAFETY,
+        tag: flows.Tag = TAG) -> Optional[Any]:
     """Una chiamata strutturata; None se la risposta non è valida, un'eccezione se la chiamata non riesce. `model`: solo
-    per le valutazioni (senza, vale il modello del ruolo o il predefinito del provider locale). `aborted`: chi aspetta il
-    modello rinuncia. L'output del modello non va nei log."""
+    per le valutazioni e gli avvisi (senza, vale il modello del ruolo o il predefinito del provider locale). `aborted`: chi aspetta il
+    modello rinuncia. `safety` e `tag`: per chi usa la stessa strada con altri testi (gli avvisi). L'output del modello non
+    va nei log."""
     name = providers.fallback_provider_name()
     provider = providers.get_provider(name)
     if isinstance(provider, providers.CloudOpenAIProvider) or not local_address(getattr(provider, "base_url", "")):
@@ -85,8 +87,8 @@ def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str
     token = gate.background_var.set(aborted)
     try:
         with providers.use_provider(name):
-            return llm_calls.call_llm_structured(prompt, f"{system}\n\n{SAFETY}", schema, max_tokens=max_tokens,
+            return llm_calls.call_llm_structured(prompt, f"{system}\n\n{safety}", schema, max_tokens=max_tokens,
                                                  temperature=0.0, max_retries=max_retries, model=model,
-                                                 reasoning_phase=None, tag=TAG, role=role, log_output=False)
+                                                 reasoning_phase=None, tag=tag, role=role, log_output=False)
     finally:
         gate.background_var.reset(token)

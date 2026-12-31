@@ -114,7 +114,7 @@ describe('AutomationsView, link a un artefatto (W24)', () => {
       'GET /v1/automations/artifacts/art_x': () => jsonResponse({ ...art, content: 'testo del file' }),
     });
     const cleared = vi.fn();
-    render(<AutomationsView initialArtifactId="art_x" onClearInitialArtifact={cleared} />);
+    render(<AutomationsView initialArtifactId="art_x" onClearInitialRoute={cleared} />);
     expect(await screen.findByText('testo del file')).toBeTruthy();
     expect(requests.some((r) => r.path === '/v1/automations/artifacts/art_x')).toBe(true);
     expect(cleared).toHaveBeenCalled();

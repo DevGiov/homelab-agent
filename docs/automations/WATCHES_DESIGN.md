@@ -1,0 +1,117 @@
+# Avvisi: «avvisami quando…»
+
+Stato: 31/12/2026, costruiti nel codice, non ancora provati dal vivo con il modello vero. Chiudono la fase A4 di Horizon e la fase 7 di Scout. Codice: `backend/app/automations/watches/`, tool in `backend/app/registry/watches_tool.py`, pagina in `frontend/src/components/automations/watches/`.
+
+## 1. Che cos'è un avviso
+
+Una chiamata di sola lettura che in chat funziona già, ripetuta ogni tanto, più una condizione. Quando compare qualcosa di nuovo che la soddisfa, l'utente riceve un messaggio.
+
+| Parte | Esempio |
+| :--- | :--- |
+| Che cosa, in parole semplici | «ThinkPad T480 sotto 200 euro» |
+| Strumento e argomenti, fissi | `scout__shop_search {"query": "thinkpad t480"}` |
+| Condizione su un numero (facoltativa) | `price` sotto 200: la controlla il codice |
+| Condizione a parole (facoltativa) | «in buone condizioni»: la giudica il modello locale |
+| Frequenza e scadenza | ogni 8 ore, per 90 giorni |
+
+Non è un'automazione con un passo solo: non ha step, modello scelto, modalità di sicurezza o cron, e ha una memoria di ciò che si è già visto. Riusa lo scheduler, l'audit, le notifiche e la pagina delle automazioni.
+
+**Creazione.** La chiamata si esegue subito, una volta. L'utente vede che cosa trova adesso e quello conta come già visto. Se la prova fallisce, l'avviso non nasce.
+
+**Due forme di risultato**, riconosciute alla creazione:
+
+* **elenco** (annunci, voli, articoli, terremoti, allerte): è nuovo ciò che non si era mai visto;
+* **stato** (un sensore, una pagina, una previsione): conta il passaggio da «no» a «sì». Finché resta «sì» non si ripete; se torna «no» e poi «sì» è un fatto nuovo. Senza condizione si accetta solo per una pagina web («avvisami quando cambia»): una previsione cambia a ogni lettura.
+
+## 2. Il ciclo di un controllo
+
+```
+ogni minuto: c'è una chiamata a voce? → si salta
+  avviso scaduto?            → si chiude, con un messaggio
+  strumento ancora valido?   → no: si ferma, con un messaggio
+  i dati possono ancora uscire verso quella fonte?  → no: si ferma, con un messaggio
+  chiamata → errore? si riprova più tardi, «non controllato»
+  codice: che cosa è nuovo, e il numero ci sta?
+  modello locale: la condizione a parole, solo su ciò che resta
+  un messaggio solo per tutte le novità
+```
+
+Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla adesso» passa dalla stessa strada.
+
+## 3. Chi decide che cosa è nuovo
+
+| Domanda | Chi | Come |
+| :--- | :--- | :--- |
+| È la stessa cosa di prima? | Codice | `source`+`id` (Scout); la lista `ids` accanto alle righe (Horizon); poi l'indirizzo; altrimenti un'impronta del contenuto senza i numeri |
+| Il prezzo è sotto 200? | Codice | campo, sopra/sotto, valore. Un numero scritto in modo ambiguo non è un numero |
+| È vecchio? | Codice | senza un numero nella condizione, ciò che ha una data di oltre 7 giorni prima dell'avviso è solo salito nell'elenco |
+| È un'allerta? | Codice | l'id di un'allerta porta il livello: 0 non è un'allerta; una che peggiora è nuova, una che si riduce no |
+| Risponde a «in buone condizioni»? | Modello locale | risponde con i numeri delle voci che vanno bene |
+
+* Un annuncio già visto a 250 euro che scende a 190 è una novità: la condizione si ricontrolla a ogni lettura finché non è vera.
+* Una cosa già detta non si ripete mai, neanche se il prezzo risale e riscende.
+* **Fallisce dalla parte prudente.** Fonte che non risponde, nessuna fonte attiva, modello non raggiungibile o risposta non valida: «non controllato, riprovo», mai «niente di nuovo» e mai un avviso. Le voci in attesa del modello restano salvate: si giudicano dopo, senza interrogare di nuovo la fonte.
+* Ciò che si è già visto si dimentica dopo 60 giorni che la fonte non lo mostra più.
+
+## 4. Limiti
+
+| | Minimo | Se l'utente non dice niente |
+| :--- | :--- | :--- |
+| Cose di casa (`things_read`) | 5 minuti | 15 minuti |
+| Pagina web (`http_get`) | 1 ora | 6 ore |
+| Servizio MCP | 1 ora | 4 ore |
+| Fonte non ufficiale (`access` diverso da `official`, o non noto in una risposta di Scout) | 3 ore | 8 ore |
+| Ricerca web | 6 ore | 24 ore |
+
+* Fino al 10% di ritardo a caso su ogni intervallo. Dopo un errore si riprova dopo un'ora, poi due, quattro…, mai prima del minimo della fonte e mai oltre l'intervallo.
+* 5 messaggi al giorno per avviso: il resto aspetta il giorno dopo, in un messaggio solo.
+* Scadenza: 90 giorni se non si dice altro, al massimo un anno; la dice la risposta e si rinnova dalla pagina. 30 avvisi attivi al massimo.
+* «Controlla adesso»: non prima di 15 minuti dall'ultimo controllo per fonti non ufficiali e ricerca web, 1 minuto per il resto.
+* **Modello:** solo quello già caricato sul server di casa, con la precedenza più bassa (`tasks.gate`). Non se ne carica e non se ne toglie mai uno: se non ce n'è, o se cambia mentre si aspetta, si riprova dopo 5 minuti. Dopo 12 ore di attesa l'utente lo sa, una volta.
+* **Guasti:** un messaggio al terzo controllo fallito di fila, poi più niente finché non torna a funzionare.
+
+## 5. Sicurezza
+
+* **Solo strumenti di sola lettura**, controllati alla creazione e a ogni giro: `policy.is_view_tool` e insieme `not policy.leaves_trace` (tra i primi ci sono anche scritture che non chiedono conferma). Dei tool interni solo ricerca web, `http_get` senza intestazioni e `things_read`. Mai un comando shell.
+* **Uno strumento cambiato ferma l'avviso:** non più di sola lettura, bloccato, un altro server o indirizzo dietro lo stesso nome, argomenti che non accetta più. Se manca (server spento) è un guasto, non un cambiamento.
+* **Il nome dello strumento deve esistere esatto.** Se manca il prefisso del server, l'errore dice quello completo.
+* **Ciò che si approva è ciò che gira.** Strumento e argomenti non si cambiano: si elimina l'avviso e se ne crea un altro. Dalla pagina cambiano solo frequenza, pausa e scadenza.
+* **Uscita di dati.** Per il controllo dei flussi gli argomenti di `watch_create` vanno dove va lo strumento controllato, quindi la scheda di conferma dice anche questo. Con l'avviso si salvano l'etichetta e l'uscita approvata. A ogni giro `can_flow` decide di nuovo: se la fonte non può più ricevere quei dati, l'avviso si ferma; non nascono richieste di approvazione in sottofondo.
+* **L'etichetta** è quella del turno. Se viene solo dai ricordi richiamati e il modello locale verifica che il testo non li rivela (design della sensibilità, 9.8), vale quella senza ricordi: altrimenti ogni messaggio su Telegram sarebbe trattenuto.
+* **Il messaggio** lo scrive il codice. I testi della fonte sono tra virgolette, senza formattazione, indirizzi, menzioni o caratteri invisibili, accorciati; il link ha per nome il sito a cui porta; l'ultima riga dice che titoli e link vengono dalla fonte. Esce da `hub.notify`, con l'etichetta di argomenti e risultato: oltre il livello del canale arriva solo «Un tuo avviso ha trovato qualcosa di nuovo». Non entra in nessuna conversazione: l'agente non lo legge.
+* **Il giudizio del modello** riceve i risultati come contenuto non attendibile e può solo dire quali voci vanno bene. Un annuncio che gli dà ordini può al massimo far segnalare sé stesso.
+* **Solo l'amministratore.** Le route rifiutano gli ospiti, e nessun ruolo può avere questi strumenti (`grants.nature`).
+* **Log:** nome dello strumento ed esito, mai argomenti o risultati. L'audit registra ogni controllo come le altre chiamate (modalità `watch`).
+
+## 6. Conferma
+
+`watch_create` chiede conferma a una persona, come la creazione di un'automazione (classe `automation_change`, che il revisore della modalità auto non approva). Il motivo è lo stesso: è un'azione che va avanti da sola per mesi, e una pagina letta nel turno potrebbe averla suggerita. In più la scheda è il punto in cui si vede l'esatta chiamata che partirà ogni volta. Vale un permesso già dato, e in modalità `dangerous` non si chiede: come per le automazioni.
+
+`watch_stop` non chiede: si annulla con un tocco, e chi dice «smetti» non vuole una domanda. `watch_list` legge.
+
+**Conversazioni isolate e in incognito.** Creare o fermare un avviso lascia una traccia fuori: chiede sempre conferma, con un permesso che vale solo lì. In incognito l'avviso non ricorda da quale conversazione nasce. In una chat pulita si vedono solo gli avvisi nati lì; quelli di una conversazione isolata non si vedono dalle altre. La pagina li mostra tutti.
+
+## 7. Strumenti per il modello
+
+| Strumento | Argomenti |
+| :--- | :--- |
+| `watch_create` | `what`, `tool`, `arguments`; facoltativi: `field` con `below` o `above`, `condition`, `every_hours`, `days` |
+| `watch_list` | nessuno |
+| `watch_stop` | `watch_id`, facoltativo se l'avviso attivo è uno solo |
+
+Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte (`watch_delete` e `watch_resume`, interni). Se `field` non esiste nei risultati di prova, l'errore elenca i campi numerici che ci sono.
+
+## 8. Decisioni prese
+
+1. Tabelle in `automations.db` e lavoro nello scheduler delle automazioni: se è spento gli avvisi non girano, e lo dicono la pagina e la risposta in chat.
+2. Una scheda «Avvisi» in Automazioni, con un numero sulla voce della navigazione finché non si apre.
+3. Prima si segna «detto», poi si manda su Telegram: se Telegram non risponde il messaggio resta nell'app e la pagina lo dice. L'alternativa è il rischio di un doppione.
+4. Il ruolo `watch` non si configura: usa sempre il modello caricato.
+5. Un avviso identico a uno attivo non si crea: si risponde che c'è già.
+
+## 9. Decisioni aperte, per l'utente
+
+1. **Orari di silenzio.** Oggi un messaggio può arrivare di notte. Consigliato: usare quelli della percezione (22-7), tranne per le allerte.
+2. **Conferma alla creazione.** Consigliato: tenerla. Alternativa: niente scheda quando il turno non ha letto niente da fuori e i dati non sono privati.
+3. **Prezzo che scende ancora.** Un annuncio già segnalato a 190 che passa a 150 oggi tace. Consigliato: lasciare così.
+4. **Creare un avviso dalla pagina.** Oggi si crea solo in chat. Consigliato: aspettare di vedere se serve.

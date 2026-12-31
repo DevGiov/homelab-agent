@@ -8,6 +8,7 @@ non viene più letta.
 Cosa NON riconosce: un'istruzione letta da fuori ed eseguita con parole che vengono da altrove (la pagina dice "ferma
 il container dell'agent" e il modello ricava l'id da un tool). Lì non c'è testo da confrontare.
 """
+import contextvars
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Iterator, List, Optional, Set, Tuple
@@ -47,6 +48,18 @@ class Provenance:
     anche se compare pure in una pagina."""
     untrusted: Tuple[Tuple[str, str], ...] = ()
     trusted: Tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Caller:
+    """Ciò che il registry sa di chi ha chiamato il tool in esecuzione, per un tool che fa partire a sua volta una chiamata
+    (gli avvisi). `tagged` False: l'etichetta degli argomenti non è nota (non «public»)."""
+    provenance: Optional[Provenance] = None
+    request: Optional[str] = None
+    tagged: bool = False
+
+
+caller_var: contextvars.ContextVar[Optional[Caller]] = contextvars.ContextVar("tool_caller", default=None)
 
 
 @dataclass(frozen=True)
