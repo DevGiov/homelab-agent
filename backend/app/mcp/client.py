@@ -20,6 +20,8 @@ import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from app.mcp.images import with_images
+
 logger = logging.getLogger("mcp_client")
 
 CONNECT_TIMEOUT_SECONDS = 15.0
@@ -172,7 +174,8 @@ class MCPClient:
         raise AssertionError("unreachable")
 
     def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        """Esegue un tool. Errore del tool → {"error": testo}; JSON oggetto → dict; altro testo → {"content": testo}."""
+        """Esegue un tool. Errore del tool → {"error": testo}; JSON oggetto → dict; altro testo → {"content": testo}.
+        Le immagini della risposta stanno a parte (app.mcp.images)."""
         with self._lock:
             for attempt in (1, 2):
                 reused = self._session_alive()
@@ -191,9 +194,14 @@ class MCPClient:
 
 
 def _normalize_result(result: Any) -> Dict[str, Any]:
-    text = "\n".join(item.text for item in (getattr(result, "content", None) or []) if hasattr(item, "text"))
+    blocks = getattr(result, "content", None) or []
+    text = "\n".join(item.text for item in blocks if hasattr(item, "text"))
     if getattr(result, "is_error", False):
         return {"error": text or "Il tool MCP ha restituito un errore senza dettagli"}
+    return with_images(_value_of(text, getattr(result, "structured_content", None)), blocks)
+
+
+def _value_of(text: str, structured: Any) -> Dict[str, Any]:
     if text.lstrip().startswith("{"):
         try:
             parsed = json.loads(text)
@@ -201,7 +209,6 @@ def _normalize_result(result: Any) -> Dict[str, Any]:
                 return parsed
         except ValueError:
             pass
-    structured = getattr(result, "structured_content", None)
     if isinstance(structured, dict) and not text:
         return structured
     return {"content": text}

@@ -9,8 +9,9 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.mcp.images import with_images_note
 from app.security import approvals, permissions
 from app.trips import horizon
 from app.ui import blocks
@@ -74,7 +75,8 @@ def _chat(thread_id: str) -> Optional[_Chat]:
 
 def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: Optional[str] = None,
         tool_used: Optional[str] = None, chosen: bool = False, ui_blocks: Optional[List[Dict[str, Any]]] = None,
-        awaiting: bool = False, trips: Optional[List[horizon.Planned]] = None) -> None:
+        awaiting: bool = False, trips: Optional[List[horizon.Planned]] = None,
+        tool_images: Optional[List[Tuple[str, int]]] = None) -> None:
     """Un messaggio in fondo alla conversazione (che nasce con il primo). `tag`: l'etichetta decisa dal server.
     Si tiene anche se vuoto, perché il client conta i messaggi (`truncate`); la cronologia lo salta."""
     with _lock:
@@ -93,6 +95,7 @@ def add(thread_id: str, role: str, content: str, *, tag: Dict[str, Any], mode: O
             # Come in `thread_store`: la scelta di un pulsante, i blocchi mostrati, una conferma in attesa
             **({"chosen": True} if chosen else {}), **({"ui_blocks": ui_blocks} if ui_blocks else {}),
             **({"awaiting": True} if awaiting else {}), **({"trips": trips} if trips else {}),
+            **({"images": tool_images} if tool_images else {}),
         })
         overflow = len(chat.messages) - MAX_MESSAGES
         if overflow > 0:
@@ -108,6 +111,8 @@ def history(thread_id: Optional[str]) -> List[Dict[str, Any]]:
             return []
         messages = [{**m, "content": blocks.with_screen_note(m["content"], m.get("ui_blocks") or [])} for m in chat.messages]
         messages = [{**m, "content": horizon.with_trip_note(m["content"], m["trips"])} if m.get("trips") and m["content"] else m
+                    for m in messages]
+        messages = [{**m, "content": with_images_note(m["content"], m["images"])} if m.get("images") and m["content"] else m
                     for m in messages]
         return [m for m in messages if m["content"]]
 

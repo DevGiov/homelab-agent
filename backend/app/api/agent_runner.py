@@ -41,6 +41,7 @@ from app.api.schemas import (
 from app.channels.base import VOICE
 from app.devices import origin
 from app.llm import providers
+from app.mcp.images import arrived as images_arrived
 from app.memory import chat_modes, incognito_store, thread_store
 from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
@@ -187,7 +188,8 @@ def _incognito_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -
         return
     incognito_store.add(thread_id, "assistant", text, tag=flows.join(resp.sensitivity).to_dict(), mode=resp.mode,
                         tool_used=resp.tool_used, ui_blocks=blocks.stored_blocks(resp.execution_trace),
-                        awaiting=bool(resp.approval_required), trips=horizon.trips_in(resp.execution_trace))
+                        awaiting=bool(resp.approval_required), trips=horizon.trips_in(resp.execution_trace),
+                        tool_images=images_arrived(resp.execution_trace))
 
 
 def _resolve_choice(thread_id: str, choice: Optional[Tuple[str, str]], incognito: bool) -> Optional[choices.Choice]:

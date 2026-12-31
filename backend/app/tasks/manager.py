@@ -154,9 +154,10 @@ def _cancel_text(task_events: List[Dict[str, Any]]) -> str:
 
 # I campi di un passo salvati nel registro del task. Quelli oltre i primi cinque ci sono solo se il passo li ha: `note` è
 # ciò che il modello ha scritto prima delle chiamate (ISS-64), `args_preview`, `result_preview` (accorciate e controllate
-# come il riassunto, mai l'argomento o il risultato interi) e `duration_ms` servono alla pagina del task (W17)
+# come il riassunto, mai l'argomento o il risultato interi) e `duration_ms` servono alla pagina del task (W17);
+# `images` è quante immagini ha restituito il tool
 STEP_FIELDS = ("phase", "index", "tool", "summary", "ok")
-STEP_OPTIONAL_FIELDS = ("note", "args_preview", "result_preview", "duration_ms")
+STEP_OPTIONAL_FIELDS = ("note", "args_preview", "result_preview", "duration_ms", "images")
 
 
 def _step_data(event: Dict[str, Any]) -> Dict[str, Any]:

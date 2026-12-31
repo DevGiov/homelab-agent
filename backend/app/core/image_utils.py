@@ -7,7 +7,7 @@ and JPEG transcoding to ensure compatibility with llama.cpp mmproj and web brows
 import base64
 import io
 import logging
-from typing import Tuple
+from typing import Optional, Tuple
 
 logger = logging.getLogger("image_utils")
 
@@ -179,3 +179,46 @@ def normalize_image_data_url(data_url: str, max_dimension: int = 1920) -> str:
     except Exception as e:
         logger.warning(f"Errore durante normalizzazione data URL immagine: {e}")
         return data_url
+
+
+# --- immagini di altri (il risultato di un tool) e quanto pesano nel prompt ---------------------------------
+
+# Solo questi formati: gli altri decoder non si espongono a un file che viene da fuori
+OUTSIDE_FORMATS = ("JPEG", "PNG", "WEBP", "GIF")
+MAX_OUTSIDE_PIXELS = 40_000_000
+MIN_OUTSIDE_SIDE = 16
+# Token di un'immagine: un riquadro di 28x28 pixel l'uno, come nei modelli Qwen-VL (gli altri stanno lì vicino)
+PIXELS_PER_TOKEN = 28 * 28
+UNKNOWN_IMAGE_TOKENS = 1300
+# Il testo base64 da cui si leggono le misure: l'intestazione è all'inizio
+_HEADER_CHARS = 64 * 1024
+
+
+def image_tokens(width: int, height: int) -> int:
+    return -(-width * height // PIXELS_PER_TOKEN)
+
+
+def data_url_tokens(url: str) -> int:
+    """Quanto pesa nel prompt un'immagine in data URL, dalle misure nell'intestazione; una stima fissa se non si leggono."""
+    try:
+        with Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1][:_HEADER_CHARS]))) as img:
+            return image_tokens(*img.size)
+    except Exception:
+        return UNKNOWN_IMAGE_TOKENS
+
+
+def outside_image(data: str, max_dimension: int = 1920) -> Optional[Tuple[str, int]]:
+    """Un'immagine in base64 arrivata da fuori come data URL JPEG riscritto da noi (senza metadati), con i suoi token; None
+    se non è un'immagine ammessa. Le misure si controllano prima di decodificare i pixel."""
+    try:
+        raw = base64.b64decode(data, validate=True)
+        with Image.open(io.BytesIO(raw), formats=OUTSIDE_FORMATS) as img:
+            if img.width * img.height > MAX_OUTSIDE_PIXELS:
+                raise ValueError(f"{img.width}x{img.height} pixel")
+        jpeg, mime, width, height = optimize_image_bytes(raw, max_dimension=max_dimension, quality=85, force_jpeg=True)
+        if min(width, height) < MIN_OUTSIDE_SIDE:
+            raise ValueError(f"{width}x{height} pixel")
+    except Exception as e:
+        logger.warning(f"Immagine di un tool scartata: {type(e).__name__}")
+        return None
+    return to_data_url(jpeg, mime), image_tokens(width, height)

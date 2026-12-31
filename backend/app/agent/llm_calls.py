@@ -10,6 +10,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from app.agent.agent_prompts import RICH_ANSWER_RULE
 from app.agent.stream_session import StreamSession, current_session_var, turn_stopped
+from app.agent.tool_images import TurnImages
 from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
@@ -25,7 +26,7 @@ from app.llm.providers import (
 )
 from app.llm.reasoning import Level, interleaved_for, resolve
 from app.security import provider_grant
-from app.security.flows import Destination, Label, Tag, can_flow
+from app.security.flows import Destination, Label, Tag, can_flow, join
 
 logger = logging.getLogger("graph")
 
@@ -190,6 +191,7 @@ def call_llm(
     history: Optional[List[dict]] = None,
     tools: Optional[List[dict]] = None,
     images_with_history: bool = False,
+    tool_images: Optional[TurnImages] = None,
     *,
     tag: Tag,
     role: str,
@@ -203,6 +205,10 @@ def call_llm(
     modello ne chiama, e `tools_unsupported` se il modello o il provider non li accettano (chi chiama ripiega).
     `images_with_history`: la chiamata che scrive anche la risposta guarda l'immagine a ogni passo, non solo senza storico.
 
+    `tool_images`: le immagini restituite dai tool nel turno (app.agent.tool_images). Vanno al posto dei loro segnaposto in
+    `history`, o in fondo al messaggio dell'utente se lo storico è testo; un modello che non vede le immagini riceve una
+    riga. Portano la loro etichetta nella chiamata. Se il server rifiuta la richiesta per colpa loro, si ripete senza.
+
     `tag`: sensibilità di tutto ciò che va nel prompt (app.security.flows), obbligatoria come in LLMProvider.chat.
 
     `role`: scopo della chiamata (app.llm.roles), obbligatorio e passato al provider.
@@ -214,6 +220,8 @@ def call_llm(
     chiamate a tool la generazione si ferma e il risultato ha `cut`. Solo sul motore locale: un provider cloud dice i
     token usati, e quindi la spesa, solo alla fine."""
     messages = []
+    if tool_images:
+        tag = join(tag, tool_images.tag)
 
     # `thinking` è il livello della fase (app.agent.turn_reasoning), tradotto dal profilo del modello (app.llm.reasoning).
     # Una chiamata di servizio che non ragiona riceve il livello configurato per il suo ruolo, se c'è
@@ -280,7 +288,18 @@ def call_llm(
             messages.append({"role": "user", "content": fallback_text})
     else:
         messages.append({"role": "user", "content": prompt})
-    messages.extend(history or [])
+    request = len(messages) - 1
+
+    def _with_steps(show: bool) -> List[dict]:
+        """La richiesta con lo storico dei passi e le immagini dei tool (`show`), o le righe che ne tengono il posto."""
+        if not tool_images:
+            return [*messages, *(history or [])]
+        steps, placed = tool_images.in_history(history, show)
+        if placed:
+            return [*messages, *steps]
+        return [*messages[:request], _extended(messages[request], tool_images.in_prompt(show)), *steps]
+
+    shows_tool_images = bool(tool_images) and not tool_images.refused and accepts_images(provider, effective_model)
 
     q = stream_queue.get()
     stream_callback = None
@@ -352,17 +371,35 @@ def call_llm(
     extra = {"fallback": choice.fallback} if choice.fallback else {}
     if tools:
         extra["tools"] = tools
-    return provider.chat(
-        messages,
-        tag=tag,
-        role=role,
-        model=effective_model or None,
-        max_tokens=(max(max_tokens, -(-reasoning.budget // 3)) + reasoning.budget) if reasoning.enabled else max_tokens,
-        reasoning=reasoning,
-        stream_callback=stream_callback,
-        json_schema=json_schema,
-        **extra,
-    )
+
+    def _chat(show: bool) -> dict:
+        return provider.chat(
+            _with_steps(show),
+            tag=tag,
+            role=role,
+            model=effective_model or None,
+            max_tokens=(max(max_tokens, -(-reasoning.budget // 3)) + reasoning.budget) if reasoning.enabled else max_tokens,
+            reasoning=reasoning,
+            stream_callback=stream_callback,
+            json_schema=json_schema,
+            **extra,
+        )
+
+    result = _chat(shows_tool_images)
+    if shows_tool_images and result.get("images_refused") and not turn_stopped():
+        # Prima delle immagini dei tool questa richiesta riusciva: il turno va avanti senza, e il modello lo sa
+        logger.warning(f"Il modello '{effective_model}' non accetta le immagini dei tool ({result.get('error')}): si continua senza")
+        tool_images.refused = True
+        result = _chat(False)
+    return result
+
+
+def _extended(message: dict, parts: List[dict]) -> dict:
+    """Il messaggio dell'utente con altre parti in fondo; resta testo se sono tutte testo."""
+    content = message["content"]
+    if isinstance(content, str) and all(p["type"] == "text" for p in parts):
+        return {**message, "content": "\n\n".join([content, *(p["text"] for p in parts)])}
+    return {**message, "content": [*([{"type": "text", "text": content}] if isinstance(content, str) else content), *parts]}
 
 
 def _grammar_schema(schema_cls: Any) -> dict:
@@ -382,6 +419,7 @@ def call_llm_structured(
     reasoning_phase: Optional[str] = "Analisi e Selezione Tool",
     images: Optional[List[str]] = None,
     history: Optional[List[dict]] = None,
+    tool_images: Optional[TurnImages] = None,
     *,
     tag: Tag,
     role: str,
@@ -435,6 +473,7 @@ def call_llm_structured(
             images=images,
             json_schema=grammar,
             history=history,
+            tool_images=tool_images,
             tag=tag,
             role=role,
             fallback=fallback,
@@ -484,24 +523,28 @@ def agent_loop_llm_fns(model: Optional[str], state_images: Optional[List[str]]) 
     """Argomenti LLM per run_agent_loop: risposta in streaming, passo con il tool calling nativo, selezione tool
     strutturata (il ripiego del passo nativo e la riscrittura delle uscite) e se rimandare il pensiero dei passi
     precedenti (profilo del modello). Il livello di ragionamento lo sceglie il loop per fase (app.agent.turn_reasoning)."""
-    # `tag`: il loop passa il proprio, che sale a ogni risultato letto; `role`: lo sceglie il loop a ogni chiamata
-    def call_llm_fn(p, system_prompt=None, thinking="off", reasoning_phase=None, *, tag: Tag, role: str):
+    # `tag`: il loop passa il proprio, che sale a ogni risultato letto; `role`: lo sceglie il loop a ogni chiamata;
+    # `tool_images`: le immagini dei tool del turno, solo quando ce ne sono
+    def call_llm_fn(p, system_prompt=None, thinking="off", reasoning_phase=None, tool_images=None, *, tag: Tag, role: str):
         return call_llm(p, system_prompt=system_prompt, max_tokens=4096, thinking=thinking, model=model, stream_mode="all",
-                        reasoning_phase=reasoning_phase, images=state_images, tag=tag, role=role)
+                        reasoning_phase=reasoning_phase, images=state_images, tool_images=tool_images, tag=tag, role=role)
 
     def call_llm_native_fn(prompt, system_prompt, tools, history=None, thinking="off", reasoning_phase=None,
-                           stream_mode="all", draft_limit=None, max_tokens=4096, *, tag: Tag, role: str):
+                           stream_mode="all", draft_limit=None, max_tokens=4096, tool_images=None, *, tag: Tag, role: str):
         # Una sola chiamata in streaming che sceglie il tool o scrive la risposta: anche i pixel dell'immagine ci sono.
         # `stream_mode` "reasoning_only": il testo non arriva all'utente (la risposta si riscrive a un livello più alto)
         return call_llm(prompt, system_prompt=system_prompt, max_tokens=max_tokens, thinking=thinking, model=model,
                         stream_mode=stream_mode, reasoning_phase=reasoning_phase, images=state_images, history=history,
-                        tools=tools, images_with_history=True, draft_limit=draft_limit, tag=tag, role=role)
+                        tools=tools, images_with_history=True, draft_limit=draft_limit, tool_images=tool_images,
+                        tag=tag, role=role)
 
     def call_llm_structured_fn(prompt, system_prompt, schema_cls, max_tokens=4096, temperature=0.0, max_retries=2, thinking="off",
-                               reasoning_phase="Analisi e Selezione Tool", images=None, history=None, *, tag: Tag, role: str):
+                               reasoning_phase="Analisi e Selezione Tool", images=None, history=None, tool_images=None, *, tag: Tag,
+                               role: str):
         return call_llm_structured(prompt, system_prompt, schema_cls, max_tokens, temperature, max_retries, thinking=thinking,
                                    model=model, reasoning_phase=reasoning_phase,
-                                   images=images if images is not None else state_images, history=history, tag=tag, role=role)
+                                   images=images if images is not None else state_images, history=history,
+                                   tool_images=tool_images, tag=tag, role=role)
 
     effective_model = get_provider().effective_model(model)
     return {"call_llm_fn": call_llm_fn, "call_llm_structured_fn": call_llm_structured_fn,

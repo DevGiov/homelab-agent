@@ -137,6 +137,9 @@ def _failed(reason: str, kind: Optional[str] = None, **extra: Any) -> Dict[str, 
 
 # Motivo distinto da «HTTP 502»: la chat lo traduce nella frase sulla memoria della GPU
 GPU_MEMORY_REASON = "gpu-memory"
+# Gli stati con cui un server rifiuta una richiesta con immagini che senza potrebbe accettare (un modello che non le vede,
+# troppe, troppo grandi): il risultato ha `images_refused`. llama.cpp senza proiettore risponde 500
+IMAGE_REFUSALS = frozenset({400, 413, 415, 422, 500})
 
 
 # Chi chiama per queste fasi non scrive nei log ciò che passa (`log_output` False): sono parole ascoltate, o la risposta
@@ -1220,7 +1223,7 @@ class OpenAICompatProvider(LLMProvider):
                             if res.status_code == 502 and has_image and self.local_gpu:
                                 # llama-swap risponde 502 quando il processo muore a metà richiesta: con un'immagine è
                                 # il grafo dell'encoder che non entra nella VRAM (il corpo dell'errore non lo dice)
-                                return _failed(GPU_MEMORY_REASON, error_type=llm_errors.http_type(502))
+                                return _failed(GPU_MEMORY_REASON, error_type=llm_errors.http_type(502), images_refused=True)
                             if (res.status_code == 400 and attempt < CONNECT_ATTEMPTS and "response_format" in payload
                                     and "response_format" in res.text):
                                 # Il server non sa vincolare l'output: il prompt chiede comunque il JSON e chi chiama lo
@@ -1228,7 +1231,10 @@ class OpenAICompatProvider(LLMProvider):
                                 logger.warning(f"[{self.name}] '{effective_model}' rifiuta response_format: ritento senza")
                                 payload.pop("response_format")
                                 continue
-                            return self._http_failure(res.status_code, res.text)
+                            failure = self._http_failure(res.status_code, res.text)
+                            if has_image and res.status_code in IMAGE_REFUSALS:
+                                failure["images_refused"] = True
+                            return failure
                         return self._consume_stream(res, stream_callback, sess, start_t)
             except (httpx.ConnectError, httpx.ConnectTimeout) as e:
                 # La richiesta non è arrivata al server: ritentare non duplica lavoro
@@ -1766,7 +1772,7 @@ class OllamaProvider(LLMProvider):
                     with client.stream("POST", url, json=payload) as res:
                         if res.status_code != 200:
                             res.read()
-                            return self._refused(res.status_code, res.text)
+                            return self._refused(res.status_code, res.text, _carries_image(messages))
                         for line in res.iter_lines():
                             if not line:
                                 continue
@@ -1800,7 +1806,7 @@ class OllamaProvider(LLMProvider):
                         content, extracted = _extract_think_blocks(content)
                         reasoning = extracted
                     return {"content": content.strip(), "reasoning_content": reasoning.strip()}
-                return self._refused(res.status_code, res.text)
+                return self._refused(res.status_code, res.text, _carries_image(messages))
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             logger.warning(f"[ollama] connection failed: {_exception_text(e)}")
             return _failed("connessione fallita", llm_errors.OVERLOADED, error_type=llm_errors.TYPE_CONNECTION)
@@ -1812,11 +1818,11 @@ class OllamaProvider(LLMProvider):
             kind = llm_errors.TYPE_CONNECTION if isinstance(e, httpx.TransportError) else llm_errors.TYPE_OTHER
             return _failed(_exception_text(e), error_type=kind)
 
-    def _refused(self, status: int, body: str) -> Dict[str, Any]:
+    def _refused(self, status: int, body: str, has_image: bool = False) -> Dict[str, Any]:
         """Il risultato fallito di una risposta HTTP non riuscita: del corpo solo le etichette."""
         logger.warning(f"[ollama] status {_status_detail(status, body)}")
         return _failed(f"HTTP {status}{_error_labels(body)}", llm_errors.kind_of(llm_errors.parse_http_error(status, body)),
-                       error_type=llm_errors.http_type(status))
+                       error_type=llm_errors.http_type(status), **({"images_refused": True} if has_image and status in IMAGE_REFUSALS else {}))
 
     def health(self) -> bool:
         try:

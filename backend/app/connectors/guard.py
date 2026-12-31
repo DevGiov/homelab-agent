@@ -52,7 +52,7 @@ def carried(args: Mapping[str, Any], provenance: Optional[Provenance]) -> Option
     venire, e la tabella li ha già controllati."""
     if provenance is None:
         return None
-    outside = Provenance(tuple(u for u in provenance.untrusted if u[0] not in TOOLS), provenance.trusted)
+    outside = Provenance(tuple(u for u in provenance.untrusted if u[0] not in TOOLS), provenance.trusted, provenance.images)
     return carried_text({k: args.get(k) for k in _ARGS}, outside)
 
 

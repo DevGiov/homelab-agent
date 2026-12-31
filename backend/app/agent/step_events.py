@@ -90,11 +90,11 @@ def result_preview(result: Any, tag: Optional[Tag] = None) -> Optional[str]:
 
 def emit_step(phase: str, index: int, tool: str, summary: str, ok: Optional[bool] = None, *,
               arguments: Optional[Mapping[str, Any]] = None, result: Any = None, tag: Optional[Tag] = None,
-              result_tag: Optional[Tag] = None) -> None:
+              result_tag: Optional[Tag] = None, images: Optional[int] = None) -> None:
     """Manda l'evento alla sessione del turno, se c'è. `arguments` (con `tag`) e `result` (con `tag` unito a `result_tag`)
     danno le anteprime della pagina del task; sono nell'evento solo se ci sono e possono andare alla Web UI. Gli eventi
     di inizio portano gli argomenti, quelli di fine argomenti e risultato (un passo ripreso dopo un'approvazione ha solo
-    la fine)."""
+    la fine). `images`: quante immagini ha restituito il tool, mai le immagini."""
     sess = current_session_var.get()
     if sess is None:
         return
@@ -106,6 +106,8 @@ def emit_step(phase: str, index: int, tool: str, summary: str, ok: Optional[bool
         seen = result_preview(blocks.for_model(result), flows.join(tag, result_tag))
         if seen:
             event["result_preview"] = seen
+    if images:
+        event["images"] = images
     sess.put(event)
 
 

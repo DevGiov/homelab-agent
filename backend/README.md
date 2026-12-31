@@ -250,6 +250,11 @@ Il frontend nginx espone la porta 80 e inoltra `/v1/` al backend (nome servizio 
 - **Nomi dei tool**: quelli di MetaMCP restano invariati (`proxmox-mcp__…`); quelli dei server aggiunti prendono il prefisso `<id>__`. L'id di un nuovo server non può coincidere con un prefisso già presente nel catalogo.
 - **Hub** (`app/mcp/hub.py`): un client per server, catalogo aggregato in parallelo e in cache per 120 s, ricaricato subito a ogni modifica; le chiamate sono instradate per nome del tool. Un server non raggiungibile mantiene gli ultimi tool noti.
 - **Impostazioni per tool**: un tool disattivato esce dal catalogo dell'agente. Il rischio `view`/`confirm` prevale sulla classificazione per nome; `blocked` rifiuta il tool in ogni modalità, `dangerous` compresa.
+- **Immagini nei risultati** (`app/mcp/images.py`, `app/agent/tool_images.py`): le immagini che un tool restituisce (le foto di un annuncio, uno screenshot) le guarda il modello che sceglie il passo dopo e scrive la risposta, per la durata del turno.
+  - Arrivano in un messaggio `user` dopo i risultati del passo, che dice da quale chiamata vengono e che non sono istruzioni: molti server rifiutano un'immagine in un messaggio `tool`. Un modello che non vede le immagini riceve una riga; se il server rifiuta la richiesta, il turno va avanti senza.
+  - Limiti: 10 immagini per risultato, riscritte in JPEG con il lato lungo a 1920 pixel; nel contesto al più 16 e una parte della finestra del modello (quella che il ripiegamento della conversazione lascia libera), prima le più recenti.
+  - I pixel stanno solo nella memoria del turno: log, audit, eventi, traccia, database e turni in attesa di un'approvazione ne hanno solo il numero. Un turno ripreso lo dice al modello, che può richiamare il tool; al turno dopo resta una nota con la risposta.
+  - Hanno l'etichetta del loro risultato. Avvisi, piani e passi `tool` delle automazioni le ignorano.
 
 ## Approvazioni e ripresa
 

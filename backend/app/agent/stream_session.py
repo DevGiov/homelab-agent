@@ -336,8 +336,9 @@ class StreamSession:
             self.active_tool = None
             entry = {"step_id": event.get("index"), "tool_name": event.get("tool"), "summary": event.get("summary"),
                      "ok": event.get("ok")}
-            if event.get("note"):
-                entry["note"] = event["note"]
+            for key in ("note", "images"):
+                if event.get(key):
+                    entry[key] = event[key]
             self.execution_trace = [*(self.execution_trace or []), entry]
         if self.on_step is not None:
             try:

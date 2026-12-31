@@ -29,6 +29,9 @@ strutturata (`call_llm_structured_fn`, `ToolSelection`) è il ripiego: quando il
 segnato senza tool calling (`tools_unsupported` nel risultato della chiamata nativa), il passo e il resto del turno la
 usano, come prima. Resta anche la chiamata che riscrive gli argomenti di un'uscita di dati (`_clean_call`).
 
+Le immagini di un risultato (app.agent.tool_images) entrano nello storico come un messaggio `user` con un segnaposto, dopo
+tutti i risultati del passo; alle funzioni LLM arrivano in `tool_images=...`, solo quando il turno ne ha.
+
 Funzioni LLM attese dal chiamante:
 - `call_llm_fn(prompt, system_prompt=..., thinking=..., reasoning_phase=..., tag=..., role=...)` -> {"content", "reasoning_content"}
 - `call_llm_native_fn(prompt, system_prompt, tools, history=..., thinking=..., reasoning_phase=..., tag=..., role=...)` ->
@@ -60,11 +63,13 @@ from app.agent.step_events import (
 )
 from app.agent.stream_session import current_session_var, turn_stopped
 from app.agent.tool_catalog import format_catalog_for_prompt, native_tool_definitions
+from app.agent.tool_images import TurnImages
 from app.agent.tool_schemas import CleanArguments, ToolSelection, validate_tool_args
 from app.agent.turn_reasoning import TurnReasoning, above, large_results
 from app.core.text_utils import clean_synthesis_content
 from app.llm import llm_errors, roles
 from app.llm.providers import GPU_MEMORY_REASON, LLMUnavailableError
+from app.mcp import images as mcp_images
 from app.memory import chat_modes
 from app.registry.manager import get_registry_manager
 from app.registry.search_security import GUARD_CLOSE, GUARD_OPEN, escape_guard_delimiters, wrap_untrusted_web_evidence
@@ -331,6 +336,7 @@ class AgentLoop:
         self.history: List[str] = []
         # Nel loop interleaved (o nativo) lo stesso storico come messaggi, con il pensiero di ogni passo
         self.turn_messages: List[Dict[str, Any]] = []
+        self.tool_images = TurnImages()
         self.reasonings: List[Tuple[str, str]] = []
         # Risultati dei tool read-only già eseguiti nel turno, conteggio delle chiamate per l'anti-loop
         self.call_cache: Dict[str, Any] = {}
@@ -393,6 +399,7 @@ class AgentLoop:
                 "recent_tag": self.recent_tag.to_dict() if self.recent_tag else None,
             },
             "progress": {name: getattr(self, name) for name in _PROGRESS_FIELDS},
+            "tool_images": self.tool_images.to_state(),
         }
 
     @classmethod
@@ -413,6 +420,11 @@ class AgentLoop:
         elif not was_native:
             loop.native = False
         loop.reasonings = [tuple(r) for r in loop.reasonings]
+        # Le immagini non sono nello stato: chi le vuole riguardare può rifare la chiamata, che non conta come ripetuta
+        loop.tool_images = TurnImages.from_state(state.get("tool_images"))
+        for group in loop.tool_images.groups:
+            loop.call_counts.pop(group.signature, None)
+            loop.call_cache.pop(group.signature, None)
         loop.pending = state["pending"]
         return loop
 
@@ -439,7 +451,8 @@ class AgentLoop:
                     return self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
                 self._record(step_id, tool_name, arguments, res, reasoning, False, call_tag, original, auto_approved)
                 emit_step("end", step_id, tool_name, summary, ok=_step_ok(res), arguments=arguments, result=res,
-                          tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res))
+                          tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res), images=self._images_of_last())
+                self._place_images(step_id)
             else:
                 emit_step("end", step_id, tool_name, summary, ok=False, arguments=arguments, tag=call_tag)
                 logger.info(f"Step {step_id}: l'utente ha rifiutato '{tool_name}'")
@@ -500,6 +513,21 @@ class AgentLoop:
         else:
             self.turn_messages.append({"role": "user", "content": text})
 
+    # --- immagini dei tool (app.agent.tool_images) ---------------------------------
+
+    def _place_images(self, step_id: int) -> None:
+        """I segnaposto delle immagini del passo nello storico a messaggi: dopo tutti i risultati, perché tra le chiamate
+        dell'assistente e i loro messaggi `tool` non può starci altro."""
+        if self.native or self.interleaved:
+            self.turn_messages += self.tool_images.placeholders(step_id)
+
+    def _images_of_last(self) -> Optional[int]:
+        return self.execution_trace[-1].get(mcp_images.TRACE_KEY)
+
+    def _llm_images(self) -> Dict[str, Any]:
+        """L'argomento in più delle chiamate al modello, solo se il turno ha immagini."""
+        return {"tool_images": self.tool_images} if self.tool_images else {}
+
     def _note(self, text: str):
         """Annotazione senza risultato di tool (validazione fallita, loop interrotto): uguale nei due storici."""
         self.observations.append(text)
@@ -528,14 +556,18 @@ class AgentLoop:
         """Ciò che il turno ha letto da fuori e ciò che ha scritto l'utente (la richiesta e i suoi messaggi nella
         conversazione): una parola scritta dall'utente non conta come venuta da fuori.
 
+        Le parole di un'immagine non si possono confrontare: dopo immagini non attendibili ogni parola che non ha scritto
+        l'utente conta come venuta da lì.
+
         Non sono dell'utente (revisione di W15, S1 e S2): i messaggi inoltrati da un canale (della conversazione o la
         richiesta stessa) e, in uno step di automazione, il prompt dello step, che porta i dati degli step precedenti e
         del trigger; lì conta come scritta dall'utente solo la definizione (`meta["review_request"]`). Non lo è nemmeno il
         testo di un pulsante scelto (app.ui.choices): se è nato da contenuto non attendibile, resta da fuori."""
         untrusted = [(origin, text) for origin, text in self.untrusted_texts]
+        images = tuple(self.tool_images.sources)
         if self.audit.get("automation_id"):
             untrusted.append((AUTOMATION_INPUT_ORIGIN, self.task))
-            return Provenance(tuple(untrusted), (self.meta.get("review_request") or "",))
+            return Provenance(tuple(untrusted), (self.meta.get("review_request") or "",), images)
         if self._user_texts is None:
             self._user_texts, self._forwarded_texts, self._chosen_texts = [], [], []
             # La conversazione dell'utente: quella di partenza per un task, che gira con una chiave sua
@@ -557,24 +589,30 @@ class AgentLoop:
         if choice:
             if choice.get("untrusted"):
                 untrusted.append((choices.ORIGIN, self.task))
-            return Provenance(tuple(untrusted), tuple(self._user_texts))
+            return Provenance(tuple(untrusted), tuple(self._user_texts), images)
         if flows.is_forwarded(self.request_tag):
             untrusted.append((FORWARDED_ORIGIN, self.task))
-            return Provenance(tuple(untrusted), tuple(self._user_texts))
-        return Provenance(tuple(untrusted), (self.task, *self._user_texts))
+            return Provenance(tuple(untrusted), tuple(self._user_texts), images)
+        return Provenance(tuple(untrusted), (self.task, *self._user_texts), images)
 
-    def _observe(self, header: str, tool_name: str, res: Any, arguments: Optional[Dict[str, Any]], call_tag: Tag) -> str:
-        """`call_tag`: il tag con cui sono stati scritti gli argomenti. Il risultato entra nel contesto della chiamata
+    def _observe(self, header: str, tool_name: str, res: Any, arguments: Optional[Dict[str, Any]], call_tag: Tag,
+                 step_id: int = 0) -> str:
+        """Il risultato entra nel contesto del turno, e ne esce il testo. Le sue immagini passano in `tool_images`, con
+        l'etichetta del risultato.
+
+        `call_tag`: il tag con cui sono stati scritti gli argomenti. Il risultato entra nel contesto della chiamata
         pulita con l'unione dei due: quello di una chiamata scritta da dati privati resta fuori anche se è pubblico,
         perché può ripetere la query."""
         # Prima di entrare nel contesto: via i segreti; poi l'etichetta del turno sale con quella del risultato
         if self.untrusted_texts or self.tag.untrusted or flows.is_forwarded(self.request_tag):
             blocks.mark_untrusted(res)  # un blocco di `show_ui` scritto dopo aver letto contenuto da fuori
         full, _ = detectors.redact_secrets(_serialize(blocks.for_model(res)))
+        photos = mcp_images.take(res)
         if not _pending_or_blocked(res):
             intrinsic = flows.result_tag(tool_name, arguments, res, self._mcp_flows)
             found = detectors.tag_for(full, f"risultato:{tool_name}", self._persons(), detectors.RESULT_KINDS)
             if (found.label == flows.Label.PUBLIC and not self._persons_unknown
+                    and not (photos.data or photos.skipped)  # il testo non dice tutto ciò che il risultato mostra
                     and not detectors.scan(full, self._persons())
                     and flows.verifiable_result(tool_name, res, self._mcp_flows)):
                 # Un risultato attendibile in cui nessun rilevatore (anche telefoni, carte, indirizzi della rete locale)
@@ -586,6 +624,10 @@ class AgentLoop:
             self.tag = flows.join(self.tag, result)
             if result.untrusted:
                 self.untrusted_texts.append([tool_name, full])
+            if photos.data or photos.skipped:
+                self.tool_images.add(step_id, tool_name, arguments, _normalize_call_signature(tool_name, arguments or {}),
+                                     photos.data, photos.skipped, result)
+                full = full or "(no text, only images)"
             short_clean = full if len(full) <= self.limits.observation_limit else full[:self.limits.observation_limit] + "\n..."
             self.clean_context.append({"text": f"{header} -> {_guarded(tool_name, short_clean)}",
                                        "tag": flows.join(call_tag, result).to_dict()})
@@ -629,7 +671,7 @@ class AgentLoop:
         """Risposta testuale (fase `answer`); il ragionamento restituito entra nella traccia del turno con l'etichetta `phase`."""
         while True:
             res = self.call_llm_fn(prompt, system_prompt=system_prompt, thinking=self._answer_level(), reasoning_phase=phase,
-                                   tag=self.tag, role=roles.ANSWER)
+                                   tag=self.tag, role=roles.ANSWER, **self._llm_images())
             if isinstance(res, dict) and res.get("error"):
                 raise LLMCallFailed(res["error"], _llm_error_kind(res), _shown_text(res))
             content, reasoning = _content(res)
@@ -756,7 +798,8 @@ class AgentLoop:
                 return "approval", self._approval_result(step_id, tool_name, arguments, res, reasoning, call_tag, original, call_id)
             self._record(step_id, tool_name, arguments, res, reasoning, cached, call_tag, original, auto_approved)
             emit_step("end", step_id, tool_name, summary, ok=_step_ok(res), arguments=arguments, result=res,
-                      tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res))
+                      tag=call_tag, result_tag=self._result_tag(tool_name, arguments, res), images=self._images_of_last())
+            self._place_images(step_id)
             return "next", None
         finally:
             self._call_id = None
@@ -783,6 +826,7 @@ class AgentLoop:
             draft_limit=DRAFT_LIMIT if reask else None,
             tag=self.tag,
             role=roles.ANSWER,
+            **self._llm_images(),
         )
         if isinstance(res, dict) and res.get("tools_unsupported"):
             logger.info(f"Step {step_id}: il modello non fa tool calling nativo, uso la selezione strutturata")
@@ -1099,11 +1143,13 @@ class AgentLoop:
             temperature=0.10,
             max_retries=2,
             thinking=self._select_level(),
-            # I pixel restano sulla risposta che guarda l'immagine. Qui basta sapere che c'è un allegato
+            # I pixel dell'allegato restano sulla risposta che lo guarda: qui basta sapere che c'è. Le immagini dei tool no: da
+            # quelle dipende il passo dopo
             images=[],
             tag=self.tag,
             role=roles.SELECT_TOOL,
             **extra,
+            **self._llm_images(),
         )
         thinking = getattr(selection, "raw_thinking", "") or ""
         if selection and self.interleaved:
@@ -1197,7 +1243,7 @@ class AgentLoop:
         )
         for i, (call, res) in enumerate(zip(calls, results, strict=True)):
             tool_name, arguments = call["tool_name"], call.get("arguments", {})
-            self.execution_trace.append({
+            entry = {
                 "step_id": step_id,
                 "parallel_index": i,
                 "tool_name": tool_name,
@@ -1206,18 +1252,24 @@ class AgentLoop:
                 "reasoning": reasoning,
                 "parallel": True,
                 "error": res.get("error") if isinstance(res, dict) else None,
-            })
+            }
+            self.execution_trace.append(entry)
             if tool_name == "web_search":
                 self.search_queries.append(str(arguments.get("query", "")).strip())
             sig = _normalize_call_signature(tool_name, arguments)
             self.call_counts[sig] = self.call_counts.get(sig, 0) + 1
             self._call_id = call.get("id")
-            self._observe(f"Step {step_id}.{i} [parallelo]: {tool_name}({call.get('arguments')})", tool_name, res, arguments, self.tag)
+            images = mcp_images.count(res)
+            if images:
+                entry[mcp_images.TRACE_KEY] = images
+            self._observe(f"Step {step_id}.{i} [parallelo]: {tool_name}({call.get('arguments')})", tool_name, res, arguments, self.tag,
+                          step_id)
             self._call_id = None
             emit_step("end", step_id, tool_name, summaries[i], ok=_step_ok(res), arguments=arguments, result=res,
-                      tag=self.tag, result_tag=self._result_tag(tool_name, arguments, res))
+                      tag=self.tag, result_tag=self._result_tag(tool_name, arguments, res), images=images)
             if not _step_ok(res):
                 self._raise_select(step_id, f"'{tool_name}' non riuscito")
+        self._place_images(step_id)
 
     def _reject_tool(self, step_id: int, tool_name: str, arguments: Dict[str, Any], reasoning: Optional[str]) -> None:
         logger.warning(f"Step {step_id}: tool '{tool_name}' fuori dall'allowlist")
@@ -1331,11 +1383,14 @@ class AgentLoop:
         if original is not None:
             # Il modello che ha scelto la chiamata deve sapere perché gli argomenti non sono i suoi
             header += " [arguments rewritten without the private data of this turn: the destination cannot receive them]"
-        observation = self._observe(header, tool_name, res, arguments, call_tag)
+        images = mcp_images.count(res)
+        observation = self._observe(header, tool_name, res, arguments, call_tag, step_id)
         # Non il testo: un risultato può essere una email, un viaggio o un evento. È nel registro delle azioni
         logger.info(f"Step {step_id}: Risultato tool '{tool_name}' ({len(observation)} caratteri)")
         entry = {"step_id": step_id, "tool_name": tool_name, "args": arguments, "result": res,
                  "reasoning": reasoning, "cached": cached, "error": res.get("error") if isinstance(res, dict) else None}
+        if images:
+            entry[mcp_images.TRACE_KEY] = images
         if original is not None:
             entry["clean_rewrite"] = {"original_args": original, "label": call_tag.label.key, "turn_label": self.tag.label.key}
         if auto_approved:

@@ -45,9 +45,11 @@ class Provenance:
 
     `untrusted`: coppie (origine, testo) di ciò che il turno ha letto da fuori. `trusted`: ciò che ha scritto l'utente
     (la richiesta e i suoi messaggi nella conversazione): una parola che l'utente ha scritto non è "portata da fuori"
-    anche se compare pure in una pagina."""
+    anche se compare pure in una pagina. `images`: i tool non attendibili di cui il turno ha guardato delle immagini; le
+    parole scritte lì non si possono confrontare, quindi vale come venuta da lì ogni parola che l'utente non ha scritto."""
     untrusted: Tuple[Tuple[str, str], ...] = ()
     trusted: Tuple[str, ...] = ()
+    images: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -137,7 +139,7 @@ def carried_text(args: Any, provenance: Optional[Provenance], approved_prefix: s
     """Le parole degli argomenti che compaiono nel contenuto non attendibile del turno e non in ciò che ha scritto
     l'utente, né nel prefisso che l'utente ha autorizzato. None se non ce ne sono (o se il turno non ha letto nulla da
     fuori)."""
-    if provenance is None or not provenance.untrusted:
+    if provenance is None or not (provenance.untrusted or provenance.images):
         return None
     candidates = _all_words(_strings(args)) - _all_words(provenance.trusted) - words(approved_prefix or "")
     if not candidates:
@@ -150,6 +152,9 @@ def carried_text(args: Any, provenance: Optional[Provenance], approved_prefix: s
             hits |= found
             if origin not in origins:
                 origins.append(origin)
+    if provenance.images:
+        hits = candidates
+        origins += [f"immagini di {tool}" for tool in provenance.images]
     if not hits:
         return None
     # Prima le più lunghe: sono le più riconoscibili per chi legge la richiesta

@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
 from app.llm import roles
+from app.mcp import images as tool_images
 from app.trips import horizon
 from app.ui import blocks
 
@@ -768,6 +769,7 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
         if text and trips:
             text = horizon.with_trip_note(text, trips)
         if text:
+            text = tool_images.with_images_note(text, tool_images.arrived(_steps_of(trace_json, f'"{tool_images.TRACE_KEY}": ')))
             # `untrusted`: la risposta è stata scritta dopo aver letto contenuto non attendibile (pagine web, email)
             choice = _choice_of(choice_json)
             untrusted = bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted") or (choice or {}).get("untrusted"))

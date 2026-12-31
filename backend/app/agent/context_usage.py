@@ -11,7 +11,8 @@
   (circa 4 caratteri l'uno, come `retrieve_memory._estimate_tokens`; costa una somma di lunghezze, niente tokenizer):
   `system_tools` (system prompt e schemi dei tool), `profile`, `summary`, `recent` (messaggi recenti), `memory` (fatti,
   esecuzioni passate e piani richiamati), `tool_results` (risultati dei tool del turno, e quanto del prompt non è
-  nessun altro blocco: ricerca web iniziale, data), `request` (la richiesta). Un blocco non noto manca.
+  nessun altro blocco: ricerca web iniziale, data, immagini allegate o restituite dai tool, stimate dalle loro misure),
+  `request` (la richiesta). Un blocco non noto manca.
 
 `ContextUsage` sta nella `StreamSession` del turno e si riempie da tre punti: l'inizio del turno (finestra e richiesta),
 `retrieve_memory_node` (profilo, riassunto, messaggi recenti, ricordi) e `LLMProvider.chat` (la forma di ogni prompt).
@@ -21,6 +22,7 @@ import logging
 import threading
 from typing import Any, Dict, List, Optional
 
+from app.core.image_utils import data_url_tokens
 from app.llm import roles
 
 logger = logging.getLogger("context")
@@ -39,7 +41,7 @@ def estimate_tokens(text: Any) -> int:
 
 
 def _text_of(content: Any) -> str:
-    """Il testo di un contenuto di messaggio (stringa o parti `text`/`image_url`: i pixel non si contano)."""
+    """Il testo di un contenuto di messaggio (stringa o parti `text`/`image_url`: le immagini le conta `_image_tokens`)."""
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -47,8 +49,16 @@ def _text_of(content: Any) -> str:
     return ""
 
 
+def _image_tokens(content: Any) -> int:
+    """La stima dei token delle immagini di un messaggio, dalle loro misure."""
+    if not isinstance(content, list):
+        return 0
+    return sum(data_url_tokens((p.get("image_url") or {}).get("url") or "")
+               for p in content if isinstance(p, dict) and p.get("type") == "image_url")
+
+
 def _chars_of(message: Dict[str, Any]) -> int:
-    chars = len(_text_of(message.get("content")))
+    chars = len(_text_of(message.get("content"))) + _image_tokens(message.get("content")) * CHARS_PER_TOKEN
     calls = message.get("tool_calls")
     if calls:
         try:

@@ -495,6 +495,8 @@ Anche senza un permesso già dato, la richiesta di conferma di un comando segnal
 
 Verifica: 27 test in `tests/test_provenance.py` (parole, confronto, guardrail nelle tre modalità, raccolta nel loop, ripresa dopo un'approvazione); 28 mutazioni colte su 30, le due rimaste equivalenti. Nessuna prova sul modello reale: i test sul modello locale sono sospesi.
 
+**Immagini dei tool (31/12/2026).** Le parole scritte in una foto non si possono confrontare con gli argomenti. Dopo le immagini di un server non attendibile (`Provenance.images`) conta quindi come testo venuto da fuori ogni parola che l'utente non ha scritto: un permesso già dato non copre quell'azione e la modalità auto non la approva. Per lo stesso motivo un risultato attendibile con immagini non è verificabile con il suo testo ([9.9](#99-etichette-decise-dal-modello)): l'uscita vale con l'etichetta intera.
+
 ### 9.7 Memoria richiamata secondo il provider
 
 Decisa dal maintainer il 30/11/2026 (decisione 11). Con Bedrock (`public`) quasi ogni turno ripiega sul modello locale: per i turni misurati nella fase P basta un fatto privato richiamato per somiglianza, anche non pertinente, a rendere privato il turno. La conversazione corrente non c'entra: è il richiamo di memoria da **altri** contesti a portare il livello.
