@@ -1030,8 +1030,11 @@ def test_the_worker_writes_brief_md_when_the_job_is_created_and_report_md_when_i
     assert "Ho cambiato x.py e i test passano." in report
     written = [(w[1], w[2].get("message")) for w in on.writes if w[1].startswith("tasks/")]
     assert written == [(brief_path, f"task {task_id}: brief"), (report_path, f"task {task_id}: report")]
-    file_events = [e for e in pstore.events(slug) if e["type"] == "file" and e["data"]["path"] != cards.FILE]
-    assert [e["data"]["path"] for e in file_events] == [brief_path, report_path]
+    def events():
+        return [e for e in pstore.events(slug) if e["type"] == "file" and e["data"]["path"] != cards.FILE]
+    # L'evento si scrive subito dopo il file: vederlo può volere un attimo in più
+    assert _until(lambda: [e["data"]["path"] for e in events()] == [brief_path, report_path])
+    file_events = events()
     assert all(e["data"]["by"] == "agent" and e["data"]["task_id"] == task_id for e in file_events)
 
 
