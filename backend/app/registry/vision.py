@@ -53,7 +53,8 @@ class VisionRegistry(BaseToolRegistry):
             {
                 "name": "inspect_image",
                 "description": (
-                    "Non serve per le immagini allegate alla conversazione: quelle le vedi già. "
+                    "Non serve per le immagini allegate alla conversazione, né per quelle arrivate con il risultato di un tool "
+                    "(le foto di un annuncio): quelle le vedi già. "
                     "Ispeziona e analizza visivamente un'immagine locale (file path sul filesystem) "
                     "oppure remota (URL web http/https). Utilizza il modello multimodale Vision per estrarre "
                     "dettagli, diagrammi, testo (OCR), grafici o verificare lo stato di elementi visivi."
