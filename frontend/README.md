@@ -98,6 +98,9 @@ Le correzioni automatiche sostituiscono la voce invece di aggiungerne una: un pe
 
 I blocchi che il modello descrive con `show_ui` (contratto: `docs/mobile/M1_SHOW_UI_CONTRACT.md`) arrivano in `ui_blocks` (evento `ui_block` dello stream, risposta salvata) e si disegnano in `src/components/ui-blocks/`, sopra il testo. I pulsanti di una `choice` mandano `ui_choice` (solo gli id) e valgono solo sull'ultima risposta. «Mostra come» (orologio, pannello) usa i limiti di `GET /v1/ui/surfaces`.
 
+### Viaggi e mappe
+Una risposta che ha calcolato un viaggio con Horizon (`<server>__trip_plan`, `trip_update`, `trip_get`) ne mostra la scheda (contratto: `docs/maps/TRIP_CARD_CONTRACT.md`): `components/chat/TripCards.tsx` sceglie i viaggi dalla trace, `TripCard.tsx` li rilegge da `GET /v1/trips/{id}`, `TripMap.tsx` li disegna con MapLibre GL. La scheda e la mappa sono pezzi a parte, caricati solo quando servono; il worker di MapLibre è un file di `/assets/` (`?worker&url`). La CSP di `nginx.conf` ammette come unico server esterno `https://tiles.openfreemap.org`: con un altro `map_style` in Horizon va cambiata anche lì.
+
 ### Colori e temi
 
 - Stile con **Tailwind CSS 4**, collegato a Vite dal plugin `@tailwindcss/vite` (nessun PostCSS, nessun `tailwind.config.js`): tutta la configurazione sta in [src/index.css](src/index.css) e [src/palette.css](src/palette.css). `@source` dice dove cercare le classi (`index.html` e i sorgenti JS/TS, test compresi).
