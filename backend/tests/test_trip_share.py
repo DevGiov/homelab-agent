@@ -20,7 +20,7 @@ from app.channels import hub as hub_module
 from app.channels.telegram import TelegramChannel
 from app.core.config import settings
 from app.devices import origin
-from app.memory import chat_modes, thread_store
+from app.memory import chat_modes, incognito_store, thread_store
 from app.registry.base import current_thread_var
 from app.registry.manager import ToolRegistryManager
 from app.registry.trips_tool import TripsRegistry
@@ -366,6 +366,27 @@ def test_without_an_id_it_is_the_last_trip_of_the_conversation(fake, client, ser
     said(thread, step(f"{server}__trip_get", OTHER, error="non c'è"), step(f"{server}__other", OTHER), step("trip_plan", OTHER))
     assert run("trip_to_calendar", {}, thread)["uid"] == share.event_uid(TRIP_ID)
     assert calendar_db.get_event(share.event_uid(OTHER)) is None
+
+
+def test_a_later_turn_rereads_which_trip_an_answer_was_about():
+    """I risultati degli strumenti restano nel loro turno: senza l'id «parto un'ora dopo» farebbe un viaggio nuovo."""
+    thread = f"t-trip-{uuid.uuid4().hex[:8]}"
+    said(thread, step("horizon__trip_plan", TRIP_ID), step("horizon__trip_get", OTHER, error="non c'è"))
+    said(thread, step("horizon__places_search", OTHER))
+    said(thread, step("horizon__trip_update", OTHER), {"step_id": 2, "tool_name": "calendar_delete_event", "args": {},
+        "approval_required": True, "request_id": "apr_1", "question": "Elimino l'evento?"})
+    first, second, third = (m["content"] for m in thread_store.get_history(thread) if m["role"] == "assistant")
+    assert f"trip_id {TRIP_ID}" in first and OTHER not in first
+    assert "trip_id" not in second
+    assert "Elimino l'evento?" in third and f"trip_id {OTHER}" in third
+
+
+def test_an_incognito_chat_rereads_it_too():
+    thread = f"t-trip-{uuid.uuid4().hex[:8]}"
+    incognito_store.add(thread, "assistant", "Tre ore.", tag={"label": "private"}, trips=[TRIP_ID])
+    incognito_store.add(thread, "assistant", "Prego.", tag={"label": "private"}, trips=[])
+    assert [f"trip_id {TRIP_ID}" in m["content"] for m in incognito_store.history(thread)] == [True, False]
+    incognito_store.delete(thread)
 
 
 def test_without_an_id_and_without_a_trip_nothing_is_guessed(fake, client):  # noqa: F811

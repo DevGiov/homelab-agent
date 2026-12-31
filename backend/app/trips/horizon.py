@@ -26,6 +26,26 @@ TRIP_ID = re.compile(r"[0-9a-f]{16}")
 TRIP_TOOL = re.compile(r"__trip_(plan|update|get)$")
 
 
+def trips_in(steps: Any) -> List[str]:
+    """Gli id dei viaggi calcolati, cambiati o riletti in questi passi, dal più vecchio: gli stessi che fanno nascere la scheda."""
+    found: List[str] = []
+    for step in steps if isinstance(steps, list) else []:
+        if not isinstance(step, dict) or not TRIP_TOOL.search(str(step.get("tool_name") or "")):
+            continue
+        result = step.get("result", step.get("output"))
+        trip_id = result.get("trip_id") if isinstance(result, dict) and not result.get("error") else None
+        if isinstance(trip_id, str) and TRIP_ID.fullmatch(trip_id):
+            found = [t for t in found if t != trip_id] + [trip_id]
+    return found
+
+
+def with_trip_note(text: str, trip_ids: List[str]) -> str:
+    """Come l'agente rilegge una risposta con un viaggio: i risultati degli strumenti restano nel loro turno, e senza l'id un
+    cambio diventa un viaggio nuovo."""
+    return "\n".join([text, *(f"[Viaggio di questa risposta: trip_id {t}. Per cambiarlo aggiorna questo, non farne uno nuovo.]"
+                              for t in trip_ids)])
+
+
 class TripError(Exception):
     """Perché una cosa chiesta su un viaggio non si fa: lo stato HTTP, il codice per la scheda e la frase per chi legge."""
 

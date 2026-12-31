@@ -100,10 +100,5 @@ def _planned_now() -> bool:
 
 def last_trip(thread_id: Optional[str]) -> Optional[str]:
     """L'ultimo viaggio calcolato, cambiato o riletto nella conversazione: gli stessi passi che fanno nascere la scheda."""
-    for step in reversed(thread_store.recent_steps(thread_id)):
-        result = step.get("result", step.get("output"))
-        trip_id = result.get("trip_id") if isinstance(result, dict) and not result.get("error") else None
-        if horizon.TRIP_TOOL.search(str(step.get("tool_name") or "")) and isinstance(trip_id, str) \
-                and horizon.TRIP_ID.fullmatch(trip_id):
-            return trip_id
-    return None
+    found = horizon.trips_in(thread_store.recent_steps(thread_id))
+    return found[-1] if found else None

@@ -61,6 +61,7 @@ Da un viaggio della chat: un evento nel calendario dell'agente, o un messaggio s
 - Solo l'amministratore: le route sono dietro `verify_api_key`, e uno strumento di questo codice non si può dare a un ruolo (`grants.nature`).
 - Senza `HORIZON_URL` i due strumenti non ci sono e la scheda non ha pulsanti.
 - **L'id**: il risultato di uno strumento non si rilegge nel turno dopo, quindi per «mettilo in calendario» il modello di solito non ce l'ha. Senza id vale l'ultimo viaggio della conversazione, preso dagli stessi passi che fanno nascere la scheda (`<server>__trip_plan|update|get`, qualunque sia il nome del server). Se il viaggio è di questo stesso turno l'id si chiede: quello salvato sarebbe un altro.
+- **Il viaggio di una risposta**: la cronologia che il modello rilegge ha, sotto quella risposta, una riga con il `trip_id` (`horizon.with_trip_note`), anche se il turno si è fermato a chiedere una conferma e anche in incognito. Trovato dal vivo il 31/12/2026: senza, «parto alle 10 invece» faceva un viaggio nuovo e un secondo evento.
 - Il gruppo `trips` va al modello anche quando il router sceglie solo il calendario, se la conversazione ha un viaggio recente o il turno usa il server delle mappe.
 - **Quando non si può** arriva una frase, mai un errore tecnico: `not_configured`, `not_found` (404), `unavailable` (502), `no_departure` (409), `calendar_failed` (502), `not_connected`, `no_chat`, `not_allowed` (409), `not_sent` (502). Se Telegram non è collegato il modello lo sa prima che si chieda una conferma (`BaseToolRegistry.cannot_run`).
 

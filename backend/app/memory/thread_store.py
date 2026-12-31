@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 from app.core.config import settings
 from app.core.sqlite_utils import ensure_columns
 from app.llm import roles
+from app.trips import horizon
 from app.ui import blocks
 
 logger = logging.getLogger("thread_store")
@@ -759,9 +760,13 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
         text = _request_note(trace_json)
         if text is None:
             text = _active_content(content, versions_json, version_index).strip()
-            shown = blocks.stored_blocks(_trace_of(trace_json))
+            shown = blocks.stored_blocks(_steps_of(trace_json, blocks.BLOCK_KEY))
             if shown:
                 text = blocks.with_screen_note(text, shown)
+        # Anche una risposta che si è fermata a chiedere una conferma può aver calcolato un viaggio
+        trips = horizon.trips_in(_steps_of(trace_json, "__trip_"))
+        if text and trips:
+            text = horizon.with_trip_note(text, trips)
         if text:
             # `untrusted`: la risposta è stata scritta dopo aver letto contenuto non attendibile (pagine web, email)
             choice = _choice_of(choice_json)
@@ -773,9 +778,9 @@ def get_history(thread_id: str) -> List[Dict[str, Any]]:
     return history
 
 
-def _trace_of(trace_json: Optional[str]) -> Any:
-    """La traccia salvata, letta solo se può avere un blocco di `show_ui`."""
-    if not trace_json or blocks.BLOCK_KEY not in trace_json:
+def _steps_of(trace_json: Optional[str], mark: str) -> Any:
+    """La traccia salvata, letta solo se può avere i passi cercati, che contengono `mark`."""
+    if not trace_json or mark not in trace_json:
         return None
     try:
         return json.loads(trace_json)
@@ -805,7 +810,7 @@ def choice_rows(thread_id: str) -> List[Dict[str, Any]]:
                             " WHERE thread_id = ? ORDER BY rowid ASC", (thread_id,)).fetchall()
     finally:
         conn.close()
-    return [{"role": sender, "ui_blocks": blocks.stored_blocks(_trace_of(trace_json)), "sensitivity": sensitivity,
+    return [{"role": sender, "ui_blocks": blocks.stored_blocks(_steps_of(trace_json, blocks.BLOCK_KEY)), "sensitivity": sensitivity,
              "untrusted": bool(_sensitivity_of(sensitivity, sensitivity_json).get("untrusted")
                                or (_choice_of(choice_json) or {}).get("untrusted")),
              "awaiting": request_step(trace_json) is not None}

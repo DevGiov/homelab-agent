@@ -46,6 +46,7 @@ from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
 from app.security import detectors, flows, provider_grant
 from app.security.flows import Tag
+from app.trips import horizon
 from app.ui import blocks, choices, surfaces
 from app.users import roles as user_roles
 
@@ -186,7 +187,7 @@ def _incognito_answer(thread_id: str, sess: StreamSession, resp: ChatResponse) -
         return
     incognito_store.add(thread_id, "assistant", text, tag=flows.join(resp.sensitivity).to_dict(), mode=resp.mode,
                         tool_used=resp.tool_used, ui_blocks=blocks.stored_blocks(resp.execution_trace),
-                        awaiting=bool(resp.approval_required))
+                        awaiting=bool(resp.approval_required), trips=horizon.trips_in(resp.execution_trace))
 
 
 def _resolve_choice(thread_id: str, choice: Optional[Tuple[str, str]], incognito: bool) -> Optional[choices.Choice]:

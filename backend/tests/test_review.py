@@ -25,7 +25,8 @@ from app.security.flows import Label
 
 client = TestClient(api, headers={"X-API-Key": settings.api_secret_key})
 LIGHTS = "casa__leggi_luci"
-NOW = datetime.now(timezone.utc) + timedelta(minutes=1)
+# Più avanti di quando arrivano i test di questo file: in una suite lunga passano minuti da quando il file è letto
+NOW = datetime.now(timezone.utc) + timedelta(hours=6)
 
 
 def wipe():
