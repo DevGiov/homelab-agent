@@ -1,16 +1,14 @@
-import React, { useState } from 'react';
+import React, { useImperativeHandle, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ChevronDown, ChevronUp, Edit2, Loader2, PlugZap, Server, Trash2 } from 'lucide-react';
 import type { MCPServer, MCPTool, ToolRisk } from '../../../api/mcp';
 import { Toggle } from '../../Toggle';
+import { ToolList } from './ToolList';
 
-/** «Automatico», poi dal meno al più stretto. */
-const RISKS: Array<[ToolRisk, string]> = [
-  ['auto', 'Automatico'],
-  ['view', 'Lettura'],
-  ['free', 'Libero'],
-  ['confirm', 'Conferma'],
-  ['blocked', 'Bloccato'],
-];
+export interface ToolsHandle {
+  /** Apre l'elenco dei tool e porta il focus sulla ricerca (o, se è corto, sulla prima scelta). */
+  show: () => void;
+}
 
 interface ServerCardProps {
   server: MCPServer;
@@ -20,13 +18,11 @@ interface ServerCardProps {
   onDelete: () => void;
   onTest: () => Promise<void>;
   onToolChange: (tool: MCPTool, change: { enabled: boolean; risk: ToolRisk }) => void;
+  toolsRef?: React.Ref<ToolsHandle>;
   /** I campi del server predefinito, aperti sotto la sua intestazione. */
   editor?: React.ReactNode;
   editButtonRef?: React.Ref<HTMLButtonElement>;
 }
-
-/** Nome del tool senza il prefisso del server, che la card mostra già. */
-const shortName = (tool: MCPTool) => (tool.name.startsWith(`${tool.server}__`) ? tool.name.slice(tool.server.length + 2) : tool.name);
 
 function statusBadge(server: MCPServer) {
   if (!server.url) return { label: 'Nessun indirizzo', className: 'bg-panel-header text-fg-muted border-border' };
@@ -36,11 +32,19 @@ function statusBadge(server: MCPServer) {
   return { label: 'Non raggiungibile', className: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
 }
 
-export const ServerCard: React.FC<ServerCardProps> = ({ server, tools, onToggle, onEdit, onDelete, onTest, onToolChange, editor, editButtonRef }) => {
+export const ServerCard: React.FC<ServerCardProps> = ({ server, tools, onToggle, onEdit, onDelete, onTest, onToolChange, editor, editButtonRef, toolsRef }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
   const [isTesting, setIsTesting] = useState(false);
   const badge = statusBadge(server);
   const disabledCount = tools.filter((t) => !t.enabled).length;
+
+  useImperativeHandle(toolsRef, () => ({
+    show: () => {
+      flushSync(() => setIsOpen(true));
+      listRef.current?.querySelector<HTMLElement>('input[type="search"], select')?.focus();
+    },
+  }), []);
 
   const test = async () => {
     setIsTesting(true);
@@ -106,7 +110,7 @@ export const ServerCard: React.FC<ServerCardProps> = ({ server, tools, onToggle,
           >
             <span className="flex items-center gap-1">
               {isOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-              Tool ({tools.length}){disabledCount > 0 && ` · ${disabledCount} disattivati`}
+              Tool ({tools.length}): conferme e attivazione{disabledCount > 0 && ` · ${disabledCount} disattivati`}
             </span>
           </button>
           {isOpen && (
@@ -115,42 +119,8 @@ export const ServerCard: React.FC<ServerCardProps> = ({ server, tools, onToggle,
             </p>
           )}
           {isOpen && (
-            <div className="border-t border-border/60 stack-divide-y stack-divide-border/40 max-h-72 overflow-y-auto custom-scrollbar">
-              {tools.map((tool) => (
-                <div key={tool.name} className="px-3 py-1.5 flex items-center gap-2">
-                  <Toggle checked={tool.enabled} onChange={(enabled) => onToolChange(tool, { enabled, risk: tool.risk })} size="sm" title={tool.enabled ? 'Disattiva tool' : 'Attiva tool'} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`font-mono text-xs truncate ${tool.enabled ? 'text-fg' : 'text-fg-muted'}`}>{shortName(tool)}</span>
-                      <span
-                        className={`text-xs px-1 rounded-sm border ${
-                          tool.access === 'view' ? 'text-emerald-300 border-emerald-500/30' : 'text-amber-300 border-amber-500/30'
-                        }`}
-                        title={tool.access === 'view' ? 'Eseguito senza conferma in modalità Normal' : 'Soggetto alle regole di approvazione'}
-                      >
-                        {tool.access === 'view' ? 'lettura' : 'esecuzione'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-fg-muted truncate" title={tool.description}>
-                      {tool.description}
-                    </p>
-                  </div>
-                  <select
-                    value={tool.risk}
-                    onChange={(e) => onToolChange(tool, { enabled: tool.enabled, risk: e.target.value as ToolRisk })}
-                    className={`bg-input-bg border border-input-border rounded-md px-1.5 py-0.5 text-xs focus:border-accent ${
-                      tool.risk === 'blocked' ? 'text-rose-400' : 'text-fg'
-                    }`}
-                    title="Rischio: Automatico usa la classificazione per nome"
-                  >
-                    {RISKS.map(([value, label]) => (
-                      <option key={value} value={value} className="bg-panel text-fg">
-                        {label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ))}
+            <div ref={listRef}>
+              <ToolList tools={tools} onToolChange={onToolChange} />
             </div>
           )}
         </>

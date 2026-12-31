@@ -21,7 +21,7 @@ const selectClass = 'bg-bg/60 border border-border rounded-md px-1.5 py-0.5 text
  * pubblici): la classificazione la sceglie chi lo aggiunge. Uno strumento può avere una regola sua, che vale al posto di
  * quella del server: i terremoti di un servizio di mappe sono pubblici, i viaggi no.
  */
-export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = ({ tools, notify }) => {
+export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify; onShowTools?: () => void }> = ({ tools, notify, onShowTools }) => {
   const [saved, setSaved] = useState<Record<string, Draft>>({});
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   // Gli strumenti a cui si sta dando una regola, prima di salvarla
@@ -102,6 +102,14 @@ export const McpFlowsSection: React.FC<{ tools: MCPTool[]; notify: Notify }> = (
         <Lock size={14} className="text-amber-400" />
         <h3 className="text-xs font-semibold text-fg">Sensibilità dei dati per server</h3>
       </div>
+      <p className="text-xs text-fg-muted leading-relaxed">
+        Queste regole dicono quali dati possono entrare e uscire. Se un tool chiede conferma si sceglie sotto, nell'elenco dei tool.
+      </p>
+      {onShowTools && (
+        <button type="button" onClick={onShowTools} className="min-h-8 text-xs text-accent-text underline cursor-pointer">
+          Apri l'elenco dei tool
+        </button>
+      )}
       <p className="text-xs text-fg-muted leading-relaxed">
         <strong>Risultati</strong>: quanto sono riservati i dati che il server restituisce (l'output di comandi e log resta sempre
         privato). <strong>Può ricevere</strong>: l'etichetta più alta che gli argomenti possono avere; oltre, l'agente chiede

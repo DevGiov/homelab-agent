@@ -17,7 +17,7 @@ import { useFeedback } from '../../../hooks/useFeedback';
 import { formatApiError } from '../../../utils/error';
 import { ConfirmDialog } from '../../ConfirmDialog';
 import { DefaultServerForm } from './DefaultServerForm';
-import { ServerCard } from './ServerCard';
+import { ServerCard, type ToolsHandle } from './ServerCard';
 import { ServerForm } from './ServerForm';
 import { McpFlowsSection } from './McpFlowsSection';
 
@@ -37,6 +37,7 @@ export const McpTab: React.FC = () => {
   // Sale quando cambia il server predefinito: la classificazione si rilegge, può essere tornata al punto di partenza
   const [defaultVersion, setDefaultVersion] = useState(0);
   const editDefaultRef = useRef<HTMLButtonElement>(null);
+  const toolsRef = useRef<ToolsHandle>(null);
 
   const load = useCallback(
     async (refresh = false) => {
@@ -95,15 +96,19 @@ export const McpTab: React.FC = () => {
   };
 
   const shown = isLoaded && !servers.some((s) => s.builtin) ? [NO_DEFAULT_SERVER, ...servers] : servers;
+  const toolsOf = (server: MCPServer) => tools.filter((t) => t.server === server.id);
+  // La card che «Apri l'elenco» apre: quella con più tool
+  const withMostTools = shown.reduce<MCPServer | undefined>((most, s) => (toolsOf(s).length > (most ? toolsOf(most).length : 0) ? s : most), undefined);
 
   return (
     <div className="stack-y-3">
       <ConfirmDialog {...dialog} />
       <div className="flex items-start justify-between gap-3">
         <p className="text-xs text-fg-muted leading-relaxed">
-          Server MCP collegati all'agente. I tool dei server aggiunti qui prendono il prefisso <code>id__</code>. Rischio{' '}
-          <strong>Lettura</strong> esegue senza conferma, <strong>Conferma</strong> chiede sempre approvazione, <strong>Bloccato</strong> non
-          esegue mai; <strong>Automatico</strong> usa la classificazione per nome.
+          Server MCP collegati all'agente. I tool dei server aggiunti qui prendono il prefisso <code>id__</code>. Rischio di un tool:{' '}
+          <strong>Automatico</strong> usa la classificazione per nome, <strong>Lettura</strong> esegue senza conferma, <strong>Libero</strong>{' '}
+          esegue senza conferma anche un'azione (non con la sicurezza «Safest» o in una chat isolata), <strong>Conferma</strong> chiede sempre
+          approvazione, <strong>Bloccato</strong> non esegue mai.
         </p>
         <button
           onClick={() => load(true)}
@@ -125,7 +130,7 @@ export const McpTab: React.FC = () => {
         </div>
       )}
 
-      <McpFlowsSection key={defaultVersion} tools={tools} notify={notify} />
+      <McpFlowsSection key={defaultVersion} tools={tools} notify={notify} onShowTools={withMostTools && (() => toolsRef.current?.show())} />
 
       {form ? (
         <ServerForm
@@ -157,7 +162,8 @@ export const McpTab: React.FC = () => {
           <ServerCard
             key={server.id}
             server={server}
-            tools={tools.filter((t) => t.server === server.id)}
+            tools={toolsOf(server)}
+            toolsRef={server.id === withMostTools?.id ? toolsRef : undefined}
             onToggle={(enabled) =>
               attempt(
                 () => updateMcpServer(server.id, { name: server.name, url: server.url, enabled }),
