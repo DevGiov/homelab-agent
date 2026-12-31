@@ -105,9 +105,12 @@ describe('lo stato', () => {
     expect(weekly().checked).toBe(true);
   });
 
-  it('non finita: lo dice, e dice che ci riprova', async () => {
-    await started({ status: review({ failed: true, last_run: FINISHED, conversations: 2 }) });
-    expect(box().getByRole('status').textContent).toBe("L'ultima revisione non è finita: ci riproverò.");
+  it.each([
+    [true, "Ci riproverò un'altra notte."],
+    [false, 'Puoi riprovare adesso.'],
+  ])('non finita, con quella settimanale %s: lo dice, e dice che cosa succede dopo', async (enabled, next) => {
+    await started({ status: review({ enabled, failed: true, last_run: FINISHED, conversations: 2 }) });
+    expect(box().getByRole('status').textContent).toBe(`L'ultima revisione non è finita: il modello non rispondeva. ${next}`);
     expect(busy()).toBe(false);
   });
 

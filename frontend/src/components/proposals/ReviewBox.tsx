@@ -6,9 +6,10 @@ import { Toggle } from '../Toggle';
 import { whenText } from './proposalText';
 import { useReview } from './useReview';
 
-function statusText({ running, failed, last_run, conversations }: ReviewStatus): string {
+function statusText({ running, failed, enabled, last_run, conversations }: ReviewStatus): string {
   if (running) return "Sto rileggendo le conversazioni. L'elenco si aggiorna quando ho finito.";
-  if (failed) return "L'ultima revisione non è finita: ci riproverò.";
+  // Una revisione chiesta a mano non riparte da sola
+  if (failed) return `L'ultima revisione non è finita: il modello non rispondeva. ${enabled ? "Ci riproverò un'altra notte." : 'Puoi riprovare adesso.'}`;
   if (!last_run) return 'Non ho ancora fatto nessuna revisione.';
   return `Ultima revisione finita ${whenText(last_run)}. Conversazioni lette: ${conversations}.`;
 }
