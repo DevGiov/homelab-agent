@@ -10,11 +10,20 @@ export type ProposalResult =
   | { kind: 'conversation'; thread_id: string }
   | { kind: 'acknowledged' }
   | { kind: 'note'; created?: boolean }
+  | { kind: 'rule'; procedure_id: number; created: boolean }
   | { kind: 'project'; slug: string };
+
+/** Una prova di una proposta della revisione: la frase di una conversazione che c'è ancora, e che cosa è andato male. */
+export interface ProposalEvidence {
+  thread_id: string;
+  title: string;
+  quote: string;
+  summary: string;
+}
 
 export interface Proposal {
   id: string;
-  /** `task`, `calendar_event`, `memory`, `question`, `alert`, `note`, `project`; il backend può aggiungerne. */
+  /** `task`, `calendar_event`, `memory`, `question`, `alert`, `note`, `project`, `rule`, `fix`; il backend può aggiungerne. */
   type: string;
   status: ProposalStatus;
   title: string;
@@ -39,6 +48,10 @@ export interface Proposal {
   project?: { slug: string; title: string } | null;
   /** Solo per una proposta nata da un'email; dopo i giorni di conservazione i due campi sono vuoti. */
   mail?: { from: string; subject: string };
+  /** Solo per `rule` e `fix` (docs/review/REVIEW_DESIGN.md): da che cosa nascono. */
+  evidence?: ProposalEvidence[];
+  /** Solo per `rule`: lo strumento di cui parla la regola. */
+  tool?: string;
 }
 
 export interface ProposalEdits {

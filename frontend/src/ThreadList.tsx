@@ -28,7 +28,7 @@ const VIEWS: Array<{ id: AppView; title: string; icon: typeof MessageSquare }> =
   { id: 'automations', title: 'Automazioni e Task Periodici', icon: Workflow },
   { id: 'projects', title: 'Progetti: obiettivo, contesto e piano di un lavoro lungo', icon: FolderKanban },
   { id: 'calendar', title: 'Calendario ed Eventi', icon: Calendar },
-  { id: 'proposals', title: "Proposte: ciò che l'ascolto suggerisce, da accettare o scartare", icon: Inbox },
+  { id: 'proposals', title: "Proposte: suggerimenti da accettare o scartare", icon: Inbox },
   { id: 'memory', title: "Memoria a lungo termine: fatti ed entità", icon: Brain },
   { id: 'metrics', title: 'Metriche di esecuzione e salute dei servizi', icon: Activity },
 ];

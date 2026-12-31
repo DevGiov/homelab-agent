@@ -595,3 +595,84 @@ describe('appunti e progetti', () => {
     expect(scope.getByRole('link', { name: 'Apri il progetto' })).toBeTruthy();
   });
 });
+
+describe('proposte della revisione', () => {
+  const EVIDENCE = [
+    { thread_id: 'thread_finto_1', title: 'Previsioni di domani', quote: 'no, intendevo domani', summary: 'Ha risposto per il giorno sbagliato.' },
+    { thread_id: 'thread_finto_2', title: '', quote: 'ancora il giorno sbagliato', summary: 'Stesso errore.' },
+  ];
+  const reviewed = (over: Partial<Proposal> = {}) =>
+    proposal({ type: 'rule', title: 'Chiedi sempre il giorno', quote: '', reason: '', source_id: 'review', tool: 'meteo__previsioni', evidence: EVIDENCE, ...over });
+
+  it('una regola: lo strumento, le prove con i link, niente data e niente nome grezzo della fonte', async () => {
+    const { onOpenConversation, posts } = setup({
+      list: [reviewed()],
+      accept: (_b, current) => accepted(current, { kind: 'rule', procedure_id: 3, created: true }),
+    });
+    const scope = await card();
+    expect(scope.getByText('Regola')).toBeTruthy();
+    expect(scope.getByText('meteo__previsioni').parentElement!.textContent).toBe('Strumento: meteo__previsioni');
+    expect(scope.getByText(/^Dalla revisione · /)).toBeTruthy();
+    expect(scope.queryByText(/(^| )review( |$)/)).toBeNull();
+
+    const items = within(scope.getByRole('list', { name: 'Dalle conversazioni' })).getAllByRole('listitem');
+    expect(items).toHaveLength(2);
+    expect(within(items[0]).getByText('«no, intendevo domani»')).toBeTruthy();
+    expect(within(items[0]).getByText('Ha risposto per il giorno sbagliato.')).toBeTruthy();
+    const link = within(items[0]).getByRole('link', { name: 'Previsioni di domani' });
+    expect(link.getAttribute('href')).toBe('/c/thread_finto_1');
+    fireEvent.click(link);
+    expect(onOpenConversation).toHaveBeenCalledWith('thread_finto_1');
+    // Senza titolo il link ha comunque un nome
+    expect(within(items[1]).getByRole('link', { name: 'Apri la conversazione' }).getAttribute('href')).toBe('/c/thread_finto_2');
+
+    fireEvent.click(button(scope, 'Modifica'));
+    expect(scope.getByLabelText('Titolo')).toBeTruthy();
+    expect(scope.queryByLabelText('Giorno')).toBeNull();
+    fireEvent.click(button(scope, 'Aggiungi la regola'));
+    expect(await scope.findByText('Regola aggiunta.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri la memoria' }).getAttribute('href')).toBe('/memoria');
+    expect(posts()[0].body).toEqual({});
+    // Decisa, le prove restano
+    expect(scope.getByRole('link', { name: 'Previsioni di domani' })).toBeTruthy();
+  });
+
+  it('una regola che c\'era già lo dice, con il link alla memoria', async () => {
+    setup({ list: [reviewed()], accept: (_b, current) => accepted(current, { kind: 'rule', procedure_id: 3, created: false }) });
+    const scope = await card();
+    fireEvent.click(button(scope, 'Aggiungi la regola'));
+    expect(await scope.findByText("C'era già.")).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri la memoria' })).toBeTruthy();
+  });
+
+  it('una correzione: «Segna da fare», senza data, e finisce tra gli appunti', async () => {
+    const { posts } = setup({
+      list: [reviewed({ type: 'fix', tool: undefined, title: 'Il giorno si sbaglia' })],
+      accept: (_b, current) => accepted(current, { kind: 'note', created: true }),
+    });
+    const scope = await card();
+    expect(scope.getByText('Correzione')).toBeTruthy();
+    expect(scope.queryByText(/Strumento:/)).toBeNull();
+    expect(scope.getByText(/^Dalla revisione · /)).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Previsioni di domani' })).toBeTruthy();
+    fireEvent.click(button(scope, 'Modifica'));
+    expect(scope.queryByLabelText('Giorno')).toBeNull();
+    fireEvent.click(button(scope, 'Segna da fare'));
+    expect(await scope.findByText('Segnato tra gli appunti.')).toBeTruthy();
+    expect(scope.getByRole('link', { name: 'Apri gli appunti' })).toBeTruthy();
+    expect(posts()[0].body).toEqual({});
+  });
+
+  it.each([
+    ['rule', 'Aggiungi la regola', undefined],
+    ['rule', 'Aggiungi la regola', []],
+    ['fix', 'Segna da fare', undefined],
+    ['fix', 'Segna da fare', []],
+  ] as const)('%s senza prove: la scheda regge', async (kind, action, evidence) => {
+    setup({ list: [reviewed({ type: kind, evidence: evidence && [...evidence] })] });
+    const scope = await card();
+    expect(button(scope, action)).toBeTruthy();
+    expect(scope.queryByRole('list', { name: 'Dalle conversazioni' })).toBeNull();
+    expect(scope.queryByText('Dalle conversazioni')).toBeNull();
+  });
+});

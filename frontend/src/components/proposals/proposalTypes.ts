@@ -1,4 +1,4 @@
-import { Bell, Brain, CalendarPlus, CircleHelp, FolderKanban, Lightbulb, ListTodo, StickyNote, type LucideIcon } from 'lucide-react';
+import { Bell, BookOpenCheck, Brain, CalendarPlus, CircleHelp, FolderKanban, Lightbulb, ListTodo, StickyNote, Wrench, type LucideIcon } from 'lucide-react';
 import type { Proposal } from '../../api/perception';
 
 export interface ProposalKind {
@@ -26,6 +26,8 @@ const KINDS: Record<string, ProposalKind> = {
     accept: ({ project }) => (project ? `Aggiungi a ${project.title || project.slug}` : 'Crea il progetto'),
     noDate: true,
   },
+  rule: { label: 'Regola', icon: BookOpenCheck, accept: 'Aggiungi la regola', noDate: true },
+  fix: { label: 'Correzione', icon: Wrench, accept: 'Segna da fare', noDate: true },
 };
 
 const UNKNOWN: ProposalKind = { label: 'Proposta', icon: Lightbulb, accept: 'Accetta' };

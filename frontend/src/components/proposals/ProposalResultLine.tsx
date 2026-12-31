@@ -1,8 +1,8 @@
 import React from 'react';
-import { ArrowRight, Check } from 'lucide-react';
+import { Check } from 'lucide-react';
 import type { Proposal } from '../../api/perception';
-import { navigate } from '../../hooks/useRoute';
-import { formatRoute, isPlainClick, NOTES_ROUTE, viewRoute, type Route } from '../../utils/route';
+import { NOTES_ROUTE, viewRoute, type Route } from '../../utils/route';
+import { ProposalLink } from './ProposalLink';
 
 interface Shown {
   text: string;
@@ -37,6 +37,11 @@ function shown({ type, result, project }: Proposal, onOpenConversation: (threadI
           open: () => onOpenConversation(result.thread_id),
         },
       };
+    case 'rule':
+      return {
+        text: result.created ? 'Regola aggiunta.' : "C'era già.",
+        link: { label: 'Apri la memoria', route: viewRoute('memory') },
+      };
     case 'acknowledged':
       return { text: 'Visto.' };
     default:
@@ -56,18 +61,9 @@ export const ProposalResultLine: React.FC<{ proposal: Proposal; onOpenConversati
         <Check size={14} aria-hidden="true" className="shrink-0" /> {text}
       </p>
       {link && (
-        <a
-          href={formatRoute(link.route)}
-          onClick={(e) => {
-            if (!isPlainClick(e)) return;
-            e.preventDefault();
-            if (link.open) link.open();
-            else navigate(link.route);
-          }}
-          className="inline-flex items-center gap-1 min-h-10 font-semibold text-accent-text underline underline-offset-2"
-        >
-          {link.label} <ArrowRight size={13} aria-hidden="true" />
-        </a>
+        <ProposalLink route={link.route} open={link.open}>
+          {link.label}
+        </ProposalLink>
       )}
     </div>
   );

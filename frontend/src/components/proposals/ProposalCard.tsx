@@ -3,6 +3,7 @@ import { Loader2, Pencil, TriangleAlert } from 'lucide-react';
 import type { Proposal, ProposalEdits } from '../../api/perception';
 import { NoteLines } from '../notes/NoteLines';
 import { touchButtonClass, touchFieldClass, touchPrimaryClass } from '../settings/touchStyles';
+import { ProposalEvidence } from './ProposalEvidence';
 import { ProposalResultLine } from './ProposalResultLine';
 import { expiryText, proposalDate, repeatedText, whenText } from './proposalText';
 import { acceptLabel, proposalKind } from './proposalTypes';
@@ -58,6 +59,7 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
   // Aggiungendo appunti a un progetto che c'è, titolo e obiettivo sono i suoi: non si correggono
   const editable = !(isProject && proposal.project);
   const notes = isProject && Array.isArray(proposal.notes) ? proposal.notes : [];
+  const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : [];
 
   if (state.dismissal) {
     return (
@@ -116,6 +118,12 @@ export const ProposalCard: React.FC<ProposalCardProps> = ({ proposal, source, st
       )}
 
       {notes.length > 0 && <NoteLines notes={notes} label="Dagli appunti" />}
+      {proposal.tool && (
+        <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">
+          Strumento: <span className="font-mono">{proposal.tool}</span>
+        </p>
+      )}
+      {evidence.length > 0 && <ProposalEvidence evidence={evidence} onOpenConversation={onOpenConversation} />}
       {proposal.reason && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">Perché: {proposal.reason}</p>}
       {proposal.mail && <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{mailLine(proposal.mail)}</p>}
       {proposal.quote && (
