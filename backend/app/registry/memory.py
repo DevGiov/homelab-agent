@@ -110,8 +110,10 @@ class MemoryRegistry(BaseToolRegistry):
             {
                 "name": "knowledge_search",
                 "description": (
-                    "Cerca nei documenti della knowledge base (file .md, .txt, .pdf caricati dall'utente: "
-                    "guide, manuali, appunti, note tecniche). Usa quando la risposta potrebbe trovarsi nei documenti."
+                    "Cerca nei documenti della knowledge base (file .md, .txt, .pdf e foto di documenti caricati dall'utente: "
+                    "guide, manuali, appunti, bollette, ricevute). Usa quando la risposta potrebbe trovarsi nei documenti. "
+                    "Un passaggio con `read_from_image` è stato letto da una scansione: cita documento e pagina, e per importi, date "
+                    "e codici di' che vanno confrontati con l'originale."
                 ),
                 "parameters": {
                     "type": "object",

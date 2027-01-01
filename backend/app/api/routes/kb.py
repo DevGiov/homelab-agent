@@ -19,7 +19,8 @@ async def kb_list_documents():
 
 @router.post("/v1/kb/documents", dependencies=[Depends(verify_api_key)])
 async def kb_upload_document(request: Request):
-    """Upload e indicizzazione di un documento (.md, .txt, .pdf) nella KB.
+    """Upload e indicizzazione di un documento (.md, .txt, .pdf, foto) nella KB. Le pagine scansionate e le foto
+    (`pages_to_read`) le legge dopo il modello locale; `GET` dice a che punto è.
 
     Accetta multipart/form-data con campo 'file' oppure JSON {"filename", "content"}. Campo facoltativo
     `sensitivity` (public, internal, private; default internal): l'etichetta del documento.
@@ -59,6 +60,15 @@ async def kb_delete_document(filename: str):
     if deleted == 0:
         raise HTTPException(status_code=404, detail=f"Documento '{filename}' non trovato in KB")
     return {"status": "deleted", "filename": filename, "chunks_deleted": deleted}
+
+@router.post("/v1/kb/documents/{filename}/read", dependencies=[Depends(verify_api_key)])
+async def kb_read_again(filename: str):
+    """Riprova le pagine che il modello non è riuscito a leggere."""
+    from app.memory import scans
+    pages = scans.retry(Path(filename).name)
+    if not pages:
+        raise HTTPException(status_code=404, detail=f"Nessuna pagina da rileggere in '{filename}'")
+    return {"filename": filename, "pages_to_read": pages}
 
 @router.get("/v1/kb/search", dependencies=[Depends(verify_api_key)])
 async def kb_search(query: str, k: int = 5):

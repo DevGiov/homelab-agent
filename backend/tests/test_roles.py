@@ -162,6 +162,8 @@ EXPECTED_ROLES = {
     "evals/suites.py": {"roles.EVAL"},
     "memory/thread_store.py": {"roles.TITLE"},
     "memory/recall_relevance.py": {"roles.PREFETCH"},
+    # Le pagine scansionate della knowledge base
+    "memory/scans.py": {"roles.VISION"},
     "registry/search_relevance.py": {"roles.PREFETCH"},
     "registry/vision.py": {"roles.VISION"},
     # Filtro ed estrazione della percezione: il ruolo (`gate`, `extract`, `eval`) lo passa chi chiama

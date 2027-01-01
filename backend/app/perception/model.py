@@ -7,7 +7,8 @@ privati la chiamata fallisce, e nessun altro la riceve."""
 import ipaddress
 import logging
 import socket
-from typing import Any, Callable, List, Optional
+from contextlib import contextmanager
+from typing import Any, Callable, Iterator, List, Optional
 
 import httpx
 
@@ -71,13 +72,9 @@ def guarded(text: str) -> str:
     return f"{GUARD_OPEN}\n{escape_guard_delimiters(text)}\n{GUARD_CLOSE}"
 
 
-def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str] = None, max_tokens: int,
-        max_retries: int = 1, aborted: Callable[[], bool] = lambda: False, safety: str = SAFETY,
-        tag: flows.Tag = TAG, images: Optional[List[str]] = None) -> Optional[Any]:
-    """Una chiamata strutturata; None se la risposta non è valida, un'eccezione se la chiamata non riesce. `model`: solo
-    per le valutazioni e gli avvisi (senza, vale il modello del ruolo o il predefinito del provider locale). `aborted`: chi aspetta il
-    modello rinuncia. `safety` e `tag`: per chi usa la stessa strada con altri testi (gli avvisi); `images`: le foto da guardare, come data URL. L'output del modello non
-    va nei log."""
+@contextmanager
+def on_local(aborted: Callable[[], bool]) -> Iterator[str]:
+    """Il blocco parla solo con il provider di ripiego, che deve stare in casa, con la precedenza più bassa; dà il suo nome."""
     name = providers.fallback_provider_name()
     provider = providers.get_provider(name)
     if isinstance(provider, providers.CloudOpenAIProvider) or not local_address(getattr(provider, "base_url", "")):
@@ -87,8 +84,19 @@ def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str
     token = gate.background_var.set(aborted)
     try:
         with providers.use_provider(name):
-            return llm_calls.call_llm_structured(prompt, f"{system}\n\n{safety}", schema, max_tokens=max_tokens,
-                                                 temperature=0.0, max_retries=max_retries, model=model,
-                                                 reasoning_phase=None, images=images, tag=tag, role=role, log_output=False)
+            yield name
     finally:
         gate.background_var.reset(token)
+
+
+def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str] = None, max_tokens: int,
+        max_retries: int = 1, aborted: Callable[[], bool] = lambda: False, safety: str = SAFETY,
+        tag: flows.Tag = TAG, images: Optional[List[str]] = None) -> Optional[Any]:
+    """Una chiamata strutturata; None se la risposta non è valida, un'eccezione se la chiamata non riesce. `model`: solo
+    per le valutazioni e gli avvisi (senza, vale il modello del ruolo o il predefinito del provider locale). `aborted`: chi aspetta il
+    modello rinuncia. `safety` e `tag`: per chi usa la stessa strada con altri testi (gli avvisi); `images`: le foto da guardare, come data URL. L'output del modello non
+    va nei log."""
+    with on_local(aborted):
+        return llm_calls.call_llm_structured(prompt, f"{system}\n\n{safety}", schema, max_tokens=max_tokens,
+                                             temperature=0.0, max_retries=max_retries, model=model,
+                                             reasoning_phase=None, images=images, tag=tag, role=role, log_output=False)

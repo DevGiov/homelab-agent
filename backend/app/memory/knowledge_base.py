@@ -1,17 +1,16 @@
 """Knowledge base documenti: chunking + embedding + ricerca (Fase 2.3).
 
-Supporta file .md, .txt e .pdf (con pypdf se disponibile).
-I documenti vengono chunkati, indicizzati nel vector store (kind='kb')
-e resi ricercabili semanticamente.
+Supporta file .md, .txt, .pdf e foto. I documenti vengono chunkati, indicizzati nel vector store (kind='kb') e resi
+ricercabili semanticamente. Le pagine scansionate e le foto le legge dopo il modello (app.memory.scans).
 """
 import hashlib
 import logging
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.core.config import settings
-from app.memory import vector_store
+from app.memory import scans, vector_store
 
 logger = logging.getLogger("knowledge_base")
 
@@ -58,16 +57,42 @@ def _chunk_text(text: str) -> List[str]:
     return [c for c in chunks if len(c) > 30] or ([text.strip()] if text.strip() else [])
 
 
-def _extract_pdf(path: Path) -> str:
-    """Estrae testo da PDF usando pypdf se disponibile."""
-    try:
-        from pypdf import PdfReader
-        reader = PdfReader(str(path))
-        return "\n\n".join(page.extract_text() or "" for page in reader.pages)
-    except ImportError:
-        raise RuntimeError("pypdf non installato: impossibile leggere PDF") from None
-    except Exception as e:
-        raise RuntimeError(f"Errore lettura PDF: {e}") from e
+def original_path(filename: str) -> Path:
+    return _kb_dir() / Path(filename).name
+
+
+def _free_name(name: str, content: bytes) -> str:
+    """Il nome con cui salvare un PDF o una foto: se è già di un altro file prende un numero («scan (2).pdf»). I telefoni
+    danno lo stesso nome a foto diverse, e il secondo documento cancellerebbe il primo."""
+    path, n = original_path(name), 1
+    while path.exists() and path.read_bytes() != content:
+        n += 1
+        path = original_path(f"{Path(name).stem} ({n}){Path(name).suffix}")
+    return path.name
+
+
+def _index(filename: str, text: str, *, source: str, sensitivity: str, page: Optional[int] = None, read: bool = False) -> Tuple[int, int]:
+    """(pezzi indicizzati, pezzi). `page`: la pagina del PDF; `read`: il testo l'ha letto il modello da un'immagine."""
+    chunks = _chunk_text(text)
+    extra = {**({"page": page} if page else {}), **({"read_from_image": True} if read else {})}
+    rows = [vector_store.add_memory(chunk, kind="kb", metadata={
+        "doc_id": _doc_id(filename), "filename": filename, "chunk_index": i, "source": source, "sensitivity": sensitivity, **extra,
+    }) for i, chunk in enumerate(chunks)]
+    return sum(row is not None for row in rows), len(chunks)
+
+
+def _doc_id(filename: str) -> str:
+    return hashlib.md5(filename.encode()).hexdigest()[:10]
+
+
+def index_read_page(filename: str, page: int, text: str) -> bool:
+    """Una pagina letta da un'immagine; False se nel frattempo il documento è stato eliminato."""
+    state = scans.progress().get(filename)
+    if state is None:
+        return False
+    is_pdf = Path(filename).suffix.lower() == ".pdf"
+    _index(filename, text, source=state["source"], sensitivity=state["sensitivity"], page=page if is_pdf else None, read=True)
+    return True
 
 
 def ingest_document(
@@ -78,7 +103,8 @@ def ingest_document(
     source: str = "upload",
     sensitivity: str = "internal",
 ) -> Dict[str, Any]:
-    """Ingesta un documento nella KB. Ritorna stats {doc_id, chunks}.
+    """Ingesta un documento nella KB. Ritorna {doc_id, filename, chunks_total, chunks_indexed, pages_to_read}: le pagine che
+    sono immagini (`pages_to_read`) si leggono dopo, e si possono cercare man mano.
 
     `sensitivity`: etichetta del documento (public, internal, private), salvata con ogni pezzo e restituita dalla
     ricerca: `knowledge_search` porta nel turno la più alta tra quelle dei documenti trovati."""
@@ -86,55 +112,73 @@ def ingest_document(
     if sensitivity not in USER_LEVELS:
         raise ValueError(f"Sensibilità non valida: {sensitivity!r} ({', '.join(USER_LEVELS)})")
     _kb_dir().mkdir(parents=True, exist_ok=True)
-    safe_name = Path(filename).name
-    suffix = Path(safe_name).suffix.lower()
-
-    # Estrai testo
-    if suffix == ".pdf":
-        if not content_bytes:
-            raise ValueError("Contenuto PDF mancante")
-        tmp = _kb_dir() / safe_name
-        tmp.write_bytes(content_bytes)
-        text = _extract_pdf(tmp)
-    elif suffix in (".md", ".txt"):
-        text = text_content if text_content is not None else (content_bytes or b"").decode("utf-8", errors="replace")
-    else:
-        raise ValueError(f"Formato non supportato: '{suffix}'. Usa .md, .txt o .pdf")
-
+    name = Path(filename).name
+    suffix = Path(name).suffix.lower()
+    if suffix == ".pdf" or suffix in scans.IMAGE_SUFFIXES:
+        return _ingest_file(name, content_bytes or b"", source, sensitivity)
+    if suffix not in (".md", ".txt"):
+        raise ValueError(f"Formato non supportato: '{suffix}'. Usa .md, .txt, .pdf o una foto")
+    text = text_content if text_content is not None else (content_bytes or b"").decode("utf-8", errors="replace")
     if not text.strip():
         raise ValueError("Documento vuoto")
+    (_kb_dir() / (name if suffix == ".md" else f"{name}.md")).write_text(text, encoding="utf-8")
+    indexed, total = _index(name, text, source=source, sensitivity=sensitivity)
+    logger.info(f"Ingesta '{name}': {indexed}/{total} chunk indicizzati")
+    return {"doc_id": _doc_id(name), "filename": name, "chunks_total": total, "chunks_indexed": indexed, "pages_to_read": 0}
 
-    # Salva copia testuale
-    doc_path = _kb_dir() / f"{safe_name}.md" if suffix != ".md" else _kb_dir() / safe_name
-    doc_path.write_text(text, encoding="utf-8")
 
-    # Chunking + indicizzazione
-    chunks = _chunk_text(text)
-    doc_id = hashlib.md5(safe_name.encode()).hexdigest()[:10]
-    indexed = 0
-    for i, chunk in enumerate(chunks):
-        row = vector_store.add_memory(
-            chunk,
-            kind="kb",
-            metadata={
-                "doc_id": doc_id,
-                "filename": safe_name,
-                "chunk_index": i,
-                "total_chunks": len(chunks),
-                "source": source,
-                "sensitivity": sensitivity,
-            },
-        )
-        if row:
-            indexed += 1
+def _ingest_file(name: str, content: bytes, source: str, sensitivity: str) -> Dict[str, Any]:
+    """Un PDF o una foto. L'originale resta nella cartella: le pagine da leggere si disegnano da lì."""
+    if not content:
+        raise ValueError("Documento vuoto")
+    name = _free_name(name, content)
+    path = original_path(name)
+    known = path.exists()
+    path.write_bytes(content)
+    try:
+        if path.suffix.lower() == ".pdf":
+            pages = scans.pdf_pages(path)
+        else:
+            _check_image(content)
+            pages = [scans.Page(1, "", True)]
+        to_read = [p.number for p in pages if p.to_read]
+        if not to_read and not any(p.text for p in pages):
+            raise ValueError("Documento vuoto")
+        if len(to_read) > scans.MAX_PAGES:
+            raise ValueError(f"Il documento ha {len(to_read)} pagine scansionate e se ne leggono al massimo {scans.MAX_PAGES}: dividilo")
+    except ValueError:
+        if not known:
+            path.unlink(missing_ok=True)
+        raise
+    if known:
+        _remove_chunks(name)  # lo stesso file caricato di nuovo: si rifà da capo
+        scans.forget(name)
+    indexed = total = 0
+    for page in pages:
+        if page.text and not page.to_read:
+            done, count = _index(name, page.text, source=source, sensitivity=sensitivity, page=page.number)
+            indexed, total = indexed + done, total + count
+    if to_read:
+        scans.enqueue(name, to_read, source=source, sensitivity=sensitivity)
+    logger.info(f"Ingesta '{name}': {indexed}/{total} chunk indicizzati, {len(to_read)} pagine da leggere")
+    return {"doc_id": _doc_id(name), "filename": name, "chunks_total": total, "chunks_indexed": indexed, "pages_to_read": len(to_read)}
 
-    logger.info(f"Ingesta '{safe_name}': {indexed}/{len(chunks)} chunk indicizzati (doc_id={doc_id})")
-    return {"doc_id": doc_id, "filename": safe_name, "chunks_total": len(chunks), "chunks_indexed": indexed}
+
+def _check_image(content: bytes) -> None:
+    from app.core import image_utils
+    try:
+        image_utils.optimize_image_bytes(content, max_dimension=64, force_jpeg=True)
+    except Exception:
+        raise ValueError("Il file non è un'immagine leggibile") from None
 
 
 def search_knowledge(query: str, k: int = 5) -> List[Dict[str, Any]]:
     """Ricerca semantica nella KB."""
     hits = vector_store.search_memory(query, k=k, kind="kb")
+
+    def passage(hit: Dict[str, Any], meta: Dict[str, Any]) -> Dict[str, Any]:
+        return {"content": hit["content"], "score": hit["score"], "chunk_index": meta.get("chunk_index"),
+                **{key: meta[key] for key in ("page", "read_from_image") if meta.get(key)}}
     # Aggrega per documento mantenendo l'ordine di rilevanza
     results = []
     seen_docs: Dict[str, int] = {}
@@ -142,11 +186,7 @@ def search_knowledge(query: str, k: int = 5) -> List[Dict[str, Any]]:
         meta = h.get("metadata", {})
         fname = meta.get("filename", "?")
         if fname in seen_docs:
-            results[seen_docs[fname]]["chunks"].append({
-                "content": h["content"],
-                "score": h["score"],
-                "chunk_index": meta.get("chunk_index"),
-            })
+            results[seen_docs[fname]]["chunks"].append(passage(h, meta))
         else:
             seen_docs[fname] = len(results)
             results.append({
@@ -154,17 +194,14 @@ def search_knowledge(query: str, k: int = 5) -> List[Dict[str, Any]]:
                 "doc_id": meta.get("doc_id"),
                 # Documenti caricati prima delle etichette: `internal`, il default del caricamento
                 "sensitivity": meta.get("sensitivity") or "internal",
-                "chunks": [{
-                    "content": h["content"],
-                    "score": h["score"],
-                    "chunk_index": meta.get("chunk_index"),
-                }],
+                "chunks": [passage(h, meta)],
             })
     return results
 
 
 def list_documents() -> List[Dict[str, Any]]:
-    """Elenca i documenti presenti nella KB."""
+    """Elenca i documenti presenti nella KB, anche quelli ancora da leggere. `reading` ({total, pending, failed, waiting}) se
+    delle pagine non sono ancora lette, o non si è riusciti."""
     import json as _json
     import sqlite3
     try:
@@ -190,6 +227,11 @@ def list_documents() -> List[Dict[str, Any]]:
                 }
             elif fname:
                 docs[fname]["chunks"] += count
+        for fname, state in scans.progress().items():
+            doc = docs.setdefault(fname, {"filename": fname, "doc_id": _doc_id(fname), "source": state["source"], "chunks": 0,
+                                          "sensitivity": state["sensitivity"]})
+            if state["pending"] or state["failed"]:
+                doc["reading"] = {key: state[key] for key in ("total", "pending", "failed", "waiting")}
         return list(docs.values())
     except Exception as e:
         logger.warning(f"list_documents fallito: {e}")
@@ -197,11 +239,13 @@ def list_documents() -> List[Dict[str, Any]]:
 
 
 def set_document_sensitivity(filename: str, sensitivity: str) -> int:
-    """Nuova etichetta per tutti i pezzi di un documento; quanti pezzi ha cambiato (0 se il documento non c'è)."""
+    """Nuova etichetta per tutti i pezzi di un documento e per le pagine da leggere; quanti ne ha cambiati (0 se il
+    documento non c'è)."""
     from app.security.flows import USER_LEVELS
     if sensitivity not in USER_LEVELS:
         raise ValueError(f"Sensibilità non valida: {sensitivity!r} ({', '.join(USER_LEVELS)})")
     import sqlite3
+    pages = scans.set_sensitivity(Path(filename).name, sensitivity)  # prima: una pagina letta adesso ha già quella nuova
     conn = sqlite3.connect(settings.checkpoint_db_path)
     try:
         cur = conn.execute(
@@ -210,13 +254,25 @@ def set_document_sensitivity(filename: str, sensitivity: str) -> int:
             (sensitivity, Path(filename).name),
         )
         conn.commit()
-        return cur.rowcount
+        return cur.rowcount + pages
     finally:
         conn.close()
 
 
 def delete_document(filename: str) -> int:
-    """Elimina tutti i chunk di un documento dalla KB."""
+    """Elimina un documento dalla KB: pezzi, pagine da leggere e file. Quanti pezzi e pagine (0 se non c'è)."""
+    pages = scans.forget(Path(filename).name)
+    deleted = _remove_chunks(filename)
+    # Rimuovi anche il file salvato
+    for ext in ("", ".md", ".txt"):
+        p = original_path(f"{filename}{ext}")
+        if p.exists():
+            p.unlink()
+    logger.info(f"Eliminati {deleted} chunk di '{filename}'")
+    return deleted + pages
+
+
+def _remove_chunks(filename: str) -> int:
     import json as _json
     import sqlite3
     try:
@@ -239,13 +295,7 @@ def delete_document(filename: str) -> int:
                 deleted += 1
         conn.commit()
         conn.close()
-        # Rimuovi anche il file salvato
-        for ext in ("", ".md", ".txt"):
-            p = _kb_dir() / f"{filename}{ext}"
-            if p.exists():
-                p.unlink()
-        logger.info(f"Eliminati {deleted} chunk di '{filename}'")
         return deleted
     except Exception as e:
-        logger.warning(f"delete_document fallito: {e}")
+        logger.warning(f"eliminazione dei pezzi di un documento fallita: {e}")
         return 0

@@ -35,6 +35,7 @@ from app.memory import (
     incognito_store,
     procedures,
     profile,
+    scans,
     thread_store,
     vector_store,
 )
@@ -111,6 +112,7 @@ def init_storage() -> None:
     executors_config.migrate_settings()
     search_quota.init_db()
     vector_store.init_vector_db()
+    scans.init_db()
     facts.init_facts_db()
     hybrid_search.init_search_indexes()
     init_automations_db()
@@ -158,6 +160,8 @@ def start(warm_embeddings: Optional[bool] = None) -> None:
     task_manager.get_manager().recover()
     # Un task fermo su un'approvazione che scade: nessuno clicca, lo vede il controllo periodico
     task_manager.get_manager().watch_expiry()
+    # Le pagine scansionate rimaste da leggere
+    scans.wake()
     _warm_embeddings_async(warm_embeddings)
 
 
@@ -202,6 +206,7 @@ def stop() -> None:
     user_requests.stop_cleaner()
     memory_consolidation.stop_scheduler()
     perception.stop()
+    scans.stop()
     with _services_lock:
         _serving = False
         health.stop_sampler()

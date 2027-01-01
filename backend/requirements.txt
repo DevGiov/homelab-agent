@@ -73,7 +73,7 @@ zstandard==0.25.0
 slowapi==0.1.9
 mcp>=2.3,<3
 fastembed>=0.7
-pypdf>=6
+pypdfium2>=5
 Pillow>=10.0.0
 pillow-heif>=1.0.0
 apscheduler>=3.10.4
