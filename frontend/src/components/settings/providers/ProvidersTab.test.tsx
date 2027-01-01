@@ -92,7 +92,7 @@ interface Options {
 }
 
 function setup({ providers = [llama, bedrock, custom], canStoreSecrets = true, patch, discover }: Options = {}) {
-  const body = (): ProvidersResponse => ({ providers, default_provider: 'llamacpp', fallback_provider: 'llamacpp', can_store_secrets: canStoreSecrets });
+  const body = (): ProvidersResponse => ({ providers, default_provider: 'llamacpp', fallback_provider: 'llamacpp', busy_provider: '', can_store_secrets: canStoreSecrets });
   const ok = (req: RecordedRequest) => jsonResponse(providers.find((p) => req.path.includes(`/${p.name}`)) ?? llama);
   const handler = patch ?? ok;
   const backend = mockBackend(

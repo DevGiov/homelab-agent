@@ -57,7 +57,7 @@ export const StatTiles: React.FC<{ summary: MetricsSummary }> = ({ summary }) =>
       <Tile
         label="Costo"
         value={formatMoney(llm.cost_usd)}
-        detail={fallbackCalls ? `${fallbackCalls} ${fallbackCalls === 1 ? 'chiamata' : 'chiamate'} al modello locale: ${fallbackSummary(llm.fallbacks)}` : 'nessun ripiego al modello locale'}
+        detail={fallbackCalls ? `${fallbackCalls} ${fallbackCalls === 1 ? 'chiamata' : 'chiamate'} passate a un altro modello: ${fallbackSummary(llm.fallbacks)}` : 'nessun cambio di modello'}
         alert={fallbackCalls > 0}
       />
       <Tile

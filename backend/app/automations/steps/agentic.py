@@ -12,6 +12,7 @@ from app.agent.agent_loop import AgentLoop, run_agent_loop
 from app.automations.steps.base import Outcome, StepContext, completed, failed, waiting_approval
 from app.automations.steps.tool_action import allowed_tools, review_request, written_by_user
 from app.automations.templating import extract_step_content, render_template
+from app.llm import gpu_reservation
 from app.llm.providers import require_provider, resolve_model, use_provider
 from app.security import approvals
 
@@ -86,6 +87,8 @@ def run(ctx: StepContext) -> Outcome:
     if ctx.resume:
         return _resume(ctx)
     require_provider(ctx.automation.provider)
+    if not ctx.run.is_dry_run:
+        gpu_reservation.wait_until_free(ctx.automation.provider, f"Automazione '{ctx.automation.id}'")
     with use_provider(ctx.automation.provider):
         return _run(ctx)
 

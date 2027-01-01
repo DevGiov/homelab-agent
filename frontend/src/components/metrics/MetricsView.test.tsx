@@ -122,7 +122,7 @@ describe('MetricsView', () => {
     render(<MetricsView />);
     await screen.findByText('4,2 s');
 
-    const detail = screen.getByText('3 chiamate al modello locale: 2 per tetto di spesa, 1 per dati non ammessi');
+    const detail = screen.getByText('3 chiamate passate a un altro modello: 2 per tetto di spesa, 1 per dati non ammessi');
     expect(detail.previousElementSibling?.textContent).toBe('$1,23');
 
     const models = screen.getByRole('region', { name: 'Modelli' });

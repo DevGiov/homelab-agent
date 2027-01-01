@@ -21,11 +21,14 @@ CACHE_TTL_S = 5.0
 _lock = threading.Lock()
 _cache: Dict[str, Dict[str, Any]] = {}
 _cache_expires_at = 0.0
+_reservation: Optional[Dict[str, Any]] = None
 _was_reachable = True
 
 
 def _fetch() -> Dict[str, Dict[str, Any]]:
-    global _was_reachable
+    """I verdetti dei modelli; aggiorna anche la prenotazione della GPU, che arriva nella stessa risposta."""
+    global _was_reachable, _reservation
+    _reservation = None
     url = limits_config.watchdog_url()
     if not url:
         return {}
@@ -33,7 +36,10 @@ def _fetch() -> Dict[str, Dict[str, Any]]:
         with httpx.Client(timeout=TIMEOUT_S) as client:
             res = client.get(f"{url.rstrip('/')}/v1/availability")
         res.raise_for_status()
-        models = res.json().get("models")
+        body = res.json()
+        models = body.get("models")
+        reservation = body.get("reservation")
+        _reservation = reservation if isinstance(reservation, dict) else None
         _was_reachable = True
         return models if isinstance(models, dict) else {}
     except Exception as e:
@@ -54,10 +60,17 @@ def model_verdicts() -> Dict[str, Dict[str, Any]]:
         return _cache
 
 
+def reservation() -> Optional[Dict[str, Any]]:
+    """Chi ha prenotato la GPU secondo il watchdog, o None (app.llm.gpu_reservation)."""
+    model_verdicts()
+    return _reservation
+
+
 def clear_cache() -> None:
-    global _cache, _cache_expires_at
+    global _cache, _cache_expires_at, _reservation
     with _lock:
         _cache = {}
+        _reservation = None
         _cache_expires_at = 0.0
 
 

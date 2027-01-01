@@ -150,8 +150,9 @@ export function withFallback(msg: FormattedMessage, note: ProviderFallback): For
   return known ? msg : { ...msg, fallbacks: [...current, note] };
 }
 
-/** Avviso sotto la risposta per un ripiego al modello locale. */
+/** Avviso sotto la risposta per un cambio di provider. */
 export function fallbackNotice(note: ProviderFallback): string {
+  if (note.reason === 'gpu') return `GPU occupata da un gioco: risposta da ${note.to} invece di ${note.from}.`;
   return note.reason === 'budget'
     ? `Tetto di spesa raggiunto: risposta da ${note.to} invece di ${note.from}.`
     : `Dati non ammessi su ${note.from}: questo passo è andato a ${note.to}.`;
@@ -171,9 +172,11 @@ export interface ProviderRedo {
  * altrimenti una risposta fermata prima dal livello e poi dal tetto rimbalzerebbe tra i due.
  */
 export function providerRedo(msg: FormattedMessage): ProviderRedo | null {
-  const provider = msg.fallbacks?.[0]?.from;
+  // Con la GPU occupata il provider scelto non può rispondere: niente da concedere
+  const moved = msg.fallbacks?.filter((f) => f.reason !== 'gpu') ?? [];
+  const provider = moved[0]?.from;
   if (!provider) return null;
-  const grant = [...new Set(msg.fallbacks!.filter((f) => f.from === provider).flatMap((f) => [...(f.granted ?? []), f.reason]))];
+  const grant = [...new Set(moved.filter((f) => f.from === provider).flatMap((f) => [...(f.granted ?? []), f.reason]))];
   const repeatsTools = Boolean(msg.execution_trace?.some((step) => !step.error && !step.approval_required));
   return { provider, model: msg.provider === provider ? msg.model : undefined, grant, repeatsTools };
 }

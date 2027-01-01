@@ -171,9 +171,9 @@ export interface StreamMetrics {
   reasoning?: ReasoningUsed;
 }
 
-export type FallbackReason = 'label' | 'budget';
+export type FallbackReason = 'label' | 'budget' | 'gpu';
 
-/** Una chiamata del turno è andata al modello locale invece che al provider scelto (`budget`: tetto di spesa, `label`: dati non ammessi). */
+/** Una chiamata del turno è andata a un altro provider: al locale (`budget`: tetto di spesa, `label`: dati non ammessi) o a un cloud (`gpu`: un gioco occupa la GPU). */
 export interface ProviderFallback {
   from: string;
   to: string;

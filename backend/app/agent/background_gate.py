@@ -2,7 +2,8 @@
 
 Un contatore dei turni attivi e un solo thread daemon, avviato al primo lavoro, eseguono i lavori uno alla volta in
 ordine FIFO. Un lavoro parte quando `active_turns()` è 0; l'attesa massima (`max_wait`, default 180 s: anche un turno rimasto aperto per errore non ferma la memoria a lungo) scatta da quando
-il lavoro è il prossimo in coda. Scaduta, parte comunque. Un'eccezione si registra e il thread continua.
+il lavoro è il prossimo in coda. Scaduta, parte comunque. Con la GPU occupata da un gioco aspetta la fine della partita, senza
+quel limite (app.llm.gpu_reservation). Un'eccezione si registra e il thread continua.
 
 Il contesto (`contextvars`) è quello di chi accoda, copiato in quel momento: il thread del gate non lo eredita.
 """
@@ -99,6 +100,11 @@ def _ensure_worker() -> None:
     _worker.start()
 
 
+def _after_the_game(name: str) -> None:
+    from app.llm import gpu_reservation  # import locale: il gate si carica prima dei provider
+    gpu_reservation.wait_until_free(None, f"Lavoro in background '{name}'")
+
+
 def _worker_loop() -> None:
     while True:
         with _condition:
@@ -115,6 +121,7 @@ def _worker_loop() -> None:
             logger.info(f"Lavoro in background '{job.name}' avviato con un turno ancora attivo: "
                         f"attesa di {job.max_wait:g}s scaduta")
         try:
+            job.context.run(_after_the_game, job.name)
             job.context.run(job.fn, *job.args, **job.kwargs)
         except Exception:
             logger.exception(f"Lavoro in background '{job.name}' non riuscito")

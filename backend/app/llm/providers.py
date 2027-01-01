@@ -325,7 +325,7 @@ class LLMProvider(ABC):
         `role` (obbligatorio): a quale scopo serve la chiamata (app.llm.roles); un ruolo sconosciuto è un ValueError.
         Finisce nelle metriche.
 
-        `fallback`: il motivo per cui questo provider non è quello che l'utente aveva scelto (`label`, `budget`),
+        `fallback`: il motivo per cui questo provider non è quello che l'utente aveva scelto (`label`, `budget`, `gpu`),
         se la chiamata è un ripiego (app.agent.llm_calls.choose_provider). Finisce nelle metriche.
 
         Se il server fallisce a metà dello stream il risultato ha `error_kind` `server_error`, dopo un solo nuovo
@@ -1882,7 +1882,7 @@ _PROVIDERS: Dict[str, LLMProvider] = {}
 _CLEARANCES: Dict[str, Label] = {}
 # Perché un provider conosciuto non è nel registro (disattivato, configurazione incompleta, credenziale illeggibile)
 _UNAVAILABLE: Dict[str, str] = {}
-_SETTINGS: Dict[str, str] = {"default_provider": DEFAULT_PROVIDER, "fallback_provider": DEFAULT_PROVIDER}
+_SETTINGS: Dict[str, str] = {"default_provider": DEFAULT_PROVIDER, "fallback_provider": DEFAULT_PROVIDER, "busy_provider": ""}
 # Le sostituzioni del registro (ricostruzione a caldo) avvengono sotto questo lock; chi ha già in mano un provider
 # finisce la sua chiamata con l'oggetto vecchio
 _REGISTRY_LOCK = threading.RLock()
@@ -1924,10 +1924,11 @@ def forget_provider(name: str) -> None:
         _UNAVAILABLE.pop(name, None)
 
 
-def set_provider_settings(default_provider: str, fallback_provider: str) -> None:
+def set_provider_settings(default_provider: str, fallback_provider: str, busy_provider: str = "") -> None:
     with _REGISTRY_LOCK:
         _SETTINGS["default_provider"] = default_provider
         _SETTINGS["fallback_provider"] = fallback_provider
+        _SETTINGS["busy_provider"] = busy_provider
 
 
 def default_provider_name() -> str:
@@ -1938,6 +1939,11 @@ def default_provider_name() -> str:
 def fallback_provider_name() -> str:
     """Dove vanno le chiamate che il provider scelto non può ricevere (etichetta) o non deve (tetto di spesa)."""
     return _SETTINGS["fallback_provider"]
+
+
+def busy_provider_name() -> str:
+    """Il provider cloud che risponde mentre un gioco occupa la GPU; vuoto = il primo utilizzabile."""
+    return _SETTINGS["busy_provider"]
 
 
 def turn_provider_name() -> str:

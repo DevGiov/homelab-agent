@@ -60,6 +60,8 @@ export interface ProvidersResponse {
   providers: ProviderConfig[];
   default_provider: string;
   fallback_provider: string;
+  /** Il cloud che risponde mentre un gioco occupa la GPU; vuoto = il primo utilizzabile. */
+  busy_provider: string;
   /** Falso senza `API_SECRET_KEY`: nessuna credenziale si può salvare dalla UI. */
   can_store_secrets: boolean;
 }
@@ -206,6 +208,19 @@ export function getModelCatalog(): Promise<ModelCatalogResponse> {
 
 export function loadModel(provider: string, model: string): Promise<unknown> {
   return http.post(`${providerPath(provider)}/models/load`, { model });
+}
+
+/** Se un gioco occupa la GPU dei modelli locali. `cloud`: chi risponde intanto, `null` se nessuno può. */
+export interface GpuStatus {
+  busy: boolean;
+  message?: string;
+  app?: string | null;
+  since?: number | null;
+  cloud?: { provider: string; model: string } | null;
+}
+
+export function getGpuStatus(): Promise<GpuStatus> {
+  return http.get('/models/gpu');
 }
 
 /** L'utente comincia a scrivere: il modello che risponderà si carica, se la GPU è libera. Se non riesce lo carica il messaggio. */

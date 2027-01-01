@@ -883,3 +883,19 @@ def test_an_approval_preview_that_reveals_nothing_goes_with_its_buttons(env, che
     # La riga dell'audit dice quanto era lunga l'anteprima trattenuta, non 0 caratteri
     row = audit_log.get_recent(limit=1, thread_id=env.thread())[0]
     assert row["flow"] == "deny" and "(0 caratteri)" not in row["arguments_json"]
+
+
+def test_a_busy_gpu_is_told_once_per_game(env, monkeypatch):
+    from app.llm import gpu_reservation
+    game = {"since": 100.0}
+    monkeypatch.setattr(gpu_reservation, "current", lambda: game)
+    final = {"response": "ciao", "sensitivity": {"label": "public"}, "fallbacks": [{"from": "locale", "to": "nuvola", "reason": "gpu"}]}
+    for _ in range(2):
+        env.hub._deliver_answer(env.channel, env.chat, env.thread(), final)
+    notices = [t for t in env.channel.texts() if "occupa la GPU" in t]
+    assert len(notices) == 1 and "nuvola" in notices[0]
+    game["since"] = 900.0
+    env.hub._deliver_answer(env.channel, env.chat, env.thread(), final)
+    assert len([t for t in env.channel.texts() if "occupa la GPU" in t]) == 2
+    env.hub._deliver_answer(env.channel, env.chat, env.thread(), {**final, "fallbacks": [{"from": "nuvola", "to": "locale", "reason": "label"}]})
+    assert len([t for t in env.channel.texts() if "occupa la GPU" in t]) == 2

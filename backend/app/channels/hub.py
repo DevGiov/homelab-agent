@@ -23,7 +23,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, FrozenSet, List, Optional
+from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -33,6 +33,7 @@ from app.channels import messages, project_menu, render, speech, threads, user_c
 from app.channels.base import Action, Channel, InboundMessage, OutgoingMessage
 from app.connectors import guard as things_guard
 from app.core import runtime_settings
+from app.llm import gpu_reservation
 from app.memory import thread_store
 from app.notes import service as notes
 from app.security import approvals, audit_log, auto_review, detectors, flows
@@ -81,6 +82,7 @@ QUEUE_WAIT_SECONDS = 30 * 60
 TASK_DONE_NOTICE = "Il task è finito: il risultato è nell'app."
 
 # Una risposta vuota non porta nulla fuori: non si nega mai (W12, punto 3), si dice che non c'è niente da mostrare
+GPU_BUSY = ("🎮 Un gioco occupa la GPU: finché dura risponde un modello cloud ({provider}). Non può usare dati privati e ha un costo.")
 EMPTY_ANSWER = "Nessuna risposta da mostrare: i dettagli sono nell'app."
 
 # Un pulsante che non vale più (o che non è di questa chat)
@@ -156,6 +158,8 @@ class ChannelHub:
     def __init__(self) -> None:
         self._channels: Dict[str, Channel] = {}
         self._pending: Dict[str, _Pending] = {}
+        # Per chat, l'inizio della partita già annunciata (`_tell_gpu_is_busy`)
+        self._told_busy: Dict[Tuple[str, str], Any] = {}
         self._lock = threading.Lock()  # risposte trattenute
         self._lifecycle = threading.RLock()
         self._started = False
@@ -377,6 +381,7 @@ class ChannelHub:
         text = final.get("response") or ""
         tag = _tag(final.get("sensitivity"))
         empty = not text.strip()
+        self._tell_gpu_is_busy(channel, chat_id, final)
         outcome = ALLOW if empty else self._may_deliver(channel, thread_id, tag, text, request)
         if outcome is not None:
             self._record(channel, thread_id, Label.PUBLIC if empty else tag.label, outcome, text)
@@ -406,6 +411,18 @@ class ChannelHub:
             self._record(channel, thread_id, tag.label, DENY, text)
             what = "un segreto" if tag.label == Label.SECRET else f"dati {_PLURAL.get(tag.label, tag.label.key)}"
             self._notice(channel, chat_id, f"La risposta contiene {what}: la trovi nell'app.", thread_id)
+
+    def _tell_gpu_is_busy(self, channel: Channel, chat_id: str, final: Dict[str, Any]) -> None:
+        """Ha risposto un cloud perché un gioco occupa la GPU: si dice una volta per partita, non a ogni messaggio."""
+        note = next((f for f in final.get("fallbacks") or [] if f.get("reason") == "gpu"), None)
+        if note is None:
+            return
+        since = (gpu_reservation.current() or {}).get("since")
+        key = (channel.id, str(chat_id))
+        if self._told_busy.get(key, False) == since:
+            return
+        self._told_busy[key] = since
+        self._reply(channel, chat_id, GPU_BUSY.format(provider=note.get("to")))
 
     def _say(self, channel: Channel, chat_id: str, thread_id: str, text: str, tag: Tag, outcome: str,
              reply_to: Optional[str]) -> Optional[str]:

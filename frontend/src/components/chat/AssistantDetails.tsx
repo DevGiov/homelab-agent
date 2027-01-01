@@ -84,7 +84,7 @@ export const AssistantDetails: React.FC<AssistantDetailsProps> = ({
           disabled={isLoading}
           className="mt-1.5 max-w-full rounded-md border border-border px-2 py-0.5 text-xs text-fg [overflow-wrap:anywhere] hover:border-accent hover:text-accent-text transition cursor-pointer disabled:opacity-50 disabled:cursor-default"
         >
-          Rifai con {fallbacks[0].from}
+          Rifai con {fallbacks.find((f) => f.reason !== 'gpu')?.from}
         </button>
       )}
 

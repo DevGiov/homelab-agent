@@ -212,7 +212,7 @@ Decisioni 6–10. Oggi i provider nascono all'avvio dal `.env`, uno solo è "att
 | `PUT /v1/providers/{name}/clearance` | `{level, confirm}`: alzare senza `confirm` risponde 409 |
 | `POST /v1/providers/{name}/test` | Prova la connessione, con la configurazione salvata o con quella inviata |
 | `POST /v1/providers/{name}/models/discover` | Provider `bedrock` e `openai_cloud`: i modelli che il servizio offre, con la configurazione salvata o con quella inviata ([5.8.8](#588-ricerca-dei-modelli-dei-provider-cloud)) |
-| `PUT /v1/providers/settings` | Provider predefinito e provider di ripiego |
+| `PUT /v1/providers/settings` | Provider predefinito, provider di ripiego e cloud da usare con la GPU occupata (5.9) |
 | `GET /v1/models` | Il catalogo per il selettore: i provider attivi, ciascuno con nome, tipo, locale o cloud, livello effettivo, raggiungibile, e i suoi modelli con i dettagli di oggi (visione, caricato) |
 
 Restano quelle di P1 per prezzi, tetti e spesa (`/v1/providers/costs`, `.../price`, `.../ceilings`).
@@ -240,7 +240,7 @@ Restano quelle di P1 per prezzi, tetti e spesa (`/v1/providers/costs`, `.../pric
     "clearance": {"saved": "private", "effective": "private", "granted_for": "http://...", "reset_by_address_change": false},
     "healthy": true, "error": null   // healthy null = non provato
   }],
-  "default_provider": "llamacpp", "fallback_provider": "llamacpp",
+  "default_provider": "llamacpp", "fallback_provider": "llamacpp", "busy_provider": "",
   "can_store_secrets": true          // false senza API_SECRET_KEY (decisione 9)
 }
 
@@ -249,7 +249,7 @@ Restano quelle di P1 per prezzi, tetti e spesa (`/v1/providers/costs`, `.../pric
 //                               null = togli il valore della UI (il campo torna al .env)
 // PUT /v1/providers/{name}/clearance  {"level": "public"|"internal"|"private", "confirm": bool}  -> un provider
 // POST /v1/providers/{name}/test      corpo facoltativo come PATCH (prova senza salvare)  -> {"ok", "latency_ms", "models_count", "error"}
-// PUT /v1/providers/settings          {"default_provider"?, "fallback_provider"?}  -> {"default_provider", "fallback_provider"}
+// PUT /v1/providers/settings          {"default_provider"?, "fallback_provider"?, "busy_provider"?}  -> i tre valori
 
 // GET /v1/models
 {
@@ -340,6 +340,31 @@ Lo dice il server che serve il modello, non il suo nome. Prima del 15/12/2026 `i
 - **Nessuna richiesta in più:** la lista che l'interfaccia già legge (`_fetch_models`) aggiorna la cache. Se un turno trova la cache vecchia fa una sola `GET /models`, con timeout di 3 secondi, mai `/upstream/<modello>/props` e mai un caricamento. La cache vale 5 minuti (`CAPABILITY_TTL`) per provider, con una voce per modello; dopo un errore non si riprova per 60 secondi (`CAPABILITY_RETRY`), così un server spento non costa un timeout a ogni chiamata, e l'ultima lettura buona vale finché non scade.
 - **Fail-safe:** se il server non si legge, si decide dal nome e il log lo dice una volta (si riarma alla prossima lettura riuscita). Modificare o eliminare un provider svuota le sue letture.
 - **Titolo:** un messaggio di sole immagini non genera un titolo (la richiesta al modello partiva da un testo vuoto e tornava un titolo inventato): resta quello provvisorio "Analisi immagine".
+
+### 5.9 La GPU locale occupata da un gioco
+
+Decisione del maintainer dell'01/01/2027: mentre un gioco occupa la GPU si usano i modelli cloud, quando possibile, con un'indicazione chiara nell'interfaccia.
+
+**Come si sa.** Il watchdog dice in `GET /v1/availability` quali modelli non si possono usare e, in `reservation`, che il motivo è una sessione di gioco (`active`, `message`, `app`, `since`). Un blocco per memoria non cambia provider: resta il rifiuto di sempre. Se il watchdog non risponde non c'è prenotazione. Codice: `app/llm/gpu_reservation.py`.
+
+**Chi passa al cloud.** Solo il turno che l'utente sta aspettando (Web UI, canali, dispositivi), e solo se il modello scelto è bloccato. `choose_provider` aggiunge il motivo `gpu`, nel verso opposto agli altri due: dal locale a un cloud. Il modello salvato nella conversazione non cambia.
+
+| Caso | Esito |
+| :--- | :--- |
+| Dati oltre il livello del cloud | Il turno si ferma e dice perché. Mai inviati |
+| Tetto di spesa raggiunto, o non verificabile | Il turno si ferma e dice perché |
+| Nessun cloud attivo | Il turno si ferma e dice perché |
+| Modello di un'altra GPU (`ROLE_MODELS`, titoli) | Risponde come sempre |
+| Ospiti e utenti con un ruolo, revisore della modalità auto | Restano sul locale, che rifiuta |
+| Memoria della conversazione, consolidamento, automazioni con un passo dell'agente, task in coda | Aspettano la fine della partita. Nessuna spesa che l'utente non vede |
+
+La memoria richiamata è già filtrata per il livello del cloud (`recall_destination`): un ricordo privato fermerebbe il turno.
+
+**Quale cloud.** Impostazioni > Provider, "Con la GPU occupata da un gioco" (`busy_provider`), col suo modello predefinito. Automatico: il primo utilizzabile.
+
+**Cosa si vede.** Una riga fissa sopra la chat finché dura (`GET /v1/models/gpu`, riletta ogni 20 s); un avviso su ogni risposta data dal cloud; su Telegram un messaggio per partita. Il selettore segna i modelli bloccati.
+
+**Limiti.** Un turno partito sul cloud che legge dati privati a metà si ferma lì. I lavori in coda nel processo si perdono con un riavvio, come prima.
 
 ## 6. Ordine di costruzione
 

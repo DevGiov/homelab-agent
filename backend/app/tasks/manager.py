@@ -60,7 +60,7 @@ from app.agent.stream_session import StreamSession, create_session, current_sess
 from app.channels.base import VOICE
 from app.core import runtime_settings
 from app.devices import origin
-from app.llm import providers
+from app.llm import gpu_reservation, providers
 from app.memory import thread_store
 from app.observability.turns import observe_turn
 from app.projects import execution as project_execution
@@ -221,7 +221,7 @@ class TaskManager:
                     continue
                 local = self._is_local(task)
                 if local:
-                    if local_busy:
+                    if local_busy or gpu_reservation.postpones(task["provider"]):
                         continue
                     local_busy = True
                 else:
@@ -552,6 +552,8 @@ class TaskManager:
         while not self._watch_stop.wait(interval):
             try:
                 self.expire_waiting()
+                # Un task rimandato per un gioco riparte da qui: la fine della partita non avvisa nessuno
+                self.schedule()
             except Exception as e:
                 logger.error(f"Controllo della scadenza delle approvazioni dei task non riuscito: {e}", exc_info=True)
             try:

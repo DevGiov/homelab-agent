@@ -14,7 +14,7 @@ from app.agent.tool_images import TurnImages
 from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
-from app.llm import costs, roles
+from app.llm import costs, gpu_reservation, roles
 from app.llm.providers import (
     STOP_STREAM,
     LLMProvider,
@@ -27,6 +27,8 @@ from app.llm.providers import (
 from app.llm.reasoning import Level, interleaved_for, resolve
 from app.security import provider_grant
 from app.security.flows import Destination, Label, Tag, can_flow, join
+from app.tasks import gate
+from app.users import roles as user_roles
 
 logger = logging.getLogger("graph")
 
@@ -57,13 +59,14 @@ class LLMCallFailed(LLMUnavailableError):
 
 FALLBACK_LABEL = "label"
 FALLBACK_BUDGET = "budget"
+FALLBACK_GPU = "gpu"
 
 
 @dataclass(frozen=True)
 class ProviderChoice:
     provider: LLMProvider
     model: Optional[str]  # None = il modello predefinito del provider
-    fallback: Optional[str] = None  # `label` o `budget` se la scelta è un ripiego sul provider di ripiego, altrimenti None
+    fallback: Optional[str] = None  # `label` o `budget` se si è passati al provider di ripiego, `gpu` se dal locale a un cloud
     origin: Optional[str] = None  # il nome del provider da cui si è ripiegato
 
 
@@ -115,6 +118,8 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
     1. l'etichetta dei dati (`tag`) supera il livello effettivo del provider del turno: motivo `label`;
     2. altrimenti, la spesa del mese ha raggiunto il tetto del provider o quello totale: motivo `budget`.
 
+    Nel verso opposto, se un gioco occupa la GPU del modello locale: motivo `gpu` (`_while_gpu_is_busy`).
+
     Se il provider del turno è già quello di ripiego non cambia nulla: l'etichetta troppo alta per lui resta un
     `FlowDenied` di `LLMProvider.chat`, l'ultima guardia. Nessuno dei due motivi vale se l'utente ha chiesto proprio
     questa risposta al provider scelto (app.security.provider_grant). Lo stesso se il ripiego non si può usare: per l'etichetta la
@@ -135,7 +140,7 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
     fallback_name = fallback_provider_name()
     # Solo i provider veri: un'altra cosa passata al posto di un provider (nei test) non ha nome né livello
     if not isinstance(provider, LLMProvider) or provider.name == fallback_name:
-        return ProviderChoice(provider, model)
+        return _while_gpu_is_busy(provider, model, tag, allow_fallback)
     reason = None
     if not can_flow(tag, provider_grant.call_destination(provider.name, provider.destination(), tag)).allowed:
         reason = FALLBACK_LABEL
@@ -163,6 +168,35 @@ def choose_provider(model: Optional[str], tag: Tag, provider: Optional[LLMProvid
     return ProviderChoice(local, None, reason, provider.name)
 
 
+def _user_turn() -> bool:
+    """La chiamata serve a un turno che l'utente sta aspettando: non a un task, al lavoro in background o a un ospite."""
+    sess = current_session_var.get()
+    return sess is not None and sess.is_active() and gate.task_id_var.get() is None and user_roles.current() is None
+
+
+def _while_gpu_is_busy(provider: LLMProvider, model: Optional[str], tag: Tag, allow_fallback: bool) -> ProviderChoice:
+    """Un gioco occupa la GPU: il turno dell'utente passa a un cloud, se può ricevere questi dati e non ha raggiunto il
+    tetto. Altrimenti si ferma dicendo perché. Il resto (background, task, ospiti, revisore) resta sul locale, che
+    rifiuta col motivo del watchdog: niente spesa che l'utente non vede."""
+    if not allow_fallback or not _user_turn() or not gpu_reservation.blocks(provider, model):
+        return ProviderChoice(provider, model)
+    busy = (gpu_reservation.current() or {}).get("message") or "GPU occupata"
+    cloud = gpu_reservation.cloud()
+    if cloud is None:
+        raise LLMUnavailableError(f"{busy}, e non c'è un modello cloud attivo che possa rispondere intanto.")
+    if not can_flow(tag, cloud.destination()).allowed:
+        raise LLMUnavailableError(f"{busy}. Questa richiesta usa dati che '{cloud.name}' non può ricevere: riprova alla fine della partita.")
+    try:
+        over = costs.ceiling_reached(cloud.name)
+    except Exception as e:
+        logger.warning(f"Tetto di spesa di '{cloud.name}' non verificabile: {e}")
+        over = True
+    if over:
+        raise LLMUnavailableError(f"{busy}, e '{cloud.name}' ha raggiunto il tetto di spesa: riprova alla fine della partita.")
+    logger.info(f"GPU occupata: chiamata a '{provider.name}' passata a '{cloud.name}'")
+    return ProviderChoice(cloud, None, FALLBACK_GPU, provider.name)
+
+
 def recall_destination() -> Optional[Destination]:
     """La destinazione che limita la memoria richiamata dal turno (design 9.7): quella del provider del turno, con la
     stessa regola di `choose_provider`, se non può ricevere `private`. None se il provider riceve tutto (il provider di
@@ -171,8 +205,14 @@ def recall_destination() -> Optional[Destination]:
         provider = get_provider()
     except ProviderUnavailableError:
         return None
-    if not isinstance(provider, LLMProvider) or provider.name == fallback_provider_name():
+    if not isinstance(provider, LLMProvider):
         return None
+    if provider.name == fallback_provider_name():
+        # Con la GPU occupata risponde un cloud: la memoria che non può ricevere fermerebbe il turno
+        cloud = gpu_reservation.cloud() if _user_turn() and gpu_reservation.blocks(provider, None) else None
+        if cloud is None:
+            return None
+        provider = cloud
     destination = provider.destination()
     return destination if destination.clearance < Label.PRIVATE else None
 

@@ -267,7 +267,7 @@ def test_the_fallback_cannot_be_disabled_or_deleted(client):
     assert "llamacpp" in providers.registered_provider_names()
     _private_backup(client)
     assert client.put("/v1/providers/settings", json={"fallback_provider": "riserva"}).json() == {
-        "default_provider": "llamacpp", "fallback_provider": "riserva"}
+        "default_provider": "llamacpp", "fallback_provider": "riserva", "busy_provider": ""}
     assert providers.fallback_provider_name() == "riserva"
     for res in (client.delete("/v1/providers/riserva"), client.patch("/v1/providers/riserva", json={"enabled": False}),
                 client.put("/v1/providers/riserva/clearance", json={"level": "internal"})):
@@ -566,7 +566,7 @@ def test_the_connection_test_reports_only_status_time_and_count(client):
 def test_fixed_routes_are_not_shadowed_by_the_provider_routes(client):
     assert set(client.get("/v1/providers/costs").json()) == {"prices", "ceilings", "spend", "reached"}
     assert client.put("/v1/providers/settings", json={}).json() == {"default_provider": "llamacpp",
-                                                                    "fallback_provider": "llamacpp"}
+                                                                    "fallback_provider": "llamacpp", "busy_provider": ""}
     assert client.put("/v1/providers/ceilings/total", json={"monthly_usd": 3}).json() == {"scope": "total", "monthly_usd": 3}
     assert client.put("/v1/providers/ceilings/llamacpp", json={"monthly_usd": 2}).json()["scope"] == "llamacpp"
     assert client.delete("/v1/providers/ceilings/total").json() == {"scope": "total", "deleted": True}
@@ -652,3 +652,9 @@ def test_no_agent_tool_can_reach_the_provider_settings():
     # E nessun tool del catalogo porta il nome di queste API
     from app.security.flows import _TOOL_FLOWS
     assert not [t for t in _TOOL_FLOWS if "provider" in t or "settings" in t or "metamcp" in t]
+
+
+def test_the_provider_used_while_the_gpu_is_busy_must_be_a_cloud(client):
+    assert client.put("/v1/providers/settings", json={"busy_provider": "llamacpp"}).json()["detail"]["code"] == "busy_provider"
+    assert client.put("/v1/providers/settings", json={"busy_provider": "inesistente"}).status_code == 404
+    assert client.put("/v1/providers/settings", json={"busy_provider": ""}).json()["busy_provider"] == ""

@@ -289,7 +289,8 @@ def _ui_names(conn: sqlite3.Connection) -> List[str]:
 def _read_settings(conn: sqlite3.Connection) -> Dict[str, str]:
     stored = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM provider_settings")}
     return {"default_provider": stored.get("default_provider", providers.DEFAULT_PROVIDER),
-            "fallback_provider": stored.get("fallback_provider", providers.DEFAULT_PROVIDER)}
+            "fallback_provider": stored.get("fallback_provider", providers.DEFAULT_PROVIDER),
+            "busy_provider": stored.get("busy_provider", "")}
 
 
 # --- La configurazione risolta --------------------------------------------------------------------------
@@ -454,7 +455,7 @@ def load_all() -> None:
         current = _read_settings(conn)
         for name, row in _all(conn):
             _rebuild(name, resolve(name, row))
-    providers.set_provider_settings(current["default_provider"], current["fallback_provider"])
+    providers.set_provider_settings(**current)
     providers.mark_loaded()
 
 
@@ -501,7 +502,7 @@ def list_view() -> Dict[str, Any]:
     healths = _parallel(_health_of, resolved)
     return {"providers": [_view(r, h, current) for r, h in zip(resolved, healths, strict=True)],
             "default_provider": current["default_provider"], "fallback_provider": current["fallback_provider"],
-            "can_store_secrets": secret_box.can_seal()}
+            "busy_provider": current["busy_provider"], "can_store_secrets": secret_box.can_seal()}
 
 
 def provider_view(name: str) -> Dict[str, Any]:
@@ -763,17 +764,28 @@ def set_clearance(name: str, level: str, confirm: bool) -> Dict[str, Any]:
     return provider_view(name)
 
 
-def update_settings(default_provider: Optional[str] = None, fallback_provider: Optional[str] = None) -> Dict[str, str]:
-    """Provider predefinito e di ripiego: devono esistere ed essere utilizzabili; il ripiego, con livello `private`."""
+SETTING_NAMES = {"default_provider": "il predefinito", "fallback_provider": "il ripiego",
+                 "busy_provider": "quello usato mentre la GPU è occupata"}
+
+
+def update_settings(default_provider: Optional[str] = None, fallback_provider: Optional[str] = None,
+                    busy_provider: Optional[str] = None) -> Dict[str, str]:
+    """Provider predefinito e di ripiego: devono esistere ed essere utilizzabili; il ripiego, con livello `private`.
+    `busy_provider`: il cloud che risponde mentre un gioco occupa la GPU; vuoto lo sceglie da solo."""
     with _LOCK, _connect() as conn:
         current = _read_settings(conn)
-        for key, name in (("default_provider", default_provider), ("fallback_provider", fallback_provider)):
+        for key, name in (("default_provider", default_provider), ("fallback_provider", fallback_provider), ("busy_provider", busy_provider)):
             if name is None:
+                continue
+            if key == "busy_provider" and not name:
+                current[key] = ""
                 continue
             r = resolve(name, _read_row(conn, name))
             if r.unavailable:
                 raise _conflict("provider_disabled", f"Il provider '{name}' {r.unavailable}: non può essere "
-                                                     f"{'il predefinito' if key == 'default_provider' else 'il ripiego'}.")
+                                                     f"{SETTING_NAMES[key]}.")
+            if key == "busy_provider" and not r.cloud:
+                raise _conflict("busy_provider", f"'{name}' non è un provider cloud: durante il gioco non potrebbe rispondere.")
             if key == "fallback_provider" and r.effective < Label.PRIVATE:
                 raise _conflict("fallback_provider", f"Il ripiego deve poter ricevere dati private: '{name}' ha "
                                                      f"livello {r.effective.key}.")
@@ -783,7 +795,7 @@ def update_settings(default_provider: Optional[str] = None, fallback_provider: O
             conn.execute("INSERT INTO provider_settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key)"
                          " DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at", (key, value, now))
         conn.commit()
-        providers.set_provider_settings(current["default_provider"], current["fallback_provider"])
+        providers.set_provider_settings(**current)
     _audit("settings", "*", dict(current))
     return current
 

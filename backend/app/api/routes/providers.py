@@ -20,7 +20,7 @@ from app.api.schemas import (
     ProviderModelsResponse,
     SpendCeilingRequest,
 )
-from app.llm import costs, provider_config, providers
+from app.llm import costs, gpu_reservation, provider_config, providers
 from app.llm.preload import preload
 from app.llm.provider_config import ProviderConfigError
 from app.llm.providers import (
@@ -65,6 +65,7 @@ class ClearanceRequest(BaseModel):
 class ProviderSettingsRequest(BaseModel):
     default_provider: Optional[str] = None
     fallback_provider: Optional[str] = None
+    busy_provider: Optional[str] = None
 
 
 def _error(e: ProviderConfigError) -> HTTPException:
@@ -94,8 +95,14 @@ def create_provider(req: CreateProviderRequest):
 
 @router.put("/v1/providers/settings", dependencies=AUTH)
 def update_provider_settings(req: ProviderSettingsRequest):
-    """Provider predefinito e provider di ripiego."""
-    return _call(provider_config.update_settings, req.default_provider, req.fallback_provider)
+    """Provider predefinito, provider di ripiego e provider cloud da usare mentre un gioco occupa la GPU."""
+    return _call(provider_config.update_settings, req.default_provider, req.fallback_provider, req.busy_provider)
+
+
+@router.get("/v1/models/gpu", dependencies=AUTH)
+def get_gpu():
+    """Se un gioco occupa la GPU dei modelli locali, e quale modello cloud risponde intanto."""
+    return gpu_reservation.view()
 
 
 # --- Costi: prezzi dei modelli e tetti di spesa ---

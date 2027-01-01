@@ -61,7 +61,7 @@ export const ProvidersTab: React.FC = () => {
     load();
   }, [load]);
 
-  const changeSettings = async (change: { default_provider?: string; fallback_provider?: string }) => {
+  const changeSettings = async (change: { default_provider?: string; fallback_provider?: string; busy_provider?: string }) => {
     try {
       await setProviderSettings(change);
       notify('success', 'Impostazioni salvate.');
@@ -75,6 +75,7 @@ export const ProvidersTab: React.FC = () => {
   // Il ripiego deve poter ricevere dati privati ed essere attivo (5.8.3)
   const fallbackChoices = providers.filter((p) => p.enabled && p.clearance.effective === 'private');
   const defaultChoices = providers.filter((p) => p.enabled && p.configured);
+  const cloudChoices = defaultChoices.filter((p) => p.cloud);
 
   const withCurrent = <T extends { name: string }>(choices: T[], current: string | undefined, all: T[]) =>
     current && !choices.some((p) => p.name === current) ? [...choices, ...all.filter((p) => p.name === current)] : choices;
@@ -190,6 +191,27 @@ export const ProvidersTab: React.FC = () => {
                   Riceve le chiamate rimandate per l'etichetta dei dati o per il tetto. Deve essere attivo e ricevere dati privati.
                 </p>
               </div>
+              {cloudChoices.length > 0 && (
+                <div className="stack-y-1">
+                  <label htmlFor={`${selectsId}-busy`} className="block text-xs font-medium text-fg-muted">
+                    Con la GPU occupata da un gioco
+                  </label>
+                  <select
+                    id={`${selectsId}-busy`}
+                    value={data.busy_provider}
+                    onChange={(e) => changeSettings({ busy_provider: e.target.value })}
+                    className={`${inputClass} cursor-pointer`}
+                  >
+                    <option value="" className="bg-panel text-fg">Automatico</option>
+                    {withCurrent(cloudChoices, data.busy_provider, providers).map((p) => (
+                      <option key={p.name} value={p.name} className="bg-panel text-fg">
+                        {p.display_name}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-fg-muted">Risponde in chat al posto del modello locale, entro il suo livello e il tetto di spesa.</p>
+                </div>
+              )}
             </div>
           </div>
         </>

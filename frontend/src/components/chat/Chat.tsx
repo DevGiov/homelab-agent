@@ -10,6 +10,7 @@ import { useChatOptions } from '../../hooks/useChatOptions';
 import { useConversationChoices, type ConversationChoices } from '../../hooks/useConversationChoices';
 import { useConversationModes } from '../../hooks/useConversationModes';
 import { MemoryBanner } from './MemoryBanner';
+import { GpuBanner } from './GpuBanner';
 import { useImageAttachments } from '../../hooks/useImageAttachments';
 import { useConfirm } from '../../hooks/useConfirm';
 import { improveRequest } from '../../api/brief';
@@ -348,6 +349,7 @@ export const Chat: React.FC<ChatProps> = ({
       )}
 
       <MemoryBanner modes={memory.controls} />
+      <GpuBanner />
 
       <ChatHeader
         title={title}
