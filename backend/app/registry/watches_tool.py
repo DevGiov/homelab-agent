@@ -49,7 +49,7 @@ class WatchesRegistry(BaseToolRegistry):
                 "above": {"type": "number", "description": "Avvisa se `field` è sopra questo numero."},
                 "currency": {"type": "string", "description": "La valuta del limite, solo se l'utente ne dice una che non è l'euro: «USD»."},
                 "condition": {"type": "string", "description": "Solo se serve altro che la ricerca e il numero non dicono, in parole: "
-                                                               "«in buone condizioni». Necessaria per uno stato o una previsione: "
+                                                               "«in buone condizioni», anche se si capisce solo dalle foto di un annuncio. Necessaria per uno stato o una previsione: "
                                                                "«prevista neve». Vuota: conta ogni novità."},
                 "every_hours": {"type": "number", "description": "Ogni quante ore controllare, solo se l'utente lo dice."},
                 "days": {"type": "integer", "description": f"Per quanti giorni, solo se l'utente lo dice (di base {service.DAYS})."},

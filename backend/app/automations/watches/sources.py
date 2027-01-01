@@ -56,7 +56,7 @@ def reads_only(tool: str) -> bool:
             and not policy.leaves_trace(tool))
 
 
-def _catalog() -> Dict[str, Dict[str, Any]]:
+def catalog() -> Dict[str, Dict[str, Any]]:
     from app.registry.manager import get_registry_manager  # il registry importa gli avvisi
 
     return {t["name"]: t for t in get_registry_manager().get_tools_for_mode(REGISTRIES)}
@@ -65,10 +65,10 @@ def _catalog() -> Dict[str, Dict[str, Any]]:
 def check(tool: str, args: Mapping[str, Any]) -> str:
     """Lo strumento c'è, legge soltanto e accetta questi argomenti. Restituisce l'impronta del server che lo offre: se
     cambia, dietro lo stesso nome c'è un altro servizio. Solleva `SourceProblem`."""
-    catalog = _catalog()
-    entry = catalog.get(tool)
+    offered = catalog()
+    entry = offered.get(tool)
     if entry is None:
-        meant = [name for name in catalog if name.endswith(f"__{tool}")] if tool else []
+        meant = [name for name in offered if name.endswith(f"__{tool}")] if tool else []
         hint = f" Il nome completo è `{meant[0]}`." if len(meant) == 1 else ""
         raise SourceProblem(f"lo strumento `{tool}` non c'è.{hint}", gone=True)
     if policy.tool_setting(tool).risk == "blocked":
@@ -91,7 +91,7 @@ def check(tool: str, args: Mapping[str, Any]) -> str:
 def newest_first(tool: str, args: Mapping[str, Any]) -> Dict[str, Any]:
     """Gli argomenti con l'ordine dal più recente, se lo strumento lo ha: un elenco è corto, e una novità ordinata per prezzo
     o per pertinenza può restarne fuori."""
-    properties = (_catalog().get(tool, {}).get("parameters") or {}).get("properties")
+    properties = (catalog().get(tool, {}).get("parameters") or {}).get("properties")
     choices = ((properties.get("sort") if isinstance(properties, Mapping) else None) or {}).get("enum") or []
     newest = next((c for c in NEWEST if c in choices), None)
     return {**args, "sort": newest} if newest else dict(args)

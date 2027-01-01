@@ -64,7 +64,7 @@ class Model:
     def __init__(self):
         self.fits, self.calls, self.failure = (lambda text: True), [], None
 
-    def __call__(self, what, condition, text, *, seconds):
+    def __call__(self, what, condition, text, *, seconds, opener=None):
         self.calls.append(text)
         if self.failure:
             raise self.failure

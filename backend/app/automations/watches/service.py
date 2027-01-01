@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from app.automations.watches import judge, notice, quiet, sources, store
+from app.automations.watches import detail, judge, notice, quiet, sources, store
 from app.automations.watches.items import (
     EMPTY,
     LIST,
@@ -45,6 +45,7 @@ CREATION_JUDGE_SECONDS = 30.0
 BY_HAND_JUDGE_SECONDS = 20.0
 CHECKS_PER_TICK = 10
 JUDGED_PER_CHECK = 8
+OPENED_PER_CHECK = 4  # voci da aprire: sono richieste in più alla fonte
 INVALID_ANSWERS = 3
 SILENT_SOURCE = timedelta(days=3)
 SHOWN = 10
@@ -360,14 +361,24 @@ def _tell_state(watch: Mapping[str, Any], why: str, now: datetime, value: Option
 
 def _settle_pending(watch: Dict[str, Any], now: datetime, seconds: float) -> bool:
     """Il giudizio del modello su ciò che aspetta, una voce per volta e al più `JUDGED_PER_CHECK`, in `seconds` in tutto. False
-    se ne resta: si riprova tra poco, senza richiamare la fonte. Una risposta non valida conta solo per la sua voce."""
-    ends, blocked = time.monotonic() + seconds, False
+    se ne resta: si riprova tra poco, senza ripetere la ricerca. Una risposta non valida conta solo per la sua voce."""
+    ends, blocked, opened = time.monotonic() + seconds, False, 0
+
+    def counted(opener: judge.Opener) -> judge.Opener:
+        def run(sees: bool) -> Optional[judge.Opened]:
+            nonlocal opened
+            opened += 1
+            return opener(sees)
+        return run
+
     for item in store.items(watch["id"], store.PENDING, JUDGED_PER_CHECK):
         left = ends - time.monotonic()
-        if left <= 0:
+        if left <= 0 or opened >= OPENED_PER_CHECK:
             break
+        opener = detail.opener(watch, item["key"])
         try:
-            fits, why = judge.judge(watch["what"], watch["condition"], item["data"], seconds=left)
+            fits, why = judge.judge(watch["what"], watch["condition"], item["data"], seconds=left,
+                                    opener=counted(opener) if opener else None)
         except judge.NotJudged as e:
             attempts = item["attempts"] + (not e.waiting)
             store.tried(watch["id"], item["key"], now, attempts, store.UNJUDGED if attempts >= INVALID_ANSWERS else store.PENDING)

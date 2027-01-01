@@ -7,7 +7,7 @@ privati la chiamata fallisce, e nessun altro la riceve."""
 import ipaddress
 import logging
 import socket
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional
 
 import httpx
 
@@ -73,10 +73,10 @@ def guarded(text: str) -> str:
 
 def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str] = None, max_tokens: int,
         max_retries: int = 1, aborted: Callable[[], bool] = lambda: False, safety: str = SAFETY,
-        tag: flows.Tag = TAG) -> Optional[Any]:
+        tag: flows.Tag = TAG, images: Optional[List[str]] = None) -> Optional[Any]:
     """Una chiamata strutturata; None se la risposta non è valida, un'eccezione se la chiamata non riesce. `model`: solo
     per le valutazioni e gli avvisi (senza, vale il modello del ruolo o il predefinito del provider locale). `aborted`: chi aspetta il
-    modello rinuncia. `safety` e `tag`: per chi usa la stessa strada con altri testi (gli avvisi). L'output del modello non
+    modello rinuncia. `safety` e `tag`: per chi usa la stessa strada con altri testi (gli avvisi); `images`: le foto da guardare, come data URL. L'output del modello non
     va nei log."""
     name = providers.fallback_provider_name()
     provider = providers.get_provider(name)
@@ -89,6 +89,6 @@ def ask(prompt: str, system: str, schema: Any, *, role: str, model: Optional[str
         with providers.use_provider(name):
             return llm_calls.call_llm_structured(prompt, f"{system}\n\n{safety}", schema, max_tokens=max_tokens,
                                                  temperature=0.0, max_retries=max_retries, model=model,
-                                                 reasoning_phase=None, tag=tag, role=role, log_output=False)
+                                                 reasoning_phase=None, images=images, tag=tag, role=role, log_output=False)
     finally:
         gate.background_var.reset(token)

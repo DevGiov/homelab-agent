@@ -38,6 +38,7 @@ ogni minuto: c'è una chiamata a voce? → si salta
   chiamata → errore? si riprova più tardi, «non controllato»
   codice: che cosa è nuovo, e il numero ci sta?
   modello locale: la condizione a parole, solo su ciò che resta
+    il testo non basta? → apre la voce (descrizione intera e prime foto) e giudica di nuovo
   un messaggio solo per tutte le novità (nelle ore di silenzio solo le allerte; il resto aspetta)
 ```
 
@@ -60,6 +61,8 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 * **Fallisce dalla parte prudente.** Fonte che non risponde, nessuna fonte attiva, bollettino scaduto, elenco che non si legge, più di 5000 voci, un numero che nessuna voce ha, una pagina troppo lunga per la condizione, modello non raggiungibile: «non controllato, riprovo», mai «niente di nuovo» e mai un avviso. Le voci in attesa del modello restano salvate: si giudicano dopo, senza interrogare di nuovo la fonte.
 * **Risposta del modello non valida:** conta solo per quella voce. Dopo tre volte la voce è «non valutabile» e si vede così nella pagina; se cambia, si riprova. Una voce che non riesce passa in fondo alla fila: non ferma le altre.
 * Di una voce il modello legge prima il titolo e i numeri, poi i testi, con i lunghi accorciati. Una pagina lunga si legge a pezzi (fino a 26.500 caratteri).
+* **Quando il testo non basta** (un titolo generico, il seriale solo nelle foto) il modello lo dice, e il codice apre quella voce: descrizione intera e fino a 4 foto, se il modello caricato vede le immagini. Il secondo giudizio vale. Serve uno strumento di dettaglio gemello di quello di ricerca (`…_search` e `…_get`, dello stesso server, con gli argomenti `ref` e `photos`): oggi annunci e alloggi di Scout. Se il testo basta, in un senso o nell'altro, non si apre niente.
+* **Una voce che non si apre** (la fonte non risponde) non è un no: si riprova come per una risposta non valida, e dopo tre volte è «non valutabile». Codice: `detail.py`.
 * Ciò che si è già visto si dimentica dopo 60 giorni che la fonte non lo mostra più.
 
 ## 4. Limiti
@@ -74,7 +77,7 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 
 * Fino al 10% di ritardo a caso su ogni intervallo. Dopo un errore si riprova dopo un'ora, poi due, quattro…, mai prima del minimo della fonte e mai oltre l'intervallo.
 * 5 messaggi al giorno per avviso, contati nel giorno in cui partono: il resto aspetta il giorno dopo, in un messaggio solo, senza attendere il controllo successivo. Se l'avviso scade o si ferma, ciò che è pronto si manda prima, fuori dal limite.
-* 8 voci giudicate per controllo; le altre dopo 5 minuti, senza richiamare la fonte.
+* 8 voci giudicate per controllo; le altre dopo 5 minuti, senza ripetere la ricerca. Di queste se ne aprono al più 4 per volta: sono richieste in più alla fonte.
 * Scadenza: 90 giorni se non si dice altro, al massimo un anno; la dice la risposta e si rinnova dalla pagina. 30 avvisi attivi al massimo.
 * «Controlla adesso»: non prima di 15 minuti dall'ultimo controllo per fonti non ufficiali e ricerca web, 1 minuto per il resto.
 * **Modello:** solo quello già caricato sul server di casa, con la precedenza più bassa (`tasks.gate`). Non se ne carica e non se ne toglie mai uno: se non ce n'è, o se cambia mentre si aspetta, si riprova dopo 5 minuti. Dopo 12 ore di attesa l'utente lo sa, una volta.
@@ -104,6 +107,7 @@ Un controllo alla volta, in tutto il servizio (`service.LOCK`). «Controlla ades
 * **L'etichetta** è quella del turno. Se viene solo dai ricordi richiamati e il modello locale verifica che il testo non li rivela (design della sensibilità, 9.8), vale quella senza ricordi: altrimenti ogni messaggio su Telegram sarebbe trattenuto.
 * **Il messaggio** lo scrive il codice. I testi della fonte sono tra virgolette, senza formattazione, indirizzi, menzioni o caratteri invisibili, accorciati; il link ha per nome il sito a cui porta; l'ultima riga dice che titoli e link vengono dalla fonte. Esce da `hub.notify`, con l'etichetta di argomenti e risultato: oltre il livello del canale arriva solo «Un tuo avviso ha trovato qualcosa di nuovo». Non entra in nessuna conversazione: l'agente non lo legge.
 * **Il giudizio del modello** riceve i risultati come contenuto non attendibile e può solo dire quali voci vanno bene. Ogni voce ha una chiamata sua: un annuncio che gli dà ordini può far segnalare o tacere solo sé stesso.
+* **Aprire una voce** non era nella chiamata approvata, quindi non usa quel permesso: lo strumento di dettaglio deve essere di sola lettura, e se chiede una conferma o i dati dell'avviso non possono andarci non si apre (resta il giudizio sul testo). Riceve solo il riferimento che la fonte ha dato. Le foto sono contenuto non attendibile come il testo.
 * **Un errore di `watch_create` che cita la fonte** (la prova non riuscita, i nomi dei campi) è contenuto non attendibile come un risultato.
 * **Solo l'amministratore.** Le route rifiutano gli ospiti, e nessun ruolo può avere questi strumenti (`grants.nature`).
 * **Log:** nome dello strumento ed esito, mai argomenti o risultati. L'audit registra ogni controllo come le altre chiamate (modalità `watch`).
@@ -137,6 +141,8 @@ Gruppo `watches`. Annullamento: un avviso creato si elimina, uno fermato riparte
 7. La conferma alla creazione resta (utente, 31/12/2026).
 8. Un prezzo che scende ancora dopo essere stato segnalato tace (utente, 31/12/2026).
 9. La creazione dalla pagina aspetta di vedere se serve: per ora solo in chat (utente, 31/12/2026).
+10. L'avviso guarda le foto quando il testo non basta (utente, 01/01/2027).
+11. I terremoti di notte aspettano le 9 (utente, 01/01/2027).
 
 ## 9. Decisioni aperte, per l'utente
 
