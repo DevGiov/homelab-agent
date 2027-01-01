@@ -10,6 +10,7 @@ from typing import Any, Optional, Tuple
 
 MODEL_UNAVAILABLE = "model_unavailable"  # il modello non è disponibile per l'account (HTTP 403 del cloud)
 PARAMETER_REJECTED = "parameter_rejected"  # il modello non accetta un parametro della richiesta (HTTP 400 con `param`)
+GPU_BUSY = "gpu_busy"  # un gioco occupa la GPU e nessun cloud può rispondere
 OVERLOADED = "overloaded"  # sovraccarico, limite di richieste, timeout, rete: riprovare può bastare
 SERVER_ERROR = "server_error"  # il server ha fallito a metà dello stream: il provider riprova una volta
 
@@ -83,9 +84,11 @@ def stream_error(error: Any) -> Tuple[str, Optional[str]]:
 
 def user_message(kind: Optional[str], reason: str) -> str:
     """La frase in chat per un errore del modello, secondo la sua classe: un modello non abilitato o un parametro
-    rifiutato non si risolvono riprovando."""
+    rifiutato non si risolvono riprovando. Con la GPU occupata il motivo dice già tutto (app.agent.llm_calls)."""
     if kind == MODEL_UNAVAILABLE:
         return f"Il modello scelto non è abilitato sull'account ({reason}). Scegli un altro modello dal selettore e riprova."
+    if kind == GPU_BUSY:
+        return reason
     if kind == PARAMETER_REJECTED:
         return f"Il modello ha rifiutato un parametro della richiesta ({reason}). Riprova, oppure scegli un altro modello."
     return f"Il modello non ha completato la richiesta ({reason}). Riprova tra poco."

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from app.agent import background_gate, llm_calls
 from app.agent.stream_session import StreamSession, current_session_var
 from app.llm import costs, gpu_reservation, model_availability, providers
+from app.llm.llm_errors import user_message
 from app.llm.providers import CloudOpenAIProvider, LLMUnavailableError, OpenAICompatProvider
 from app.security.flows import PUBLIC_TAG, Label, Tag
 from app.tasks import gate
@@ -65,6 +66,8 @@ def test_private_data_never_goes_to_the_cloud(world):
     with pytest.raises(LLMUnavailableError, match="non può ricevere") as error:
         llm_calls.choose_provider("grande", PRIVATE_TAG)
     assert MESSAGE in str(error.value)
+    # In chat arriva così com'è: «riprova tra poco» direbbe una cosa falsa
+    assert user_message(error.value.kind, str(error.value)) == str(error.value)
 
 
 def test_the_spending_ceiling_holds(world):

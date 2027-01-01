@@ -14,7 +14,7 @@ from app.agent.tool_images import TurnImages
 from app.agent.turn_reasoning import service_level
 from app.core import image_utils
 from app.core.text_utils import strip_thinking
-from app.llm import costs, gpu_reservation, roles
+from app.llm import costs, gpu_reservation, llm_errors, roles
 from app.llm.providers import (
     STOP_STREAM,
     LLMProvider,
@@ -183,16 +183,16 @@ def _while_gpu_is_busy(provider: LLMProvider, model: Optional[str], tag: Tag, al
     busy = (gpu_reservation.current() or {}).get("message") or "GPU occupata"
     cloud = gpu_reservation.cloud()
     if cloud is None:
-        raise LLMUnavailableError(f"{busy}, e non c'è un modello cloud attivo che possa rispondere intanto.")
+        raise LLMCallFailed(f"{busy}, e non c'è un modello cloud attivo che possa rispondere intanto.", llm_errors.GPU_BUSY)
     if not can_flow(tag, cloud.destination()).allowed:
-        raise LLMUnavailableError(f"{busy}. Questa richiesta usa dati che '{cloud.name}' non può ricevere: riprova alla fine della partita.")
+        raise LLMCallFailed(f"{busy}. Questa richiesta usa dati che '{cloud.name}' non può ricevere: riprova alla fine della partita.", llm_errors.GPU_BUSY)
     try:
         over = costs.ceiling_reached(cloud.name)
     except Exception as e:
         logger.warning(f"Tetto di spesa di '{cloud.name}' non verificabile: {e}")
         over = True
     if over:
-        raise LLMUnavailableError(f"{busy}, e '{cloud.name}' ha raggiunto il tetto di spesa: riprova alla fine della partita.")
+        raise LLMCallFailed(f"{busy}, e '{cloud.name}' ha raggiunto il tetto di spesa: riprova alla fine della partita.", llm_errors.GPU_BUSY)
     logger.info(f"GPU occupata: chiamata a '{provider.name}' passata a '{cloud.name}'")
     return ProviderChoice(cloud, None, FALLBACK_GPU, provider.name)
 
