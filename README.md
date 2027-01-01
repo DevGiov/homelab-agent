@@ -19,7 +19,7 @@ Agente AI autonomo per la gestione dell'infrastruttura Proxmox VE con orchestraz
   - Controlli real-time di pausa, ripresa e interruzione (`/v1/threads/{id}/control`).
   - Tracciamento separato di token di reasoning, token di contenuto e metriche prestazionali (tok/s, latenza).
 - **Architettura Universale a Registry Estendibili**:
-  - Separazione per domini: `mcp` (server MCP: MetaMCP e quelli registrati dalla UI), `web` (ricerca), `code` (sandbox), `memory` (fatti della memoria a lungo termine e knowledge base), `vision` (ispezione immagini).
+  - Separazione per domini: `mcp` (server MCP: MetaMCP e quelli registrati dalla UI), `web` (ricerca), `code` (sandbox), `memory` (fatti della memoria a lungo termine e knowledge base), `vision` (un'immagine di una pagina web o caricata, mostrata al modello del turno).
   - Nessuna scissione rigida: integrazione trasparente con futuri server MCP.
 - **Motore di Rollback Transazionale (Saga Pattern & WAL)**:
   - Registrazione anticipata su Write-Ahead Log prima dell'esecuzione.
@@ -91,7 +91,7 @@ Sostituito il vecchio sistema di rollback hardcoded con un motore generale e tra
 
 - **Tier 1 — In-Context Memory**: Sliding window adattiva degli ultimi messaggi con summary incrementale via LLM per conversazioni lunghe.
 - **Tier 2 — Fatti ed entità**: a fine turno l'agente estrae i fatti da ricordare con le entità che citano (una chiamata a output vincolato); sono salvati in `sqlite-vec` (distanza coseno, embedding multilingua `fastembed`) e consultabili, modificabili e collegati per entità nella vista **Memoria**.
-- **Tier 3 — Knowledge base**: documenti .md, .txt, .pdf divisi in passaggi e cercati per significato.
+- **Tier 3 — Knowledge base**: documenti .md, .txt, .pdf e foto divisi in passaggi e cercati per significato. Le pagine scansionate e le foto le trascrive in sottofondo il modello locale, che deve vedere le immagini (`app/memory/scans.py`); ogni passaggio dice la pagina e se viene da un'immagine.
 - **Tier 4 — Cross-Session SQLite Persistence**: `thread_store.py` e `checkpoints.db` con persistenza completa di messaggi, immagini base64, titoli e metadati.
 
 ---
