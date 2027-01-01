@@ -131,6 +131,26 @@ def _guarded(tool_name: str, text: str) -> str:
     return text
 
 
+def _fit(texts: List[str], limit: int) -> List[str]:
+    """I risultati del turno entro `limit` caratteri in tutto: i corti restano interi e i lunghi si dividono il posto che
+    avanza. Tagliare in coda al testo unito farebbe sparire tutto ciò che viene dopo un risultato enorme."""
+    share, left = limit, limit
+    for n, size in enumerate(sorted(map(len, texts))):
+        share = left // (len(texts) - n)
+        if size > share:
+            break
+        left -= size
+    else:
+        return list(texts)
+    return [text if len(text) <= share else _cut(text, share) for text in texts]
+
+
+def _cut(text: str, limit: int) -> str:
+    """L'inizio di un risultato, che dice di essere tagliato; il delimitatore di contenuto non fidato resta chiuso."""
+    closing = f"\n{GUARD_CLOSE}" if text.endswith(GUARD_CLOSE) else ""
+    return f"{text[:limit]}{closing}\n... [result truncated to {limit} of {len(text)} characters]"
+
+
 # Il tag di linguaggio è una parola seguita da un a capo (o `json`): in ```docker_ps``` la parola è il contenuto
 _CODE_BLOCK = re.compile(r"```(?:json\b|[\w-]+\n)?\s*(.*?)\s*(?:```|$)", re.S)
 _CALL_KEYS = {"tool", "tool_name", "function", "arguments", "parameters"}
@@ -491,10 +511,7 @@ class AgentLoop:
                 "reasoning_content": self._reasoning_content(), "tag": self.tag.to_dict()}
 
     def _observation_text(self) -> str:
-        text = "\n".join(self.observations)
-        if len(text) > self.limits.truncation_limit:
-            text = text[:self.limits.truncation_limit] + "\n... [observations truncated for brevity]"
-        return text
+        return "\n".join(_fit(self.observations, self.limits.truncation_limit))
 
     def _remember(self, entry: str, native_entry: Optional[str] = None):
         """Una voce dello storico dei passi: riga di testo e risultato di tool. `native_entry`: il testo del messaggio

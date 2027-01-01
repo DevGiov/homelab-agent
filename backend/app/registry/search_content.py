@@ -2,7 +2,7 @@ import copy
 import logging
 import os
 import re
-from typing import List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urljoin
 
 import requests
@@ -87,6 +87,49 @@ def readable_page(html: str) -> str:
     gran parte dei caratteri, e le chiavi pubbliche che contengono sembrano segreti."""
     title, lines = _page_parts(html)
     return "\n".join(line for line in (title, *lines) if line)
+
+
+MAX_PAGE_IMAGES = 8
+_MIN_IMAGE_SIDE = 120  # sotto sono icone, bandierine, pixel di tracciamento
+_ALT_CHARS = 120
+_IMAGE_URL_CHARS = 500
+_NOT_PHOTO = re.compile(r"\.svg(?:$|[?#])", re.IGNORECASE)
+
+
+def _side(value: Any) -> Optional[int]:
+    match = re.match(r"\s*(\d+)", str(value or ""))
+    return int(match.group(1)) if match else None
+
+
+def _largest(srcset: str) -> str:
+    """L'indirizzo più grande di un `srcset` («a.jpg 480w, b.jpg 960w»)."""
+    found = re.findall(r"(\S+)\s+([\d.]+)[wx]\s*(?:,|$)", srcset or "")
+    return max(found, key=lambda pair: float(pair[1]))[0].lstrip(",") if found else ""
+
+
+def page_images(html: str, base_url: str) -> List[Dict[str, str]]:
+    """Le immagini principali di una pagina, nell'ordine: quella di anteprima, poi quelle nel testo. Solo indirizzo e
+    descrizione: nessuna si scarica qui."""
+    soup = BeautifulSoup(html, "html.parser")
+    preview = soup.find("meta", attrs={"property": "og:image"})
+    found = [(str(preview.get("content") or ""), "anteprima della pagina")] if preview else []
+    for noise in soup.find_all(["nav", "footer", "aside", "noscript", "template"]):
+        noise.extract()
+    for img in soup.find_all("img"):
+        sides = [s for s in (_side(img.get("width")), _side(img.get("height"))) if s is not None]
+        if sides and min(sides) < _MIN_IMAGE_SIDE:
+            continue
+        source = _largest(img.get("srcset") or img.get("data-srcset") or "") or img.get("data-src") or img.get("src") or ""
+        found.append((str(source), " ".join(str(img.get("alt") or "").split())))
+    images: Dict[str, Dict[str, str]] = {}
+    for source, alt in found:
+        try:
+            url = urljoin(base_url, source.strip())
+        except ValueError:
+            continue
+        if source.strip() and url.startswith(("http://", "https://")) and len(url) <= _IMAGE_URL_CHARS and not _NOT_PHOTO.search(url):
+            images.setdefault(url, {"url": url, **({"alt": alt[:_ALT_CHARS]} if alt else {})})
+    return list(images.values())[:MAX_PAGE_IMAGES]
 
 
 # Sotto questi caratteri, titolo escluso, una pagina con degli script è disegnata da quelli ("Loading...")

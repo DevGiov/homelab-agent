@@ -337,7 +337,7 @@ def test_the_agent_loop_cuts_at_the_saved_limits(manager):
     assert "result truncated to 600 of" in loop.history[-1]
     assert loop.clean_context[-1]["text"].endswith("y\n...") and len(loop.clean_context[-1]["text"]) < 700
     text = loop._observation_text()
-    assert text.endswith("[observations truncated for brevity]") and len(text) < 6100
+    assert "result truncated to 6000 of" in text and len(text) < 6100
     loop.native = True
     assert "result truncated to 6000 of" in loop._native_result("Step 2", "list_containers", full)
     # Con il tetto del turno già speso resta il limite dei passi
