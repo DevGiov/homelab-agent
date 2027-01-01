@@ -489,10 +489,11 @@ class AgentLoop:
                           clean: bool = False) -> Any:
         request = approvals.approved_request_for(request_id, tool_name, arguments, self.thread_id, self.mode)
         try:
-            return self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, mode=self.mode,
-                                             security_mode=self.security_mode, task=self.task, approved_request=request,
-                                             tag=call_tag, clean=clean, provenance=self._provenance(),
-                                             review=self._review_context(), **self.audit)
+            with mcp_images.looked_at_by(self.meta.get("model")):
+                return self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, mode=self.mode,
+                                                 security_mode=self.security_mode, task=self.task, approved_request=request,
+                                                 tag=call_tag, clean=clean, provenance=self._provenance(),
+                                                 review=self._review_context(), **self.audit)
         except Exception as e:
             logger.error(f"Step {step_id}: eccezione esecuzione tool approvato '{tool_name}': {e}")
             return {"error": f"Eccezione durante l'esecuzione: {str(e)}"}
@@ -1348,9 +1349,10 @@ class AgentLoop:
             return self.call_cache[cache_key], True
         try:
             auto_review.take_auto_approved()
-            res = self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, tag=call_tag,
-                                            mode=self.mode, security_mode=self.security_mode, task=self.task, clean=clean,
-                                            provenance=self._provenance(), review=self._review_context(), **self.audit)
+            with mcp_images.looked_at_by(self.meta.get("model")):
+                res = self.manager.execute_tool(tool_name, arguments, self.allowed_registries, thread_id=self.thread_id, tag=call_tag,
+                                                mode=self.mode, security_mode=self.security_mode, task=self.task, clean=clean,
+                                                provenance=self._provenance(), review=self._review_context(), **self.audit)
         except Exception as e:
             logger.error(f"Step {step_id}: eccezione esecuzione tool '{tool_name}': {e}")
             return {"error": f"Eccezione durante l'esecuzione: {str(e)}"}, False

@@ -1,11 +1,13 @@
-"""Le immagini nel risultato di un tool MCP: arrivano al chiamante senza entrare nel dizionario del risultato.
+"""Le immagini nel risultato di un tool (di un server MCP o `inspect_image`): arrivano al chiamante senza entrare nel dizionario del risultato.
 
 `ResultWithImages` è il risultato di sempre con le immagini in un attributo. Chi lo serializza o lo copia (log, audit,
 eventi, traccia, database, stato di un turno sospeso) vede solo il dizionario: i pixel li ha solo chi chiama `take`, cioè
 l'agent loop (app.agent.tool_images). Per gli altri chiamanti (avvisi, automazioni, piani) si perdono, come prima.
 """
+import contextvars
 import json
-from typing import Any, Dict, List, NamedTuple, Tuple
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Tuple
 
 # Quante immagini si tengono di un risultato e quanto testo base64, per immagine e in tutto: vengono da fuori
 MAX_IMAGES = 10
@@ -19,6 +21,29 @@ class RawImages(NamedTuple):
 
 
 NO_IMAGES = RawImages((), 0)
+
+
+class Looker(NamedTuple):
+    """Chi esegue il tool guarderà da sé le immagini del risultato (`take`), con questo modello."""
+    model: Optional[str]
+
+
+_looker: contextvars.ContextVar[Optional[Looker]] = contextvars.ContextVar("tool_images_looker", default=None)
+
+
+@contextmanager
+def looked_at_by(model: Optional[str]) -> Iterator[None]:
+    token = _looker.set(Looker(model))
+    try:
+        yield
+    finally:
+        _looker.reset(token)
+
+
+def looker() -> Optional[Looker]:
+    """None se chi ha chiamato il tool perderebbe le immagini: allora serve una descrizione."""
+    return _looker.get()
+
 
 # Quante immagini sono arrivate con un passo: nella traccia salvata, negli eventi e nella nota della conversazione
 TRACE_KEY = "images"
@@ -51,6 +76,11 @@ def with_images(value: Dict[str, Any], blocks: Any) -> Dict[str, Any]:
         kept.append(data)
         total += size
     return ResultWithImages(value, RawImages(tuple(kept), skipped)) if kept or skipped else value
+
+
+def with_image(value: Dict[str, Any], data: str) -> Dict[str, Any]:
+    """`value` con una sola immagine (base64) preparata da noi."""
+    return ResultWithImages(value, RawImages((data,), 0))
 
 
 def count(result: Any) -> int:

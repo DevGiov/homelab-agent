@@ -11,6 +11,7 @@ from app.core import image_utils
 from app.core.config import settings
 from app.llm import providers, roles
 from app.llm.reasoning import resolve
+from app.mcp import images as tool_images
 from app.registry.base import BaseToolRegistry
 from app.security import flows, network
 
@@ -40,8 +41,9 @@ def _local_image_path(raw: str) -> Optional[Path]:
 
 class VisionRegistry(BaseToolRegistry):
     """
-    Registry per tool di analisi ed ispezione visiva on-demand.
-    Consente all'agente di analizzare file immagine locali o immagini da URL web.
+    `inspect_image`: un'immagine locale o di una pagina web. Il modello del turno la riceve e la guarda da sé, come quelle
+    di un tool MCP; per chi non può (un modello che non vede, un passo di automazione o di un piano) la descrive una
+    chiamata a parte.
     """
 
     @property
@@ -55,20 +57,20 @@ class VisionRegistry(BaseToolRegistry):
                 "description": (
                     "Non serve per le immagini allegate alla conversazione, né per quelle arrivate con il risultato di un tool "
                     "(le foto di un annuncio): quelle le vedi già. "
-                    "Ispeziona e analizza visivamente un'immagine locale (file path sul filesystem) "
-                    "oppure remota (URL web http/https). Utilizza il modello multimodale Vision per estrarre "
-                    "dettagli, diagrammi, testo (OCR), grafici o verificare lo stato di elementi visivi."
+                    "Apre un'immagine e te la mostra: una di quelle che `web_search` e `http_get` elencano per le pagine lette, un "
+                    "altro indirizzo http/https, o un file locale. Usalo quando la risposta dipende da ciò che si vede (com'è fatto "
+                    "un oggetto, un grafico, una mappa, il testo in una foto) e il testo trovato non lo dice."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "image_path_or_url": {
                             "type": "string",
-                            "description": "Percorso assoluto del file immagine locale o URL web http/https dell'immagine da ispezionare."
+                            "description": "Indirizzo http/https dell'immagine, copiato com'è, o percorso assoluto di un file locale."
                         },
                         "prompt": {
                             "type": "string",
-                            "description": "Domanda specifica o istruzione di analisi per il modello Vision (es. 'Qual è il valore sull'asse Y del picco?', 'Trascrivi il testo della ricevuta').",
+                            "description": "Che cosa vuoi sapere dall'immagine (es. 'Qual è il valore sull'asse Y del picco?', 'Trascrivi il testo della ricevuta').",
                             "default": "Analizza dettagliatamente l'immagine fornita e descrivi ogni elemento rilevante, testo, dati o grafici presenti."
                         }
                     },
@@ -117,18 +119,26 @@ class VisionRegistry(BaseToolRegistry):
             opt_bytes, _mime, w, h = image_utils.optimize_image_bytes(raw_bytes, max_dimension=1920, quality=85, force_jpeg=True)
         except Exception as e:
             return {"error": f"Il file non è un'immagine leggibile: {e}"}
-        data_url = f"data:image/jpeg;base64,{base64.b64encode(opt_bytes).decode('utf-8')}"
+        encoded = base64.b64encode(opt_bytes).decode("utf-8")
 
         # Il prompt lo ha scritto chi ha chiamato il tool: la chiamata ne porta il tag, unito a quello dell'immagine.
         # Il provider passa dalla scelta comune: con un provider cloud attivo valgono il ripiego e il tetto di spesa
         from app.agent.llm_calls import choose_provider
         tag = flows.join(flows.current_call_tag(), flows.result_tag("inspect_image", args))
+        seen = {"success": True, "image_source": source_desc, "dimensions": f"{w}x{h}"}
+        looker = tool_images.looker()
+        if looker is not None:
+            own = choose_provider(looker.model, tag)
+            if providers.accepts_images(own.provider, own.provider.effective_model(own.model)):
+                logger.info(f"Immagine di {source_desc} ({w}x{h}, {len(opt_bytes)} byte) al modello del turno")
+                return tool_images.with_image({**seen, "note": "L'immagine è allegata dopo questo risultato: guardala e rispondi da lì."},
+                                              encoded)
         choice = choose_provider(args.get("model"), tag, providers.get_provider())
         provider = choice.provider
         model = provider.effective_model(choice.model)
         messages = [{"role": "user", "content": [
             {"type": "text", "text": prompt},
-            {"type": "image_url", "image_url": {"url": data_url}},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{encoded}"}},
         ]}]
         logger.info(f"Ispezione visiva di {source_desc} ({w}x{h}, {len(opt_bytes)} byte) con '{model}'")
         # Come le altre fasi, con difficoltà e scelta del turno; fuori da un turno `medium`.
@@ -142,9 +152,4 @@ class VisionRegistry(BaseToolRegistry):
         if result.get("error"):
             return {"error": f"Errore dal modello multimodale: {result['error']}"}
 
-        return {
-            "success": True,
-            "image_source": source_desc,
-            "dimensions": f"{w}x{h}",
-            "analysis": (result.get("content") or "").strip(),
-        }
+        return {**seen, "analysis": (result.get("content") or "").strip()}

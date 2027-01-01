@@ -110,7 +110,11 @@ def _largest(srcset: str) -> str:
 def page_images(html: str, base_url: str) -> List[Dict[str, str]]:
     """Le immagini principali di una pagina, nell'ordine: quella di anteprima, poi quelle nel testo. Solo indirizzo e
     descrizione: nessuna si scarica qui."""
-    soup = BeautifulSoup(html, "html.parser")
+    return _images_of(BeautifulSoup(html, "html.parser"), base_url)
+
+
+def _images_of(soup: BeautifulSoup, base_url: str) -> List[Dict[str, str]]:
+    """Come `page_images`, da una pagina già letta: toglie dei pezzi a `soup`, quindi per ultima."""
     preview = soup.find("meta", attrs={"property": "og:image"})
     found = [(str(preview.get("content") or ""), "anteprima della pagina")] if preview else []
     for noise in soup.find_all(["nav", "footer", "aside", "noscript", "template"]):
@@ -124,10 +128,11 @@ def page_images(html: str, base_url: str) -> List[Dict[str, str]]:
     images: Dict[str, Dict[str, str]] = {}
     for source, alt in found:
         try:
-            url = urljoin(base_url, source.strip())
+            url = urljoin(base_url, source.strip()).replace(" ", "%20")
         except ValueError:
             continue
-        if source.strip() and url.startswith(("http://", "https://")) and len(url) <= _IMAGE_URL_CHARS and not _NOT_PHOTO.search(url):
+        if source.strip() and url.startswith(("http://", "https://")) and len(url) <= _IMAGE_URL_CHARS \
+                and not re.search(r"\s", url) and not _NOT_PHOTO.search(url):
             images.setdefault(url, {"url": url, **({"alt": alt[:_ALT_CHARS]} if alt else {})})
     return list(images.values())[:MAX_PAGE_IMAGES]
 
@@ -164,6 +169,7 @@ def _empty_result(url: str, error: str = "") -> dict:
         "lists": [],
         "tables": [],
         "code_blocks": [],
+        "images": [],
         "meta_description": "",
         "meta_keywords": "",
         "success": False,
@@ -248,6 +254,7 @@ def fetch_webpage_content(url: str, timeout: int = 8, max_bytes: int = _MAX_PAGE
             "lists": [],
             "tables": [],
             "code_blocks": [],
+            "images": [],
             "meta_description": "",
             "meta_keywords": "",
             "success": bool(text_body),
@@ -296,6 +303,7 @@ def fetch_webpage_content(url: str, timeout: int = 8, max_bytes: int = _MAX_PAGE
         "success": True,
         "error": "",
     }
+    result["images"] = _images_of(soup, current_url)
     return result
 
 # ----------------------------------------------------------------------

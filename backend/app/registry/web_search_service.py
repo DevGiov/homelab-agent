@@ -69,6 +69,9 @@ def run_with_event_sink(callback: Callable[[str, Dict[str, Any]], None], fn, *ar
 
 _MAX_CONTENT_CHARS = 2000
 _MAX_TOTAL_CONTENT_CHARS = 8000
+# Le immagini elencate di ogni pagina letta: fuori dal tetto del testo, quindi poche
+_MAX_IMAGES_PER_PAGE = 3
+_MAX_IMAGE_URL_CHARS = 300
 _MAX_WORKERS = 4
 # Tetto della fase di download delle pagine: si tengono quelle arrivate, le altre restano indietro. Il timeout di
 # `fetch_webpage_content` vale per ogni lettura dalla rete, non per la pagina, e una pagina lenta fermava il turno (7/12/2026:
@@ -76,6 +79,16 @@ _MAX_WORKERS = 4
 _FETCH_DEADLINE_S = 6.0
 _MIN_SATISFACTORY_RESULTS = 3
 
+
+
+def _image_lines(pages: List[Dict[str, Any]]) -> List[str]:
+    """Le immagini delle pagine lette, prima quelle con una descrizione: solo indirizzi, nessuna è stata scaricata."""
+    lines = []
+    for page in pages:
+        usable = [i for i in page.get("images") or [] if len(i["url"]) <= _MAX_IMAGE_URL_CHARS]
+        for image in sorted(usable, key=lambda i: not i.get("alt"))[:_MAX_IMAGES_PER_PAGE]:
+            lines.append(f"[PAGINA {page.get('source_index', '?')}] {image.get('alt') or 'senza descrizione'}: {image['url']}")
+    return lines
 
 
 def deduplicate_by_url(results: List[Dict[str, str]]) -> List[Dict[str, str]]:
@@ -587,6 +600,11 @@ def execute_search(
             page_block = "\n".join(page_parts)
             current_evidence_chars += len(page_block)
             output_parts.append(page_block)
+
+        images = _image_lines(fetched_content)
+        if images:
+            output_parts.append("\nIMMAGINI DELLE PAGINE (solo gli indirizzi, non le hai viste: per guardarne una usa `inspect_image`):")
+            output_parts.extend(images)
 
     output_parts.append("=" * 60)
     output_parts.append("FINE RISULTATI WEB SEARCH")
